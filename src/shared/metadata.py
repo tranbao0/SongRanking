@@ -4,8 +4,9 @@ import subprocess
 import json
 from datetime import date
 
+from shared import shutdown
 from shared.dates import months_since
-from shared.ytdlp_throttle import throttle as _throttle, ytdlp_cmd
+from shared.ytdlp_throttle import run_ytdlp
 
 # yt-dlp's fatal line looks like "ERROR: [youtube] <video_id>: <reason>" -
 # the ID makes every video's message unique text, which would otherwise
@@ -28,16 +29,12 @@ def _error_reason(e: subprocess.CalledProcessError) -> str:
 
 def fetch_metadata(url):
     """Return view count, duration, release date/year, and months-on-chart from a YouTube URL."""
-    _throttle()
-    result = subprocess.run(
-        ytdlp_cmd("--dump-json", "--no-playlist", url),
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-    )
+    result = run_ytdlp("--dump-json", "--no-playlist", url)
     data = json.loads(result.stdout)
 
     views = data.get("view_count") or 0
 
-    upload_date = data.get("upload_date", "")   # YYYYMMDD string
+    upload_date = data.get("upload_date") or ""   # YYYYMMDD string
     if len(upload_date) == 8:
         release_date = date(int(upload_date[:4]), int(upload_date[4:6]), int(upload_date[6:8]))
     else:
@@ -70,7 +67,7 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
     but running them on a thread pool instead of one at a time means the
     wall-clock cost is ~len(urls)/max_workers subprocess calls instead of
     len(urls), which matters once lists run into the hundreds. Actual
-    launches are paced by _throttle() regardless of max_workers, so a
+    launches are paced by the shared throttle regardless of max_workers, so a
     higher worker count buys overlap on each call's network wait rather
     than a higher burst rate.
 
@@ -86,6 +83,8 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
     like a bot-check wall hits every video in the batch identically, and
     a thousand copies of the same line would drown out everything else.
     """
+    if shutdown.requested():
+        return {}
     total = len(urls)
     # Only large batches need a progress trickle - without one, a bulk
     # fallback (thousands of videos, each throttled to ~1 request/second)
@@ -101,12 +100,19 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
             url = future_to_url[future]
             try:
                 meta = future.result()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                    RuntimeError, OSError, ValueError) as error:
+                reason = (_error_reason(error) if isinstance(error, subprocess.CalledProcessError)
+                          else str(error))
+                failures[reason] = failures.get(reason, 0) + 1
+            else:
                 results[url] = meta
                 if on_result:
                     on_result(url, meta)
-            except subprocess.CalledProcessError as e:
-                reason = _error_reason(e)
-                failures[reason] = failures.get(reason, 0) + 1
+            if shutdown.requested():
+                for pending in future_to_url:
+                    pending.cancel()
+                break
             done += 1
             if total > 40 and done % log_interval == 0:
                 print(f"    ...{done}/{total} video(s) processed via yt-dlp")

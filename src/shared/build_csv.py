@@ -13,7 +13,6 @@ Usage:
 """
 
 import subprocess
-import json
 import csv
 import sys
 import os
@@ -24,7 +23,7 @@ if __name__ == "__main__" and not __package__:
 
 from render.chart_state import DATA_FILE as OUTPUT_FILE, FIELDNAMES
 from shared import config
-from shared.ytdlp_throttle import ytdlp_cmd
+from shared.ytdlp_throttle import run_ytdlp
 
 
 def clean_url(url):
@@ -37,10 +36,7 @@ def clean_url(url):
 
 def fetch_title_artist(url):
     """Use yt-dlp to get the video title and uploader without downloading."""
-    result = subprocess.run(
-        ytdlp_cmd("--no-playlist", "--print", "%(title)s|||%(uploader)s", url),
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-    )
+    result = run_ytdlp("--no-playlist", "--print", "%(title)s|||%(uploader)s", url)
     raw = result.stdout.strip()
     if "|||" in raw:
         raw_title, artist = raw.split("|||", 1)
@@ -132,7 +128,7 @@ def main():
         print(f"\nFetching metadata for URL {i + 1}/{len(urls)}...")
         try:
             title, artist = fetch_title_artist(url)
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             print(f"  yt-dlp failed for {url}: {e}")
             title, artist = "Unknown", "Unknown"
 

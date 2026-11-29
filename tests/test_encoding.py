@@ -11,8 +11,10 @@ No test here spawns ffprobe - _probe_duration is always patched.
 """
 
 import unittest
+from contextlib import ExitStack
 from unittest import mock
 import subprocess
+import tempfile
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
@@ -52,6 +54,14 @@ class DownloadProbeInteractionTest(unittest.TestCase):
     """download_song probes uncached, and seeds the memo only on success."""
 
     def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", directory))
+        stack.enter_context(mock.patch.object(
+            encoding.ytdlp_throttle, "pot_provider_reachable", return_value=False,
+        ))
+        stack.enter_context(mock.patch.object(encoding.ytdlp_throttle, "_backoff_interval", 0))
         encoding._duration_cache.clear()
         self.addCleanup(encoding._duration_cache.clear)
         # download_song commits + ensure_raw_quality after the ladder;
@@ -88,7 +98,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=self._completed(0)), \
              mock.patch.object(encoding, "_probe_duration", return_value=15.0) as probe, \
              mock.patch.object(encoding, "_audio_covers_clip", return_value=True), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "_leading_silence_duration", return_value=0.0), \
              mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0):
             raw = encoding.download_song(1, "https://example.com/watch?v=aaaaaaaaaaa")
@@ -109,7 +119,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=self._completed(0)), \
              mock.patch.object(encoding, "_probe_duration", side_effect=[None, 15.0]) as probe, \
              mock.patch.object(encoding, "_audio_covers_clip", return_value=True), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "_leading_silence_duration", return_value=0.0), \
              mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0):
             raw = encoding.download_song(2, "https://example.com/watch?v=bbbbbbbbbbb")
@@ -120,7 +130,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
     def test_download_failing_both_attempts_caches_nothing(self):
         with mock.patch.object(encoding.subprocess, "run", side_effect=self._completed(1)), \
              mock.patch.object(encoding, "_probe_duration", return_value=None), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "cookie_args", return_value=["--cookies", "cookies.txt"]):
             with self.assertRaises(RuntimeError):
                 encoding.download_song(3, "https://example.com/watch?v=ccccccccccc")
@@ -151,7 +161,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=_run), \
              mock.patch.object(encoding, "_probe_duration", return_value=20.0), \
              mock.patch.object(encoding, "_audio_covers_clip", return_value=True), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "_leading_silence_duration", return_value=0.9), \
              mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0), \
              mock.patch.object(encoding.os, "replace") as replace, \
@@ -165,6 +175,17 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         replace.assert_not_called()
         # Original duration memo must still be the successful first download's.
         self.assertEqual(encoding._duration_cache[raw], 20.0)
+
+    def test_terminal_and_rate_limit_errors_stop_after_one_attempt(self):
+        for reason in ("Private video", "HTTP Error 429: Too Many Requests"):
+            with self.subTest(reason=reason), \
+                 mock.patch.object(encoding, "_download_section", return_value=mock.Mock(
+                     returncode=1, stderr=f"ERROR: [youtube] ddddddddddd: {reason}",
+                 )) as download, \
+                 mock.patch.object(encoding, "download_fallback_clients", return_value=["android"]):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    encoding.download_song(4, "https://youtu.be/ddddddddddd")
+                download.assert_called_once()
 
     def test_fallback_walks_quality_clients_before_android_then_cookies(self):
         """
@@ -186,7 +207,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=_capture), \
              mock.patch.object(encoding, "_probe_duration", return_value=None), \
              mock.patch.object(encoding, "cookie_args", return_value=["--cookies", "cookies.txt"]), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "download_fallback_clients", return_value=clients):
             with self.assertRaises(RuntimeError):
                 encoding.download_song(4, "https://example.com/watch?v=ddddddddddd")
@@ -203,8 +224,8 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         self.assertEqual(client_args, clients)
         self.assertIn("--cookies", calls[-1])
         self.assertEqual(calls[0][:3], [sys.executable, "-m", "yt_dlp"])
-        self.assertIn("--remote-components", calls[0])
-        self.assertIn("ejs:github", calls[0])
+        self.assertEqual(calls[0][3:7], ["--js-runtimes", "deno", "--js-runtimes", "node"])
+        self.assertNotIn("--remote-components", calls[0])
         self.assertTrue(all(t == encoding.DOWNLOAD_ATTEMPT_TIMEOUT for t in timeouts))
 
     def test_fallback_skips_mweb_when_pot_provider_is_down(self):
@@ -217,9 +238,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=_capture), \
              mock.patch.object(encoding, "_probe_duration", return_value=None), \
              mock.patch.object(encoding, "cookie_args", return_value=["--cookies", "cookies.txt"]), \
-             mock.patch.object(encoding, "throttle"), \
-             mock.patch.object(encoding, "download_fallback_clients",
-                               return_value=["web_embedded", "android"]):
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"):
             with self.assertRaises(RuntimeError):
                 encoding.download_song(5, "https://example.com/watch?v=eeeeeeeeeee")
 
@@ -245,7 +264,7 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         with mock.patch.object(encoding.subprocess, "run", side_effect=_side_effect), \
              mock.patch.object(encoding, "_probe_duration", return_value=15.0), \
              mock.patch.object(encoding, "_audio_covers_clip", return_value=True), \
-             mock.patch.object(encoding, "throttle"), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
              mock.patch.object(encoding, "_leading_silence_duration", return_value=0.0), \
              mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0), \
              mock.patch.object(encoding, "download_fallback_clients", return_value=["android"]):
@@ -354,6 +373,10 @@ class EnsureRawQualityTest(unittest.TestCase):
     def setUp(self):
         encoding._duration_cache.clear()
         self.addCleanup(encoding._duration_cache.clear)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", directory))
         self.video_id = "ggggggggggg"
         self.url = f"https://example.com/watch?v={self.video_id}"
         self.raw = encoding.raw_named_path(self.video_id, 360)
@@ -407,6 +430,47 @@ class EnsureRawQualityTest(unittest.TestCase):
         self.assertEqual(clients_seen, ["mweb"])
         self.assertNotIn("android", clients_seen)
         commit.assert_called()
+
+    def test_warm_cache_skips_upgrade_at_known_source_height(self):
+        with mock.patch.object(encoding, "write_raw_window"), \
+             mock.patch.object(encoding, "probe_height", return_value=360), \
+             mock.patch.object(encoding, "_download_section",
+                               return_value=mock.Mock(returncode=0, stderr="")) as download, \
+             mock.patch.object(encoding, "quality_upgrade_clients", return_value=["mweb"]):
+            raw = encoding.raw_named_path(self.video_id, 360)
+            self.assertEqual(encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440), raw)
+            download.assert_called()
+            download.reset_mock()
+            self.assertEqual(encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440), raw)
+            download.assert_not_called()
+
+    def test_bot_walled_pass_does_not_record_source_height(self):
+        wall = mock.Mock(returncode=1, stderr="ERROR: [youtube] x: Sign in to confirm you're not a bot")
+        with mock.patch.object(encoding, "write_raw_window"), \
+             mock.patch.object(encoding, "probe_height", return_value=360), \
+             mock.patch.object(encoding, "_download_section", return_value=wall) as download, \
+             mock.patch.object(encoding, "quality_upgrade_clients", return_value=["mweb"]), \
+             mock.patch.object(encoding, "cookie_args", return_value=[]):
+            raw = encoding.raw_named_path(self.video_id, 360)
+            encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440)
+            download.reset_mock()
+            encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440)
+            download.assert_called()
+
+    def test_rate_limited_pass_does_not_record_source_height(self):
+        low = mock.Mock(returncode=0, stderr="")
+        limited = mock.Mock(returncode=1, stderr="ERROR: HTTP Error 429: Too Many Requests")
+        with mock.patch.object(encoding, "write_raw_window"), \
+             mock.patch.object(encoding, "probe_height", return_value=360), \
+             mock.patch.object(encoding, "_download_section", side_effect=[low, limited]) as download, \
+             mock.patch.object(encoding, "quality_upgrade_clients", return_value=["mweb"]), \
+             mock.patch.object(encoding, "cookie_args", return_value=[]):
+            raw = encoding.raw_named_path(self.video_id, 360)
+            encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440)
+            download.reset_mock(side_effect=True)
+            download.return_value = low
+            encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440)
+            download.assert_called()
 
     def test_keeps_original_when_upgrade_attempts_fail(self):
         with mock.patch.object(encoding, "write_raw_window"), \

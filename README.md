@@ -29,8 +29,14 @@ This is a working pipeline, not a turnkey product. Cloning it and running `sync`
 
 - **Channel coverage requires manual curation, not just Wikidata.** Wikidata only links artists to their *own* channel; label, distributor, and broadcaster channels - which carry a large share of real uploads - have no entry there at all and have to be added to `data/channels/<genre>_manual.yaml` by hand. Skip this and your registry is missing most of what actually charts. See [manual channel curation](#guide-manual-channel-curation).
 - **The automated grouping tiers alone are not good enough for a fresh channel.** They merge the easy cases; a channel's first sync still leaves real duplicates (the same song as separate chart entries) that need an actual read-through to catch, especially cross-channel duplicates and judgment-heavy presentation-format calls no regex or one-shot AI chunk can resolve. Budget for either running the manual review process yourself (see [keeping song grouping accurate](#guide-keeping-song-grouping-accurate)) or setting up the [automated audit hook](#automated-grouping-audits) - which itself needs a coding-agent CLI installed and authenticated separately, it is not covered by your `.env` API keys.
-- **API keys have real, separate limits to manage.** `YOUTUBE_API_KEY` is required for `sync`/`chart` and its quota is fixed by Google regardless of your billing tier. `GEMINI_API_KEY` is optional, but a large first sync is meaningfully more accurate with it than without. See [API spend safeguards](#api-spend-safeguards).
-- **The render pipeline's clip downloads can hit YouTube's bot-check wall outright** ("Sign in to confirm you're not a bot"), independent of anything above - this is IP/session-level, not something pacing requests fixes. The pipeline retries through quality-preserving player clients (with a PO Token provider for `mweb`), then low-res `android`, and finally exported browser cookies - see [yt-dlp bot-check fallback](#yt-dlp-bot-check-fallback).
+- **API keys have separate quotas.**
+  Google sets the YouTube API quota, and `sync` requires `YOUTUBE_API_KEY`.
+  Chart updates, CSV runs, and searches use yt-dlp if the key is missing or Google rejects the key or quota.
+  `GEMINI_API_KEY` is optional and improves song grouping on a large first sync.
+  See [API spend safeguards](#api-spend-safeguards).
+- **YouTube can ask you to sign in to confirm that you are not a bot.**
+  When this happens, the pipeline tries other player clients before using cookies.
+  See [yt-dlp bot-check fallback](#yt-dlp-bot-check-fallback).
 - **You have to define your own charts.** `data/charts.yaml` ships empty - see [adding or customizing a chart](#guide-adding-or-customizing-a-chart).
 - **Render workers need tuning to your own hardware/connection**, or the render step bottlenecks somewhere you didn't expect - see [tuning worker pools](#tuning-worker-pools).
 
@@ -103,10 +109,11 @@ exclude   ─┘                                    │
 
 ## Prerequisites
 
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) (via pip - the pipeline invokes `python -m yt_dlp`)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed as `yt-dlp[default,deno]` through `requirements.txt`)
 - [FFmpeg](https://ffmpeg.org/)
 - Python 3.10+
-- [Node.js](https://nodejs.org/) ≥ 20 - only for the optional bgutil PO Token HTTP server (high-res `mweb` fallback); see [yt-dlp bot-check fallback](#yt-dlp-bot-check-fallback)
+- [Node.js](https://nodejs.org/) ≥ 20 for the optional PO Token server.
+  yt-dlp can also use Node.js ≥ 22 if Deno is unavailable.
 - [Git](https://git-scm.com/) - the registry database itself is git-synced (see below), so `sync`/`pull`/`push` shell out to it directly.
 
 ## Setup
@@ -118,7 +125,7 @@ cp .env.example .env   # add your GEMINI_API_KEY, YOUTUBE_API_KEY, and REGISTRY_
 pip install -r requirements.txt   # install all Python dependencies
 ```
 
-`YOUTUBE_API_KEY`: required for `sync`/`chart`; also improves `csv`/`search` results.
+`YOUTUBE_API_KEY`: required for `sync`; optional for `chart`, `csv`, and `search`.
 `GEMINI_API_KEY`: optional, used for AI title cleanup and song grouping; both fall back to non-AI behavior if unset.
 `REGISTRY_DATA_REPO_URL`: required for `sync`/`chart`/`decouple`/`regroup` - see below.
 
@@ -222,7 +229,7 @@ It makes no YouTube or Gemini API call.
 It is safe to interrupt and re-run: a channel with nothing left ungrouped is skipped.
 
 - `sync` only updates the registry - no download/render.
-- `chart` only reads what `sync` last recorded - no fresh YouTube fetch.
+- `chart` refreshes view counts for the videos it needs from the local registry.
 - A channel's first `sync` walks its full upload history; later syncs only check for new uploads (see [API spend safeguards](#api-spend-safeguards)).
 
 Shared flags: `--limit` (cap song count), `--download-workers` / `--encode-workers` (see [Tuning worker pools](#tuning-worker-pools)), `--no-filter` (search mode only, skips MV/duration filtering).
@@ -366,20 +373,30 @@ A budget-stopped `sync` resumes from the least-recently-synced channel on the ne
 
 ## yt-dlp bot-check fallback
 
-Every yt-dlp call in the render pipeline (clip download in `encoding.py`, heatmap extraction in `heatmap.py`) can hit YouTube's "Sign in to confirm you're not a bot" wall. Two distinct causes look identical in the error message, so there are two distinct fixes, tried in order automatically:
+The install includes Deno and the JavaScript scripts yt-dlp needs for YouTube.
+yt-dlp uses Deno first and can fall back to Node.js.
 
-1. **Rate-triggered** - firing many yt-dlp requests at once is what actually trips this in practice. `src/shared/ytdlp_throttle.py` paces every yt-dlp launch (across every worker thread and call site: metadata fetch, heatmap extraction, clip download) at least `YTDLP_MIN_REQUEST_INTERVAL` seconds apart (default 0.35).
-2. **Client / session wall** - the default clients (`android_vr` + `web_safari`) failed. The pipeline walks a quality-preserving fallback chain before cookies:
+Metadata, search, and clip downloads share the same retry order when the first client fails:
 
-   `mweb` → `web_embedded` → `android` → cookies
+`mweb` → `web_embedded` → `android` → cookies
 
-   `mweb` needs a **Web PO Token** (via `bgutil-ytdlp-pot-provider`) to unlock full-res adaptive formats; if that server isn't reachable, `mweb` is skipped automatically. Each download attempt is soft-capped at `YTDLP_DOWNLOAD_ATTEMPT_TIMEOUT` seconds (default 60) so a hung client moves on instead of pinning a worker. `android` is last among player clients because it only exposes progressive format 18 (~360p) - a real quality hit, kept as a "something rather than cookies" safety net. Cookies remain last resort for a hard IP/session flag. `ios` / `tv_simply` are omitted: without an iOSGuard token `ios` almost always fails, and `tv_simply` tends to fail alongside `mweb` when the session is already hostile - both just add multi-minute stalls.
+`mweb` is available when the PO Token server is reachable.
+`android` usually provides a clip at about 360p.
+Set `YTDLP_COOKIES_FILE` to use an exported cookie file, or set `YTDLP_COOKIES_BROWSER` to choose a browser (default `edge`).
+Set `YTDLP_COOKIES_BROWSER` to an empty value to disable browser cookies.
 
-   After a successful download (or on a cache hit), the pipeline probes the raw clip's height.
-   If it is below `max(YTDLP_MIN_RAW_HEIGHT, canvas height)` (default / canvas: 1440), it re-fetches that same section with quality-preserving clients only (never `android`) and keeps the taller file when one lands.
-   Raw files are stored as `assets/clips/raw/<video_id>_<height>p.mp4` (legacy `<video_id>.mp4` is migrated on touch).
-   The section window is saved beside them as `<video_id>.window` so upgrades do not re-roll the heatmap.
-   Final output resolution comes from `assets/templates/style.json` (currently 2560×1440).
+`YTDLP_DOWNLOAD_ATTEMPT_TIMEOUT` sets the time limit for each attempt (default 60 seconds).
+`YTDLP_MIN_REQUEST_INTERVAL` sets the minimum time between launches (default 1 second).
+A YouTube rate limit stops retries for that request and increases the interval for later requests.
+A private or removed video, missing media tools, or a stop request also ends retries.
+
+The replay heatmap comes from the watch page and retries once with cookies if YouTube shows a bot check.
+If the heatmap is unavailable, the clip uses its default start time.
+
+The pipeline checks whether a cached clip meets `YTDLP_MIN_RAW_HEIGHT` or the canvas height, whichever is greater (1440p by default).
+If the clip falls short, it checks for a taller source and keeps the best clip.
+The cache records the highest source it found, so repeat runs can reuse that clip for up to seven days.
+The cache also saves the section window so a quality upgrade uses the same time range.
 
 ### PO Token provider (one-time setup)
 
@@ -399,7 +416,8 @@ Needed for the high-res `mweb` tier. Without it that client degrades and the run
    ```
 4. Optional: override the URL in `.env` with `YTDLP_POT_BASE_URL=...` if you published it elsewhere.
 
-`python run.py chart` / `csv` / `search` prints whether the provider is reachable at startup. All pipeline yt-dlp calls go through `python -m yt_dlp` so the pip plugin loads (a bare Chocolatey `yt-dlp.exe` on PATH will not see it).
+`python run.py chart` / `csv` / `search` prints whether the provider is reachable at startup for online runs.
+The pipeline uses the yt-dlp and PO Token plugin installed in the active Python environment.
 
 ### Cookies fallback (last resort)
 
@@ -539,5 +557,7 @@ That is how the SQL rewrite of the view lookup and the artist-matching index are
 
 > **Note:** Video clips and databases are excluded from version control via `.gitignore` (GitHub file size limits).
 >
-> `run.py` checks PyPI for a newer `yt-dlp` release (at most once/day) before every `csv`/`search`/`chart` run and upgrades automatically if found.
+> Online `csv`, `search`, and `chart` runs check PyPI for a newer yt-dlp release.
+> A successful check is cached for 24 hours.
+> If a newer release is available, the run prints `pip install -U "yt-dlp[default,deno]"` so you can upgrade when ready.
 > Other dependencies: `pip install -r requirements.txt --upgrade`.

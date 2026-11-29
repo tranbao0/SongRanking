@@ -5,11 +5,15 @@ the orchestration logic (main run flow) isn't tangled with subprocess/ffmpeg
 plumbing.
 """
 
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
+import time
+from pathlib import Path
 
 from render.overlay import (
     build_overlay_image, build_song_filter_complex, build_transition_filter_complex,
@@ -18,7 +22,7 @@ from shared import config, ytdlp_throttle
 from shared.youtube_api import extract_video_id
 from shared.ytdlp_throttle import (
     download_fallback_clients, quality_upgrade_clients,
-    throttle, cookie_args, ytdlp_cmd, pot_extractor_args,
+    attempt_error, cookie_args, run_attempt, run_with_fallback, YtdlpErrorKind,
 )
 
 CLIPS_DIR = str(config.CLIPS_DIR)
@@ -453,47 +457,16 @@ def _download_section(url, dest, window_start, window_end, extra_args, *, seed_d
     postchecks, returncode is forced to 1. When seed_duration_for is set
     and the attempt is good, that path's duration memo is updated.
     """
-    timeout = _module.DOWNLOAD_ATTEMPT_TIMEOUT
-    throttle()
-    try:
-        result = subprocess.run(ytdlp_cmd(
-            "--download-sections", f"*{window_start}-{window_end}",
-            # No h264 preference: YouTube doesn't serve h264 above 1080p at
-            # all, so ranking it before ext left h264-less 1440p/2160p
-            # candidates resolved by yt-dlp's internal vp9-over-av01
-            # tiebreak - i.e. the vp9/webm formats a raw_clip (fixed .mp4
-            # path) can't hold, which yt-dlp then silently merges into a
-            # `.mkv`-suffixed file instead. ext:mp4:m4a first guarantees an
-            # mp4-native pick (h264 up to 1080p, av01 above it) at every
-            # resolution so the output always lands at the .mp4 path below.
-            "-S", "ext:mp4:m4a,res:2160",
-            *pot_extractor_args(),
-            *extra_args,
-            "--no-playlist",
-            # A stale file can already sit at dest - e.g. a corrupt/
-            # mismatched-merge clip caught by the audio-coverage postcheck
-            # below on a previous run, or one killed mid-download - and
-            # yt-dlp skips redownloading onto an existing destination path
-            # by default. Every attempt needs to actually overwrite it.
-            "--force-overwrites",
-            "-o", dest,
-            url,
-        ), capture_output=True, text=True, encoding="utf-8", errors="replace",
-           timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        # Soft-fail into the next fallback client instead of letting one
-        # hung negotiation pin a download worker for minutes.
-        raw_err = e.stderr or ""
-        if isinstance(raw_err, bytes):
-            raw_err = raw_err.decode("utf-8", errors="replace")
-        result = subprocess.CompletedProcess(
-            list(e.cmd or []), returncode=1,
-            stdout="",
-            stderr=raw_err + (
-                f"\n(timeout) yt-dlp exceeded {timeout:.0f}s "
-                "- treating as a failed attempt"
-            ),
-        )
+    result = run_attempt(
+        "--download-sections", f"*{window_start}-{window_end}",
+        # Prefer MP4-compatible formats so high-resolution clips use the MP4 cache path.
+        "-S", "ext:mp4:m4a,res:2160",
+        *extra_args,
+        "--no-playlist",
+        "--force-overwrites",
+        "-o", dest,
+        url,
+    )
     # yt-dlp can exit 0 even when the section download itself produced
     # nothing usable - e.g. a video bucketed into a player-client
     # experiment whose adaptive-format URLs reject the byte-range
@@ -513,6 +486,45 @@ def _download_section(url, dest, window_start, window_end, extra_args, *, seed_d
             with _duration_cache_lock:
                 _duration_cache[seed_duration_for] = duration
     return result
+
+
+QUALITY_CHECK_TTL_SECONDS = 7 * 86400
+
+
+def _quality_is_known(path, height, min_height):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        age = time.time() - record["checked_at"]
+        return (
+            0 <= age < QUALITY_CHECK_TTL_SECONDS
+            and record["attempted_min_height"] >= min_height
+            and 0 < record["max_height"] <= height
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _write_quality_record(path, height, min_height):
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False,
+        ) as file:
+            tmp_path = Path(file.name)
+            json.dump({
+                "max_height": height,
+                "attempted_min_height": min_height,
+                "checked_at": time.time(),
+            }, file)
+        tmp_path.replace(path)
+    except OSError as error:
+        _log(f"  Could not save the source height for {path.stem}: {error}")
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
@@ -537,61 +549,46 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
     if height >= min_height:
         return raw_clip
 
-    original_height = height
-    _log(
-        f"  [rank {rank}] Cached clip is {height}p (< {min_height}p) - "
-        "trying quality upgrade..."
-    )
-    tmp_path = f"{RAW_CACHE_DIR}/{video_id}.upgrade.tmp.mp4"
+    record = Path(RAW_CACHE_DIR) / f"{video_id}.quality.json"
+    if _quality_is_known(record, height, min_height):
+        _log(f"  [rank {rank}] Cached clip is at its known maximum source height ({height}p)")
+        return raw_clip
 
-    def _try_upgrade(extra_args, label):
-        nonlocal height, raw_clip
-        result = _download_section(url, tmp_path, start, end, extra_args)
+    original_height = height
+    _log(f"  [rank {rank}] Cached clip is {height}p. Checking for a {min_height}p source...")
+    tmp_path = Path(RAW_CACHE_DIR) / f"{video_id}.upgrade.tmp.mp4"
+
+    source_seen = False
+
+    def _try_upgrade(extra_args):
+        nonlocal height, raw_clip, source_seen
+        result = _download_section(url, str(tmp_path), start, end, extra_args)
         if result.returncode != 0:
-            _log(f"  [rank {rank}] {label} upgrade failed")
-            return False
-        new_h = probe_height(tmp_path)
-        if new_h is None or new_h <= height:
-            _log(
-                f"  [rank {rank}] {label} upgrade "
-                f"{'unreadable' if new_h is None else f'{new_h}p'} "
-                f"(not taller than {height}p) - discarding"
-            )
-            return False
-        raw_clip = commit_raw_clip(tmp_path, video_id)
-        height = new_h
-        _log(f"  [rank {rank}] {label} upgrade reached {new_h}p")
-        return height >= min_height
+            return result
+        source_seen = True
+        new_height = probe_height(str(tmp_path))
+        if new_height is not None and new_height > height:
+            raw_clip = commit_raw_clip(str(tmp_path), video_id)
+            height = new_height
+        if height < min_height:
+            return subprocess.CompletedProcess([], 1, "", f"Best clip is {height}p")
+        return result
 
     try:
-        done = _try_upgrade([], "Default client")
-        if not done:
-            for client in quality_upgrade_clients():
-                if _try_upgrade(
-                    ["--extractor-args", f"youtube:player_client={client}"],
-                    f"'{client}' client",
-                ):
-                    done = True
-                    break
-            if not done:
-                _try_upgrade(cookie_args(), "Cookies")
-
+        _, kind = run_with_fallback(_try_upgrade, clients=quality_upgrade_clients, cookies=cookie_args)
+        # Record a height only when a download reached the source; a pass that hit
+        # only bot walls or timeouts says nothing about what the source offers.
+        if kind is YtdlpErrorKind.TERMINAL or (
+            source_seen and kind not in (YtdlpErrorKind.INTERRUPTED, YtdlpErrorKind.RATE_LIMIT)
+        ):
+            _write_quality_record(record, height, min_height)
         if height > original_height:
-            _log(
-                f"  [rank {rank}] Upgraded raw clip "
-                f"{original_height}p -> {height}p"
-            )
-        else:
-            _log(
-                f"  [rank {rank}] Keeping {height}p raw "
-                f"(no taller source reached {min_height}p)"
-            )
+            _log(f"  [rank {rank}] Upgraded raw clip {original_height}p -> {height}p")
     finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     return raw_clip
 
@@ -725,22 +722,18 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
             url, dest, window_start, window_end, extra_args, seed_duration_for=seed,
         )
 
+    shift_error = None
+
     def _try_silence_shift(window_start, window_end, label):
-        """
-        Re-download a silence-corrected window into a temp file, and only
-        replace staging on success. Writing the shift onto the canonical
-        path in place used to destroy the good original when the shifted
-        attempt failed - download_song then returned the path anyway
-        ("keeping original clip") while the file was gone, and encode later
-        failed with "No such file or directory". Rank 16 FAKE LOVE on a
-        live chart run hit exactly that.
-        """
+        """Replace the staged clip after the corrected window passes validation."""
+        nonlocal shift_error
         tmp_path = f"{RAW_CACHE_DIR}/{video_id}.shift.tmp.mp4"
         try:
             shifted = _attempt(
                 [], window_start=window_start, window_end=window_end, out_path=tmp_path,
             )
-            if shifted.returncode != 0:
+            shift_error = attempt_error(shifted)
+            if shift_error is not None:
                 _log(f"  [rank {rank}] {label} failed, keeping original clip")
                 return False
             os.replace(tmp_path, staging)
@@ -757,17 +750,7 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
                     pass
 
     _log(f"  [rank {rank}] Downloading clip...")
-    result = _attempt([])
-    tried = "Default client"
-    for client in download_fallback_clients():
-        if result.returncode == 0:
-            break
-        _log(f"  [rank {rank}] {tried} failed, retrying with '{client}' client...")
-        result = _attempt(["--extractor-args", f"youtube:player_client={client}"])
-        tried = f"'{client}' client"
-    if result.returncode != 0:
-        _log(f"  [rank {rank}] {tried} failed, retrying with cookies...")
-        result = _attempt(cookie_args())
+    result, _ = run_with_fallback(_attempt, clients=download_fallback_clients, cookies=cookie_args)
     if result.returncode != 0:
         raise RuntimeError(f"DOWNLOAD failed (yt-dlp exit {result.returncode}): {result.stderr[-500:]}")
 
@@ -796,7 +779,8 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
 
     duration = _cached_duration(staging)
     trailing_silence = _trailing_silence_duration(staging, duration) if duration else 0.0
-    if 0 < trailing_silence < window_span * 0.5:
+    can_retry = shift_error in (None, YtdlpErrorKind.BOT_OR_CLIENT)
+    if can_retry and 0 < trailing_silence < window_span * 0.5:
         _log(f"  [rank {rank}] {trailing_silence:.2f}s of trailing silence - re-downloading shifted backward...")
         if _try_silence_shift(
             f"{effective_start - trailing_silence:.2f}",
@@ -807,6 +791,9 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
             effective_end -= trailing_silence
 
     raw_clip = commit_raw_clip(staging, video_id)
+    if shift_error not in (None, YtdlpErrorKind.BOT_OR_CLIENT):
+        write_raw_window(raw_clip, f"{effective_start:.2f}", f"{effective_end:.2f}")
+        return raw_clip
     return ensure_raw_quality(
         rank, url,
         f"{effective_start:.2f}", f"{effective_end:.2f}",
