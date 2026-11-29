@@ -38,11 +38,14 @@ left orphaned. Don't kill python.exe from Task Manager or `taskkill`
 while a `sync`/`push`/`pull` is running - that skips this entirely.
 """
 
+import argparse
 import json
-import subprocess
+import re
 import sys
 import time
-import argparse
+import urllib.request
+from http.client import HTTPException
+from importlib import metadata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
@@ -53,37 +56,44 @@ _YT_DLP_CHECK_CACHE = config.YT_DLP_CHECK_CACHE
 _YT_DLP_CHECK_INTERVAL = 24 * 60 * 60  # re-check at most once/day
 
 
-def ensure_yt_dlp_up_to_date():
-    """
-    yt-dlp goes stale fast - YouTube extraction changes break older
-    releases silently (e.g. PO Token requirements shifting between
-    clients). Updates via `python -m yt_dlp -U` so the pip install that
-    the pipeline actually invokes (and that loads pip plugins like
-    bgutil-ytdlp-pot-provider) stays current - not a separate Chocolatey/
-    standalone binary that may also sit on PATH. Checked at most once/day;
-    skipped silently if the update check times out.
-    """
+def _release_parts(version: str) -> tuple[int, ...]:
+    # Compares only the numeric release, so "2026.10.26.post1" or ".dev0" builds still parse.
+    match = re.match(r"\d+(?:\.\d+)*", version)
+    if match is None:
+        raise ValueError(version)
+    return tuple(map(int, match.group().split(".")))
+
+
+def ensure_yt_dlp_up_to_date(offline: bool = False):
+    """Print a manual upgrade command when PyPI has a newer release."""
+    if offline:
+        return
     try:
-        if _YT_DLP_CHECK_CACHE.exists():
-            checked_at = json.loads(_YT_DLP_CHECK_CACHE.read_text()).get("checked_at", 0)
-            if time.time() - checked_at < _YT_DLP_CHECK_INTERVAL:
-                return
-    except (json.JSONDecodeError, OSError):
+        checked_at = json.loads(_YT_DLP_CHECK_CACHE.read_text(encoding="utf-8"))["checked_at"]
+        if 0 <= time.time() - checked_at < _YT_DLP_CHECK_INTERVAL:
+            return
+    except (OSError, ValueError, TypeError, KeyError):
         pass
 
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "yt_dlp", "-U"],
-            capture_output=True, text=True, timeout=30,
+        with urllib.request.urlopen("https://pypi.org/pypi/yt-dlp/json", timeout=5) as response:
+            latest = json.load(response)["info"]["version"]
+        installed = metadata.version("yt-dlp")
+        latest_parts = _release_parts(latest)
+        installed_parts = _release_parts(installed)
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return
+
+    try:
+        _YT_DLP_CHECK_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _YT_DLP_CHECK_CACHE.write_text(
+            json.dumps({"checked_at": time.time(), "latest_version": latest}), encoding="utf-8",
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return  # yt-dlp missing or unresponsive - don't block the run over this
-
-    _YT_DLP_CHECK_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    _YT_DLP_CHECK_CACHE.write_text(json.dumps({"checked_at": time.time()}))
-
-    if result.returncode == 0 and result.stdout.strip():
-        print(f"[yt-dlp] {result.stdout.strip().splitlines()[-1]}")
+    except OSError:
+        pass
+    if latest_parts > installed_parts:
+        print(f'[yt-dlp] Update available: {installed} -> {latest} '
+              '(run: pip install -U "yt-dlp[default,deno]")')
 
 
 def warn_if_pot_provider_down():
@@ -242,8 +252,10 @@ def main():
         print("  Done.")
         return
 
-    ensure_yt_dlp_up_to_date()
-    warn_if_pot_provider_down()
+    offline = args.command == "csv" and args.offline
+    ensure_yt_dlp_up_to_date(offline=offline)
+    if not offline:
+        warn_if_pot_provider_down()
 
     if args.command == "csv":
         run_pipeline(

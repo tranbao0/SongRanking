@@ -20,8 +20,12 @@ Setup:
 """
 
 import concurrent.futures
+import json
 import re
 from datetime import date, datetime
+from threading import Event
+
+from googleapiclient.errors import HttpError
 
 from shared import api_budget, config
 from shared.dates import months_since
@@ -38,6 +42,23 @@ MAX_IDS_PER_REQUEST = 50
 
 _VIDEO_ID_RE = re.compile(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})")
 _ISO_DURATION_RE = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?")
+
+
+_FALLBACK_REASONS = {
+    "quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded",
+    "userRateLimitExceeded", "keyInvalid", "accessNotConfigured", "API_KEY_INVALID",
+}
+
+
+def _can_fallback(error: HttpError) -> bool:
+    if error.resp.status not in (400, 403):
+        return False
+    try:
+        details = json.loads(error.content)["error"]
+        entries = details.get("errors", []) + details.get("details", [])
+        return any(entry.get("reason") in _FALLBACK_REASONS for entry in entries)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False
 
 
 def get_client():
@@ -162,6 +183,12 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
     per-video on the yt-dlp fallback - so a caller can persist progress
     incrementally rather than only after the whole list resolves.
     """
+    from shared.metadata import batch_fetch_metadata as ytdlp_batch_fetch_metadata
+
+    if not config.youtube_api_key():
+        return ytdlp_batch_fetch_metadata(urls, max_workers=max_workers, on_result=on_result)
+
+    api_blocked = Event()
     url_by_id: dict[str, str] = {}
     for url in urls:
         try:
@@ -170,22 +197,21 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
             continue
 
     def _fetch(chunk: list[str]) -> list[dict] | None:
-        # Budget is checked per chunk rather than up front, and its
-        # refusal is caught here rather than raised: chunks run
-        # concurrently, so one hitting the limit must not discard results
-        # its siblings already fetched. None (as opposed to an empty
-        # list) signals "blocked by budget", so the caller can tell that
-        # apart from "asked, and there was nothing there". Not printed
-        # here - once the budget is gone every remaining chunk hits this
-        # the same way, so the caller reports it once, after the loop,
-        # instead of once per chunk.
+        if api_blocked.is_set():
+            return None
         try:
             api_budget.record_youtube_units(UNITS_PER_LIST)
-        except api_budget.QuotaExceededError:
+            response = get_client().videos().list(
+                part="statistics,snippet,contentDetails", id=",".join(chunk),
+            ).execute()
+        except (api_budget.QuotaExceededError, EnvironmentError):
+            api_blocked.set()
             return None
-        response = get_client().videos().list(
-            part="statistics,snippet,contentDetails", id=",".join(chunk),
-        ).execute()
+        except HttpError as error:
+            if not _can_fallback(error):
+                raise
+            api_blocked.set()
+            return None
         return response.get("items", [])
 
     chunks = chunked_ids(list(url_by_id))
@@ -198,12 +224,12 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
     log_interval = max(1, total_chunks // 10)
 
     results: dict[str, dict] = {}
-    quota_blocked_ids: list[str] = []
+    fallback_ids: list[str] = []
     done = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         for chunk, items in zip(chunks, pool.map(_fetch, chunks)):
             if items is None:
-                quota_blocked_ids.extend(chunk)
+                fallback_ids.extend(chunk)
             else:
                 for item in items:
                     url = url_by_id[item["id"]]
@@ -215,11 +241,9 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
             if total_chunks > 20 and done % log_interval == 0:
                 print(f"  [youtube_api] ...{done}/{total_chunks} chunk(s) fetched")
 
-    if quota_blocked_ids:
-        from shared.metadata import batch_fetch_metadata as ytdlp_batch_fetch_metadata
-
-        fallback_urls = [url_by_id[vid] for vid in quota_blocked_ids]
-        print(f"  [youtube_api] Quota exhausted after {len(results)} video(s) - "
+    if fallback_ids:
+        fallback_urls = [url_by_id[vid] for vid in fallback_ids]
+        print(f"  [youtube_api] YouTube API unavailable after {len(results)} video(s) - "
               f"falling back to yt-dlp for the remaining {len(fallback_urls)}.")
         results.update(ytdlp_batch_fetch_metadata(fallback_urls, max_workers=max_workers, on_result=on_result))
 
@@ -237,6 +261,22 @@ def search_kpop(query: str, limit: int = 50, filter_mv: bool = True) -> list[dic
     when filtering, since MV filtering happens after the search and would
     otherwise return short. The API caps a search at 50 results.
     """
+    from shared.search import search_kpop as ytdlp_search
+
+    if config.youtube_api_key():
+        try:
+            return _search_with_api(query, limit, filter_mv)
+        except (api_budget.QuotaExceededError, EnvironmentError):
+            pass
+        except HttpError as error:
+            if not _can_fallback(error):
+                raise
+
+    print("  [youtube_api] YouTube API unavailable. Searching with yt-dlp.")
+    return ytdlp_search(query, limit=limit, filter_mv=filter_mv)
+
+
+def _search_with_api(query, limit, filter_mv):
     youtube = get_client()
     fetch_n = min(MAX_IDS_PER_REQUEST, limit * 2 if filter_mv else limit)
 

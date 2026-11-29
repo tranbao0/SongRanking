@@ -8,18 +8,16 @@ Usage:
 
 yt-dlp does the heavy lifting: ytsearch<N> + --flat-playlist + --print
 fetches metadata without downloading any video.
-
-Swap in youtube_api.py (see src/shared/youtube_api.py) once an API key is available.
 """
 
-import subprocess
 import sys
 import argparse
+import subprocess
 from datetime import date
 
 from shared.dates import months_since
 from shared.mv_filter import is_valid_mv
-from shared.ytdlp_throttle import ytdlp_cmd
+from shared.ytdlp_throttle import run_ytdlp
 
 
 PRINT_TEMPLATE = (
@@ -41,15 +39,17 @@ def search_kpop(query: str, limit: int = 50, filter_mv: bool = True) -> list[dic
     # Fetch more than needed to compensate for filtered-out results.
     fetch_n = min(limit * 3, 200) if filter_mv else limit
 
-    result = subprocess.run(
-        ytdlp_cmd(
-            f"ytsearch{fetch_n}:{query}",
-            "--flat-playlist",
-            "--no-warnings",
-            "--print", PRINT_TEMPLATE,
-        ),
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-    )
+    try:
+        result = run_ytdlp(
+            "--flat-playlist", "--print", PRINT_TEMPLATE, f"ytsearch{fetch_n}:{query}",
+        )
+    except subprocess.CalledProcessError as error:
+        reason = (error.stderr or "").strip() or error
+        print(f"[yt-dlp] Search failed: {reason}", file=sys.stderr)
+        return []
+    except OSError as error:
+        print(f"[yt-dlp] Search failed: {error}", file=sys.stderr)
+        return []
 
     songs = []
     for line in result.stdout.strip().splitlines():

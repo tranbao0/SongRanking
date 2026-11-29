@@ -1,27 +1,67 @@
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 
-from shared import config
+from enum import Enum, auto
 
-# Firing many yt-dlp requests at once is what actually trips YouTube's
-# bot-check wall in practice - a burst against a large pending list came
-# back 429 ("Too Many Requests") then "Sign in to confirm you're not a
-# bot" on nearly every video. Unlike the Data API, yt-dlp has no quota to
-# negotiate against, only YouTube's own request-rate heuristics, so the
-# fix is pacing rather than budgeting: every launch waits for this long
-# to have passed since the last one, no matter how many worker threads
-# are free to fire immediately. Configurable because the right interval
-# depends on how aggressively YouTube is currently rate-limiting, which
-# isn't something this codebase can observe directly.
-#
-# Shared by every yt-dlp call site (metadata fetch, heatmap extraction,
-# clip download) since they can all trip the same wall and YouTube
-# doesn't rate-limit them separately.
+from shared import config, shutdown
+
 _launch_lock = threading.Lock()
 _last_launch = 0.0
+_backoff_interval = 0.0
+_MAX_BACKOFF_INTERVAL = 16.0
+
+JS_RUNTIMES_OPT = {"deno": {"path": None}, "node": {"path": None}}
+
+
+class YtdlpErrorKind(Enum):
+    INTERRUPTED = auto()
+    TERMINAL = auto()
+    RATE_LIMIT = auto()
+    BOT_OR_CLIENT = auto()
+
+
+_BOT_WALL_MESSAGES = (
+    "sign in to confirm you're not a bot",
+    "youtube is requiring a captcha challenge before playback",
+)
+_TERMINAL_MESSAGES = (
+    "private video", "this video is private",
+    "this video has been removed", "removed by the uploader",
+    "account associated with this video has been terminated", "copyright claim",
+    "members-only", "not available in your country", "not made this video available in your country",
+    "premieres in", "live event will begin", "ffmpeg is not installed",
+    "ffprobe and ffmpeg not found", "incomplete youtube id",
+)
+_RATE_LIMIT_MESSAGES = (
+    "http error 429", "too many requests", "try again later", "rate limit", "rate-limited",
+)
+
+
+def is_bot_wall(message: str) -> bool:
+    return any(pattern in message.lower().replace("’", "'") for pattern in _BOT_WALL_MESSAGES)
+
+
+def classify_ytdlp_error(
+    stderr_or_msg: str, *, shutdown_requested: bool = False,
+) -> YtdlpErrorKind:
+    message = stderr_or_msg.lower().replace("’", "'")
+    if shutdown_requested or "interrupted by user" in message or "keyboardinterrupt" in message:
+        return YtdlpErrorKind.INTERRUPTED
+    if any(pattern in message for pattern in _RATE_LIMIT_MESSAGES):
+        return YtdlpErrorKind.RATE_LIMIT
+    if is_bot_wall(message) or "confirm your age" in message:
+        return YtdlpErrorKind.BOT_OR_CLIENT
+    if any(pattern in message for pattern in _TERMINAL_MESSAGES):
+        return YtdlpErrorKind.TERMINAL
+    if "video unavailable" in message and not any(
+        marker in message for marker in ("sabr", "only images are available", "requested format is not available")
+    ):
+        return YtdlpErrorKind.TERMINAL
+    return YtdlpErrorKind.BOT_OR_CLIENT
 
 
 _SETTINGS = {
@@ -42,55 +82,106 @@ def __getattr__(name):
 _module = sys.modules[__name__]
 
 
-def throttle() -> None:
-    """Block until the configured interval has passed since the last
-    yt-dlp launch (across every thread and call site), then claim this slot."""
-    global _last_launch
+def note_rate_limit() -> None:
+    global _backoff_interval
     with _launch_lock:
-        wait = _last_launch + config.ytdlp_min_request_interval() - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        _last_launch = time.monotonic()
+        base = config.ytdlp_min_request_interval()
+        _backoff_interval = min(_MAX_BACKOFF_INTERVAL, 2 * max(1.0, base, _backoff_interval))
 
 
-# Always invoke yt-dlp as `python -m yt_dlp` rather than a bare `yt-dlp` on
-# PATH. A Chocolatey/standalone binary and a pip-installed yt-dlp can both
-# exist on the same machine, and only the pip one sees pip-installed
-# plugins (notably bgutil-ytdlp-pot-provider). Using the active interpreter
-# keeps CLI downloads and the heatmap Python API on the same install.
+def note_success() -> None:
+    global _backoff_interval
+    with _launch_lock:
+        _backoff_interval *= 0.75
+        if _backoff_interval <= max(config.ytdlp_min_request_interval(), 0.1):
+            _backoff_interval = 0.0
+
+
+def throttle() -> None:
+    """Claim the next launch slot at the current request interval."""
+    global _last_launch
+    while not shutdown.requested():
+        with _launch_lock:
+            interval = max(config.ytdlp_min_request_interval(), _backoff_interval)
+            now = time.monotonic()
+            wait = _last_launch + interval - now
+            if wait <= 0:
+                _last_launch = now
+                return
+        time.sleep(min(wait, 0.25))
+
+
 def ytdlp_cmd(*args: str) -> list[str]:
-    """Argv for a yt-dlp subprocess in this Python env (so pip plugins load).
-
-    Always enables the GitHub-hosted EJS challenge-solver scripts: web-family
-    clients (mweb, tv_simply, web_embedded, …) need them to resolve n/sig
-    after a PO Token unlocks the format URLs. Without this flag those clients
-    can retrieve a token and still end up with "Only images are available".
-    """
+    """Run yt-dlp with the active Python environment's plugins."""
     return [
         sys.executable, "-m", "yt_dlp",
-        "--remote-components", "ejs:github",
+        "--js-runtimes", "deno", "--js-runtimes", "node",
         *args,
     ]
 
 
+def _interrupted_result() -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], 1, "", "Interrupted by user")
 
-# Fallbacks tried (in order) when the default client rotation fails, before
-# cookies. Default already covers android_vr + web_safari (full ladder /
-# HLS up to 1080p, no auth). Kept short on purpose: each failed client is
-# a full yt-dlp process (often 30-90s), and a long ladder turns one bad
-# video into a multi-minute stall under the download pool.
-#
-#   mweb          - full-res adaptive with a Web PO Token (bgutil)
-#   web_embedded  - no PO Token required; embeddable videos only
-#   android       - usually works without auth, but only ~360p (format 18);
-#                   last player-client safety net before cookies
-#
-# Intentionally omitted:
-#   ios        - needs an iOSGuard PO Token; bgutil only issues Web tokens,
-#                so it almost always fails and just burns wall-clock
-#   tv_simply  - Web-PO capable, but in practice fails alongside mweb when
-#                the session is already hostile, adding another slow miss
-#   tv_embedded - removed from yt-dlp; pinning it is a no-op
+
+def run_attempt(*args: str) -> subprocess.CompletedProcess:
+    """Run one yt-dlp request and preserve stderr even on a timeout."""
+    throttle()
+    if shutdown.requested():
+        return _interrupted_result()
+    command = ytdlp_cmd(*pot_extractor_args(), *args)
+    timeout = config.ytdlp_download_attempt_timeout()
+    try:
+        return subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        return subprocess.CompletedProcess(
+            command, 1, "", f"{stderr}\n(timeout) yt-dlp exceeded {timeout:.0f}s",
+        )
+
+
+def attempt_error(result: subprocess.CompletedProcess) -> YtdlpErrorKind | None:
+    stopping = shutdown.requested()
+    if not result.returncode and not stopping:
+        note_success()
+        return None
+    kind = classify_ytdlp_error(result.stderr or "", shutdown_requested=stopping)
+    if kind is YtdlpErrorKind.RATE_LIMIT:
+        note_rate_limit()
+    return kind
+
+
+def run_with_fallback(attempt, *, clients=None, cookies=None):
+    """Run default, alternate clients, and cookies until an attempt succeeds or must stop."""
+    def attempts():
+        yield []
+        for client in (clients or download_fallback_clients)():
+            yield ["--extractor-args", f"youtube:player_client={client}"]
+        if args := (cookies or cookie_args)():
+            yield args
+
+    for args in attempts():
+        if shutdown.requested():
+            return _interrupted_result(), YtdlpErrorKind.INTERRUPTED
+        result = attempt(args)
+        kind = attempt_error(result)
+        if kind is not YtdlpErrorKind.BOT_OR_CLIENT:
+            return (_interrupted_result() if kind is YtdlpErrorKind.INTERRUPTED else result), kind
+    return result, kind
+
+
+def run_ytdlp(*args: str) -> subprocess.CompletedProcess:
+    result, _ = run_with_fallback(lambda extra: run_attempt(*extra, *args))
+    result.check_returncode()
+    return result
+
+
+# Android offers a low-resolution fallback after the adaptive clients.
 DOWNLOAD_FALLBACK_CLIENTS = ["mweb", "web_embedded", "android"]
 
 def download_fallback_clients() -> list[str]:
@@ -131,7 +222,9 @@ def cookie_args() -> list[str]:
     cookies_file = _module.COOKIES_FILE
     if cookies_file:
         return ["--cookies", cookies_file]
-    return ["--cookies-from-browser", _module.COOKIES_BROWSER]
+    if browser := _module.COOKIES_BROWSER:
+        return ["--cookies-from-browser", browser]
+    return []
 
 
 def pot_extractor_args() -> list[str]:

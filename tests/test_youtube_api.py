@@ -1,19 +1,13 @@
-"""
-Guards the YouTube Data API backend.
+"""Tests for YouTube API batching, search, and yt-dlp fallback."""
 
-Two things matter here beyond correctness. Its output shape is shared with
-the yt-dlp backend, since pipeline.py picks one at import time and never
-branches again - a field present in one and not the other breaks only the
-configuration nobody is currently running. And quota is the scarce
-resource, so how many requests a call makes, and how wide they are, is
-behaviour worth pinning rather than an implementation detail.
-
-No test reaches the network: the client is always stubbed.
-"""
-
+import json
 import unittest
+
 from datetime import date
 from unittest import mock
+
+from googleapiclient.errors import HttpError
+from httplib2 import Response
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
@@ -64,6 +58,9 @@ class ParsingTest(unittest.TestCase):
 
 class BatchFetchMetadataTest(unittest.TestCase):
     def setUp(self):
+        key = mock.patch.object(youtube_api.config, "youtube_api_key", return_value="test")
+        key.start()
+        self.addCleanup(key.stop)
         self.recorded = []
         p = mock.patch.object(api_budget, "record_youtube_units",
                               side_effect=lambda n: self.recorded.append(n))
@@ -80,6 +77,32 @@ class BatchFetchMetadataTest(unittest.TestCase):
         client = mock.Mock()
         client.videos.return_value.list.side_effect = _list
         return client, calls
+
+    def test_missing_key_uses_yt_dlp_without_spending_quota(self):
+        urls = ["https://youtu.be/dQw4w9WgXcQ"]
+        callback = mock.Mock()
+        fallback_results = {urls[0]: {"views": 10}}
+        with mock.patch.object(youtube_api.config, "youtube_api_key", return_value=""), \
+             mock.patch("shared.metadata.batch_fetch_metadata", return_value=fallback_results) as fallback:
+            self.assertEqual(youtube_api.batch_fetch_metadata(urls, on_result=callback), fallback_results)
+        fallback.assert_called_once_with(urls, max_workers=10, on_result=callback)
+        self.assertEqual(self.recorded, [])
+
+    def test_google_quota_error_preserves_completed_chunks(self):
+        urls = [f"https://youtu.be/{i:011d}" for i in range(51)]
+        client = mock.Mock()
+        error = HttpError(Response({"status": "403"}), json.dumps({
+            "error": {"message": "Quota exhausted", "errors": [{"reason": "quotaExceeded"}]},
+        }).encode())
+        client.videos.return_value.list.return_value.execute.side_effect = [
+            {"items": [_video("00000000000")]}, error,
+        ]
+        with mock.patch.object(youtube_api.config, "youtube_api_key", return_value="test"), \
+             mock.patch.object(youtube_api, "get_client", return_value=client), \
+             mock.patch("shared.metadata.batch_fetch_metadata", return_value={urls[-1]: {}}) as fallback:
+            result = youtube_api.batch_fetch_metadata(urls, max_workers=1)
+        self.assertEqual(set(result), {urls[0], urls[-1]})
+        fallback.assert_called_once_with([urls[-1]], max_workers=1, on_result=None)
 
     def test_one_request_per_fifty_ids(self):
         urls = [f"https://youtu.be/{i:011d}" for i in range(120)]
@@ -131,6 +154,9 @@ class BatchFetchMetadataTest(unittest.TestCase):
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
+        key = mock.patch.object(youtube_api.config, "youtube_api_key", return_value="test")
+        key.start()
+        self.addCleanup(key.stop)
         self.recorded = []
         p = mock.patch.object(api_budget, "record_youtube_units",
                               side_effect=lambda n: self.recorded.append(n))
@@ -171,7 +197,6 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in songs], ["aaaaaaaaaaa"])
 
     def test_result_shape_matches_the_yt_dlp_backend(self):
-        """pipeline.py picks a backend at import and never branches again."""
         from shared import search as ytdlp_search  # noqa: F401  (import parity check)
 
         with mock.patch.object(youtube_api, "get_client",

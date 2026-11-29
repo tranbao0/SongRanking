@@ -31,18 +31,16 @@ _BADGE_LABELS = {
 
 
 def _select_backend():
+    from shared.youtube_api import batch_fetch_metadata, search_kpop
+
     if config.youtube_api_key():
-        from shared.youtube_api import batch_fetch_metadata, search_kpop
-        print("[backend] YouTube Data API v3")
+        print("[backend] YouTube Data API v3 with yt-dlp fallback")
     else:
-        from shared.metadata import batch_fetch_metadata
-        from shared.search import search_kpop
         print("[backend] yt-dlp (no YOUTUBE_API_KEY set)")
     return batch_fetch_metadata, search_kpop
 
 
 def pick_clip(*args, **kwargs):
-    # Heatmap options are bound when its module loads, after CLI configuration.
     from render.heatmap import pick_clip as pick
     return pick(*args, **kwargs)
 

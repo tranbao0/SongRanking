@@ -25,14 +25,12 @@ import random
 
 import yt_dlp
 
-from shared.ytdlp_throttle import (
-    download_fallback_clients, throttle, COOKIES_BROWSER, COOKIES_FILE,
-    POT_PROVIDER_BASE_URL,
-)
+from shared import config, shutdown, ytdlp_throttle
+
 
 CLIP_DURATION  = 20.0
 HEAT_THRESHOLD = 0.8
-DEFAULT_START  = 60.0  # matches the old fixed 00:01:00
+DEFAULT_START  = 60.0
 
 # A heat marker in these opening seconds is usually the logo/intro bump or
 # an autoplay scrub-back artifact, not a real "most replayed" moment - and
@@ -43,61 +41,75 @@ DEFAULT_START  = 60.0  # matches the old fixed 00:01:00
 MIN_SECTION_START = 3.0
 
 
-def _extract_info(url, player_client=None, use_cookies=False):
+class _ExtractionLog:
+    def __init__(self):
+        self.messages = []
+
+    def debug(self, message):
+        pass
+
+    def warning(self, message):
+        self.messages.append(message)
+
+    error = warning
+
+
+def _extract_info(url, cookie_options):
+    log = _ExtractionLog()
+    extractor_args = {
+        "youtube": {
+            "player_client": ["web"],
+            "player_skip": ["js"],
+            "skip": ["dash", "hls"],
+        },
+    }
+    base_url = config.ytdlp_pot_base_url()
+    if base_url.rstrip("/") != config.DEFAULT_POT_BASE_URL:
+        extractor_args["youtubepot-bgutilhttp"] = {"base_url": [base_url]}
     opts = {
         "quiet": True,
-        "no_warnings": True,
+        "logger": log,
         "skip_download": True,
         "noplaylist": True,
-        # Same EJS enablement as ytdlp_cmd(): web-family clients need the
-        # challenge solver after a PO Token unlocks format URLs.
-        "remote_components": ["ejs:github"],
+        "ignore_no_formats_error": True,
+        "js_runtimes": ytdlp_throttle.JS_RUNTIMES_OPT,
+        "socket_timeout": min(30, config.ytdlp_download_attempt_timeout()),
+        "extractor_args": extractor_args,
+        **cookie_options,
     }
-    extractor_args = {}
-    if player_client:
-        extractor_args.setdefault("youtube", {})["player_client"] = [player_client]
-    # Non-default POT server URL (see ytdlp_throttle.POT_PROVIDER_BASE_URL).
-    if POT_PROVIDER_BASE_URL.rstrip("/") != "http://127.0.0.1:4416":
-        extractor_args["youtubepot-bgutilhttp"] = {"base_url": [POT_PROVIDER_BASE_URL]}
-    if extractor_args:
-        opts["extractor_args"] = extractor_args
-    if use_cookies:
-        # A cookies.txt file (see ytdlp_throttle.COOKIES_FILE) is preferred
-        # over reading the browser's own cookie store directly - same
-        # reasoning as encoding.download_song's matching fallback tier.
-        if COOKIES_FILE:
-            opts["cookiefile"] = COOKIES_FILE
-        else:
-            opts["cookiesfrombrowser"] = (COOKIES_BROWSER,)
-    throttle()
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(url, download=False)
+    ytdlp_throttle.throttle()
+    if shutdown.requested():
+        return {}, "Interrupted by user"
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+    except (yt_dlp.utils.DownloadError, OSError) as error:
+        info = {}
+        log.error(str(error))
+    return info, "\n".join(log.messages)
 
 
 def _fetch_heatmap(url):
-    """
-    Returns (heatmap, duration). heatmap is None when YouTube hasn't
-    published one for this video (too new/short/private, or simply never
-    got enough watch-time data for one to be generated).
-    """
-    try:
-        info = _extract_info(url)
-    except yt_dlp.utils.DownloadError:
-        # Mirrors encoding.download_song's client fallback chain: default
-        # failed, walk the quality-preserving clients (and android last)
-        # before cookies. See download_fallback_clients().
-        info = None
-        for client in download_fallback_clients():
-            try:
-                info = _extract_info(url, player_client=client)
+    """Return the watch page's replay data and the video duration."""
+    cookie_options = {}
+    for attempt in range(2):
+        info, message = _extract_info(url, cookie_options)
+        kind = ytdlp_throttle.classify_ytdlp_error(message, shutdown_requested=shutdown.requested())
+        if kind is ytdlp_throttle.YtdlpErrorKind.RATE_LIMIT:
+            ytdlp_throttle.note_rate_limit()
+            break
+        if (kind is not ytdlp_throttle.YtdlpErrorKind.BOT_OR_CLIENT
+                or info.get("heatmap") or not ytdlp_throttle.is_bot_wall(message)):
+            if info and kind is ytdlp_throttle.YtdlpErrorKind.BOT_OR_CLIENT:
+                ytdlp_throttle.note_success()
+            break
+        if attempt == 0:
+            if cookie_file := config.ytdlp_cookies_file():
+                cookie_options = {"cookiefile": cookie_file}
+            elif browser := config.ytdlp_cookies_browser():
+                cookie_options = {"cookiesfrombrowser": (browser,)}
+            else:
                 break
-            except yt_dlp.utils.DownloadError:
-                continue
-        if info is None:
-            # Last resort when the wall is an IP/session flag rather than
-            # a client-experiment bucket - see encoding.download_song's
-            # matching cookies tier.
-            info = _extract_info(url, use_cookies=True)
     return info.get("heatmap"), info.get("duration")
 
 
