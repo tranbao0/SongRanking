@@ -62,6 +62,7 @@ import json
 import re
 import unicodedata
 from datetime import datetime
+from enum import Enum, auto
 
 from shared import gemini_client
 from shared.gemini_client import call_gemini, chunked
@@ -264,6 +265,119 @@ def artist_pattern(name: str) -> re.Pattern:
     return re.compile(_ARTIST_PREFIX + re.escape(name) + _ARTIST_SUFFIX, re.IGNORECASE)
 
 
+_ROMANIZED_TOKEN = r"[A-Za-z0-9][A-Za-z0-9&*.!'’+\-]*"
+_ROMANIZED_RUN = rf"{_ROMANIZED_TOKEN}(?: {_ROMANIZED_TOKEN})*"
+_HANGUL_GLOSS_AFTER = re.compile(
+    rf"(?<![A-Za-z0-9&*.!'’+\-])({_ROMANIZED_RUN}) ?\(\s*[가-힣]"
+)
+_HANGUL_GLOSS_BEFORE = re.compile(rf"[가-힣]+ ({_ROMANIZED_RUN})(?![A-Za-z0-9])")
+_INNER_CREDIT = re.compile(r" (?:of|with|feat\.?|ft\.?|x|and) ", re.IGNORECASE)
+_LEADING_CREDIT = re.compile(
+    r"^(?:(?:feat|ft|prod|with|by|of|and|x|vs)\.?(?:&feat\.?)?\s+)+",
+    re.IGNORECASE,
+)
+# A quote mark right after a letter or digit is an apostrophe (Let's, N'-56).
+_QUOTED_SONG = re.compile(r"""(?<![A-Za-z0-9])['‘’"“”]([^'‘’"“”]+)['‘’"“”]""")
+_CREDIT_WORD = r"(?:feat|ft|with|prod|of|by|원곡)"
+_SONG_CREDIT = re.compile(rf"{_CREDIT_WORD}[.:]?\s*[^()]*$", re.IGNORECASE)
+_CREDIT_TOKENS = re.compile(rf"(?<!\w){_CREDIT_WORD}(?!\w)|[()\[\]]", re.IGNORECASE)
+_NAME_PUNCTUATION = re.compile(r"[\W_]")
+
+
+class _Mention(Enum):
+    NONE = auto()
+    CREDIT = auto()
+    MAIN = auto()
+
+
+def _glossed_name_spans(title: str) -> list[tuple[int, int]]:
+    spans = []
+    for match in _HANGUL_GLOSS_AFTER.finditer(title):
+        name = _INNER_CREDIT.split(match[1])[-1]
+        name = _LEADING_CREDIT.sub("", name)
+        end = match.end(1)
+        spans.append((end - len(name), end))
+    for match in _HANGUL_GLOSS_BEFORE.finditer(title):
+        name = _LEADING_CREDIT.sub("", match[1])
+        start = match.end(1) - len(name)
+        name = _INNER_CREDIT.split(name)[0]
+        spans.append((start, start + len(name)))
+    return spans
+
+
+def _song_slot_mention(title: str, hit: re.Match) -> _Mention:
+    for quote in _QUOTED_SONG.finditer(title):
+        if quote.start(1) <= hit.start() and hit.end() <= quote.end(1):
+            prefix = title[quote.start(1):hit.start()]
+            return _Mention.CREDIT if _is_credited(title, prefix, hit) else _Mention.NONE
+
+    separator = title.find(" _ ")
+    if separator == -1 or hit.start() <= separator:
+        return _Mention.MAIN
+    prefix = title[separator + 3:hit.start()]
+    open_group = prefix.count("(") > prefix.count(")")
+    if open_group and _is_credited(title, prefix, hit):
+        return _Mention.CREDIT
+    return _Mention.NONE
+
+
+def _is_credited(title: str, prefix: str, hit: re.Match) -> bool:
+    return bool(_SONG_CREDIT.search(prefix)) or _has_open_credit(title, hit.start())
+
+
+def _has_open_credit(title: str, end: int) -> bool:
+    closing_tokens = {"(": ")", "[": "]"}
+    groups = []
+    for match in _CREDIT_TOKENS.finditer(title, 0, end):
+        token = match[0]
+        if token in closing_tokens:
+            groups.append((closing_tokens[token], False))
+        elif groups and token == groups[-1][0]:
+            groups.pop()
+        elif groups and token not in (")", "]"):
+            groups[-1] = (groups[-1][0], True)
+    return any(credited for _, credited in groups)
+
+
+def _is_glossed_name_match(
+    name: str, title: str, hit: re.Match, spans: list[tuple[int, int]],
+) -> bool:
+    covering_names = [
+        title[start:end] for start, end in spans if start <= hit.start() and hit.end() <= end
+    ]
+    if not covering_names:
+        return True
+    name_key = _NAME_PUNCTUATION.sub("", name).lower()
+    subunit_prefix = name.lower() + "-"
+    for unit in covering_names:
+        if _NAME_PUNCTUATION.sub("", unit).lower() == name_key:
+            return True
+        if len(unit) > len(subunit_prefix) and unit.lower().startswith(subunit_prefix):
+            return True
+    return False
+
+
+def _classify_artist_mention(name: str, title: str, pattern: re.Pattern) -> _Mention:
+    result = _Mention.NONE
+    spans = None
+    for hit in pattern.finditer(title):
+        song_slot = _song_slot_mention(title, hit)
+        if song_slot is _Mention.NONE:
+            continue
+        if spans is None:
+            spans = _glossed_name_spans(title)
+        if not _is_glossed_name_match(name, title, hit, spans):
+            continue
+        if song_slot is _Mention.MAIN and not _has_open_credit(title, hit.start()):
+            return _Mention.MAIN
+        result = _Mention.CREDIT
+    return result
+
+
+def artist_mentioned(name: str, title: str) -> bool:
+    return _classify_artist_mention(name, title, artist_pattern(name)) is not _Mention.NONE
+
+
 class _ArtistIndex:
     """
     Confirmed-artist (name, regex) pairs plus the two things that make
@@ -279,7 +393,7 @@ class _ArtistIndex:
         cluster, AI prompt label, new-song anchor) and the answer can't
         change mid-run.
 
-    Longer names take precedence so a named subunit takes priority over the base artist.
+    Main mentions take precedence over credits. Longer names take precedence within each group.
     """
 
     def __init__(self, patterns):
@@ -298,7 +412,7 @@ class _ArtistIndex:
         return bool(self._patterns)
 
     def match(self, title: str) -> str | None:
-        """First confirmed-artist name whose pattern matches `title`, or None if none do."""
+        """First confirmed artist mentioned in the title."""
         if not self._patterns:
             return None
         try:
@@ -307,10 +421,15 @@ class _ArtistIndex:
             pass
         result = None
         if self._prefilter.search(title):
+            classified = []
             for name, pattern in self._patterns:
-                if pattern.search(title):
+                mention = _classify_artist_mention(name, title, pattern)
+                if mention is _Mention.MAIN:
                     result = name
                     break
+                classified.append((name, mention))
+            else:
+                result = next((name for name, mention in classified if mention is _Mention.CREDIT), None)
         self._memo[title] = result
         return result
 
@@ -325,7 +444,7 @@ def build_artist_index(patterns) -> _ArtistIndex:
 
 
 def _matched_artist(title: str, artist_patterns) -> str | None:
-    """First confirmed-artist name whose pattern matches `title`, or None if none do."""
+    """First confirmed artist mentioned in the title."""
     return build_artist_index(artist_patterns).match(title)
 
 

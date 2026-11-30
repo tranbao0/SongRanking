@@ -1,17 +1,3 @@
-"""
-Guards song_grouping's artist matching, which gained a combined-alternation
-prefilter and a per-title memo.
-
-Two things must not have moved:
-  - which artist a title resolves to, since that feeds the match key and so
-    decides whether two uploads become one song;
-  - how many Gemini requests a sync makes, since grouping is additive and a
-    call that doesn't happen (or fails) leaves videos permanently
-    ungrouped rather than being retried later.
-
-No test here reaches the network: call_gemini is always patched out.
-"""
-
 import random
 import re
 import unittest
@@ -24,13 +10,15 @@ from registry.song_grouping import normalize_title
 
 
 def _reference_matched_artist(title, patterns):
-    """Reference scan in artist matching order."""
-    names = sorted((name for name, _ in patterns), key=lambda name: (-len(name), name))
-    by_name = dict(patterns)
-    for name in names:
-        pattern = by_name[name]
-        if pattern.search(title):
-            return name
+    ordered = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
+    mentions = [
+        (name, song_grouping._classify_artist_mention(name, title, pattern))
+        for name, pattern in ordered
+    ]
+    for priority in (song_grouping._Mention.MAIN, song_grouping._Mention.CREDIT):
+        for name, mention in mentions:
+            if mention is priority:
+                return name
     return None
 
 
@@ -50,6 +38,63 @@ _ARTIST_NAMES = [
 
 
 class ArtistIndexTest(unittest.TestCase):
+    def test_glossed_person_name_excludes_short_artist_names(self):
+        index = song_grouping.build_artist_index(_compile(["JIN", "Min"]))
+        self.assertIsNone(index.match("[MV] Jin Minho(진민호) _ Half(반만)"))
+
+    def test_glossed_artist_name_requires_the_full_name(self):
+        title = "NCT WISH (엔시티위시) - Steady [Lyrics]"
+        for names, expected in [(["NCT"], None), (["NCT WISH", "NCT"], "NCT WISH")]:
+            with self.subTest(names=names):
+                index = song_grouping.build_artist_index(_compile(names))
+                self.assertEqual(index.match(title), expected)
+
+    def test_parenthetical_credit_inside_the_song_slot(self):
+        title = "[MV] IU(아이유) _ eight(에잇) (Prod.&Feat. SUGA of BTS)"
+        for names, expected in [(["IU", "BTS"], "IU"), (["BTS"], "BTS")]:
+            with self.subTest(names=names):
+                index = song_grouping.build_artist_index(_compile(names))
+                self.assertEqual(index.match(title), expected)
+
+    def test_glossed_hyphenated_subunit_mentions_base_artist(self):
+        index = song_grouping.build_artist_index(_compile(["EXO"]))
+        self.assertEqual(index.match("EXO-CBX (첸백시) 'Hey Mama!' MV"), "EXO")
+
+    def test_main_artist_takes_precedence_over_quoted_song_credit(self):
+        index = song_grouping.build_artist_index(_compile(["IU", "BTS"]))
+        self.assertEqual(index.match("IU(아이유) 'eight' (Prod.&Feat. SUGA of BTS)"), "IU")
+
+    def test_longest_main_artist_name_takes_precedence(self):
+        index = song_grouping.build_artist_index(_compile(["NCT 127", "NCT"]))
+        self.assertEqual(index.match("NCT 127 'Kick It'"), "NCT 127")
+
+    def test_rejected_song_slot_hit_falls_through_to_artist(self):
+        index = song_grouping.build_artist_index(_compile(["Good Day", "IU"]))
+        self.assertEqual(index.match("[MV] IU(아이유) _ Good Day(좋은 날)"), "IU")
+
+    def test_quoted_song_slot_requires_a_credit(self):
+        index = song_grouping.build_artist_index(_compile(["BTS"]))
+        self.assertIsNone(index.match("Singer - “BTS”"))
+        self.assertEqual(index.match("Singer - “Song with BTS”"), "BTS")
+        self.assertEqual(index.match("Singer - “BTS” (with BTS)"), "BTS")
+
+    def test_credit_after_a_closed_gloss_in_the_song_slot(self):
+        index = song_grouping.build_artist_index(_compile(["Huh Gak", "Day6"]))
+        self.assertEqual(index.match(
+            "[MV] Skull(스컬) _ Your Record(오래된 엘피) (Feat. Mad Clown(매드클라운), Huh Gak(허각))"
+        ), "Huh Gak")
+        self.assertEqual(index.match("[MV] Singer(가수) _ Song(노래) (Feat. WONPIL(원필)(DAY6))"), "Day6")
+
+    def test_credit_word_between_hangul_and_artist(self):
+        index = song_grouping.build_artist_index(_compile(["EXO"]))
+        self.assertEqual(index.match("ZHOUMI 조미 'Rewind (feat. 찬열 of EXO)' MV"), "EXO")
+        self.assertEqual(index.match("[STATION] 유재석 X EXO 'Dancing King' MV"), "EXO")
+
+    def test_apostrophe_does_not_open_a_quote(self):
+        index = song_grouping.build_artist_index(_compile(["TWICE", "NCT"]))
+        self.assertEqual(index.match("Let's Dance(렛츠댄스): TWICE(트와이스)_'Heart Shaker'"), "TWICE")
+        self.assertEqual(index.match("[N'-56] NCT in SMTOWN OSAKA ‘빛 (Hope)’"), "NCT")
+
     def test_matches_reference_on_randomised_titles(self):
         rng = random.Random(20260801)
         patterns = _compile(_ARTIST_NAMES)
@@ -69,19 +114,16 @@ class ArtistIndexTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(index.match(title), _reference_matched_artist(title, patterns))
 
-    def test_prefilter_agrees_with_any_pattern_matching(self):
-        """
-        The catalogue filter switched from any(p.search(...)) to
-        `index.match(...) is not None`; those must be the same predicate.
-        """
+    def test_prefilter_agrees_with_any_artist_mention(self):
         patterns = _compile(_ARTIST_NAMES)
         index = song_grouping.build_artist_index(patterns)
         for title in ["BTS - Dynamite", "unrelated upload", "f(x) 4 Walls",
-                      "에스파 Supernova", "IZ*ONE La Vie en Rose", "", "BTSX only"]:
+                      "에스파 Supernova", "IZ*ONE La Vie en Rose", "", "BTSX only",
+                      "Singer _ BTS", "Singer _ Song (feat. BTS)"]:
             with self.subTest(title=title):
                 self.assertEqual(
                     index.match(title) is not None,
-                    any(p.search(title) for _, p in patterns),
+                    any(song_grouping.artist_mentioned(name, title) for name, _ in patterns),
                 )
 
     def test_memo_returns_consistent_results(self):
