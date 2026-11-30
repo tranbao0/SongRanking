@@ -143,13 +143,11 @@ def discover_genre(genre: str) -> list[dict]:
 
 def _purge_excluded(conn, genre: str) -> int:
     """
-    Remove excluded channels and everything catalogued from them: their
-    videos, and any song left holding no videos as a result.
+    Remove excluded channels, their videos, and songs left with no videos.
 
-    Deleting the videos matters as much as the channel row. A chart reads
-    videos joined to channels, so an excluded channel's uploads would keep
-    charting under the genre they were wrongly tagged with until they were
-    removed too. Returns the number of channels dropped.
+    Move each surviving song anchored to an excluded channel to a channel
+    that still hosts its videos. Prefer non-shared channels, then more
+    videos, then the lowest channel ID. Return the number of channels removed.
     """
     excluded = _excluded_channel_ids(genre)
     if not excluded:
@@ -167,6 +165,20 @@ def _purge_excluded(conn, genre: str) -> int:
     conn.execute(
         "DELETE FROM songs WHERE song_id NOT IN "
         "(SELECT song_id FROM videos WHERE song_id IS NOT NULL)"
+    )
+    conn.execute(
+        f"""UPDATE songs
+            SET channel_id = (
+                SELECT channels.channel_id
+                FROM videos
+                JOIN channels ON channels.channel_id = videos.channel_id
+                WHERE videos.song_id = songs.song_id
+                GROUP BY channels.channel_id
+                ORDER BY (channels.is_shared = 0) DESC, COUNT(*) DESC, channels.channel_id
+                LIMIT 1
+            )
+            WHERE songs.channel_id IN ({placeholders})""",
+        params,
     )
     cursor = conn.execute(f"DELETE FROM channels WHERE channel_id IN ({placeholders})", params)
     return cursor.rowcount

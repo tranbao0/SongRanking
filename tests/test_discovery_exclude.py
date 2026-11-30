@@ -39,6 +39,11 @@ class PurgeExcludedTest(unittest.TestCase):
         with unittest.mock.patch.object(discovery, "_excluded_channel_ids", return_value=excluded):
             n = discovery._purge_excluded(self.conn, "kpop")
         self.conn.commit()
+        violations = [tuple(row) for row in self.conn.execute("PRAGMA foreign_key_check")]
+        missing_anchors = self.conn.execute(
+            "SELECT COUNT(*) FROM songs WHERE channel_id NOT IN (SELECT channel_id FROM channels)"
+        ).fetchone()[0]
+        self.assertEqual((violations, missing_anchors), ([], 0))
         return n
 
     def _count(self, table):
@@ -77,6 +82,7 @@ class PurgeExcludedTest(unittest.TestCase):
         self.assertEqual(
             self.conn.execute("SELECT canonical_title FROM songs").fetchone()[0], "Real Song"
         )
+        self.assertEqual(self._song_anchor(1), "UC_keep")
 
     def test_empty_exclude_list_changes_nothing(self):
         self.assertEqual(self._purge(set()), 0)
@@ -89,6 +95,44 @@ class PurgeExcludedTest(unittest.TestCase):
         self.conn.commit()
         self._purge({"UC_drop"})
         self.assertEqual(self._count("songs"), 2)
+
+    def _song_anchor(self, song_id):
+        return self.conn.execute(
+            "SELECT channel_id FROM songs WHERE song_id = ?", (song_id,)
+        ).fetchone()[0]
+
+    def _add_shared_channel(self, channel_id):
+        add_channel(self.conn, channel_id)
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = ?", (channel_id,))
+
+    def test_reanchor_prefers_non_shared_channel(self):
+        self._add_shared_channel("UC_compilation")
+        add_video(self.conn, "compilation_vid", "UC_compilation", song_id=2)
+        add_video(self.conn, "artist_vid", "UC_keep", song_id=2)
+
+        self._purge({"UC_drop"})
+
+        self.assertEqual(self._song_anchor(2), "UC_keep")
+
+    def test_reanchor_prefers_channel_with_more_videos(self):
+        self._add_shared_channel("UC_compilation")
+        self._add_shared_channel("UC_playlist")
+        add_video(self.conn, "compilation_vid", "UC_compilation", song_id=2)
+        add_video(self.conn, "playlist_vid_1", "UC_playlist", song_id=2)
+        add_video(self.conn, "playlist_vid_2", "UC_playlist", song_id=2)
+
+        self._purge({"UC_drop"})
+
+        self.assertEqual(self._song_anchor(2), "UC_playlist")
+
+    def test_reanchor_breaks_ties_by_channel_id(self):
+        add_channel(self.conn, "UC_artist")
+        add_video(self.conn, "later_channel_vid", "UC_keep", song_id=2)
+        add_video(self.conn, "earlier_channel_vid", "UC_artist", song_id=2)
+
+        self._purge({"UC_drop"})
+
+        self.assertEqual(self._song_anchor(2), "UC_artist")
 
 
 class RealExcludeFileTest(unittest.TestCase):
