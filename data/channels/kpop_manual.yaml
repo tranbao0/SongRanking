@@ -14,15 +14,40 @@
 
 - channel_id: UCweOkPb1wVVH0Q0Tlj4a5Pw
   display_name: 1theK
+  shared: true
 - channel_id: UC3IZKseVpdzPSBaWxBxundA
   display_name: HYBE LABELS
+  shared: true
 - channel_id: UCQdq-lqPEq_yZ_wP_kuVB9Q
   display_name: KQ ENTERTAINMENT
+  shared: true
 - channel_id: UC5BMQOsAB8hKUyHu9KI6yig
   display_name: KBS WORLD TV
+  shared: true
 - channel_id: UCy3LUnp2XlCR4DSZm7gA75w
   display_name: BBGIRLS
 - channel_id: UCowiwt93gqGlNG4k5VDxO-w
   display_name: MEOVV
 - channel_id: UCFpb1KZtdQgjdbJJL4bvc7Q
   display_name: cosmosy
+- channel_id: UCEf_Bc-KVd7onSeifS3py9g
+  display_name: SMTOWN
+  shared: true
+- channel_id: UCaO6TYtlC8U5ttz62hTrZgg
+  display_name: JYP Entertainment
+  shared: true
+- channel_id: UCYDmx2Sfpnaxg488yBpZIGg
+  display_name: Starship Entertainment
+  shared: true
+- channel_id: UCwW6D9G9hegNPKYrQ0zivvQ
+  display_name: Antenna
+  shared: true
+- channel_id: UCoQIdt0bWPv3-_xuybJvTjQ
+  display_name: Woollim Entertainment
+  shared: true
+- channel_id: UC3lz95UPhKJW1aS3_za6SuQ
+  display_name: Cube Entertainment
+  shared: true
+- channel_id: UCesY-UN9tgibpFJ-lw3y_1A
+  display_name: Music Universe K-909
+  shared: true

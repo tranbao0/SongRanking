@@ -26,15 +26,8 @@ except ImportError:
 
 from shared import api_budget, config
 
-# Interactions API model id (Aug 2026). 3.6 Flash matches 3.5 Flash on
-# input price ($1.50/1M) but is cheaper on output including thinking
-# ($7.50/1M vs $9.00/1M) and typically emits fewer thinking tokens.
-MODEL = "gemini-3.6-flash"
-
-# Default for this project's callers (grouping + title cleanup), which are
-# classification/extraction - not agent loops. Google recommends low/minimal
-# for that class of work; at medium, thinking often dominates the output bill.
-# Callers can still raise it per request.
+MODEL = "gemini-3.8-flash"
+# Use low thinking by default. Callers can set the level for each request.
 THINKING_LEVEL = "low"
 
 # Cap for thinking + final text combined on Gemini 3.x. 65k invited the
@@ -56,19 +49,9 @@ MAX_OUTPUT_TOKENS = 8192
 #     90       2       4,490         13,156              0         49/127
 #    140       1       3,323         15,496              0          0/127
 #
-# Two things drive this. The instruction preamble, the candidate list and a
-# large fixed thinking cost are all paid per call, so input tokens fall ~60%
-# from 15 to 60. And chunking is itself the main source of *wrong* output:
-# two uploads of one song can only be merged if they land in the same chunk,
-# so smaller chunks miss more real groupings. No mis-merge was observed at
-# any size once the prompt was made explicit about re-arranged versions.
-#
-# 60 rather than the 140 the numbers alone would argue for, because a chunk
-# is the blast radius of a single failed call: song_grouping leaves a failed
-# chunk's videos with song_id NULL for regroup. Smaller chunks limit how
-# many titles one outage delays, without putting an entire channel on one
-# response.
-CHUNK_SIZE = 60
+# Larger chunks reduce repeated preambles and candidate lists. Each chunk
+# can also match songs created by earlier chunks in the same channel.
+CHUNK_SIZE = 140
 
 # Retried rather than surfaced as a hard error, because a failed call used
 # to mint locked singletons. Sync now leaves those videos with song_id

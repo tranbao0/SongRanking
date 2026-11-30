@@ -23,13 +23,6 @@ BLOCKLIST = re.compile(
     r"|teaser"        # pre-release promo clip, not the song itself - excluded even when
                        # it clears MIN_DURATION (some run well past a typical teaser length)
 
-    # Promotional and behind-the-scenes uploads. Label channels post these
-    # constantly and many run well past MIN_DURATION, so the duration
-    # window alone doesn't catch them - on a real registry they accounted
-    # for 9% of everything catalogued as a song, each one charting as its
-    # own entry. song_grouping's prompt already refuses to merge them into
-    # the song they promote, but that only makes them singletons; the
-    # decision that they aren't songs at all belongs here.
     r"|trailer|preview|documentary|recap|interview|spoiler|unboxing|vlog|reaction"
     r"|behind[\s-]the[\s-]scenes?"
     r"|making\s+(?:film|of)"
@@ -69,6 +62,20 @@ BLOCKLIST = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+_PROMOTION_TYPES = re.compile(
+    r"\b(?:commentary|코멘터리|리액션|응원법|fanchant"
+    r"|release\s+countdown|countdown\s+(?:clock|timer|calendar)"
+    r"|poster\s+shooting|md\s*&\s*poster"
+    r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind)\b",
+    re.IGNORECASE,
+)
+_QUOTED_TITLE = re.compile(r"""(?<!\w)'[^\n]+?'(?!\w)|"[^"\n]+"|‘[^’\n]+’|“[^”\n]+”""")
+_CHANT_CHOREOGRAPHY = re.compile(
+    r"(\bchoreography\s+video)\s*\(\s*(?:응원법|fanchant)\s+ver\.?\s*\)",
+    re.IGNORECASE,
+)
+
 
 # Official MV duration window: 90 s (short singles) -> 720 s (extended cuts).
 # Anything shorter is a teaser/clip; longer is a live set or compilation.
@@ -130,7 +137,13 @@ def is_blocked_title(title: str) -> bool:
     """
     if BLOCKLIST.search(title):
         return True
-    return not ALLOWED_TYPES.search(title)
+    # Promotional words inside song titles or choreography credits describe the song.
+    def mask_song_title(match):
+        return " | " if ALLOWED_TYPES.search(title, match.end()) else match.group()
+
+    format_text = _QUOTED_TITLE.sub(mask_song_title, title)
+    format_text = _CHANT_CHOREOGRAPHY.sub(r"\1", format_text)
+    return bool(_PROMOTION_TYPES.search(format_text)) or not ALLOWED_TYPES.search(title)
 
 
 def is_valid_mv(title: str, duration: int) -> bool:

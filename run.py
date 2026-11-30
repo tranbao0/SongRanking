@@ -10,7 +10,7 @@ Usage:
   python run.py search --q "blackpink songs" --limit 10
   python run.py clean
 
-  python run.py sync                      # refresh channels/videos/view snapshots for all genres
+  python run.py sync                      # refresh channels/videos/view snapshots for active genres
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
@@ -18,8 +18,11 @@ Usage:
   python run.py decouple                  # clear song groupings so they can be redone (local working DB only, no pull/push)
   python run.py decouple --genre kpop     # one genre only
 
-python run.py regroup                   # free tiers 1/2, then CLI agent for leftovers (no Gemini)
-python run.py regroup --genre kpop      # one genre only
+  python run.py regroup                   # free grouping, then CLI review
+  python run.py regroup --ai              # use Gemini for uploads that need it
+  python run.py regroup --genre kpop      # one genre only
+
+  python run.py clean-db                  # back up and clean the local registry
 
   python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs (local working DB only, no pull/push)
   python run.py merge-versions --genre kpop  # one genre only
@@ -125,16 +128,17 @@ def main():
     parser.add_argument(
         "command",
         choices=["csv", "search", "clean", "sync", "chart", "decouple", "regroup", "merge-versions",
-                 "audit", "pull", "push"],
+                 "clean-db", "audit", "pull", "push"],
         help="Command to run",
     )
     parser.add_argument("--yes", action="store_true",
-                        help="Skip the confirmation prompt (decouple/merge-versions modes only)")
+                        help="Skip confirmation for decouple, merge-versions, or clean-db")
+    parser.add_argument("--ai", action="store_true", help="Use Gemini for regroup")
     parser.add_argument("--q", metavar="QUERY", default="kpop songs",
                         help='Search query (search mode only, default: "kpop songs")')
     parser.add_argument("--genre", action="append", metavar="GENRE",
                         help="Genre to scope to (sync/decouple/regroup/merge-versions modes; "
-                             "repeatable for sync, default: all known genres)")
+                             "repeatable for sync, which defaults to active genres)")
     parser.add_argument("--name", metavar="CHART_NAME",
                         help="Chart to compute, from data/charts.yaml (chart mode only)")
     parser.add_argument("--file", metavar="CSV_PATH",
@@ -160,8 +164,6 @@ def main():
         from registry import db, discovery, catalog, snapshot, grouping_audit
         from shared import gemini_client
 
-        genres = args.genre or discovery.KNOWN_GENRES
-        print(f"Syncing channels for: {', '.join(genres)}")
         # A long-running sync only ever reads GEMINI_API_KEY once, at
         # process start - editing .env mid-run has no effect until the
         # process is restarted. Printed once here, up front, so that's
@@ -176,6 +178,19 @@ def main():
         # at local-disk speed.
         print("Fetching current registry from the data repo...")
         db.pull_to_local()
+
+        genres = args.genre
+        if not genres:
+            conn = db.get_connection()
+            try:
+                genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels ORDER BY genre")]
+            finally:
+                conn.close()
+            if genres:
+                print("  Syncing active genres. Use --genre <name> to add a genre.")
+            else:
+                genres = discovery.KNOWN_GENRES
+        print(f"Syncing channels for: {', '.join(genres)}")
 
         audit_snapshot = grouping_audit.snapshot_before_sync()
 
@@ -214,7 +229,7 @@ def main():
         genres = args.genre or [None]
         if len(genres) > 1:
             parser.error("regroup takes at most one --genre")
-        regroup_mod.regroup_all(genre=genres[0])
+        regroup_mod.regroup_all(genre=genres[0], use_ai=args.ai)
         print("Local working copy updated - not pushed. Review the result, then "
               "`python run.py push` when you're ready to publish it to the data repo.")
         return
@@ -228,6 +243,12 @@ def main():
         merge_versions.merge_versions(genre=genres[0], assume_yes=args.yes)
         print("Local working copy updated - not pushed. Review the result, then "
               "`python run.py push` when you're ready to publish it to the data repo.")
+        return
+
+    if args.command == "clean-db":
+        from registry import db_hygiene
+
+        db_hygiene.clean_db(assume_yes=args.yes)
         return
 
     if args.command == "audit":

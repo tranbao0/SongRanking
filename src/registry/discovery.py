@@ -55,11 +55,34 @@ def _manual_channels(genre: str) -> list[dict]:
             "genre":        genre,
             "display_name": e.get("display_name", e["channel_id"]),
             "source":       "manual",
+            "is_shared":    int(bool(e.get("shared"))),
             "source_ref":   None,
             "added_date":   date.today().isoformat(),
         }
         for e in entries
     ]
+
+
+def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
+    """Refresh existing channels from local YAML and return the number of changed flags."""
+    if genres is None:
+        genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
+    flags = {
+        (entry["genre"], entry["channel_id"]): entry["is_shared"]
+        for genre in genres for entry in _manual_channels(genre)
+    }
+    has_column = any(row[1] == "is_shared" for row in conn.execute("PRAGMA table_info(channels)"))
+    shared_column = "is_shared" if has_column else "0"
+    updates = [
+        (flags[(genre, channel_id)], channel_id)
+        for genre, channel_id, shared in conn.execute(f"SELECT genre, channel_id, {shared_column} FROM channels")
+        if flags.get((genre, channel_id), shared) != shared
+    ]
+    if updates and not preview:
+        if not has_column:
+            conn.execute(db._ADD_SHARED_FLAG)
+        conn.executemany("UPDATE channels SET is_shared = ? WHERE channel_id = ?", updates)
+    return len(updates)
 
 
 def _excluded_channel_ids(genre: str) -> set[str]:
@@ -102,12 +125,13 @@ def discover_genre(genre: str) -> list[dict]:
             "genre":        genre,
             "display_name": f"{video['display_name']} (pinned video only)",
             "source":       "manual_video",
+            "is_shared":    0,
             "source_ref":   None,
             "added_date":   date.today().isoformat(),
         })
 
     for entry in wikidata.discover_channels(genre):
-        merged[entry["channel_id"]] = entry
+        merged[entry["channel_id"]] = {**entry, "is_shared": 0}
     for entry in _manual_channels(genre):
         merged[entry["channel_id"]] = entry  # manual overrides everything
 
@@ -138,6 +162,7 @@ def _purge_excluded(conn, genre: str) -> int:
             (SELECT video_id FROM videos WHERE channel_id IN ({placeholders}))""",
         params,
     )
+    conn.execute(f"DELETE FROM rejected_videos WHERE channel_id IN ({placeholders})", params)
     conn.execute(f"DELETE FROM videos WHERE channel_id IN ({placeholders})", params)
     conn.execute(
         "DELETE FROM songs WHERE song_id NOT IN "
@@ -171,6 +196,7 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
             # of the Wikidata query below, so it's committed on its own and
             # applies even when that query ends up failing.
             _purge_excluded(conn, genre)
+            apply_manual_shared_flags(conn, [genre])
             conn.commit()
 
             try:
@@ -181,13 +207,14 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
 
             conn.executemany(
                 """
-                INSERT INTO channels (channel_id, genre, display_name, source, source_ref, added_date)
-                VALUES (:channel_id, :genre, :display_name, :source, :source_ref, :added_date)
+                INSERT INTO channels (channel_id, genre, display_name, source, source_ref, added_date, is_shared)
+                VALUES (:channel_id, :genre, :display_name, :source, :source_ref, :added_date, :is_shared)
                 ON CONFLICT(channel_id) DO UPDATE SET
                     genre=excluded.genre,
                     display_name=excluded.display_name,
                     source=excluded.source,
-                    source_ref=excluded.source_ref
+                    source_ref=excluded.source_ref,
+                    is_shared=excluded.is_shared
                 """,
                 channels,
             )

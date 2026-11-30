@@ -1,46 +1,26 @@
 """
-Re-derives song groupings for videos already in the `videos` table whose
-song_id has been cleared (see decouple.py), without any YouTube or Gemini
-API call - every candidate here was already fetched and MV-filtered on a
-prior sync, so this only redoes the *grouping* step, not the catalogue.
+Group videos whose song_id is NULL using their existing catalog metadata.
 
-catalog.sync_videos can't do this itself: it treats "new" as "video_id not
-yet in the table", so a video decouple left in place with song_id NULL
-still reads as already-seen and is silently skipped. This module runs the
-same per-channel free grouping tiers (song_grouping.group_channel_videos
-with use_ai=False), including the shared-channel artist filtering and
-cross-channel existing-video merge catalog.py uses, but sources "new
-videos" from the DB's NULL-song_id rows instead of a live playlist walk.
+Catalog sync skips uploads already recorded in the registry. Regroup uses
+those records directly and makes no YouTube requests. The free tiers match
+existing titles and cluster new ones. By default, unmatched uploads form
+provisional songs for the configured CLI agent to review. With --ai,
+Gemini classifies the unmatched uploads and records any rejected uploads.
 
-Gemini is deliberately not used here. Free tiers 1 and 2 assign what they
-can; titles they cannot resolve are minted as provisional singleton songs
-(so wikidata-first cross-channel tier-1 matching still works within the
-same run). grouping_audit then hands the residue to the configured CLI
-coding agent (subscription, not the Gemini API) to merge false splits -
-romanizations, missed cross-channel links, etc.
-
-Channels are processed confirmed-artist-first (source = 'wikidata' before
-everything else), not by channel_id. Cross-channel matching only looks at
-an artist's own channel when that channel's videos already carry a
-song_id (song_grouping ignores NULL-song_id rows when building its match
-keys) - so a label channel processed before the artist's own channel would
-find nothing to link to and mint a duplicate song. Since only shared
-channels do cross-channel lookups at all (see catalog.py's
-_SHARED_CHANNEL_VIDEO_THRESHOLD), grouping every confirmed artist channel
-first gives every later shared-channel lookup the best chance of a hit.
-
-Resumable for free: a channel whose ungrouped videos were all resolved is
-absent from the next run's query (nothing left with song_id NULL), so an
-interrupted run picks back up without separate bookkeeping.
+Artist channels run first so shared channels can match their grouped
+songs later in the same run. Only channels with ungrouped uploads are
+selected, so an interrupted run can resume from the local registry.
 """
 
-from registry import db, grouping_audit, song_grouping
-from registry.catalog import _SHARED_CHANNEL_VIDEO_THRESHOLD, _confirmed_artists, _existing_videos
+from datetime import datetime
+
+from registry import db, discovery, grouping_audit, song_grouping
+from registry.catalog import _confirmed_artists, _existing_videos, _grouping_context
 
 
 def _channels_with_ungrouped_videos(conn, genre: str | None):
     query = """
-        SELECT DISTINCT c.channel_id, c.genre, c.source, c.last_known_video_count
+        SELECT DISTINCT c.channel_id, c.genre, c.display_name, c.is_shared
         FROM channels c
         JOIN videos v ON v.channel_id = c.channel_id
         WHERE v.song_id IS NULL
@@ -49,8 +29,8 @@ def _channels_with_ungrouped_videos(conn, genre: str | None):
     if genre is not None:
         query += " AND c.genre = ?"
         params.append(genre)
-    # Wikidata (artist-owned) channels first - see module docstring.
-    query += " ORDER BY CASE WHEN c.source = 'wikidata' THEN 0 ELSE 1 END, c.channel_id"
+    # Populate artist catalogues before matching uploads on shared channels.
+    query += " ORDER BY c.is_shared, c.channel_id"
     return conn.execute(query, params).fetchall()
 
 
@@ -64,23 +44,19 @@ def _song_count(conn, genre: str | None) -> int:
     ).fetchone()["c"]
 
 
-def regroup_all(genre: str | None = None) -> int:
-    """
-    Group every ungrouped (song_id IS NULL) video with free tiers only
-    (no Gemini), then hand any newly minted provisional songs to the CLI
-    agent for merge review. Returns the number of videos assigned a
-    song_id by the free tiers.
-    """
-    grouped = 0
-    new_songs = 0
+def regroup_all(genre: str | None = None, use_ai: bool = False) -> int:
+    """Return the number of uploads assigned to songs."""
+    grouped = rejected = unassigned = 0
     conn = db.get_connection()
     try:
+        discovery.apply_manual_shared_flags(conn, [genre] if genre is not None else None)
+        conn.commit()
         rows = _channels_with_ungrouped_videos(conn, genre)
         total = len(rows)
-        print(f"  [regroup] {total} channel(s) with ungrouped video(s) "
-              f"(free tiers only; Gemini skipped)")
+        mode = "Gemini enabled" if use_ai else "free tiers only"
+        print(f"  [regroup] {total} channel(s) with ungrouped video(s) ({mode})")
 
-        artist_patterns, official_channels = _confirmed_artists(conn)
+        artist_patterns, channels_by_genre = _confirmed_artists(conn)
         artist_index_by_genre = {
             g: song_grouping.build_artist_index(patterns) for g, patterns in artist_patterns.items()
         }
@@ -92,61 +68,51 @@ def regroup_all(genre: str | None = None) -> int:
             progress = f"[regroup {i}/{total}]"
 
             new_rows = conn.execute(
-                "SELECT video_id, title, url, published_at, discovered_at, tags "
+                "SELECT video_id, channel_id, title, url, published_at, discovered_at, tags "
                 "FROM videos WHERE channel_id = ? AND song_id IS NULL",
                 (channel_id,),
             ).fetchall()
             new_video_dicts = [dict(r) for r in new_rows]
-            if not new_video_dicts:
-                # Already resolved earlier this run as a cross-channel target.
-                continue
-
             shared_index = (
                 artist_index_by_genre.get(row["genre"], no_artist_index)
-                if row["source"] != "wikidata"
-                and (row["last_known_video_count"] or 0) > _SHARED_CHANNEL_VIDEO_THRESHOLD
-                else no_artist_index
+                if row["is_shared"] else no_artist_index
             )
-
-            existing = _existing_videos(conn, channel_id)
-
-            cross_channel_ids = set()
-            if shared_index:
-                for v in new_video_dicts:
-                    artist = shared_index.match(v["title"])
-                    home_channel_id = official_channels.get(artist) if artist else None
-                    if home_channel_id and home_channel_id != channel_id:
-                        cross_channel_ids.add(home_channel_id)
-
-            cross_existing = []
-            for cid in cross_channel_ids:
-                cross_existing.extend(_existing_videos(conn, cid))
-
-            extra = f" (cross-checking {len(cross_channel_ids)} artist channel(s))" if cross_channel_ids else ""
+            artist_channels = channels_by_genre.get(row["genre"], {})
+            existing, related_count, primary = _grouping_context(
+                conn, row, new_video_dicts, shared_index, artist_channels,
+                _existing_videos(conn, channel_id),
+            )
+            extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
             print(f"  {progress} {channel_id}: grouping {len(new_video_dicts)} video(s)...{extra}")
+            ai_rejected: set[str] = set()
             song_map = song_grouping.group_channel_videos(
-                conn, channel_id, existing + cross_existing, new_video_dicts,
-                artist_patterns=shared_index, artist_home_channels=official_channels,
-                use_ai=False,
+                conn, channel_id, existing, new_video_dicts,
+                artist_patterns=shared_index, artist_home_channels=artist_channels,
+                use_ai=use_ai, rejected_out=ai_rejected, primary_channel_id=primary,
             )
-
             if song_map:
                 conn.executemany(
                     "UPDATE videos SET song_id = :song_id WHERE video_id = :video_id",
                     [{"video_id": vid, "song_id": sid} for vid, sid in song_map.items()],
                 )
-                conn.commit()
-                grouped += len(song_map)
+            if ai_rejected:
+                rejected_rows = [v for v in new_video_dicts if v["video_id"] in ai_rejected]
+                db.reject_ungrouped_videos(conn, rejected_rows, datetime.now().isoformat())
+            conn.commit()
+            grouped += len(song_map)
+            rejected += len(ai_rejected)
+            unassigned += len(new_video_dicts) - len(song_map) - len(ai_rejected)
 
         new_songs = _song_count(conn, genre) - songs_before
-        print(f"  [regroup] {grouped} video(s) grouped by free tiers "
-              f"({new_songs} new song row(s)).")
+        print(f"  [regroup] {grouped} grouped ({new_songs} new songs), "
+              f"{rejected} rejected, {unassigned} left unassigned.")
     finally:
         conn.close()
 
-    if new_songs > 0:
-        grouping_audit.run_regroup_handoff(genre=genre, new_song_count=new_songs)
-    else:
-        print("  [regroup] Nothing new for the CLI agent to review.")
+    if not use_ai:
+        if new_songs:
+            grouping_audit.run_regroup_handoff(genre=genre, new_song_count=new_songs)
+        else:
+            print("  [regroup] Nothing new for the CLI agent to review.")
 
     return grouped

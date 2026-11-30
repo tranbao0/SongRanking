@@ -2,12 +2,9 @@
 Per-channel video discovery: pulls each tracked channel's uploads via the
 YouTube Data API, filters to official MVs with mv_filter, groups
 same-song duplicates via song_grouping, and upserts survivors into the
-`videos` table for snapshot.py to track going forward. Anything mv_filter
-rejects (title or duration) is recorded in `rejected_videos` instead -
-never in `videos` - so song_id NULL in `videos` unambiguously means "a
-real video decouple.py cleared, still needing (re-)grouping" rather than
-also meaning "not a song at all"; see rejected_videos' schema comment for
-why that distinction matters to regroup.py.
+`videos` table for snapshot.py to track. Filters and Gemini record
+rejected uploads in `rejected_videos`. A video without a song_id remains
+available for regrouping.
 
 Steady-state runs are budget-aware and resumable:
   - A channel's uploads-playlist ID and current video count are fetched
@@ -19,10 +16,9 @@ Steady-state runs are budget-aware and resumable:
     playlist is newest-first, so anything after that point was already
     seen (and, if rejected, already judged) on a prior sync and doesn't
     need re-fetching.
-  - Channels are processed oldest-synced-first and committed one at a
-    time, so a run interrupted by QuotaExceededError (or split across a
-    multi-day bootstrap by choice) picks up exactly where it left off
-    next time instead of re-walking already-finished channels.
+  - Artist channels are processed before shared channels. Within each
+    group, the oldest sync runs first. Each channel is committed separately
+    so the next sync can resume after an interruption.
 
 Channel/playlist listing has no substitute and simply stops the run on
 quota exhaustion, relying on the resumability above - a channel caught
@@ -39,26 +35,13 @@ see that function's docstring.
 """
 
 import json
-import re
+import unicodedata
 from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
 from shared import api_budget, shutdown
 from shared.mv_filter import is_blocked_title, is_valid_mv
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
-
-# Channels above this video count are treated as likely shared/label
-# channels (e.g. "HYBE LABELS" or "1theK" hosting many different acts)
-# rather than one artist's own channel.
-#
-# Wikidata-sourced channels are exempt: Wikidata links an artist to their
-# own channel, so real multi-artist overlap there is rare and is already
-# same-genre related acts (e.g. a member's channel doubling as their
-# group's channel). Every other source is a curated addition - labels,
-# distributors and broadcasters, which is exactly what a manual entry
-# exists to add - so those do need per-title artist tagging to keep two
-# different artists' same-titled songs from merging.
-_SHARED_CHANNEL_VIDEO_THRESHOLD = 400
 
 # How often (in pages) to print pagination progress for a large channel -
 # without this, a channel with thousands of uploads walks silently for
@@ -281,56 +264,77 @@ def _existing_videos(conn, channel_id: str) -> list:
 
 
 def _rejected_video_ids(conn, channel_id: str) -> set[str]:
-    """
-    Video IDs already fetched and rejected on this channel (mv_filter
-    failed on title or duration). Never in `videos` - see the schema
-    comment on rejected_videos - so the pagination stop in sync_videos
-    has to union this in on top of _existing_videos to still recognize
-    them as already-seen and stop walking there.
-    """
+    """Find rejected uploads that sync has already seen."""
     return {
         r["video_id"]
         for r in conn.execute("SELECT video_id FROM rejected_videos WHERE channel_id = ?", (channel_id,))
     }
 
 
-def _confirmed_artists(conn) -> tuple[dict[str, list[tuple[str, re.Pattern]]], dict[str, str]]:
-    """
-    One pass over the Wikidata-confirmed channels, returning both things
-    sync_videos needs from them:
-
-      - {genre: [(artist_name, title-matching regex), ...]}, compiled by
-        song_grouping.artist_pattern so the regexes here and the combined
-        prefilter built from them anchor identically. Used both to filter
-        large multi-artist channels down to videos that actually
-        belong to a genre-confirmed artist (see
-        _SHARED_CHANNEL_VIDEO_THRESHOLD above), and - passed through to
-        song_grouping as artist_patterns - to tag which artist a title
-        belongs to, so grouping can't merge two different artists'
-        same-titled songs together on a channel that hosts more than one.
-      - {artist_name: that artist's own channel_id}. Passed to
-        song_grouping as artist_home_channels so a video matched to a
-        confirmed artist on a *different* channel (e.g. a broadcast/stage
-        channel re-uploading them) can be recognized as the same artist's
-        song instead of becoming a separate, un-merged entry - see
-        song_grouping's module docstring.
-
-    Previously two separate queries over the same rows. Row order (and so
-    which channel_id wins when two confirmed channels share a display_name)
-    is unchanged, since both queries had the same table and WHERE clause.
-    """
-    rows = conn.execute(
-        "SELECT genre, display_name, channel_id FROM channels WHERE source = 'wikidata'"
-    ).fetchall()
-    patterns: dict[str, list[tuple[str, re.Pattern]]] = {}
-    home_channels: dict[str, str] = {}
+def _confirmed_artists(conn):
+    """Build genre-specific artist patterns and rank each artist's channels."""
+    rows = conn.execute("""
+        SELECT genre, display_name, channel_id
+        FROM channels c
+        WHERE is_shared = 0 AND source IN ('wikidata', 'manual')
+        ORDER BY (SELECT COUNT(*) FROM videos v WHERE v.channel_id = c.channel_id) DESC,
+                 channel_id ASC
+    """)
+    channels_by_genre = {}
     for row in rows:
         name = row["display_name"].strip()
-        if len(name) < _MIN_ARTIST_NAME_LENGTH:
-            continue
-        patterns.setdefault(row["genre"], []).append((name, song_grouping.artist_pattern(name)))
-        home_channels[name] = row["channel_id"]
-    return patterns, home_channels
+        if len(name) >= _MIN_ARTIST_NAME_LENGTH:
+            artists = channels_by_genre.setdefault(row["genre"], {})
+            artists.setdefault(name, []).append(row["channel_id"])
+    patterns = {
+        genre: [(name, song_grouping.artist_pattern(name)) for name in artists]
+        for genre, artists in channels_by_genre.items()
+    }
+    return patterns, channels_by_genre
+
+
+def _grouping_context(conn, row, videos, shared_index, artist_channels, own_videos):
+    channel_id = row["channel_id"]
+    home_ids = artist_channels.get(row["display_name"].strip(), []) if not row["is_shared"] else []
+    if channel_id not in home_ids:
+        home_ids = []
+    related = set(home_ids)
+    if shared_index:
+        for video in videos:
+            related.update(artist_channels.get(shared_index.match(video["title"]), []))
+    related.discard(channel_id)
+    existing = {video["video_id"]: video for video in own_videos}
+    for related_id in sorted(related):
+        for video in _existing_videos(conn, related_id):
+            existing.setdefault(video["video_id"], video)
+    return list(existing.values()), len(related), home_ids[0] if home_ids else channel_id
+
+
+def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rejected):
+    rows = [
+        {**v, "channel_id": channel_id, "song_id": song_map.get(v["video_id"])}
+        for v in videos if v["video_id"] not in ai_rejected
+    ]
+    conn.executemany(
+        """
+        INSERT INTO videos (video_id, channel_id, title, url, published_at, discovered_at, song_id, tags)
+        VALUES (:video_id, :channel_id, :title, :url, :published_at, :discovered_at, :song_id, :tags)
+        ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, song_id=excluded.song_id, tags=excluded.tags
+        """,
+        rows,
+    )
+    checked_at = datetime.now().isoformat()
+    rejected_uploads = rejected + [v for v in videos if v["video_id"] in ai_rejected]
+    conn.executemany(
+        """
+        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, checked_at=excluded.checked_at
+        """,
+        [(v["video_id"], channel_id, unicodedata.normalize("NFC", v["title"]), checked_at)
+         for v in rejected_uploads],
+    )
+    return len(rows), sum(row["song_id"] is None for row in rows), len(rejected_uploads)
 
 
 def _sync_manual_video_channel(
@@ -355,7 +359,7 @@ def _sync_manual_video_channel(
     pinned = discovery.manual_videos(genre)
     own_pinned_ids = {v["video_id"] for v in pinned if v["channel_id"] == channel_id}
     existing = _existing_videos(conn, channel_id)
-    known_ids = {r["video_id"] for r in existing}
+    known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
     new_ids = [vid for vid in own_pinned_ids if vid not in known_ids]
     if not new_ids:
         return 0
@@ -370,7 +374,7 @@ def _sync_manual_video_channel(
     new_video_dicts = [
         {
             "video_id":      vid,
-            "title":         details[vid]["title"],
+            "title":         unicodedata.normalize("NFC", details[vid]["title"]),
             "url":           f"https://www.youtube.com/watch?v={vid}",
             "published_at":  details[vid]["publishedAt"],
             "discovered_at": date.today().isoformat(),
@@ -386,34 +390,26 @@ def _sync_manual_video_channel(
         if sibling_id != channel_id:
             sibling_existing.extend(_existing_videos(conn, sibling_id))
 
-    song_map = song_grouping.group_channel_videos(conn, channel_id, existing + sibling_existing, new_video_dicts)
-    rows_to_upsert = [
-        {**v, "channel_id": channel_id, "song_id": song_map.get(v["video_id"])}
-        for v in new_video_dicts
-    ]
-    conn.executemany(
-        """
-        INSERT INTO videos (video_id, channel_id, title, url, published_at, discovered_at, song_id, tags)
-        VALUES (:video_id, :channel_id, :title, :url, :published_at, :discovered_at, :song_id, :tags)
-        ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, song_id=excluded.song_id, tags=excluded.tags
-        """,
-        rows_to_upsert,
+    ai_rejected: set[str] = set()
+    song_map = song_grouping.group_channel_videos(
+        conn, channel_id, existing + sibling_existing, new_video_dicts, rejected_out=ai_rejected,
     )
+    upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
     conn.commit()
-    return len(new_video_dicts)
+    return upserted
 
 
 def _sync_channel(
     conn, youtube, row, progress,
     manual_video_siblings: dict[str, list[str]],
     channel_statuses: dict[str, tuple[str | None, int | None]],
-    artist_index_by_genre, no_artist_index, official_channels: dict[str, str],
+    artist_index_by_genre, no_artist_index, channels_by_genre,
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them - the per-channel body
     of sync_videos' main loop, extracted so that loop reads as pure
     orchestration. `manual_video_siblings`, `channel_statuses`,
-    `artist_index_by_genre`/`no_artist_index`, and `official_channels` are
+    `artist_index_by_genre`/`no_artist_index`, and `channels_by_genre` are
     all built once per run by sync_videos and shared unchanged across
     every call.
 
@@ -471,19 +467,15 @@ def _sync_channel(
         existing = _existing_videos(conn, channel_id)
         known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
 
-        # Non-empty only for large multi-artist channels (see
-        # _SHARED_CHANNEL_VIDEO_THRESHOLD) - those are the only ones
-        # where a title's artist isn't already implied by channel_id
-        # alone, so this is the only case where song_grouping needs
-        # per-title artist tagging to avoid merging two different
-        # artists' same-titled songs.
         shared_index = (
             artist_index_by_genre.get(row["genre"], no_artist_index)
-            if row["source"] != "wikidata" and (video_count or 0) > _SHARED_CHANNEL_VIDEO_THRESHOLD
-            else no_artist_index
+            if row["is_shared"] else no_artist_index
         )
+        artist_channels = channels_by_genre.get(row["genre"], {})
 
         new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
+        for upload in new_uploads:
+            upload["title"] = unicodedata.normalize("NFC", upload["title"])
         new_mvs = []
         rejected = []
         if new_uploads:
@@ -492,22 +484,23 @@ def _sync_channel(
             # per 50 videos - the same rate as walking the playlist
             # itself - so anything already ruled out is quota spent
             # on an answer that gets discarded. The survivors are
-            # duration-checked identically below, so the resulting
-            # set is unchanged; only what it cost to reach it is.
+            # duration-checked below.
             #
             # This matters most exactly where the bill is largest.
             # A broadcast archive can carry tens of thousands of
             # uploads of which only a small fraction name a
             # confirmed artist at all, and that check is pure text.
-            blocked = [v for v in new_uploads if is_blocked_title(v["title"])]
-            candidates = [v for v in new_uploads if not is_blocked_title(v["title"])]
+            blocked = []
+            candidates = []
+            for upload in new_uploads:
+                (blocked if is_blocked_title(upload["title"]) else candidates).append(upload)
 
-            if shared_index:
+            if row["is_shared"]:
                 before = len(candidates)
                 candidates = [v for v in candidates if shared_index.match(v["title"]) is not None]
                 if len(candidates) != before:
                     print(f"    filtered {before - len(candidates)} video(s) not matching a "
-                          f"confirmed {row['genre']} artist (likely shared channel)")
+                          f"confirmed {row['genre']} artist on the shared channel")
 
             details = _fetch_video_details(youtube, [v["video_id"] for v in candidates])
             new_mvs = [
@@ -517,16 +510,7 @@ def _sync_channel(
             new_mv_ids = {v["video_id"] for v in new_mvs}
             duration_rejected = [v for v in candidates if v["video_id"] not in new_mv_ids]
 
-            # Never a song (title didn't name the song as the focal
-            # point, or duration fell outside the MV window) - kept
-            # out of `videos` entirely (see rejected_videos' schema
-            # comment) so song_id NULL there means only one thing:
-            # a video decouple.py cleared and regroup.py still needs
-            # to (re-)group. Recorded here anyway, in rejected_videos
-            # rather than dropped, so a channel that regularly posts
-            # this kind of content doesn't have every future sync
-            # re-walk past (and re-fetch duration for) the same
-            # already-rejected uploads indefinitely.
+            # Recording rejected IDs makes them pagination markers for the next sync.
             rejected = blocked + duration_rejected
 
         new_video_dicts = [
@@ -541,80 +525,33 @@ def _sync_channel(
             for v in new_mvs
         ]
 
-        rejected_video_dicts = [
-            {
-                "video_id":   v["video_id"],
-                "channel_id": channel_id,
-                "title":      v["title"],
-                "checked_at": datetime.now().isoformat(),
-            }
-            for v in rejected
-        ]
-
-        # On a shared channel, a new video's matched artist might
-        # already have their own tracked channel elsewhere - pull
-        # that channel's existing videos in too so this upload can
-        # link to that artist's existing song instead of becoming
-        # a separate entry (see song_grouping's module docstring).
-        cross_channel_ids = set()
-        if shared_index:
-            for v in new_video_dicts:
-                artist = shared_index.match(v["title"])
-                home_channel_id = official_channels.get(artist) if artist else None
-                if home_channel_id and home_channel_id != channel_id:
-                    cross_channel_ids.add(home_channel_id)
-
-        cross_existing = []
-        for cid in cross_channel_ids:
-            cross_existing.extend(_existing_videos(conn, cid))
-
-        # existing videos already have a settled song_id and are never
-        # re-grouped - only new_video_dicts goes through song_grouping,
-        # so AI usage scales with today's new uploads, not the channel's
-        # whole history.
-        if new_video_dicts:
-            extra = f" (cross-checking {len(cross_channel_ids)} artist channel(s))" if cross_channel_ids else ""
-            print(f"    grouping {len(new_video_dicts)} new video(s) into songs...{extra}")
-        song_map = song_grouping.group_channel_videos(
-            conn, channel_id, existing + cross_existing, new_video_dicts,
-            artist_patterns=shared_index, artist_home_channels=official_channels,
+        existing, related_count, primary = _grouping_context(
+            conn, row, new_video_dicts, shared_index, artist_channels, existing,
         )
-
-        unassigned = sum(1 for v in new_video_dicts if song_map.get(v["video_id"]) is None)
-        rows_to_upsert = [
-            {**v, "channel_id": channel_id, "song_id": song_map.get(v["video_id"])}
-            for v in new_video_dicts
-        ]
-        if rows_to_upsert:
-            conn.executemany(
-                """
-                INSERT INTO videos (video_id, channel_id, title, url, published_at, discovered_at, song_id, tags)
-                VALUES (:video_id, :channel_id, :title, :url, :published_at, :discovered_at, :song_id, :tags)
-                ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, song_id=excluded.song_id, tags=excluded.tags
-                """,
-                rows_to_upsert,
-            )
-        if rejected_video_dicts:
-            conn.executemany(
-                """
-                INSERT INTO rejected_videos (video_id, channel_id, title, checked_at)
-                VALUES (:video_id, :channel_id, :title, :checked_at)
-                ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, checked_at=excluded.checked_at
-                """,
-                rejected_video_dicts,
-            )
+        if new_video_dicts:
+            extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
+            print(f"    grouping {len(new_video_dicts)} new video(s) into songs...{extra}")
+        ai_rejected: set[str] = set()
+        song_map = song_grouping.group_channel_videos(
+            conn, channel_id, existing, new_video_dicts,
+            artist_patterns=shared_index, artist_home_channels=artist_channels,
+            rejected_out=ai_rejected, primary_channel_id=primary,
+        )
+        upserted, unassigned, rejected_count = _upsert_grouped_uploads(
+            conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
+        )
         conn.execute(
             "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
             (datetime.now().isoformat(), video_count, channel_id),
         )
         conn.commit()
-        rejected_note = f", {len(rejected_video_dicts)} rejected (not a song)" if rejected_video_dicts else ""
+        rejected_note = f", {rejected_count} rejected" if rejected_count else ""
         unassigned_note = (
             f", {unassigned} left song_id NULL (run regroup to finish)"
             if unassigned else ""
         )
-        print(f"    done - {len(new_mvs)} new video(s) upserted{rejected_note}{unassigned_note}")
-        return len(new_mvs)
+        print(f"    done - {upserted} new video(s) upserted{rejected_note}{unassigned_note}")
+        return upserted
 
     except _HTTP_ERRORS as e:
         # One channel failing must not end the run. A roster of
@@ -667,7 +604,7 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
     """
     conn = db.get_connection()
     try:
-        query = "SELECT channel_id, genre, source, last_known_video_count FROM channels"
+        query = "SELECT channel_id, genre, display_name, source, is_shared, last_known_video_count FROM channels"
         clauses: list = []
         params: list = []
         if channel_ids is not None:
@@ -680,13 +617,13 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
             params.extend(genres)
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY last_catalog_sync ASC NULLS FIRST"
+        query += " ORDER BY is_shared, last_catalog_sync ASC NULLS FIRST, channel_id"
         rows = conn.execute(query, params).fetchall()
 
         total = len(rows)
         print(f"  [catalog] {total} channel(s) to check")
 
-        artist_patterns, official_channels = _confirmed_artists(conn)
+        artist_patterns, channels_by_genre = _confirmed_artists(conn)
         # Built once per genre rather than per channel: every shared channel
         # in a genre matches against the same confirmed-artist list, and a
         # shared index also shares its compiled prefilter and per-title memo
@@ -730,7 +667,7 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
             try:
                 added = _sync_channel(
                     conn, youtube, row, progress, manual_video_siblings, channel_statuses,
-                    artist_index_by_genre, no_artist_index, official_channels,
+                    artist_index_by_genre, no_artist_index, channels_by_genre,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")

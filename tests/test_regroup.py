@@ -100,19 +100,11 @@ class RegroupAllTest(unittest.TestCase):
         self.assertIsNone(song_ids["j1"])
         self.assertIsNone(song_ids["j2"])
 
-    def test_wikidata_channels_are_grouped_before_shared_channels(self):
-        """
-        A shared/label channel's video naming a confirmed artist should
-        link to that artist's own already-grouped song instead of minting
-        a duplicate - which only works if the artist's own channel is
-        processed first. channel_id is chosen so alphabetical order would
-        get this wrong, to pin that source ordering is what actually
-        decides it.
-        """
+    def test_artist_channels_are_grouped_before_shared_channels(self):
         add_channel(self.conn, "UC_z_artist", "kpop", "Solo Artist", "wikidata")
         add_channel(self.conn, "UC_a_label", "kpop", "Big Label", "manual")
         self.conn.execute(
-            "UPDATE channels SET last_known_video_count = 1000 WHERE channel_id = 'UC_a_label'"
+            "UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_a_label'"
         )
         add_video(self.conn, "own", "UC_z_artist", title="Solo Artist - Firework (Official MV)")
         add_video(self.conn, "label_upload", "UC_a_label", title="Solo Artist - Firework (Dance Practice)")

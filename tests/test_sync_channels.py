@@ -31,7 +31,7 @@ class SyncChannelsResilienceTest(unittest.TestCase):
     def _channel(self, channel_id, genre):
         return {
             "channel_id": channel_id, "genre": genre, "display_name": channel_id,
-            "source": "wikidata", "source_ref": None, "added_date": "2026-01-01",
+            "source": "wikidata", "source_ref": None, "added_date": "2026-01-01", "is_shared": 0,
         }
 
     def test_a_later_genres_failure_does_not_discard_an_earlier_genres_work(self):

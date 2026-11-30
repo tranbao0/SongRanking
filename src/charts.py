@@ -48,10 +48,13 @@ def _video_rows(conn, genre: str) -> list:
     return conn.execute(
         """
         SELECT v.video_id, v.title, v.url, v.published_at, v.song_id,
-               c.display_name AS uploader, s.canonical_title
+               CASE WHEN sc.channel_id IS NOT NULL AND sc.is_shared = 0
+                    THEN sc.display_name ELSE c.display_name END AS uploader,
+               s.canonical_title
         FROM videos v
         JOIN channels c ON c.channel_id = v.channel_id
         LEFT JOIN songs s ON s.song_id = v.song_id
+        LEFT JOIN channels sc ON sc.channel_id = s.channel_id
         WHERE c.genre = ? AND v.song_id IS NOT NULL
         """,
         (genre,),
