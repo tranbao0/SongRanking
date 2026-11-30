@@ -141,6 +141,17 @@ def discover_genre(genre: str) -> list[dict]:
     return list(merged.values())
 
 
+_BEST_SONG_HOST = """
+    SELECT channels.channel_id
+    FROM videos
+    JOIN channels ON channels.channel_id = videos.channel_id
+    WHERE videos.song_id = songs.song_id
+    GROUP BY channels.channel_id
+    ORDER BY (channels.is_shared = 0) DESC, COUNT(*) DESC, channels.channel_id
+    LIMIT 1
+"""
+
+
 def _purge_excluded(conn, genre: str) -> int:
     """
     Remove excluded channels, their videos, and songs left with no videos.
@@ -168,15 +179,7 @@ def _purge_excluded(conn, genre: str) -> int:
     )
     conn.execute(
         f"""UPDATE songs
-            SET channel_id = (
-                SELECT channels.channel_id
-                FROM videos
-                JOIN channels ON channels.channel_id = videos.channel_id
-                WHERE videos.song_id = songs.song_id
-                GROUP BY channels.channel_id
-                ORDER BY (channels.is_shared = 0) DESC, COUNT(*) DESC, channels.channel_id
-                LIMIT 1
-            )
+            SET channel_id = ({_BEST_SONG_HOST})
             WHERE songs.channel_id IN ({placeholders})""",
         params,
     )
