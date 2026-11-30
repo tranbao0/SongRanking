@@ -10,16 +10,17 @@ from registry.song_grouping import normalize_title
 
 
 def _reference_matched_artist(title, patterns):
-    ordered = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
-    mentions = [
-        (name, song_grouping._classify_artist_mention(name, title, pattern))
-        for name, pattern in ordered
-    ]
-    for priority in (song_grouping._Mention.MAIN, song_grouping._Mention.CREDIT):
-        for name, mention in mentions:
-            if mention is priority:
-                return name
-    return None
+    main = []
+    credits = []
+    for name, pattern in patterns:
+        classified = song_grouping._classify_artist_mention(name, title, pattern)
+        if classified is None:
+            continue
+        mention, position = classified
+        group = main if mention is song_grouping._Mention.MAIN else credits
+        group.append((position, -len(name), name))
+    winner = min(main or credits, default=None)
+    return winner[2] if winner else None
 
 
 def _compile(names):
@@ -64,9 +65,45 @@ class ArtistIndexTest(unittest.TestCase):
         index = song_grouping.build_artist_index(_compile(["IU", "BTS"]))
         self.assertEqual(index.match("IU(아이유) 'eight' (Prod.&Feat. SUGA of BTS)"), "IU")
 
-    def test_longest_main_artist_name_takes_precedence(self):
+    def test_longer_main_artist_wins_at_the_same_position(self):
         index = song_grouping.build_artist_index(_compile(["NCT 127", "NCT"]))
         self.assertEqual(index.match("NCT 127 'Kick It'"), "NCT 127")
+
+    def test_earliest_main_artist_wins_in_a_comma_list(self):
+        for names, title, expected in [
+            (["WENDY", "NINGNING", "BoA"],
+             "BoA, WENDY, NINGNING '원 (Time After Time)' Stage Video", "BoA"),
+            (["Bumkey", "Jooyoung", "Hyolyn"],
+             "[MV] Hyolyn(효린), Bumkey(범키), Jooyoung(주영) _ Love Line", "Hyolyn"),
+            (["OH MY GIRL", "ONF", "B1A4"],
+             "[MV] B1A4, OH MY GIRL(오마이걸), ONF(온앤오프) _ Timing(타이밍)", "B1A4"),
+        ]:
+            with self.subTest(title=title):
+                index = song_grouping.build_artist_index(_compile(names))
+                self.assertEqual(index.match(title), expected)
+
+    def test_earliest_main_artist_wins_in_an_ampersand_list(self):
+        index = song_grouping.build_artist_index(_compile(["SUPER JUNIOR", "TVXQ!"]))
+        title = "TVXQ! & SUPER JUNIOR 동방신기 & 슈퍼주니어 'Show Me Your Love' MV"
+        self.assertEqual(index.match(title), "TVXQ!")
+
+    def test_main_artist_wins_over_an_earlier_credit(self):
+        index = song_grouping.build_artist_index(_compile(["NINGNING", "BoA"]))
+        self.assertEqual(index.match("[feat. NINGNING] BoA 'Song'"), "BoA")
+
+    def test_main_position_ignores_earlier_credits_and_rejected_hits(self):
+        index = song_grouping.build_artist_index(_compile(["NINGNING", "BoA"]))
+        for title in ("[feat. NINGNING] BoA & NINGNING 'Song'", "'NINGNING' BoA & NINGNING"):
+            with self.subTest(title=title):
+                self.assertEqual(index.match(title), "BoA")
+
+    def test_glossed_person_name_does_not_set_main_position(self):
+        index = song_grouping.build_artist_index(_compile(["JIN", "IU"]))
+        self.assertEqual(index.match("[MV] Jin Minho(진민호), IU, JIN _ Song"), "IU")
+
+    def test_earliest_credit_wins_when_there_is_no_main_artist(self):
+        index = song_grouping.build_artist_index(_compile(["NINGNING", "BoA"]))
+        self.assertEqual(index.match("Singer 'Song' (feat. BoA, NINGNING)"), "BoA")
 
     def test_rejected_song_slot_hit_falls_through_to_artist(self):
         index = song_grouping.build_artist_index(_compile(["Good Day", "IU"]))
@@ -180,15 +217,11 @@ class ArtistIndexTest(unittest.TestCase):
                 with self.subTest(name=name, title=title):
                     self.assertEqual(bool(new.search(title)), bool(old.search(title)))
 
-    def test_ordered_scan_still_decides_collaborations(self):
-        """
-        On a title naming two confirmed artists, list order wins - not
-        position in the title. The prefilter must not change that.
-        """
+    def test_earliest_main_artist_wins_in_an_x_list(self):
         patterns = _compile(["TWICE", "BTS"])
         index = song_grouping.build_artist_index(patterns)
         title = "BTS X TWICE - Collab Stage"
-        self.assertEqual(index.match(title), "TWICE")
+        self.assertEqual(index.match(title), "BTS")
         self.assertEqual(index.match(title), _reference_matched_artist(title, patterns))
 
 
