@@ -241,9 +241,16 @@ def normalize_title(title: str) -> str:
     return _TRAILING_MARKER_RE.sub("", text).strip() or text
 
 
-# Match a base artist before a hyphenated subunit, while excluding suffixes of names.
+# Match base artists before subunit tags. A hyphen followed by one romanized
+# Korean syllable at a word boundary continues a given name.
 _ARTIST_PREFIX = r"(?<![\w-])"
-_ARTIST_SUFFIX = r"(?!\w)"
+_ARTIST_SUFFIX = (
+    r"(?!\w|-"
+    r"(?:kk|tt|pp|ss|jj|ch|sh|[gkndtrlmbpsjch])?"
+    r"[wy]?(?:ae|ah|eo|eu|ee|oo|ou|oe|ui|[aeiou])"
+    r"(?:ng|[nmlkptbg])?"
+    r"(?!\w))"
+)
 
 
 def artist_pattern(name: str) -> re.Pattern:
