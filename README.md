@@ -182,12 +182,16 @@ python run.py clean                                  # re-run AI title cleanup o
 ### Genre-aware workflow
 
 ```bash
-python run.py sync                          # refresh channels/videos/view snapshots for every known genre
+python run.py sync                          # refresh channels, videos, and view counts for active genres
 python run.py sync --genre kpop              # refresh a single genre (repeatable: --genre kpop --genre jpop)
 
 python run.py chart --name kpop_alltime      # compute + render a named chart from data/charts.yaml
 python run.py chart --name kpop_alltime --limit 10
 ```
+
+A sync with no genre uses the genres already in the registry.
+An empty registry starts with all supported genres.
+Use `--genre <name>` to add a genre.
 
 ### Redoing grouping
 
@@ -198,7 +202,15 @@ python run.py decouple --yes            # skip the confirmation (scripts)
 
 python run.py regroup                   # re-derive groupings decouple cleared
 python run.py regroup --genre kpop      # one genre only
+python run.py regroup --ai              # use Gemini for uploads that need it
 ```
+
+### Clean the local registry
+
+Run `python run.py clean-db` to normalize titles, clear duplicate rejected records, and move legacy non-song uploads out of the video list.
+Review the counts and sample titles before confirming, or use `--yes` to apply the cleanup directly.
+The command saves a timestamped backup before changing the local registry.
+If an ungrouped upload has a snapshot from the newest date, run `regroup` before retrying the legacy upload cleanup.
 
 ### Manual registry pull/push
 
@@ -223,10 +235,10 @@ It never deletes videos. Only the grouping goes.
 The prompt reports both counts, and requires you to type `decouple` rather than accept a `y`.
 A timestamped local backup (`data/registry.<timestamp>.pre-decouple.db`) is written before anything changes, so an accidental run costs no quota to undo (see [Git-synced registry database](#git-synced-registry-database) for how to restore it).
 
-`regroup` is the other half: it runs the videos `decouple` left with a NULL `song_id` through free grouping tiers 1 and 2 only (exact match + local clustering), channel by channel.
-Titles those tiers cannot resolve are minted as provisional songs (so same-run cross-channel matching still works), then handed to the configured CLI coding agent (`grouping_audit.run_regroup_handoff`) for merge review - not to Gemini.
-It makes no YouTube or Gemini API call.
-It is safe to interrupt and re-run: a channel with nothing left ungrouped is skipped.
+`regroup` finds songs for unassigned videos already in the registry.
+By default, it matches titles locally and sends new songs to the configured CLI agent for review.
+With `--ai`, Gemini classifies uploads that local matching cannot resolve and records rejected uploads separately.
+Gemini uses the daily request budget, and videos from failed requests stay available for a later run.
 
 - `sync` only updates the registry - no download/render.
 - `chart` refreshes view counts for the videos it needs from the local registry.
@@ -291,6 +303,9 @@ Adding a new **metric** (not "sum," "delta," or "most recent") requires a code c
 - channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
   display_name: Artist Name
 ```
+
+Set `shared: true` on an entry in `data/channels/kpop_manual.yaml` for a channel that hosts several artists.
+For example, `1theK` is a shared channel and MEOVV is an artist channel.
 
 **Exclusions** (drops a channel regardless of source):
 
@@ -358,7 +373,7 @@ That allocation is fixed - raising it goes through a quota extension request rat
 `GEMINI_DAILY_LIMIT` is a spend guard, not an estimate of any tier's rate limit.
 The default is sized to sit under a typical Gemini API free-tier Flash RPD (check your project's live RPD in Google AI Studio; raise the env var if yours is higher).
 Gemini bills per token, so the request count isn't the cost directly, but capping requests bounds a runaway loop - which is the failure worth insuring against on a small prepaid balance.
-`regroup` does not spend this budget: it runs free tiers only, then hands leftovers to the CLI agent.
+`regroup --ai` uses this budget.
 On a first full `sync` this value, not wall-clock speed, is what caps how many channels complete per day - raise it if the bootstrap keeps stopping before you want it to.
 
 ### Running without Gemini at all
@@ -473,7 +488,7 @@ Titles the blocklist already rejects are dropped before their durations are fetc
 **Gemini** is billed per token, and a request's instruction preamble, candidate-song list and thinking cost are all paid per call regardless of how many titles it carries.
 Grouping therefore sends large chunks (`CHUNK_SIZE` in `src/shared/gemini_client.py`) rather than many small ones - see the measured table in that file.
 Failures are retried at the transport layer inside `gemini_client`.
-If a chunk still fails after retries, those videos are inserted with `song_id` NULL rather than minted as locked singletons, so `regroup` (free tiers + CLI agent) can finish them later.
+If a Gemini request fails after retries, the videos stay unassigned for a later `regroup` or `regroup --ai` run.
 Rate limits and transient server errors use jittered backoff.
 Grouping requests pass a JSON Schema via Interactions `response_format`, so the API enforces parseable output and the prompt no longer teaches JSON shape.
 Errors that cannot succeed - a bad key, a malformed request - are not retried at all, since every attempt is a billed request.
@@ -497,23 +512,8 @@ Errors that cannot succeed - a bad key, a malformed request - are not retried at
 
 ## Tuning worker pools
 
-There are three pools in total: two in the render pipeline, exposed as CLI flags, and one in song grouping, set in code.
-
-### Song grouping (Gemini)
-
-`_AI_CHUNK_WORKERS` in `src/registry/song_grouping.py` (default 2) controls how many grouping requests are in flight at once.
-A grouping call is ~10s of mostly waiting, and a channel can need several, so overlapping them is the difference between a sync that looks responsive and one that looks hung.
-The default stays low so a free-tier Flash RPM is less likely to trip; raise it toward 4 on a paid tier with headroom.
-
-This pool is safe to widen or narrow because **the chunks are independent by construction**.
-Every chunk is handed the same snapshot of already-known songs, that snapshot is never updated mid-pass, and no song row is written until all chunks have returned.
-Concurrency therefore cannot change which videos end up grouped together - results are also consumed in submission order, so even the assigned `song_id` values match what a sequential run produces.
-
-Raise it if you are on a paid tier with generous rate limits and want a first sync to finish sooner.
-Lower it to 1 if you are hitting 429s more often than the retry/backoff absorbs.
-Note that widening this does not reduce spend at all - it only hides latency - and on a first sync your daily Gemini budget, not this number, is what limits progress.
-
-Chunk *size* is the setting that affects cost and accuracy; see `CHUNK_SIZE` in `src/shared/gemini_client.py`, which carries the benchmark it was chosen from.
+Sync and `regroup --ai` send Gemini requests in sequence for each channel.
+Each request can match songs created by earlier requests.
 
 ### Download and encode
 

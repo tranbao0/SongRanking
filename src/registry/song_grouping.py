@@ -13,10 +13,7 @@ re-classified, so a sync only ever spends work (local or AI) on videos
 that don't have one yet.
 
 On most channels a title alone is enough - the channel already implies a
-single artist. On large curated channels flagged as likely shared
-(see catalog.py's _SHARED_CHANNEL_VIDEO_THRESHOLD), that's not true, so
-callers pass artist_patterns (Wikidata-confirmed artist name -> regex)
-and every tier below folds the title's matched artist into its matching
+single artist. On shared channels, every tier folds the confirmed artist into its matching
 key/context, so two different artists' identically-titled songs can't
 collide into one group.
 
@@ -58,16 +55,9 @@ project ran under through the 2026-08-06 - 2026-08-10 whole-registry
 audit - see docs/manual-grouping-prompt.md's Precedents section for that
 history.)
 
-Chunks in tier 3 are independent of one another: each is given the same
-snapshot of existing songs, and no song row is written until all of them
-have returned. They are therefore run concurrently, which changes only
-how long the pass takes, not what it decides. This also means two
-uploads of one song can only be merged if they land in the same chunk -
-the reason CHUNK_SIZE is set from measured grouping accuracy rather than
-kept small (see gemini_client).
+Each Gemini chunk sees the songs created by earlier chunks on the same channel.
 """
 
-import concurrent.futures
 import json
 import re
 import unicodedata
@@ -75,14 +65,6 @@ from datetime import datetime
 
 from shared import gemini_client
 from shared.gemini_client import call_gemini, chunked
-
-# Chunks are independent (see group_channel_videos), so these overlap
-# purely to hide each other's latency - a grouping call is ~10s of mostly
-# waiting. Kept at 2 so a free-tier Flash RPM (often ~5-15/min) is less
-# likely to trip; gemini_client retries a 429, but not tripping one is
-# cheaper than recovering from it. Raise toward 4 on a paid tier with
-# headroom if a first sync feels hung on AI waits.
-_AI_CHUNK_WORKERS = 2
 
 _VIDEO_TYPE_KEYWORDS = (
     "official", "mv", "m/v", "lyric", "performance", "practice",
@@ -151,20 +133,11 @@ _LANGUAGE_RE = re.compile(
 
 _BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 _MV_TOKEN_RE = re.compile(r"\bm\s*/\s*v\b|\bmv\b", re.IGNORECASE)
+_PERFORMANCE_MV_SUFFIX = re.compile(r"\s+performance\s+(?:m\s*/\s*v|mv)\b\W*$", re.IGNORECASE)
 _PUNCT_RE = re.compile(r"[^\w\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
-# Upload-type markers as they appear *unbracketed* at the end of a title -
-# "BTS (방탄소년단) 'Dynamite' Official MV", which is the house style on most
-# label channels. Bracketed markers are already handled above; without
-# these, the two commonest forms of the same song ("... Official MV" and
-# "... Dance Practice") normalise differently and only the AI tier can
-# ever link them, which it can only do when both land in the same chunk.
-#
-# Matched as whole phrases rather than individual words, and only at the
-# end of the title: "Last Dance" and "Video Games" are real song titles,
-# and stripping a bare trailing "dance" or "video" would truncate them
-# into something that could collide with a genuinely different song.
+# Strip whole upload-type phrases at the end of the title.
 _UPLOAD_TYPE_MARKERS = [
     "official music video", "official lyric video", "official performance video",
     "official dance practice", "special performance video", "dance performance video",
@@ -174,103 +147,79 @@ _UPLOAD_TYPE_MARKERS = [
     "dance practice", "dance version", "performance video", "practice video",
     "band version", "visualizer", "official", "audio", "instrumental",
     "remix", "acoustic", "vocal", "karaoke", "acapella", "a cappella",
-    "sped up", "slowed",
+    "sped up", "slowed", "performance mv", "live dance practice", "special performance",
+    "stage practice", "stage clip", "stage cam", "live performance", "choreography demo",
 ]
 _TRAILING_MARKER_RE = re.compile(
     r"(?:\s+(?:" + "|".join(sorted((re.escape(m) for m in _UPLOAD_TYPE_MARKERS), key=len, reverse=True)) + r"))+$"
 )
 
 _GROUP_PROMPT = """\
-You are grouping YouTube video titles that are different uploads of the SAME underlying \
-song (e.g. an official MV, a dance practice video, or a lyric upload of the same song \
-all count as the same song). Do NOT group different songs together, even by the same artist - \
-titles that look similar or near-identical in English/romanization can still be different \
-songs. If a title includes Hangul (or other native-script) text, treat that text as the most \
-reliable signal of song identity: compare it precisely, character by character, and if two \
-titles' native-script text differs at all - including a small added qualifier like a number \
-or hanja - they are DIFFERENT songs, never the same song under a different title style. \
-EXCEPTION to that rule: a title explicitly marked as a different-language version of the same \
-song - a "(Japanese Ver.)", "(English Ver.)", "(Chinese Ver.)"-style tag, or an explicit \
-translation of the same song name - is the SAME song as the original-language version and \
-should be grouped with it, even though its native-script text is a different script entirely, \
-not just a differing character. Recognize a language-version pair from the explicit tag or \
-translation, never by comparing native-script text - that comparison is only for deciding \
-whether two same-language titles are the same or different songs. \
-Do NOT group promotional/behind-the-scenes content with the song itself, even from the same \
-release - album trailers, "making of"/"making video"/메이킹 videos, "MV Behind"/"Stage Behind"/\
-"Shooting Sketch"/비하인드/촬영 비하인드 footage, and similar are NOT the song and must stay in \
-their own singleton group, never merged into the real song's group even when the surrounding \
-title is otherwise identical. A re-arranged version of a song - a remix (including a named \
-producer/DJ remix like "(Sara Landry Remix)"), an acoustic, instrumental, vocal, karaoke, or a \
-cappella version, or a sped-up/slowed version - is the SAME song and should be grouped with \
-the original, the same way an MV and its dance practice would be, even when the title carries \
-a "(Remix)", "(Acoustic Ver.)", "(Sped Up Ver.)" or similar tag naming the rearrangement. Group \
-videos that are the same song, whether presented as the same recording in a different format \
-(MV, lyric video, dance practice, performance video, plain audio upload) or as a different \
-arrangement/mix of the same song (remix, acoustic, instrumental, sped-up/slowed) or a \
-different-language recording of the same song. Some titles are labeled "[artist: X]" - this channel \
-hosts multiple artists, so treat titles with DIFFERENT labeled artists as always different \
-songs, even if the song title text is identical or near-identical. Unlabeled titles have no \
-known artist and should be judged on title text alone. Some titles are also labeled \
-"[tags: ...]" with the uploader's own YouTube tags - use these only as a supporting hint (e.g. \
-a tag naming the song in a different script or romanization than the title uses), never to \
-override what the title itself says: two titles whose native-script text differs are still \
-different songs even if their tags overlap (unless the language-version exception above \
-applies), and shared generic tags (the artist's name, "kpop", "official") mean nothing on \
-their own.
+Classify YouTube uploads by the underlying song and artist.
 
-Songs already tracked for this channel (each has a stable ID). If a new title below is the \
-SAME song as one of these, just under a different title style or romanization, use that \
-song's ID instead of forming a new group:
+Merge formats of the same song: official MV, lyric video, dance practice, choreography
+video or demo, performance MV/video/film, special performance, stage practice, stage clip
+or cam, live clip or performance, showcase, concert, festival, broadcast or encore stage,
+member focus cams and fancams, plain audio, and visualizers. Different live occasions
+can contain the same song.
+
+Merge arrangements of the same song: remix (including named producer/DJ remixes),
+acoustic, instrumental, vocal, karaoke, a cappella, sped-up or slowed. Merge explicit
+language versions (Japanese Ver., English Ver., Chinese Ver.) and translated title pairs.
+Merge bare and themed version tags such as (Ver. A), (Fix ver.), (That Version),
+(SKZOO ver.), (Director's Cut), (Extended ver.), and (B-side).
+
+Match romanizations and artist names across scripts and formatting: PLAVE and
+PLAVE(플레이브), Eric Nam and Eric Nam (에릭남), and MIMI (OH MY GIRL) and
+MIMI(미미) (OH MY GIRL) each refer to the same artist.
+
+Keep different artists, numbered sequels (Song and Song 2), different same-language
+native-script song titles, multi-song medleys or combos ('Song A' & 'Song B'), covers,
+and different featuring or collaboration credits separate. An upload of the same
+language version can omit a headline featuring credit. Compare native-script song
+titles character by character. When the identity is uncertain, keep different songs separate.
+Use [artist: X] labels as artist context. Use [tags: ...] only as a supporting hint.
+
+Reject non-song uploads: behind-the-scenes, making or shooting footage, MV commentary,
+reaction or 리액션 videos, fanchants or 응원법, release countdowns, poster or MD shoots,
+vlogs, talk segments, episodic documentaries, teasers, and trailers. Put each of those
+upload numbers in rejected. Keep combined interview and stage broadcasts that include
+an actual performance of the song.
+
+Songs already tracked and their stable IDs:
 {existing}
 
 New titles to classify (numbered 1 to {n}):
 {entries}
 
-For each group set existing_id to a tracked song ID when the group is that same song, or \
-null when it is a song not in the tracked list. Put every number from 1 to {n} in exactly \
-one group's members list. A song with only one upload is still its own group."""
+For each song group, set existing_id to the matching tracked song ID, or null for a
+new song. Put each number in exactly one group's members list or in rejected.
+A song with one upload can form its own group."""
 
-# Enforced by the Interactions API via response_format (see call_gemini), so
-# the prompt no longer spends tokens teaching JSON shape / banning markdown.
-# existing_id is integer|null; members are 1-based indexes into the chunk.
 _GROUP_RESPONSE_SCHEMA = {
-    "type": "array",
-    "items": {
-        "type": "object",
-        "properties": {
-            "existing_id": {"type": ["integer", "null"]},
-            "members": {
-                "type": "array",
-                "items": {"type": "integer"},
+    "type": "object",
+    "properties": {
+        "groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "existing_id": {"type": ["integer", "null"]},
+                    "members": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["existing_id", "members"],
             },
         },
-        "required": ["existing_id", "members"],
+        "rejected": {"type": "array", "items": {"type": "integer"}},
     },
+    "required": ["groups", "rejected"],
 }
 
 
 def normalize_title(title: str) -> str:
     """
-    Reduce a video title to a matching key: drop bracket/paren groups
-    that look like video-type markers, drop standalone MV/M-V tokens,
-    strip punctuation, collapse whitespace, lowercase, then drop any
-    trailing unbracketed upload-type phrase. Two videos of the same song
-    with predictable "official cut" suffixes normalize to the same key
-    with no AI needed - which is the only tier that can link them
-    reliably, since the AI tier only ever sees one chunk at a time.
-
-    A title consisting of nothing but markers keeps its normalized form
-    rather than collapsing to empty, so a song genuinely called e.g.
-    "Audio" still gets a usable key instead of being treated as untitled.
-
-    NFC-normalized first: YouTube metadata occasionally arrives with Hangul
-    stored as NFD (decomposed Jamo) rather than NFC (precomposed syllables) -
-    visually identical, but a different code point sequence, so two uploads
-    of the same song in different normalization forms would otherwise never
-    match here even though every other character in the title is identical.
-    A 2026-08-05 whole-registry audit found 138 existing video titles stored
-    as NFD.
+    Build a matching key from NFC text, ignoring upload types and punctuation.
+    Preserve a key for titles made entirely of format markers.
     """
     def _strip_bracket(match):
         content = match.group(0).lower()
@@ -285,25 +234,15 @@ def normalize_title(title: str) -> str:
 
     text = unicodedata.normalize("NFC", title)
     text = _BRACKET_RE.sub(_strip_bracket, text)
+    text = _PERFORMANCE_MV_SUFFIX.sub("", text)
     text = _MV_TOKEN_RE.sub(" ", text)
     text = _PUNCT_RE.sub(" ", text)
     text = _WHITESPACE_RE.sub(" ", text).strip().lower()
     return _TRAILING_MARKER_RE.sub("", text).strip() or text
 
 
-# An artist name matches when it appears in a title without being glued to
-# a longer word. \b can't express that on its own: it marks a word/non-word
-# transition, so for a name whose first or last character isn't a word
-# character there is no transition to find. r"\bMAMAMOO\+\b" never matches
-# "MAMAMOO+ - HIP", because the position after "+" has a non-word character
-# on both sides. Eight of the Wikidata-confirmed kpop artists are shaped
-# that way - f(x), MAMAMOO+, 100%, 15&, MAVE:, ICHILLIN' among them - and a
-# name that can never match means that artist's uploads are dropped from a
-# shared channel's catalogue entirely rather than merely left untagged.
-#
-# Lookarounds state the intent directly, and are exactly equivalent to \b
-# for every name that does start and end with a word character.
-_ARTIST_PREFIX = r"(?<!\w)"
+# Match a base artist before a hyphenated subunit, while excluding suffixes of names.
+_ARTIST_PREFIX = r"(?<![\w-])"
 _ARTIST_SUFFIX = r"(?!\w)"
 
 
@@ -333,15 +272,11 @@ class _ArtistIndex:
         cluster, AI prompt label, new-song anchor) and the answer can't
         change mid-run.
 
-    Match order is deliberately unchanged: on a title that does contain a
-    confirmed artist, the ordered per-pattern scan below still decides
-    which one wins, so collaboration titles naming two confirmed artists
-    resolve exactly as they did before. The prefilter only ever answers
-    "no confirmed artist here", which it can do without affecting that.
+    Longer names take precedence so a named subunit takes priority over the base artist.
     """
 
     def __init__(self, patterns):
-        self._patterns = list(patterns)
+        self._patterns = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
         self._memo: dict[str, str | None] = {}
         self._prefilter = (
             re.compile(
@@ -410,7 +345,7 @@ def _local_cluster(videos: list[dict], artist_index: _ArtistIndex) -> dict:
 
 
 _MALFORMED_RESPONSE_ERRORS = (
-    json.JSONDecodeError, ValueError, TypeError, IndexError, AttributeError,
+    ValueError, TypeError, KeyError, AttributeError,
 )
 
 # How many times a chunk is asked to classify before giving up and leaving
@@ -468,6 +403,10 @@ def _video_tags_label(v) -> str:
     return ", ".join(trimmed)
 
 
+def home_channels(home: list[str] | str | None) -> list[str]:
+    return [home] if isinstance(home, str) else home or []
+
+
 def _scoped_candidates(chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id):
     """
     Narrow the candidate list sent with one chunk to songs a title in that
@@ -500,8 +439,7 @@ def _scoped_candidates(chunk, existing_songs, song_anchors, artist_index, artist
     for v in chunk:
         artist = artist_index.match(v["title"])
         home = artist_home_channels.get(artist) if artist else None
-        if home:
-            homes.add(home)
+        homes.update(home_channels(home))
     if not homes:
         return existing_songs
 
@@ -518,36 +456,35 @@ def _scoped_candidates(chunk, existing_songs, song_anchors, artist_index, artist
 
 def _parse_group_response(
     text: str, videos: list[dict], existing_songs: dict[int, str],
-) -> list[tuple[int | None, list[dict]]]:
-    """
-    Turn one raw model response into (existing_song_id_or_None, members)
-    tuples. Tolerant about content - unusable entries are skipped and any
-    video the model didn't mention becomes its own group - but raises on
-    a response that isn't readable at all, which the caller retries.
-    """
-    raw_groups = json.loads(text)
-    seen = set()
+) -> tuple[list[tuple[int | None, list[dict]]], set[str]]:
+    response = json.loads(text)
+    raw_groups = response["groups"] if isinstance(response, dict) else response
+    raw_rejected = response["rejected"] if isinstance(response, dict) else []
+    if not isinstance(raw_groups, list) or not isinstance(raw_rejected, list):
+        raise ValueError("Expected lists of groups and rejected uploads")
+    rejected = {i for i in raw_rejected if type(i) is int and 1 <= i <= len(videos)}
+    seen = rejected.copy()
     groups = []
     for raw in raw_groups:
-        member_nums = raw.get("members", [])
-        members = [videos[i - 1] for i in member_nums if isinstance(i, int) and 1 <= i <= len(videos)]
-        seen.update(i for i in member_nums if isinstance(i, int))
-        if not members:
-            continue
-        existing_id = raw.get("existing_id")
-        if existing_id not in existing_songs:
-            existing_id = None  # hallucinated/omitted ID - treat as a new song instead of crashing
-        groups.append((existing_id, members))
-    for i, v in enumerate(videos, start=1):
+        members = []
+        for i in raw.get("members", []):
+            if type(i) is int and 1 <= i <= len(videos) and i not in seen:
+                seen.add(i)
+                members.append(videos[i - 1])
+        if members:
+            existing_id = raw.get("existing_id")
+            groups.append((existing_id if type(existing_id) is int and existing_id in existing_songs else None,
+                           members))
+    for i, video in enumerate(videos, start=1):
         if i not in seen:
-            groups.append((None, [v]))
-    return groups
+            groups.append((None, [video]))
+    return groups, {videos[i - 1]["video_id"] for i in rejected}
 
 
 def _ai_group_chunk(
     videos: list[dict], existing_songs: dict[int, str], artist_index: _ArtistIndex,
     label_existing_artists: bool = True,
-) -> list[tuple[int | None, list[dict]]] | None:
+) -> tuple[list[tuple[int | None, list[dict]]], set[str]] | None:
     """
     Cluster one small chunk via Gemini, matching against `existing_songs`
     ({song_id: canonical_title}) so a stylized/alternate-romanization title
@@ -562,12 +499,9 @@ def _ai_group_chunk(
     pass False in that case. New titles still get artist labels whenever
     `artist_index` is non-empty.
 
-    Candidate songs are emitted in song_id order so parallel chunks that
-    share the same scoped catalogue send an identical prefix (better
-    implicit-cache hit rate).
+    Candidate songs are emitted in song_id order for a stable prompt prefix.
 
-    Returns (existing_song_id_or_None, members) tuples - None as
-    existing_id means a new song not seen before. Returns None on
+    Returns groups and the rejected video IDs. Returns None on
     transport/parse failure after retries are spent. The caller must leave
     those videos unassigned (song_id NULL) rather than minting singletons.
     """
@@ -592,7 +526,7 @@ def _ai_group_chunk(
         text = call_gemini(
             prompt,
             response_schema=_GROUP_RESPONSE_SCHEMA,
-            thinking_level="low",
+            thinking_level="medium",
         )
         if text is None:
             break  # transport failure, already retried inside call_gemini
@@ -615,8 +549,9 @@ def _ai_group_chunk(
 
 def group_channel_videos(
     conn, channel_id: str, existing_videos: list, new_videos: list[dict],
-    artist_patterns=(), artist_home_channels: dict[str, str] | None = None,
-    use_ai: bool = True,
+    artist_patterns=(), artist_home_channels: dict[str, list[str] | str] | None = None,
+    use_ai: bool = True, rejected_out: set[str] | None = None,
+    primary_channel_id: str | None = None,
 ) -> dict[str, int]:
     """
     Assign each of `new_videos` a song_id, additively - `existing_videos`'
@@ -646,6 +581,7 @@ def group_channel_videos(
         return {}
 
     artist_home_channels = artist_home_channels or {}
+    primary_channel_id = primary_channel_id or channel_id
     # Callers that match artists on more than one channel should build the
     # index once and pass it in (see build_artist_index), so its per-title
     # memo and compiled prefilter are shared rather than rebuilt per call.
@@ -736,69 +672,37 @@ def group_channel_videos(
                   f"(free tiers only; CLI agent will review)")
             resolved.extend((None, [v]) for v in singles)
 
-    # Chunks are independent by construction: every one is handed the same
-    # existing_songs snapshot, built above and never updated between calls,
-    # and no song row is written until all of them have returned. So
-    # running them concurrently cannot change which videos end up grouped
-    # together - it only stops each ~10s round trip from waiting on the
-    # last. Results are consumed in submission order (map, not
-    # as_completed) so the song_id each new group is assigned below stays
-    # identical to what the sequential version produced.
-    # A None result means the chunk failed: those videos stay out of
-    # video_song_map (song_id NULL for regroup).
-    def _classify(chunk):
+    now = datetime.now().isoformat()
+
+    def assign(groups):
+        for song_id, members in groups:
+            if song_id is None:
+                artist = artist_index.match(members[0]["title"])
+                homes = home_channels(artist_home_channels.get(artist))
+                anchor = homes[0] if homes else primary_channel_id
+                title = unicodedata.normalize("NFC", min(members, key=lambda v: len(v["title"]))["title"])
+                song_id = conn.execute(
+                    "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, ?, ?)",
+                    (anchor, title, now),
+                ).lastrowid
+                existing_songs[song_id] = title
+                song_anchors[song_id] = anchor
+            for video in members:
+                video_song_map[video["video_id"]] = song_id
+
+    assign(resolved)
+    for i, chunk in enumerate(chunks, 1):
         candidates = _scoped_candidates(
             chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id,
         )
-        # After artist scoping, every candidate usually shares one home
-        # channel - repeating [artist: X] on each line only burns tokens
-        # and diversifies the prefix. Keep labels when more than one
-        # anchor is still in play (or anchors are unknown).
-        anchors_in_play = {song_anchors.get(sid) for sid in candidates}
-        anchors_in_play.discard(None)
-        label_existing = len(anchors_in_play) != 1
-        return _ai_group_chunk(
-            chunk, candidates, artist_index,
-            label_existing_artists=label_existing,
-        )
-
-    def _consume(chunk_groups):
-        if chunk_groups is None:
-            return
-        resolved.extend(chunk_groups)
-
-    if len(chunks) <= 1:
-        for chunk in chunks:
-            _consume(_classify(chunk))
-    else:
-        done = 0
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(_AI_CHUNK_WORKERS, len(chunks))
-        ) as pool:
-            for chunk_groups in pool.map(_classify, chunks):
-                _consume(chunk_groups)
-                done += 1
-                if len(chunks) > 2 and done % 5 == 0:
-                    print(f"      ...chunk {done}/{len(chunks)}")
-
-    now = datetime.now().isoformat()
-    for existing_id, members in resolved:
-        if existing_id is not None:
-            for v in members:
-                video_song_map[v["video_id"]] = existing_id
-            continue
-        # Anchor to the group's artist's own channel when known, rather
-        # than always channel_id, so a later upload of this song on yet
-        # another channel can still find it via the caller's cross-channel
-        # existing_videos merge (see module docstring).
-        artist = artist_index.match(members[0]["title"])
-        anchor_channel_id = artist_home_channels.get(artist, channel_id) if artist else channel_id
-        canonical_title = min(members, key=lambda v: len(v["title"]))["title"]
-        cursor = conn.execute(
-            "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, ?, ?)",
-            (anchor_channel_id, canonical_title, now),
-        )
-        for v in members:
-            video_song_map[v["video_id"]] = cursor.lastrowid
+        anchors = {song_anchors[sid] for sid in candidates if sid in song_anchors}
+        result = _ai_group_chunk(chunk, candidates, artist_index, label_existing_artists=len(anchors) != 1)
+        if result is not None:
+            groups, rejected = result
+            assign(groups)
+            if rejected_out is not None:
+                rejected_out.update(rejected)
+        if len(chunks) > 2 and i % 5 == 0:
+            print(f"      ...chunk {i}/{len(chunks)}")
 
     return video_song_map

@@ -33,8 +33,8 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from registry import db, song_grouping
-from registry.catalog import _SHARED_CHANNEL_VIDEO_THRESHOLD, _confirmed_artists
+from registry import db, discovery, song_grouping
+from registry.catalog import _confirmed_artists
 
 
 def _write_backup() -> Path:
@@ -47,8 +47,7 @@ def _write_backup() -> Path:
 def _index_by_channel(conn) -> dict:
     """
     {channel_id: artist index to use when matching that channel's songs} -
-    the same large-shared-channel test regroup.py applies per channel,
-    built once up front here rather than re-derived per song.
+    built once per genre for channels marked as shared.
     """
     artist_patterns, _ = _confirmed_artists(conn)
     index_by_genre = {
@@ -57,12 +56,10 @@ def _index_by_channel(conn) -> dict:
     no_index = song_grouping.build_artist_index([])
 
     indexes = {}
-    for row in conn.execute("SELECT channel_id, genre, source, last_known_video_count FROM channels"):
-        is_shared = (
-            row["source"] != "wikidata"
-            and (row["last_known_video_count"] or 0) > _SHARED_CHANNEL_VIDEO_THRESHOLD
+    for row in conn.execute("SELECT channel_id, genre, is_shared FROM channels"):
+        indexes[row["channel_id"]] = (
+            index_by_genre.get(row["genre"], no_index) if row["is_shared"] else no_index
         )
-        indexes[row["channel_id"]] = index_by_genre.get(row["genre"], no_index) if is_shared else no_index
     return indexes
 
 
@@ -151,13 +148,21 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
     """
     conn = db.get_connection()
     try:
+        genres = [genre] if genre is not None else None
+        conn.execute("SAVEPOINT preview_shared_flags")
+        changed_flags = discovery.apply_manual_shared_flags(conn, genres)
         clusters = find_clusters(conn, genre=genre)
+        conn.execute("ROLLBACK TO preview_shared_flags")
+        conn.execute("RELEASE preview_shared_flags")
+
         if not clusters:
             print("  [merge_versions] Nothing to merge - no version pairs found.")
-            return 0
-
-        summary = summarise(conn, clusters, genre=genre)
-        print(describe(summary))
+            if not changed_flags:
+                return 0
+        else:
+            print(describe(summarise(conn, clusters, genre=genre)))
+        if changed_flags:
+            print(f"  [merge_versions] Update {changed_flags} shared channel flag(s).")
         if not assume_yes:
             # A typed word rather than y/N, same as decouple.py - this
             # merges view counts across chart entries, not something to
@@ -170,6 +175,7 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
         backup = _write_backup()
         print(f"  [merge_versions] Backup written to {backup.name}")
 
+        discovery.apply_manual_shared_flags(conn, genres)
         removed = 0
         for song_ids in clusters:
             survivor = min(song_ids)

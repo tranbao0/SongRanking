@@ -52,6 +52,12 @@ class ScopedCandidatesTest(unittest.TestCase):
     def test_only_artists_present_in_the_chunk_are_offered(self):
         self.assertEqual(set(self._scope(["BTS - Some New Song"])), {1, 2})
 
+    def test_all_channels_of_an_artist_are_offered(self):
+        self.homes["BTS"] = ["UC_bts", "UC_bts_secondary"]
+        self.songs[5] = "Yet To Come"
+        self.anchors[5] = "UC_bts_secondary"
+        self.assertEqual(set(self._scope(["BTS - New"])), {1, 2, 5})
+
     def test_multiple_artists_in_a_chunk_union_their_catalogues(self):
         self.assertEqual(set(self._scope(["BTS - New", "TWICE - New"])), {1, 2, 3})
 

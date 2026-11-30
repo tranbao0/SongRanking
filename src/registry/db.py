@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS channels (
     display_name TEXT NOT NULL,
     source       TEXT NOT NULL,
     source_ref   TEXT,
-    added_date   TEXT NOT NULL
+    added_date   TEXT NOT NULL,
+    is_shared    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS songs (
@@ -110,15 +111,7 @@ CREATE TABLE IF NOT EXISTS view_snapshots (
     PRIMARY KEY (video_id, snapshot_date)
 );
 
--- Uploads catalog.py's mv_filter rejected (title didn't name the song as
--- the focal point, or duration fell outside the MV window) - never a song,
--- so they're kept out of `videos` entirely rather than living there with
--- song_id NULL. That NULL used to be ambiguous with the state decouple.py
--- leaves a real, previously-grouped video in, which is exactly what let
--- regroup.py's "song_id NULL means needs grouping" assumption silently
--- re-admit already-rejected uploads as songs. This table exists only so a
--- channel's next sync can still recognize a rejected video as already-seen
--- and stop paginating there, without needing a `videos` row to do it.
+-- Sync uses rejected uploads as pagination markers.
 CREATE TABLE IF NOT EXISTS rejected_videos (
     video_id      TEXT PRIMARY KEY,
     channel_id    TEXT NOT NULL REFERENCES channels(channel_id),
@@ -138,6 +131,8 @@ CREATE INDEX IF NOT EXISTS idx_songs_channel ON songs(channel_id);
 DROP INDEX IF EXISTS idx_snapshots_video;
 """
 
+_ADD_SHARED_FLAG = "ALTER TABLE channels ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0"
+
 # Columns added after the initial release - ALTER TABLE ADD COLUMN doesn't
 # have an IF NOT EXISTS form, so each is applied individually and the
 # "duplicate column" error (already-migrated databases) is swallowed.
@@ -150,6 +145,7 @@ _MIGRATIONS = [
     # song_grouping's module docstring for why this only ever feeds the AI
     # tier's context, never a deterministic tier's matching key.
     "ALTER TABLE videos ADD COLUMN tags TEXT",
+    _ADD_SHARED_FLAG,
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
@@ -159,9 +155,7 @@ _MIGRATIONS = [
 # "what actually changed" signal instead of a custom diff needing to.
 _FULL_DUMP_TABLES = ("channels", "songs", "videos")
 
-# Large, append-heavy tables - see module docstring. Never deleted from in
-# normal operation; only discovery.py's _purge_excluded (rare, manual
-# channel-exclusion) ever removes rows, handled by _needs_full_regen.
+# Large tables with mostly new rows. Push regenerates chunks after deletions.
 _APPEND_TABLES = ("rejected_videos", "view_snapshots")
 
 # The date column each append table's chunk files are bucketed by (one
@@ -396,8 +390,7 @@ def _regenerate_append_table(conn: sqlite3.Connection, table: str, table_dir: Pa
     Rebuild every chunk file for `table` from its current local state,
     replacing whatever chunk files exist - the correctness-over-cleverness
     fallback _sync_append_table takes when a previously-recorded row is no
-    longer present locally (only possible via discovery.py's
-    _purge_excluded, a rare, manual channel-exclusion cascade).
+    longer present locally.
     """
     date_col = _APPEND_DATE_COLUMN[table]
     pk_cols = _PRIMARY_KEYS[table]
@@ -512,3 +505,18 @@ def push_from_local() -> None:
             _run_git("push", "-u", "origin", "HEAD", cwd=DATA_REPO_PATH)
     finally:
         local.close()
+
+
+def reject_ungrouped_videos(conn: sqlite3.Connection, rows: list[dict], checked_at: str) -> None:
+    """Move ungrouped uploads and remove their snapshots in the caller's transaction."""
+    conn.executemany(
+        """
+        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(video_id) DO NOTHING
+        """,
+        [(r["video_id"], r["channel_id"], r["title"], checked_at) for r in rows],
+    )
+    ids = [(r["video_id"],) for r in rows]
+    conn.executemany("DELETE FROM view_snapshots WHERE video_id = ?", ids)
+    conn.executemany("DELETE FROM videos WHERE video_id = ?", ids)

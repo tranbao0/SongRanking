@@ -24,8 +24,11 @@ from registry.song_grouping import normalize_title
 
 
 def _reference_matched_artist(title, patterns):
-    """The pre-index implementation, kept as an oracle. Do not optimise."""
-    for name, pattern in patterns:
+    """Reference scan in artist matching order."""
+    names = sorted((name for name, _ in patterns), key=lambda name: (-len(name), name))
+    by_name = dict(patterns)
+    for name in names:
+        pattern = by_name[name]
         if pattern.search(title):
             return name
     return None
@@ -170,7 +173,7 @@ class GroupPromptTest(unittest.TestCase):
     def test_behind_the_scenes_content_is_excluded(self):
         prompt = song_grouping._GROUP_PROMPT.lower()
         self.assertIn("behind-the-scenes", prompt)
-        self.assertIn("singleton", prompt)
+        self.assertIn("upload numbers in rejected", " ".join(prompt.split()))
 
     def test_tags_are_declared_a_hint_not_authoritative(self):
         """
@@ -519,39 +522,7 @@ class GroupChannelVideosTest(unittest.TestCase):
                 _, calls = self._group([], new)
                 self.assertEqual(calls, -(-count // CHUNK_SIZE))  # ceil division
 
-    def test_parallel_chunks_produce_the_same_result_as_sequential(self):
-        """
-        Concurrency must be invisible in the output. Every chunk gets the
-        same existing-songs snapshot and no song row is written until all
-        have returned, so results - including assigned song_ids - have to
-        match what a sequential run produces.
-        """
-        from shared.gemini_client import CHUNK_SIZE
-
-        new = [{"video_id": f"v{i}", "title": f"Distinct Song {i}"} for i in range(CHUNK_SIZE * 3)]
-
-        def _fake(prompt, model=None, **kwargs):
-            return None
-
-        with mock.patch.object(song_grouping, "call_gemini", _fake):
-            with mock.patch.object(song_grouping, "_AI_CHUNK_WORKERS", 1):
-                sequential = song_grouping.group_channel_videos(self.conn, "UC_a", [], list(new))
-            self.conn.execute("DELETE FROM songs")
-            self.conn.commit()
-            with mock.patch.object(song_grouping, "_AI_CHUNK_WORKERS", 4):
-                parallel = song_grouping.group_channel_videos(self.conn, "UC_a", [], list(new))
-
-        # Same partitioning, and the same video ends up with the same
-        # position in song_id order either way.
-        self.assertEqual(set(sequential), set(parallel))
-        rank = lambda m: {v: sorted(set(m.values())).index(s) for v, s in m.items()}
-        self.assertEqual(rank(sequential), rank(parallel))
-
-    def test_chunks_all_see_the_same_existing_songs_snapshot(self):
-        """
-        The property that makes parallelism safe: no chunk observes another
-        chunk's results, so ordering between them cannot matter.
-        """
+    def test_failed_chunks_leave_the_existing_song_candidates_available(self):
         from shared.gemini_client import CHUNK_SIZE
 
         existing = [{"video_id": "old", "title": "Tracked Song", "song_id": 5}]
@@ -587,7 +558,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         _, calls, recorded = self._group_with_responses(new, [good])
         self.assertEqual(calls, 1)
         self.assertEqual(recorded[0]["response_schema"], song_grouping._GROUP_RESPONSE_SCHEMA)
-        self.assertEqual(recorded[0]["thinking_level"], "low")
+        self.assertEqual(recorded[0]["thinking_level"], "medium")
 
     def test_unreadable_response_leaves_videos_unassigned(self):
         """

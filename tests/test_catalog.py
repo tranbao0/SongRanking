@@ -1,43 +1,10 @@
-"""
-Guards catalog._confirmed_artists, which merged two queries over the same
-Wikidata-confirmed channel rows into one.
-
-Merging them is only safe if the surviving row order is the same, since
-that is what decides which channel_id wins when two confirmed channels
-share a display_name. Both original queries are kept below as oracles.
-"""
+"""Checks artist lookup and existing uploads across channels."""
 
 import unittest
 
 from .context import make_db, add_channel, add_video
 
 from registry import catalog, song_grouping
-
-
-def _reference_patterns_by_genre(conn):
-    """
-    The pre-merge _confirmed_artists_by_genre. Do not optimise.
-
-    Compiles via song_grouping.artist_pattern rather than the r"\\b...\\b"
-    the original used - the anchoring changed separately, to fix names
-    whose first or last character isn't a word character (see
-    test_song_grouping). What this oracle exists to pin is the grouping
-    and row ordering, which the query merge could have disturbed.
-    """
-    rows = conn.execute("SELECT genre, display_name FROM channels WHERE source = 'wikidata'").fetchall()
-    patterns = {}
-    for row in rows:
-        name = row["display_name"].strip()
-        if not name:
-            continue
-        patterns.setdefault(row["genre"], []).append((name, song_grouping.artist_pattern(name)))
-    return patterns
-
-
-def _reference_home_channels(conn):
-    """The pre-merge _official_channel_by_artist. Do not optimise."""
-    rows = conn.execute("SELECT channel_id, display_name FROM channels WHERE source = 'wikidata'").fetchall()
-    return {row["display_name"].strip(): row["channel_id"] for row in rows if row["display_name"].strip()}
 
 
 def _names(patterns_by_genre):
@@ -116,41 +83,27 @@ class ConfirmedArtistsTest(unittest.TestCase):
         self.conn = make_db()
         self.addCleanup(self.conn.close)
 
-    def test_matches_the_two_queries_it_replaced(self):
-        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
-        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
-        add_channel(self.conn, "UC_perfume", "jpop", "Perfume", "wikidata")
-        add_channel(self.conn, "UC_label", "kpop", "Some Label", "manual")
+    def test_primary_channel_has_most_tracked_videos_with_id_as_tiebreaker(self):
+        add_channel(self.conn, "UC_first", "kpop", "Artist")
+        add_channel(self.conn, "UC_second", "kpop", "Artist")
+        add_channel(self.conn, "UC_third", "kpop", "Artist")
+        _, channels = catalog._confirmed_artists(self.conn)
+        self.assertEqual(channels["kpop"]["Artist"], ["UC_first", "UC_second", "UC_third"])
+
+        add_video(self.conn, "tracked", "UC_third")
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        self.assertEqual(_names(patterns), {"kpop": ["Artist"]})
+        self.assertEqual(channels["kpop"]["Artist"], ["UC_third", "UC_first", "UC_second"])
+
+    def test_artist_lookup_accepts_manual_artists_and_skips_shared_or_pinned_channels(self):
+        add_channel(self.conn, "UC_label", "kpop", "Label Channel")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_label'")
         add_channel(self.conn, "UC_manual", "kpop", "Manual Pick", "manual")
-        add_channel(self.conn, "UC_blank", "kpop", "   ", "wikidata")
-        self.conn.commit()
+        add_channel(self.conn, "UC_pinned", "kpop", "Pinned Pick", "manual_video")
 
-        patterns, home_channels = catalog._confirmed_artists(self.conn)
-        self.assertEqual(_names(patterns), _names(_reference_patterns_by_genre(self.conn)))
-        self.assertEqual(home_channels, _reference_home_channels(self.conn))
-
-    def test_duplicate_display_names_resolve_the_same_way_as_before(self):
-        """
-        Two confirmed channels sharing a name is the case where merging the
-        queries could silently change which channel a song anchors to.
-        """
-        add_channel(self.conn, "UC_first", "kpop", "Shared Name", "wikidata")
-        add_channel(self.conn, "UC_second", "kpop", "Shared Name", "wikidata")
-        self.conn.commit()
-
-        _, home_channels = catalog._confirmed_artists(self.conn)
-        self.assertEqual(home_channels, _reference_home_channels(self.conn))
-        self.assertEqual(home_channels["Shared Name"], "UC_second")  # last row wins, as before
-
-    def test_only_wikidata_channels_are_confirmed(self):
-        """only wikidata confirms an artist; curated entries must not."""
-        add_channel(self.conn, "UC_label", "kpop", "Label Channel", "manual")
-        add_channel(self.conn, "UC_manual", "kpop", "Manual Pick", "manual")
-        self.conn.commit()
-
-        patterns, home_channels = catalog._confirmed_artists(self.conn)
-        self.assertEqual(patterns, {})
-        self.assertEqual(home_channels, {})
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        self.assertEqual(_names(patterns), {"kpop": ["Manual Pick"]})
+        self.assertEqual(channels, {"kpop": {"Manual Pick": ["UC_manual"]}})
 
     def test_blank_display_names_are_skipped(self):
         add_channel(self.conn, "UC_blank", "kpop", "   ", "wikidata")

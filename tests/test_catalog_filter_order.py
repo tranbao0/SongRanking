@@ -24,12 +24,10 @@ class FilterOrderTest(unittest.TestCase):
         self.conn = make_db(keep_open=True)
         self.addCleanup(self.conn.really_close)
 
-        # One confirmed artist, and a curated channel far over the
-        # shared-channel threshold - i.e. a broadcast/aggregator archive.
         add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
         add_channel(self.conn, "UC_broadcast", "kpop", "KBS WORLD TV", "manual")
         self.conn.execute(
-            "UPDATE channels SET last_known_video_count = 0 WHERE channel_id = 'UC_broadcast'"
+            "UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_broadcast'"
         )
         self.conn.commit()
 
@@ -66,6 +64,7 @@ class FilterOrderTest(unittest.TestCase):
         uploads = [
             self._upload("keep", "BTS - Dynamite Official MV"),
             self._upload("news", "KBS News Today Full Episode"),
+            self._upload("other", "Untracked Artist Song Official MV"),
             self._upload("drama", "Korean Drama Highlight Clip"),
             self._upload("talk", "Talk Show Special Guest"),
         ]

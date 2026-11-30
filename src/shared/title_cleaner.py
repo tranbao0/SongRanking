@@ -28,16 +28,16 @@ _CHUNK_WORKERS = 4
 # blast radius, not for this task).
 _CHUNK_SIZE = 120
 
-# Extraction, not multi-step reasoning. minimal is Google's recommended
-# floor for this class of work on Flash models.
-_THINKING_LEVEL = "minimal"
+# Flash supports low, medium, and high thinking levels.
+_THINKING_LEVEL = "medium"
 
 _PROMPT_TEMPLATE = """\
 You clean up YouTube video metadata for a K-pop song ranking overlay.
 Rules:
 - Song title: keep only the actual song name. Remove suffixes like "Official MV", \
 "M/V", "Official Music Video", "Official Video", "Official Lyric Video", \
-"Lyric Video", "Performance Video", "Dance Practice", and anything after a "|" pipe.
+"Lyric Video", "Performance Video", "Dance Practice", "Stage Clip", "Live Clip", \
+"Special Performance", "Visualizer", "Official Audio", and anything after a "|" pipe.
 - Artist name: keep only the group or artist name. Remove label prefixes/suffixes \
 like "HYBE LABELS", "HYBE LABELS and", "JYP Entertainment", "SM Entertainment", \
 "YG Entertainment", "Big Hit Music", and similar. Remove "Official" or "and X more".
