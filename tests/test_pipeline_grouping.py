@@ -139,7 +139,48 @@ class PipelineGroupingTest(unittest.TestCase):
                 self.assertFalse(mv_filter.is_blocked_title(title))
 
     def test_hyphenated_subunits_match_the_artist_roster(self):
-        self.assertIsNone(song_grouping.artist_pattern("JIN").search("Lee Mu-jin"))
+        cases = (
+            ("JIN", "[MV] Kwon Jin-Ah(권진아) _ Behind the page", None),
+            ("Joo", "Song Joo-hee - Love", None),
+            ("Lee Jung", "Lee Jung-seob - Song", None),
+            ("Min", "GIRL'S DAY MIN-AH - JUST ONCE", None),
+            ("JIN", "Lee Mu-jin", None),
+            ("Seo", "Kim Seo-yeon", None),
+            ("JIN", "Park Jin-young(박진영)", None),
+            ("JIN", "Kim Jin-woo", None),
+            ("Min", "Lee Min-woo", None),
+            ("Min", "Kim Min-wook", None),
+            ("Hyun", "Lee Hyun-woo", None),
+            ("Seung", "Cho Seung-woo", None),
+            ("JIN", "Park Jin-yoon", None),
+            ("EXO", "EXO-CBX", "EXO"),
+            ("EXO", "EXO-SC", "EXO"),
+            ("EXO", "EXO-K", "EXO"),
+            ("EXO", "EXO-M", "EXO"),
+            ("Super Junior", "SUPER JUNIOR-D&E", "Super Junior"),
+            ("Super Junior", "Super Junior-M", "Super Junior"),
+            ("Super Junior", "SUPER JUNIOR-K.R.Y.", "Super Junior"),
+            ("Super Junior", "Super Junior-L.S.S.", "Super Junior"),
+            ("Super Junior", "Super Junior-HAPPY", "Super Junior"),
+            ("Super Junior", "Super Junior-YESUNG", "Super Junior"),
+            ("Super Junior", "Super Junior-83Z", "Super Junior"),
+            ("Super Junior", "Super Junior-T", "Super Junior"),
+            ("Girls' Generation", "Girls' Generation-TTS", "Girls' Generation"),
+            ("Girls' Generation", "Girls' Generation-Oh!GG", "Girls' Generation"),
+            ("BtoB", "BtoB-BLUE(비투비-블루)", "BtoB"),
+            ("JIN", "JIN 'Running Wild' MV", "JIN"),
+        )
+        for number, artist in enumerate(sorted({case[0] for case in cases})):
+            add_channel(self.conn, f"artist-{number}", display_name=artist)
+        patterns, _ = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        by_artist = dict(patterns["kpop"])
+        for artist, title, expected in cases:
+            with self.subTest(title=title, matcher="pattern"):
+                self.assertEqual(bool(by_artist[artist].search(title)), expected is not None)
+            with self.subTest(title=title, matcher="index"):
+                self.assertEqual(index.match(title), expected)
+
         for artist, subunit in (("EXO", "EXO-CBX"), ("SUPER JUNIOR", "SUPER JUNIOR-D&E"),
                                 ("BTOB", "BTOB-BLUE")):
             with self.subTest(subunit=subunit):
