@@ -357,8 +357,10 @@ def _is_glossed_name_match(
     return False
 
 
-def _classify_artist_mention(name: str, title: str, pattern: re.Pattern) -> _Mention:
-    result = _Mention.NONE
+def _classify_artist_mention(
+    name: str, title: str, pattern: re.Pattern,
+) -> tuple[_Mention, int] | None:
+    first_credit = None
     spans = None
     for hit in pattern.finditer(title):
         song_slot = _song_slot_mention(title, hit)
@@ -369,13 +371,14 @@ def _classify_artist_mention(name: str, title: str, pattern: re.Pattern) -> _Men
         if not _is_glossed_name_match(name, title, hit, spans):
             continue
         if song_slot is _Mention.MAIN and not _has_open_credit(title, hit.start()):
-            return _Mention.MAIN
-        result = _Mention.CREDIT
-    return result
+            return _Mention.MAIN, hit.start()
+        if first_credit is None:
+            first_credit = _Mention.CREDIT, hit.start()
+    return first_credit
 
 
 def artist_mentioned(name: str, title: str) -> bool:
-    return _classify_artist_mention(name, title, artist_pattern(name)) is not _Mention.NONE
+    return _classify_artist_mention(name, title, artist_pattern(name)) is not None
 
 
 class _ArtistIndex:
@@ -393,7 +396,8 @@ class _ArtistIndex:
         cluster, AI prompt label, new-song anchor) and the answer can't
         change mid-run.
 
-    Main mentions take precedence over credits. Longer names take precedence within each group.
+    Main mentions take precedence over credits. Within each group the earliest mention wins.
+    At the same position, longer names win, then alphabetical order breaks ties.
     """
 
     def __init__(self, patterns):
@@ -420,16 +424,21 @@ class _ArtistIndex:
         except KeyError:
             pass
         result = None
-        if self._prefilter.search(title):
-            classified = []
+        first_hit = self._prefilter.search(title)
+        if first_hit:
+            best = None
             for name, pattern in self._patterns:
-                mention = _classify_artist_mention(name, title, pattern)
-                if mention is _Mention.MAIN:
+                classified = _classify_artist_mention(name, title, pattern)
+                if classified is None:
+                    continue
+                mention, position = classified
+                rank = (mention is _Mention.CREDIT, position)
+                if best is None or rank < best:
+                    best = rank
                     result = name
-                    break
-                classified.append((name, mention))
-            else:
-                result = next((name for name, mention in classified if mention is _Mention.CREDIT), None)
+                    # The prefilter bounds the start position, and scan order breaks ties.
+                    if mention is _Mention.MAIN and position == first_hit.start():
+                        break
         self._memo[title] = result
         return result
 
