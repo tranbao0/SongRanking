@@ -95,5 +95,57 @@ class WikidataRetryTest(unittest.TestCase):
                 wikidata.discover_channels("kpop")
 
 
+class WikidataLabelTest(unittest.TestCase):
+    def _response(self, bindings):
+        response = mock.Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"results": {"bindings": bindings}}
+        return response
+
+    def _row(self, qid, label):
+        return {
+            "artist": {"value": f"http://www.wikidata.org/entity/{qid}"},
+            "artistLabel": {"value": label},
+            "youtubeChannel": {"value": f"UC_{qid}"},
+        }
+
+    def test_resolves_qid_label_using_first_language_tag(self):
+        from registry.providers import wikidata
+        main = self._response([self._row("Q1", "Q1")])
+        fallback = self._response([
+            {"artist": {"value": "http://www.wikidata.org/entity/Q1"},
+             "label": {"value": "Zulu", "xml:lang": "zu"}},
+            {"artist": {"value": "http://www.wikidata.org/entity/Q1"},
+             "label": {"value": "Alpha", "xml:lang": "aa"}},
+        ])
+        with mock.patch.object(wikidata.requests, "get", side_effect=[main, fallback]) as get:
+            result = wikidata.discover_channels("kpop")
+        self.assertEqual(result[0]["display_name"], "Alpha")
+        self.assertEqual(get.call_count, 2)
+
+    def test_fallback_label_names_every_channel_of_the_artist(self):
+        from registry.providers import wikidata
+        second = self._row("Q1", "Q1")
+        second["youtubeChannel"] = {"value": "UC_Q1_b"}
+        main = self._response([self._row("Q1", "Q1"), second])
+        fallback = self._response([
+            {"artist": {"value": "http://www.wikidata.org/entity/Q1"},
+             "label": {"value": "Name", "xml:lang": "id"}},
+        ])
+        with mock.patch.object(wikidata.requests, "get", side_effect=[main, fallback]) as get:
+            result = wikidata.discover_channels("kpop")
+        self.assertEqual([c["display_name"] for c in result], ["Name", "Name"])
+        self.assertEqual(get.call_count, 2)
+
+    def test_skips_fallback_when_labels_exist(self):
+        from registry.providers import wikidata
+        with mock.patch.object(wikidata.requests, "get", return_value=self._response([
+            self._row("Q1", "Artist")
+        ])) as get:
+            result = wikidata.discover_channels("kpop")
+        self.assertEqual(result[0]["display_name"], "Artist")
+        self.assertEqual(get.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,7 @@ _QUERY = """
 SELECT ?artist ?artistLabel ?youtubeChannel WHERE {{
   ?artist wdt:P136/wdt:P279* wd:{genre_qid} .
   ?artist wdt:P2397 ?youtubeChannel .
-  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,mul". }}
 }}
 """
 
@@ -49,7 +49,7 @@ GENRE_QIDS = {
 _QID_RE = re.compile(r"Q\d+$")
 
 
-def _query_bindings(genre_qid: str) -> list[dict]:
+def _query_bindings(query: str) -> list[dict]:
     """
     Run the SPARQL query, retrying a transient failure (timeout, connection
     error, a 5xx) up to _MAX_ATTEMPTS times before letting it propagate.
@@ -62,7 +62,7 @@ def _query_bindings(genre_qid: str) -> list[dict]:
         try:
             response = requests.get(
                 SPARQL_ENDPOINT,
-                params={"query": _QUERY.format(genre_qid=genre_qid), "format": "json"},
+                params={"query": query, "format": "json"},
                 headers=_HEADERS,
                 timeout=30,
             )
@@ -87,7 +87,31 @@ def discover_channels(genre: str) -> list[dict]:
     if genre_qid is None:
         return []
 
-    bindings = _query_bindings(genre_qid)
+    bindings = _query_bindings(_QUERY.format(genre_qid=genre_qid))
+
+    missing = sorted({
+        row.get("artist", {}).get("value", "")
+        for row in bindings
+        if _QID_RE.search(row.get("artistLabel", {}).get("value", ""))
+        and row.get("artist", {}).get("value", "")
+    })
+    if missing:
+        values = " ".join(f"wd:{_QID_RE.search(uri).group(0)}" for uri in missing)
+        label_query = (
+            "SELECT ?artist ?label WHERE { VALUES ?artist { "
+            f"{values} }} ?artist rdfs:label ?label }}"
+        )
+        labels = {}
+        for row in _query_bindings(label_query):
+            label = row.get("label", {})
+            choice = (label.get("xml:lang", ""), label.get("value", ""))
+            artist = row.get("artist", {}).get("value", "")
+            if artist in missing and choice[1] and (artist not in labels or choice < labels[artist]):
+                labels[artist] = choice
+        for row in bindings:
+            artist = row.get("artist", {}).get("value", "")
+            if artist in labels and _QID_RE.search(row.get("artistLabel", {}).get("value", "")):
+                row["artistLabel"] = {"value": labels[artist][1]}
 
     channels = []
     for row in bindings:
