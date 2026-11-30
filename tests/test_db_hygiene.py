@@ -1,0 +1,140 @@
+import io
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from .context import add_channel, add_video
+from registry import db, db_hygiene, discovery
+
+
+class CleanDbAnchorsTest(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder) / "registry.db"
+        self.enterContext(mock.patch.object(db, "LOCAL_WORKING_DB_PATH", self.path))
+        self.enterContext(mock.patch.object(discovery, "CHANNELS_DIR", Path(folder)))
+        self.conn = self.enterContext(closing(db.get_connection()))
+        self.add_channel("alpha", "NiziU")
+        self.add_channel("beta-home", "Dreamcatcher")
+        self.add_channel("beta-secondary", "Dreamcatcher")
+        self.add_channel("gamma", "aespa")
+        self.add_channel("show-a", "Broadcaster A", shared=True)
+        self.add_channel("show-b", "Broadcaster B", shared=True)
+        self.add_channel("pinned", "Pinned", source="manual_video")
+        add_video(self.conn, "home-counter", "beta-home", "Dreamcatcher BOCA Official MV")
+
+    def add_channel(self, channel_id, name, *, shared=False, genre="kpop", source="wikidata"):
+        add_channel(self.conn, channel_id, genre=genre, display_name=name, source=source)
+        if shared:
+            self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = ?", (channel_id,))
+
+    def add_song(self, anchor, *uploads):
+        song_id = self.conn.execute(
+            "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, ?, 'today')",
+            (anchor, f"Song {len(self.anchors(self.conn))}"),
+        ).lastrowid
+        for number, (host, title) in enumerate(uploads):
+            add_video(self.conn, f"{song_id}-{number}", host, title, song_id=song_id)
+        return song_id
+
+    @staticmethod
+    def anchors(conn):
+        return dict(conn.execute("SELECT song_id, channel_id FROM songs ORDER BY song_id"))
+
+    def backups(self):
+        return list(self.path.parent.glob("*.pre-clean-db.db"))
+
+    def clean(self, *, assume_yes=True):
+        self.conn.commit()
+        with redirect_stdout(io.StringIO()) as output:
+            db_hygiene.clean_db(assume_yes=assume_yes)
+        return output.getvalue()
+
+    def test_artist_votes_use_the_anchor_genre_and_keep_existing_home_channels(self):
+        self.add_channel("other-alpha", "Eve", genre="jpop")
+        self.add_channel("other-beta", "Aimer", genre="jpop")
+        self.add_channel("other-aimer", "Aimer", genre="kpop")
+        wrong = self.add_song("alpha", ("show-a", "Dreamcatcher 'Boca' Official MV"))
+        correct = self.add_song("alpha", ("show-a", "NiziU 'Make you happy' Live"))
+        secondary = self.add_song("beta-secondary", ("show-a", "Dreamcatcher 'Boca' Live"))
+        majority = self.add_song(
+            "gamma", ("show-a", "Dreamcatcher Live"), ("show-a", "NiziU Live"),
+            ("show-b", "NiziU Official MV"),
+        )
+        length_tie = self.add_song("gamma", ("show-a", "NiziU Live"), ("show-b", "Dreamcatcher Live"))
+        name_tie = self.add_song("beta-home", ("show-a", "aespa Live"), ("show-b", "NiziU Live"))
+        other_genre = self.add_song("other-alpha", ("show-a", "Aimer 'Brave Shine' Live"))
+
+        self.assertIn("  Re-anchor 5 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.anchors(self.conn), {
+            wrong: "beta-home",
+            correct: "alpha",
+            secondary: "beta-secondary",
+            majority: "alpha",
+            length_tie: "beta-home",
+            name_tie: "alpha",
+            other_genre: "other-beta",
+        })
+
+    def test_unmatched_songs_use_host_order_and_ineligible_songs_stay(self):
+        non_shared = self.add_song(
+            "alpha", ("show-a", "Clip One"), ("show-a", "Clip Two"), ("pinned", "Clip Three"),
+        )
+        most_videos = self.add_song(
+            "alpha", ("show-a", "Clip One"), ("show-b", "Clip Two"), ("show-b", "Clip Three"),
+        )
+        host_tie = self.add_song("alpha", ("show-b", "Clip One"), ("show-a", "Clip Two"))
+        on_anchor = self.add_song("alpha", ("alpha", "Clip One"), ("show-a", "Dreamcatcher Live"))
+        shared_anchor = self.add_song("show-a", ("show-b", "Dreamcatcher Live"))
+        no_videos = self.add_song("alpha")
+
+        self.assertIn("  Re-anchor 3 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.anchors(self.conn), {
+            non_shared: "pinned",
+            most_videos: "show-b",
+            host_tie: "show-a",
+            on_anchor: "alpha",
+            shared_anchor: "show-a",
+            no_videos: "alpha",
+        })
+
+    def test_preview_confirmation_backup_and_repeat_run(self):
+        song = self.add_song("alpha", ("show-a", "Dreamcatcher 'Boca' Official MV"))
+        videos = self.conn.execute("SELECT * FROM videos ORDER BY video_id").fetchall()
+        groups = self.conn.execute(
+            "SELECT song_id, canonical_title, grouped_at FROM songs ORDER BY song_id"
+        ).fetchall()
+
+        with mock.patch("builtins.input", return_value="n") as prompt:
+            self.assertIn("  Re-anchor 1 song(s) to the channel of their artist.", self.clean(assume_yes=False))
+        prompt.assert_called_once()
+        self.assertEqual(self.anchors(self.conn), {song: "alpha"})
+        self.assertEqual(self.backups(), [])
+
+        self.assertIn("  Re-anchor 1 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.anchors(self.conn), {song: "beta-home"})
+        self.assertEqual(self.conn.execute("SELECT * FROM videos ORDER BY video_id").fetchall(), videos)
+        self.assertEqual(self.conn.execute(
+            "SELECT song_id, canonical_title, grouped_at FROM songs ORDER BY song_id"
+        ).fetchall(), groups)
+        backups = self.backups()
+        self.assertEqual(len(backups), 1)
+        with closing(sqlite3.connect(backups[0])) as backup:
+            self.assertEqual(self.anchors(backup), {song: "alpha"})
+
+        self.assertIn("  Re-anchor 0 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.backups(), backups)
+
+    def test_reanchors_use_the_shared_flags_saved_by_cleanup(self):
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: beta-home\n  shared: true\n", encoding="utf-8",
+        )
+        song = self.add_song("alpha", ("show-a", "Dreamcatcher Live"))
+
+        self.assertIn("  Re-anchor 1 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.anchors(self.conn), {song: "beta-secondary"})
+        self.assertIn("  Re-anchor 0 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(len(self.backups()), 1)
