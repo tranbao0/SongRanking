@@ -29,24 +29,18 @@ BLOCKLIST = re.compile(
     r"|concept\s+(?:film|photo|clip|trailer)"
     r"|episode|ep\.\s*\d"
 
-    # "Behind" and "making" as standalone video-type markers, distinct from
-    # the phrase forms above. A manual audit of ~15,000 already-catalogued
-    # titles found the bare-phrase rule above only catches "behind the
-    # scenes" and "making film/of" literally, missing every other shape a
-    # label channel actually uses: "MV Shooting Behind", "Stage Behind",
-    # "Live Clip Behind", "VCR Behind", "MV Making Video", the Korean
-    # equivalents (never had a pattern here at all), etc. - roughly 750
-    # videos across the registry, none of them a song. Anchored to a
-    # production/format noun (mv, stage, clip, practice, vcr, concert,
-    # shooting, bonus) rather than a bare "\bbehind\b", because a bare
-    # match is unsafe: real song titles contain "Behind" as an ordinary
-    # word ("Behind U", "Behind You", "Hands Behind My Back", "Behind The
-    # Shine", "Behind the page" are all genuine OST/single titles, not
-    # behind-the-scenes footage) and a bare match would silently drop
-    # those. If a future audit finds another unanchored shape slipping
-    # through, add it here rather than loosening the anchor. The filler
-    # between anchor and "behind" allows quote marks too (real titles wrap
-    # the anchor in quotes, e.g. "'Live Clip' Behind"), not just bare words.
+    # "Behind" and "making" as standalone video-type markers, catching
+    # label-channel shapes like "MV Shooting Behind", "Stage Behind",
+    # "Live Clip Behind", "VCR Behind", "MV Making Video", and their Korean
+    # equivalents - roughly 750 videos in a registry of ~15,000 titles, none
+    # of them a song. Anchored to a production/format noun (mv, stage, clip,
+    # practice, vcr, concert, shooting, bonus) rather than a bare
+    # "\bbehind\b", because a bare match is unsafe: real song titles
+    # contain "Behind" as an ordinary word ("Behind U", "Behind You",
+    # "Hands Behind My Back", "Behind The Shine", "Behind the page" are
+    # genuine OST/single titles) and a bare match would drop them. Add new
+    # shapes here rather than loosening the anchor. The filler between
+    # anchor and "behind" allows quote marks too (e.g. "'Live Clip' Behind").
     r"|(?:mv|m/v|music\s+video|lyric\s+video|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?)"
     r"[\s'\"]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
     r"|behind\s+(?:the\s+)?(?:[\w']+\s+){0,2}?(?:stage|cut)\b"
@@ -86,18 +80,16 @@ MAX_DURATION = 720
 # Upload types where the song itself is the content, rather than something
 # about the song. A title must name one of these to be catalogued.
 #
-# This is an allowlist, which is a deliberate choice of precision over
-# recall. A blocklist can only reject what it has been taught to name, and
-# label channels invent new promotional formats constantly - measured on a
-# real registry, titles carrying no recognised type marker at all were
-# majority non-song content (vlogs, photo-shoot sketches, album intros,
-# variety segments, concert clips), not plain music videos.
+# This allowlist favors precision over recall. A blocklist can only reject
+# what it has been taught to name, and label channels invent new
+# promotional formats constantly - measured on a real registry, titles
+# carrying no recognised type marker are mostly non-song content (vlogs,
+# photo-shoot sketches, album intros, variety segments, concert clips).
 #
-# The cost is real and worth knowing: a genuine upload that announces no
-# type is now rejected too, which loses bare "Artist - Song" titles and
-# numbered album-track uploads like "01. REBEL HEART". Roughly half of
-# short unmarked titles were of that kind. Widening this tuple is the
-# supported way to take some of them back.
+# Trade-off: genuine uploads that announce no type are also rejected,
+# losing bare "Artist - Song" titles and numbered album-track uploads
+# like "01. REBEL HEART". Roughly half of short unmarked titles are of
+# that kind. Widen this pattern to accept more of those.
 ALLOWED_TYPES = re.compile(
     r"("
     r"\bm\s*/\s*v\b|\bmv\b"
@@ -127,10 +119,10 @@ ALLOWED_TYPES = re.compile(
 
 def is_blocked_title(title: str) -> bool:
     """
-    The title-only half of is_valid_mv, split out for callers that pay to
-    learn a video's duration. A title rejected here can never pass whatever
-    its duration turns out to be, so catalog.py rejects those before
-    spending YouTube quota fetching durations it can't use.
+    Title-only check used by is_valid_mv and by callers that pay to learn
+    a video's duration. A title rejected here can never pass whatever its
+    duration is, so catalog.py rejects those before spending YouTube quota
+    fetching durations it cannot use.
 
     Rejects both promotional formats (BLOCKLIST) and anything that doesn't
     name a type where the song is the focal point (ALLOWED_TYPES).

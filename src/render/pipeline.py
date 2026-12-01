@@ -423,8 +423,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         # copying them together leaves those parameter-set changes embedded
         # mid-stream, which most software decoders shrug off but which
         # visibly breaks playback in players that lean on hardware decode
-        # (confirmed reproducing in VLC, Discord's embedded player, and
-        # mobile players - video freezes/blacks out right at each seam).
+        # (such as VLC, Discord's embedded player, and mobile players, where
+        # video freezes or blacks out right at each seam).
         compilation_path = f"{clips_dir}/final_compilation.mp4"
         concatenate_clips(segments, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
         concat_time = time.monotonic() - t0

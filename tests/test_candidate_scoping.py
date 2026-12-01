@@ -3,8 +3,8 @@ Guards the per-chunk candidate list sent to Gemini.
 
 The full list is one line per song across every channel the caller merged
 in, repeated in each chunk's prompt. On a shared channel cross-checking
-hundreds of artists that reached ~141k input tokens per call against a
-10.5k-song registry, and it grows as the registry fills - the largest
+hundreds of artists, an unscoped list reaches ~141k input tokens per call
+on a 10.5k-song registry and grows as the registry fills - the largest
 single input cost in a catalogue sync.
 
 Correctness constraint: scoping is by artist anchor, never by text

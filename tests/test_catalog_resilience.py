@@ -56,13 +56,10 @@ class SyncResilienceTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _sync(self, status_side_effect, uploads_side_effect=None):
-        # sync_videos looks channel status up in _prefetch_channel_statuses'
-        # returned dict now (see catalog.py), not via a per-channel
-        # _channel_status call - this stands in for that batch, answering
-        # every requested channel the same way a per-channel call would
-        # have. See PrefetchChannelStatusesTest below for the batching
-        # itself, and the two tests below this class for the fallback path
-        # a channel _prefetch_channel_statuses couldn't answer takes.
+        # sync_videos reads channel status from _prefetch_channel_statuses
+        # (see catalog.py), so this stub stands in for that batch. See
+        # PrefetchChannelStatusesTest below for batching itself, and the
+        # fallback tests in this class for channels omitted from the batch.
         def _prefetch(youtube, channel_ids):
             return {cid: status_side_effect(youtube, cid) for cid in channel_ids}
 
@@ -84,8 +81,8 @@ class SyncResilienceTest(unittest.TestCase):
 
     def test_a_channel_with_no_uploads_is_skipped_not_walked(self):
         """
-        The reported crash: videoCount 0 still yields a playlist ID, but
-        that playlist 404s. It must never be paginated at all.
+        videoCount 0 still yields a playlist ID, but that playlist 404s.
+        It must never be paginated at all.
         """
         walked = []
 
@@ -150,10 +147,8 @@ class SyncResilienceTest(unittest.TestCase):
     def test_quota_exhaustion_during_status_prefetch_stops_before_any_channel(self):
         """
         Quota running out during the upfront batch prefetch itself (see
-        _prefetch_channel_statuses) has to degrade the same way a
-        QuotaExceededError on this run's very first channel always has -
-        zero channels committed, nothing crashes - even though no
-        individual channel's own status call ever ran.
+        _prefetch_channel_statuses) degrades cleanly: zero channels
+        committed and no crash.
         """
         with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
              mock.patch.object(catalog, "_prefetch_channel_statuses",
@@ -218,9 +213,8 @@ class UngroupedTipTest(unittest.TestCase):
 
 class PrefetchChannelStatusesTest(unittest.TestCase):
     """
-    Guards _prefetch_channel_statuses: the batched replacement for a
-    _channel_status call per channel (see catalog.py's module docstring on
-    the quota cost that batching avoids). No test reaches the network -
+    Guards _prefetch_channel_statuses: batched channel status lookup (50
+    channels per call; see catalog.py). No test reaches the network -
     youtube.channels().list() is a fake queue of canned responses/errors.
     """
 

@@ -47,10 +47,8 @@ def take_snapshot(genre: str | None = None, video_ids: list[str] | None = None) 
     today = date.today().isoformat()
     conn = db.get_connection()
     try:
-        # Resolved in SQL (via idx_snapshots_date) rather than by loading
-        # today's snapshot rows and every tracked video into Python and
-        # differencing them - on a re-run later the same day that read back
-        # the whole day's inserts just to discard all of them.
+        # Resolved in SQL (via idx_snapshots_date) so a same-day re-run skips
+        # loading today's snapshot rows and all tracked videos into Python.
         scope = ""
         params: dict = {"today": today}
         if genre is not None:

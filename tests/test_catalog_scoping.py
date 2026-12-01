@@ -1,7 +1,7 @@
 """
-Guards catalog.sync_videos's `genres` scope, added so `run.py sync --genre
-kpop` actually restricts the catalog/snapshot stages to that genre instead
-of silently walking every tracked channel regardless of the flag.
+Guards catalog.sync_videos's `genres` scope so `run.py sync --genre kpop`
+restricts catalog sync to that genre instead of walking every tracked
+channel.
 
 No test reaches the network.
 """
@@ -28,9 +28,8 @@ class SyncVideosGenreScopeTest(unittest.TestCase):
     def _sync(self, **kwargs):
         walked = []
 
-        # sync_videos looks channel status up in _prefetch_channel_statuses'
-        # returned dict now (see catalog.py), not via a per-channel
-        # _channel_status call - this stands in for that batch.
+        # sync_videos reads channel status from _prefetch_channel_statuses
+        # (see catalog.py); this stub stands in for that batch.
         def _prefetch(youtube, channel_ids):
             walked.extend(channel_ids)
             return {cid: (f"PL_{cid}", 0) for cid in channel_ids}

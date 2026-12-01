@@ -1,10 +1,9 @@
 """
-Guards the split of is_valid_mv into a title-only half.
+Guards consistency between is_blocked_title and is_valid_mv.
 
-catalog.py now rejects blocklisted titles before spending a YouTube quota
-unit learning their duration, so the two halves must stay consistent: any
-title is_blocked_title rejects has to be one is_valid_mv would have
-rejected too, at every possible duration.
+catalog.py rejects blocklisted titles before spending a YouTube quota
+unit learning their duration, so any title is_blocked_title rejects must
+also be rejected by is_valid_mv at every possible duration.
 """
 
 import unittest
@@ -53,11 +52,11 @@ class BlockedTitleTest(unittest.TestCase):
 
     def test_titles_naming_no_song_focal_type_are_rejected(self):
         """
-        The allowlist's deliberate tradeoff. Unmarked titles were measured
-        to be majority non-song content (vlogs, photo-shoot sketches, album
-        intros, variety segments), so they are rejected - at the cost of
-        also losing genuine bare "Artist - Song" and numbered album-track
-        uploads. Pinned so the tradeoff can't be reversed unknowingly.
+        The allowlist's deliberate tradeoff: unmarked titles are mostly
+        non-song content (vlogs, photo-shoot sketches, album intros,
+        variety segments), so they are rejected even though that also drops
+        bare "Artist - Song" and numbered album-track uploads. Pinned so
+        the tradeoff can't be reversed unknowingly.
         """
         for title in ["(G)I-DLE - Queencard", "BTS - Dynamite", "01. REBEL HEART",
                       "[Real 2PM] Fun Photo Shoot Spot Together",

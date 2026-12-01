@@ -39,8 +39,7 @@ def load_definition(name: str) -> dict:
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
 
 
-# Kept as an alias so older call sites / tests that imported the private
-# name keep working; new code should call load_definition.
+# Kept as an alias so tests that patch the private name keep working; new code should call load_definition.
 _load_definition = load_definition
 
 
@@ -250,21 +249,17 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
     window_days = definition.get("window_days")
 
     # Reads the local working copy, same as sync/decouple/regroup - the
-    # data repo itself is just files in git, not a queryable database, so
-    # there's no separate "direct remote read" path anymore (see db.py's
-    # module docstring). This reflects whatever the last `pull`/`sync`
+    # data repo itself is just files in git, not a queryable database (see
+    # db.py's module docstring). This reflects whatever the last `pull`/`sync`
     # left in the local working copy; run `python run.py pull` first if
     # you want it to reflect the data repo's latest pushed state.
     conn = db.get_connection()
     try:
-        # Charts read view_snapshots, but nothing else in the chart path
-        # takes one - only `sync` did, so a chart run following a sync
-        # that never reached its snapshot step (quota exhaustion, a
-        # crash, or simply never having been run) silently computed
-        # against zero view data instead of surfacing that. Narrowed to a
-        # candidate pool rather than every tracked video - see
-        # _candidate_video_ids - and a no-op for anything in that pool
-        # that already has today's snapshot.
+        # Refresh view_snapshots for the candidate pool before reading it,
+        # so a chart run following an incomplete or skipped `sync` still has
+        # current view data instead of zero. Narrowed to a candidate pool
+        # rather than every tracked video - see _candidate_video_ids - and a
+        # no-op for anything in that pool that already has today's snapshot.
         candidate_ids = _candidate_video_ids(conn, genre, limit)
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")

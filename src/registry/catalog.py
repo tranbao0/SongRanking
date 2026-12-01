@@ -50,9 +50,8 @@ _PAGE_LOG_INTERVAL = 10
 
 # Confirmed-artist names shorter than this are dropped from the matching
 # roster. "I" and "N" are both genuinely Wikidata-confirmed kpop acts, but
-# a one-character name matches the word "I" in any English title: measured
-# on a real registry, "I" alone falsely confirmed 296 videos on channels
-# that were not kpop at all, which was the bulk of the leak. Those two
+# a one-character name matches the word "I" in any English title (296
+# false matches on non-kpop channels in a real registry). Those two
 # artists' own uploads are lost from shared channels as a result, which is
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
@@ -397,12 +396,10 @@ def _sync_channel(
     artist_index_by_genre, no_artist_index, channels_by_genre,
 ) -> int | None:
     """
-    Sync one channel's new uploads and upsert them - the per-channel body
-    of sync_videos' main loop, extracted so that loop reads as pure
-    orchestration. `manual_video_siblings`, `channel_statuses`,
-    `artist_index_by_genre`/`no_artist_index`, and `channels_by_genre` are
-    all built once per run by sync_videos and shared unchanged across
-    every call.
+    Sync one channel's new uploads and upsert them. `manual_video_siblings`,
+    `channel_statuses`, `artist_index_by_genre`/`no_artist_index`, and
+    `channels_by_genre` are all built once per run by sync_videos and shared
+    unchanged across every call.
 
     Returns the number of new videos upserted for this channel, or None if
     a non-quota YouTube HTTP error skipped this channel so the caller does
