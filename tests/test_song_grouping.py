@@ -3,7 +3,7 @@ import re
 import unittest
 from unittest import mock
 
-from .context import make_db, add_channel
+from .context import make_db, add_channel, fake_gemini_assign_singles
 
 from registry import song_grouping
 from registry.song_grouping import normalize_title
@@ -613,6 +613,35 @@ class GroupChannelVideosTest(unittest.TestCase):
 
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0], seen[1])
+
+    def test_cut_off_chunk_splits_and_second_half_sees_first_half_songs(self):
+        new = [{"video_id": f"v{i}", "title": f"Distinct Song {i}"} for i in range(140)]
+        sizes = []
+
+        def classify(prompt, **kwargs):
+            count = int(re.search(r"numbered 1 to (\d+)", prompt).group(1))
+            sizes.append(count)
+            if count > 70:
+                raise song_grouping.gemini_client.ResponseCutOff
+            return fake_gemini_assign_singles(prompt)
+
+        with mock.patch.object(song_grouping, "call_gemini", side_effect=classify) as classify_call:
+            result = song_grouping.group_channel_videos(self.conn, "UC_a", [], new)
+
+        self.assertEqual(sizes, [140, 70, 70])
+        self.assertEqual(set(result), {video["video_id"] for video in new})
+        candidates = classify_call.call_args.args[0].split("New titles to classify")[0]
+        self.assertIn(f'{result["v0"]}: Distinct Song 0', candidates)
+
+    def test_repeated_cutoffs_leave_videos_unassigned_and_stop_splitting(self):
+        new = [{"video_id": f"v{i}", "title": f"Distinct Song {i}"} for i in range(140)]
+
+        with mock.patch.object(song_grouping, "call_gemini",
+                               side_effect=song_grouping.gemini_client.ResponseCutOff) as classify:
+            result = song_grouping.group_channel_videos(self.conn, "UC_a", [], new)
+
+        self.assertEqual(result, {})
+        self.assertEqual(classify.call_count, 31)
 
     def _group_with_responses(self, new, responses):
         """Runs grouping with call_gemini returning `responses` in order."""

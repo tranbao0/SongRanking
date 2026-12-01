@@ -30,11 +30,14 @@ MODEL = "gemini-3.8-flash"
 # Use low thinking by default. Callers can set the level for each request.
 THINKING_LEVEL = "low"
 
-# Cap for thinking + final text combined on Gemini 3.x. 65k invited the
-# model to spend a huge thinking budget on short JSON answers; a few
-# thousand is enough for a CHUNK_SIZE grouping/cleanup response while
-# still leaving room for low/medium thinking.
-MAX_OUTPUT_TOKENS = 8192
+# The cap covers thinking and the answer. Medium thinking varies widely
+# between requests, so callers split batches when the response is cut off.
+MAX_OUTPUT_TOKENS = 65536
+MIN_SPLIT_SIZE = 10
+
+
+class ResponseCutOff(Exception):
+    """Gemini reached the output token cap before completing the response."""
 
 # Chunking exists to bound how much one request has to reason about, but
 # measurement says it costs far more than it protects. Benchmarked on
@@ -181,9 +184,8 @@ def call_gemini(
 ) -> str | None:
     """
     Send `prompt` to Gemini and return the raw response text (markdown
-    code fences stripped), or None if the call can't be made or fails for
-    any reason (SDK not installed, no API key, budget exhausted, API
-    error) - callers should fall back to their pre-AI behavior on None.
+    code fences stripped), or None if the call cannot be made or an API
+    error occurs. Raises ResponseCutOff when Gemini reaches the output cap.
 
     `response_schema` is an optional JSON Schema passed through
     Interactions `response_format`, so the API enforces structured JSON
@@ -232,6 +234,8 @@ def call_gemini(
         try:
             client = _get_client(api_key)
             interaction = client.interactions.create(**create_kwargs)
+            if interaction.status == "incomplete" and not interaction.errors:
+                raise ResponseCutOff
             text = _extract_text(interaction).strip()
 
             if text.startswith("```"):
@@ -240,6 +244,8 @@ def call_gemini(
                 ).strip()
             return text
 
+        except ResponseCutOff:
+            raise
         except Exception as e:
             if attempt == _MAX_ATTEMPTS - 1 or not _is_retryable(e):
                 print(f"  [gemini_client] Call failed ({e}).")

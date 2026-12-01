@@ -13,6 +13,7 @@ No test here reaches the network; the SDK call is always patched.
 """
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
@@ -46,7 +47,7 @@ class CallGeminiRetryTest(unittest.TestCase):
         patches = [
             mock.patch.object(api_budget, "record_gemini_request", lambda: recorded.append(1)),
             mock.patch.object(gemini_client.time, "sleep", lambda s: None),
-            mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            mock.patch.object(gemini_client.config, "gemini_api_key", return_value="test-key"),
             mock.patch.object(gemini_client, "_SDK_AVAILABLE", True),
         ]
         for p in patches:
@@ -117,7 +118,7 @@ class CallGeminiRetryTest(unittest.TestCase):
                              '[{"existing_id": null, "members": [1]}]')
 
     def test_missing_api_key_skips_without_spending_budget(self):
-        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+        with mock.patch.object(gemini_client.config, "gemini_api_key", return_value=""):
             self.assertIsNone(gemini_client.call_gemini("p"))
         self.assertEqual(len(self.recorded), 0)
 
@@ -129,8 +130,30 @@ class CallGeminiRetryTest(unittest.TestCase):
         self.assertEqual(kwargs["model"], gemini_client.MODEL)
         self.assertEqual(kwargs["generation_config"]["thinking_level"], gemini_client.THINKING_LEVEL)
         self.assertEqual(kwargs["generation_config"]["max_output_tokens"], gemini_client.MAX_OUTPUT_TOKENS)
+        self.assertEqual(kwargs["generation_config"]["max_output_tokens"], 65536)
         self.assertNotIn("response_format", kwargs)
         Client.assert_called_once()
+
+    def test_incomplete_interaction_without_errors_raises_after_one_request(self):
+        client = mock.Mock()
+        client.interactions.create.return_value = SimpleNamespace(
+            status="incomplete", errors=[], output_text="[",
+        )
+        with mock.patch.object(gemini_client.genai, "Client", return_value=client):
+            with self.assertRaises(gemini_client.ResponseCutOff):
+                gemini_client.call_gemini("p")
+        self.assertEqual(self.recorded, [1])
+        client.interactions.create.assert_called_once()
+
+    def test_incomplete_interaction_with_error_keeps_response_text(self):
+        client = mock.Mock()
+        client.interactions.create.return_value = SimpleNamespace(
+            status="incomplete",
+            errors=[SimpleNamespace(code="internal", message="Internal error")],
+            output_text="[",
+        )
+        with mock.patch.object(gemini_client.genai, "Client", return_value=client):
+            self.assertEqual(gemini_client.call_gemini("p"), "[")
 
     def test_reuses_client_across_retries(self):
         """A retry must not pay Client construction again."""
@@ -163,9 +186,9 @@ class CallGeminiRetryTest(unittest.TestCase):
         })
 
     def test_prefers_output_text_when_present(self):
-        interaction = mock.Mock()
-        interaction.output_text = '[{"ok": true}]'
-        interaction.steps = []
+        interaction = SimpleNamespace(
+            status="completed", errors=None, output_text='[{"ok": true}]', steps=[],
+        )
         client = mock.Mock()
         client.interactions.create.return_value = interaction
         with mock.patch.object(gemini_client.genai, "Client", return_value=client):
