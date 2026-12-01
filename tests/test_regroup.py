@@ -45,9 +45,9 @@ class RegroupAllTest(unittest.TestCase):
         add_video(self.conn, "new1", "UC_a", title="Already Grouped (Dance Practice)")
         self.conn.commit()
 
-        grouped = regroup.regroup_all()
+        changed = regroup.regroup_all()
 
-        self.assertEqual(grouped, 1)
+        self.assertTrue(changed)
         song_ids = self._song_ids()
         self.assertEqual(song_ids["already"], 1)
         self.assertEqual(song_ids["new1"], 1)
@@ -75,9 +75,9 @@ class RegroupAllTest(unittest.TestCase):
         add_video(self.conn, "b", "UC_a", title="Song B (Official MV)")
         self.conn.commit()
 
-        grouped = regroup.regroup_all()
+        changed = regroup.regroup_all()
 
-        self.assertEqual(grouped, 2)
+        self.assertTrue(changed)
         song_ids = self._song_ids()
         self.assertNotEqual(song_ids["a"], song_ids["b"])
         self.handoff.assert_called_once()
@@ -92,9 +92,9 @@ class RegroupAllTest(unittest.TestCase):
         add_video(self.conn, "j2", "UC_j", title="Jpop Song (Dance Practice)")
         self.conn.commit()
 
-        grouped = regroup.regroup_all(genre="kpop")
+        changed = regroup.regroup_all(genre="kpop")
 
-        self.assertEqual(grouped, 2)
+        self.assertTrue(changed)
         song_ids = self._song_ids()
         self.assertEqual(song_ids["k1"], song_ids["k2"])
         self.assertIsNone(song_ids["j1"])
@@ -129,14 +129,14 @@ class RegroupAllTest(unittest.TestCase):
         first = regroup.regroup_all()
         second = regroup.regroup_all()
 
-        self.assertEqual(first, 2)
-        self.assertEqual(second, 0)
+        self.assertTrue(first)
+        self.assertFalse(second)
 
     def test_no_ungrouped_videos_is_a_clean_no_op(self):
         add_channel(self.conn, "UC_a", "kpop", "Artist A")
         self.conn.commit()
 
-        self.assertEqual(regroup.regroup_all(), 0)
+        self.assertFalse(regroup.regroup_all())
         self.handoff.assert_not_called()
 
     def test_does_not_call_gemini(self):

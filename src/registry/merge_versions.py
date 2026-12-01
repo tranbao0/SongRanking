@@ -132,10 +132,10 @@ def describe(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
+def merge_versions(genre: str | None = None, assume_yes: bool = False) -> bool:
     """
-    Merge every cluster find_clusters finds. Returns the number of song
-    rows removed (i.e. songs merged away), or -1 if cancelled.
+    Merge every cluster find_clusters finds and return whether the local
+    working copy changed.
     """
     conn = db.get_connection()
     try:
@@ -149,7 +149,7 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
         if not clusters:
             print("  [merge_versions] Nothing to merge - no version pairs found.")
             if not changed_flags:
-                return 0
+                return False
         else:
             print(describe(summarise(conn, clusters, genre=genre)))
         if changed_flags:
@@ -161,7 +161,7 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
             answer = input("  Type 'merge' to confirm, anything else to cancel: ").strip()
             if answer != "merge":
                 print("  [merge_versions] Cancelled - nothing was changed.")
-                return -1
+                return False
 
         backup = _write_backup()
         print(f"  [merge_versions] Backup written to {backup.name}")
@@ -192,6 +192,6 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> int:
 
         print(f"  [merge_versions] {len(clusters)} cluster(s) merged, {removed} song row(s) removed.")
         print("  [merge_versions] Videos are intact - only song_id reassignment and canonical_title changed.")
-        return removed
+        return True
     finally:
         conn.close()

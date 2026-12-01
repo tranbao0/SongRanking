@@ -44,12 +44,12 @@ def _song_count(conn, genre: str | None) -> int:
     ).fetchone()["c"]
 
 
-def regroup_all(genre: str | None = None, use_ai: bool = False) -> int:
-    """Return the number of uploads assigned to songs."""
-    grouped = rejected = unassigned = 0
+def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
+    """Group ungrouped uploads and return whether the local working copy changed."""
+    grouped = rejected = unassigned = changed_flags = 0
     conn = db.get_connection()
     try:
-        discovery.apply_manual_shared_flags(conn, [genre] if genre is not None else None)
+        changed_flags = discovery.apply_manual_shared_flags(conn, [genre] if genre is not None else None)
         conn.commit()
         rows = _channels_with_ungrouped_videos(conn, genre)
         total = len(rows)
@@ -115,4 +115,4 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> int:
         else:
             print("  [regroup] Nothing new for the CLI agent to review.")
 
-    return grouped
+    return bool(changed_flags or grouped or rejected)

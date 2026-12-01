@@ -74,7 +74,7 @@ class DecoupleTest(unittest.TestCase):
 
     def test_cancelling_changes_nothing(self):
         with mock.patch("builtins.input", return_value="no"):
-            self.assertEqual(decouple.decouple(), -1)
+            self.assertFalse(decouple.decouple())
         self.assertEqual(self._counts(), (4, 4, 3))
         self.write_backup.assert_not_called()
 
@@ -83,12 +83,12 @@ class DecoupleTest(unittest.TestCase):
         for answer in ("y", "yes", "Y", ""):
             with self.subTest(answer=answer):
                 with mock.patch("builtins.input", return_value=answer):
-                    self.assertEqual(decouple.decouple(), -1)
+                    self.assertFalse(decouple.decouple())
         self.assertEqual(self._counts(), (4, 4, 3))
 
     def test_confirming_clears_groupings_but_keeps_every_video(self):
         with mock.patch("builtins.input", return_value="decouple"):
-            self.assertEqual(decouple.decouple(), 4)
+            self.assertTrue(decouple.decouple())
         videos, grouped, songs = self._counts()
         self.assertEqual(videos, 4, "videos must never be deleted")
         self.assertEqual(grouped, 0)
@@ -112,12 +112,13 @@ class DecoupleTest(unittest.TestCase):
 
     def test_assume_yes_skips_the_prompt(self):
         with mock.patch("builtins.input", side_effect=AssertionError("must not prompt")):
-            self.assertEqual(decouple.decouple(assume_yes=True), 4)
+            self.assertTrue(decouple.decouple(assume_yes=True))
+        self.assertEqual(self._counts(), (4, 0, 0))
 
     def test_nothing_grouped_is_a_no_op_without_prompting(self):
         decouple.decouple(assume_yes=True)
         with mock.patch("builtins.input", side_effect=AssertionError("must not prompt")):
-            self.assertEqual(decouple.decouple(), 0)
+            self.assertFalse(decouple.decouple())
 
 
 if __name__ == "__main__":

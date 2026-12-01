@@ -109,17 +109,17 @@ def describe(summary: dict, genre: str | None) -> str:
     return "\n".join(lines)
 
 
-def decouple(genre: str | None = None, assume_yes: bool = False) -> int:
+def decouple(genre: str | None = None, assume_yes: bool = False) -> bool:
     """
     Clear song_id on the in-scope videos and drop the song rows left
-    empty. Returns the number of videos decoupled, or -1 if cancelled.
+    empty. Return whether the local working copy changed.
     """
     conn = db.get_connection()
     try:
         summary = summarise(conn, genre)
         if summary["grouped_videos"] == 0:
             print("  [decouple] Nothing is grouped in that scope - nothing to do.")
-            return 0
+            return False
 
         print(describe(summary, genre))
         if not assume_yes:
@@ -129,7 +129,7 @@ def decouple(genre: str | None = None, assume_yes: bool = False) -> int:
             answer = input("  Type 'decouple' to confirm, anything else to cancel: ").strip()
             if answer != "decouple":
                 print("  [decouple] Cancelled - nothing was changed.")
-                return -1
+                return False
 
         backup = _write_backup()
         print(f"  [decouple] Backup written to {backup.name}")
@@ -151,6 +151,6 @@ def decouple(genre: str | None = None, assume_yes: bool = False) -> int:
         print(f"  [decouple] {summary['grouped_videos']} video(s) decoupled, "
               f"{summary['songs']} song row(s) removed.")
         print("  [decouple] Videos are intact and still catalogued - only the grouping is gone.")
-        return summary["grouped_videos"]
+        return True
     finally:
         conn.close()
