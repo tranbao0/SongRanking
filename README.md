@@ -204,9 +204,19 @@ python run.py decouple --yes            # skip the confirmation (scripts)
 python run.py regroup                   # re-derive groupings decouple cleared
 python run.py regroup --genre kpop      # one genre only
 python run.py regroup --ai              # use Gemini for uploads that need it
+
+python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs
+python run.py merge-versions --genre kpop  # one genre only
+
+python run.py audit                     # force a grouping-quality audit on the local working DB
+python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
 ```
 
 ### Clean the local registry
+
+```bash
+python run.py clean-db                  # back up and clean the local registry
+```
 
 Run `python run.py clean-db` to normalize titles, clear duplicate rejected records, and move legacy non-song uploads out of the video list.
 Review the counts and sample titles before confirming, or use `--yes` to apply the cleanup directly.
@@ -358,7 +368,8 @@ Paste its prompt into a coding-agent session (Claude Code or similar) pointed at
 - After any sync that adds an unusually large batch to one channel (e.g. a full back-catalog dump).
 - Periodically, regardless of volume, to catch cross-channel duplicates the per-channel tiers structurally can't see.
 
-That's exactly the trigger set [the automated audit hook](#automated-grouping-audits) below runs on your behalf if you set it up - the doc above is what it reads, and it applies the same rules a human session would. Running it by hand is the fallback if you'd rather not (or can't yet) configure that hook.
+[Automated grouping audits](#automated-grouping-audits) use those triggers during `sync`, and the same agent also runs on demand via `python run.py audit` or at the end of default `python run.py regroup`.
+It reads `docs/manual-grouping-prompt.md` and applies the same rules a manual session uses.
 
 ## API spend safeguards
 
@@ -459,17 +470,21 @@ Never commit that file - it carries a live YouTube session. If `YTDLP_COOKIES_FI
 
 ## Automated grouping audits
 
-`src/registry/grouping_audit.py` hands the registry to a subscription-based coding-agent CLI (Claude Code by default) for the judgment-heavy review described in [keeping song grouping accurate](#guide-keeping-song-grouping-accurate), automatically, as part of `sync`.
+`src/registry/grouping_audit.py` hands the local registry to a subscription-based coding-agent CLI (Claude Code by default) for the judgment-heavy review described in [keeping song grouping accurate](#guide-keeping-song-grouping-accurate).
+It runs automatically during `sync` when a trigger fires, on demand via `python run.py audit` (with `--prompt "..."` for extra one-off instructions), and at the end of default `python run.py regroup` when free-tier grouping creates new songs.
 
-**This needs its own one-time setup and does nothing out of the box.** It shells out to a CLI (`claude -p` by default) that must already be installed *and authenticated* on the machine running `sync` - there is no API key for this in `.env`, the subprocess inherits whatever login state that CLI already has. The agent reaches the registry through the same local working copy `sync` already pulled (see [Git-synced registry database](#git-synced-registry-database)) - a plain local SQLite file, no git operations needed for this routine path. If the agent CLI isn't available, `sync` logs a one-line warning and moves on; the audit is skipped, the sync itself is not affected.
+**This needs its own one-time setup and does nothing out of the box.**
+It shells out to a CLI (`claude -p` by default) that must be installed and authenticated on the machine running the audit; the subprocess inherits that CLI's login state and uses no `.env` API key.
+The agent reads and writes the local SQLite working copy (`data/.registry_working.db`, see [Git-synced registry database](#git-synced-registry-database)) directly with no git operations.
+If the agent CLI is unavailable, the audit logs a warning and is skipped without failing the calling command.
 
-Three independent triggers, checked after every `sync`, any one of which is enough:
+During `sync`, three independent triggers are checked before pushing, any one of which is enough:
 
 | Trigger | Fires when | Scope handed to the agent |
 |---|---|---|
 | New channel | A channel appeared in `channels` this sync | Just that channel's full catalog |
 | Volume spike | One channel's new-upload count this sync ≥ `GROUPING_AUDIT_VOLUME_THRESHOLD` | Just that channel |
-| Periodic backstop | `GROUPING_AUDIT_EVERY_N_SYNCS` syncs have passed with neither of the above | A general cross-channel duplicate sweep |
+| Periodic backstop | `GROUPING_AUDIT_EVERY_N_SYNCS` syncs have passed since the last audit | A general cross-channel duplicate sweep |
 
 Override in `.env`:
 
@@ -480,7 +495,9 @@ GROUPING_AUDIT_VOLUME_THRESHOLD=50    # new uploads on one channel in one sync t
 GROUPING_AGENT_TIMEOUT=3600           # seconds to wait before giving up on the agent
 ```
 
-The agent runs headless (its prompt piped over stdin, one shot, no back-and-forth), reads `docs/manual-grouping-prompt.md` for the grouping rules, and applies fixes directly to the local working copy - safe here because this is a lone unattended pass with nothing else writing to it at the same time, and its edits become part of what `sync` pushes back to the data repo once it finishes.
+The agent runs headless (prompt piped over stdin, one shot), reads `docs/manual-grouping-prompt.md` for the grouping rules, and applies fixes directly to the local working copy.
+During `sync`, those edits are included when `sync` pushes to the data repo.
+After `python run.py audit` or `python run.py regroup`, the edits stay local until you run `python run.py push`.
 It also adds any new judgment call not already covered to that doc's "Worked examples" section, so later audits apply it instead of re-deriving it.
 
 It's safe to run alongside routine syncs, and safe to skip a cycle if the agent CLI isn't available: a missed correction just sits as a minor chart inaccuracy until the next audit catches it. `view_snapshots` keys on `video_id`, not `song_id`, and a chart re-aggregates through `videos.song_id` at render time - so a late grouping fix never loses or corrupts anything already collected.
