@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from render.overlay import (
@@ -124,16 +125,8 @@ def _trim_input_args(raw_clip, trim_start=0.0, trim_duration=None):
     return [*args, "-i", raw_clip]
 
 
-# Song video is encoded without audio (-an); encode_song muxes one continuous
-# audio track afterward (see _build_mux_audio_cmd). Fragmenting a clip's
-# soundtrack across separately-encoded pieces and stitching them produces
-# audible AAC seams at every boundary - and those boundaries land exactly
-# when the overlay wipes on or off.
-#
-# Transition clips still carry their own audio (acrossfade inside the
-# filter graph). Their trailing output `-t` caps whichever stream ran long
-# after CFR retiming / acrossfade, so concatenate_clips doesn't have to
-# pad a few dozen ms of near-silence at each song/transition seam.
+# Song and transition pieces carry video only (-an); concatenate_clips builds
+# the compilation's single audio track directly from the raw clips.
 def _build_song_video_cmd(codec, raw_clip, overlay_png, cw, ch, fps, trim_start, trim_duration,
                           overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
                           out_path):
@@ -182,7 +175,7 @@ def _probe_duration(path):
         return None
 
 
-# encode_song reads audio across a raw clip's whole window, right up to
+# concatenate_clips reads audio across a raw clip's whole window, right up to
 # its tail (and edge clips include their bare bookends), so a clip whose
 # audio track is drastically shorter than its video - seen on some yt-dlp
 # downloads, e.g. a botched video+audio merge where one track truncates
@@ -799,37 +792,35 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
     )
 
 
+_AUDIO_SAMPLE_RATE = 48000
+_HARD_CUT_FADE_MS = 5
+
+
+@dataclass(frozen=True)
+class SongPiece:
+    """One encoded song segment and the raw-clip info needed for final assembly."""
+    video_path: str
+    raw_clip: str
+    head_trim: float
+    tail_trim: float
+    transition_after: str | None = None
+
+
 def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
                 codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR):
     """
-    CPU/GPU-bound stage: builds this clip's own timeline -
+    Encode one video-only song segment with its overlay timeline:
 
         [bare (edge clips only)] -> overlay wipes in -> static overlay
         -> overlay wipes out -> [bare (edge clips only)]
 
-    - as one ffmpeg video encode, then muxes a single continuous audio
-    track from the same raw window. One graph (see build_song_filter_
-    complex) keeps the 24->30 retiming continuous across overlay wipes;
-    splitting those into separately-encoded phases restarts pulldown at
-    the appear/disappear seams and drifts A/V even with continuous audio.
-    The wipe-in/out windows are `overlay_duration` seconds each
-    (from style's transition config) and live entirely inside this clip's
-    own footage; the bare bookend windows only exist for the first/last
-    song in the countdown (head_trim/tail_trim == 0), since every other
-    clip instead hands that space to encode_transition to cross-fade into
-    its neighbor - see run_pipeline for how head_trim/tail_trim are chosen.
-
-    Runs in the encode pool - sized to match actual hardware/software encode
-    capacity, independently of how many downloads are in flight. Leaves
-    raw_clip on disk - the transition-building stage still needs the
-    clip's true (untrimmed) edges, and it stays there permanently after
-    that too, since it lives in the raw-clip cache (see RAW_CACHE_DIR).
-
-    `clips_dir` is where this run's own output (segments, the overlay PNG)
-    lands - a per-chart subfolder chosen by the caller, kept separate from
-    RAW_CACHE_DIR's global by-video-ID cache and from every other chart's
-    output.
+    One filter graph (see build_song_filter_complex) keeps frame-rate
+    conversion continuous across the overlay wipes. The wipe-in/out windows
+    are `overlay_duration` seconds each; bare bookend windows appear only for
+    edge clips (head_trim/tail_trim == 0), while interior boundaries are
+    rendered by encode_transition. Leaves `raw_clip` in RAW_CACHE_DIR for
+    transition encoding and final audio assembly.
     """
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
@@ -853,11 +844,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     overlay_enter       = transition_cfg.get("overlay_type", "wiperight")
     overlay_exit        = transition_cfg.get("overlay_exit_type", "wipeleft")
     overlay_duration    = transition_cfg.get("overlay_duration", 0.5)
-    # The bare bookend windows (edge clips only) stand in for what an actual
-    # transition segment would otherwise supply, so they're sized to match
-    # that segment's duration, not the overlay wipe's own (usually shorter)
-    # duration - otherwise an edge clip's intro/outro would run a different
-    # length than the crossfade every interior clip gets instead.
+    # Bare bookend windows on edge clips match the transition duration so
+    # intro/outro pacing aligns with interior crossfades.
     boundary_duration   = transition_cfg.get("duration", 1.0)
 
     full_dur = _cached_duration(raw_clip)
@@ -876,29 +864,15 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             f"to fit a {overlay_duration}s overlay transition on each side."
         )
 
-    video_only = f"{clips_dir}/seg_{slug}_rank{rank}_video.mp4"
     try:
         _run_ffmpeg(
             _build_song_video_cmd, codec,
             (raw_clip, overlay_png, cw, ch, fps, window_start, window_dur,
              overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
-             video_only),
+             final_clip),
             f"OVERLAY[rank {rank}]",
         )
-
-        # Mux audio to the video's *actual* duration (after CFR retiming),
-        # not the theoretical window length. A sub-1% atempo closes any
-        # leftover gap without inserting silence - same approach
-        # concatenate_clips uses at song boundaries.
-        video_dur = _probe_video_duration(video_only) or window_dur
-        _run_ffmpeg(
-            _build_mux_audio_cmd, codec,
-            (video_only, raw_clip, window_start, window_dur, video_dur, final_clip),
-            f"MUX[rank {rank}]",
-        )
     finally:
-        if os.path.exists(video_only):
-            os.remove(video_only)
         if os.path.exists(overlay_png):
             os.remove(overlay_png)
 
@@ -914,10 +888,9 @@ def _build_transition_cmd(codec, clip_a, clip_b, cw, ch, fps, video_transition, 
         "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
         "-t", str(duration), "-i", clip_b,
         "-filter_complex", build_transition_filter_complex(cw, ch, video_transition, duration, fps),
-        "-map", "[vout]", "-map", "[aout]",
+        "-map", "[vout]", "-an",
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
-        "-c:a", "aac", "-ar", "48000", "-b:a", "128k",
         "-t", str(duration),
         "-y", out_path,
     ]
@@ -925,181 +898,156 @@ def _build_transition_cmd(codec, clip_a, clip_b, cw, ch, fps, video_transition, 
 
 def encode_transition(clip_a, clip_b, cw, ch, fps, out_path, codec=None, video_transition="fade", duration=1.0):
     """
-    Builds the short (~`duration`-second) boundary segment stitched between
-    two adjacent clips' bare footage instead of re-encoding the whole
-    compilation for a single crossfade - small enough to run once per
-    boundary, in parallel, alongside the rest of the encode work. Each
-    clip's own overlay wipe-in/fade-out already happened inside encode_song,
-    so there's no overlay involved here at all (see build_transition_
-    filter_complex).
+    Encode the short video-only transition piece between two adjacent clips'
+    bare footage (see build_transition_filter_complex).
     """
     _run_ffmpeg(_build_transition_cmd, codec, (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path),
                 f"TRANSITION[{os.path.basename(out_path)}]")
     return out_path
 
 
-def _build_mux_audio_cmd(codec, video_path, raw_clip, audio_start, source_audio_duration,
-                         video_duration, out_path):
-    # video_path already carries this song's final one-pass video (see
-    # encode_song) - stream-copied here, not re-encoded again. atempo
-    # stretches the planned source window to the video's actual duration
-    # after CFR retiming (usually a few dozen ms). -shortest is a backstop
-    # if AAC frame sizing still leaves a hair of slack.
-    tempo = 1.0
-    if video_duration and source_audio_duration:
-        tempo = max(0.5, min(2.0, source_audio_duration / video_duration))
-    return [
-        "ffmpeg",
-        "-i", video_path,
-        "-ss", str(audio_start), "-t", str(source_audio_duration), "-i", raw_clip,
-        "-filter_complex", f"[1:a]atempo={tempo:.6f},asetpts=PTS-STARTPTS[aout]",
-        "-map", "0:v", "-map", "[aout]",
-        "-c:v", "copy",
-        "-c:a", "aac", "-ar", "48000", "-b:a", "128k",
-        "-shortest",
-        "-y", out_path,
-    ]
-
-
-def _probe_video_duration(path):
+def _probe_frame_count(path):
+    """Count video packets in an encoded piece file via ffprobe."""
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v",
-         "-show_entries", "stream=duration",
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets",
          "-of", "default=noprint_wrappers=1:nokey=1", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     try:
-        return float(result.stdout.strip().splitlines()[0])
+        count = int(result.stdout.strip().splitlines()[0])
+        return count if count > 0 else None
     except (ValueError, IndexError):
         return None
 
 
-def _write_concat_filter_script(path, clip_paths, cw, ch, fps, audio=True):
+def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps):
     """
-    Writes a concat-FILTER graph (not the concat demuxer) joining every
-    clip in `clip_paths`, to a script file rather than inline on the
-    ffmpeg command line - see concatenate_clips for why the filter is
-    used at all, and _build_concat_filter_cmd for why this is a file
-    (`-filter_complex_script`) instead of a `-filter_complex` argument.
+    Build the single assembly filter graph: video concat of every encoded
+    segment and transition piece, plus one continuous 48 kHz stereo audio
+    track sliced from the raw clips by exact sample counts derived from the
+    probed video frame counts.
 
-    `audio=False` omits the audio branch entirely (video-only joins).
-
-    When audio is kept (every current caller), each piece's audio branch
-    gets a tiny atempo correction to exactly fill that piece's own video
-    duration before the concat node. No transition command upstream can
-    be trusted to land video and audio on the exact same frame/sample
-    boundary - AAC's 1024-sample frame size doesn't divide evenly into an
-    arbitrary cut point, so a piece's audio routinely comes out a few
-    dozen milliseconds off its own video, even after those commands cap
-    both streams to their intended duration. A sub-1%, inaudible speed
-    adjustment closes that gap without inserting silence (which would
-    leave an audible dropout at the end of any short segment).
+    Returns `(video_pieces, graph_text)`.
     """
-    parts = []
-    for i, clip_path in enumerate(clip_paths):
-        parts.append(
+    video_pieces = []
+    for i, song in enumerate(songs):
+        video_pieces.append(song.video_path)
+        if i < len(songs) - 1 and song.transition_after:
+            video_pieces.append(song.transition_after)
+
+    n_vid = len(video_pieces)
+    parts = [
+        (
             f"[{i}:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
             f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},setsar=1[v{i}]"
         )
-        if audio:
-            video_duration = _probe_video_duration(clip_path)
-            audio_duration = _probe_audio_duration(clip_path)
-            tempo = 1.0
-            if video_duration and audio_duration:
-                tempo = max(0.5, min(2.0, audio_duration / video_duration))
-            parts.append(f"[{i}:a]atempo={tempo:.6f},asetpts=PTS-STARTPTS[a{i}]")
-    n = len(clip_paths)
-    if audio:
-        concat_inputs = "".join(f"[v{i}][a{i}]" for i in range(n))
-        parts.append(f"{concat_inputs}concat=n={n}:v=1:a=1[vout][aout]")
-    else:
-        concat_inputs = "".join(f"[v{i}]" for i in range(n))
-        parts.append(f"{concat_inputs}concat=n={n}:v=1:a=0[vout]")
+        for i in range(n_vid)
+    ]
+    video_inputs = "".join(f"[v{i}]" for i in range(n_vid))
+    parts.append(f"{video_inputs}concat=n={n_vid}:v=1:a=0[vout]")
+
+    seg_samples = [round(frames * _AUDIO_SAMPLE_RATE / fps) for frames in seg_frames]
+    hard_cut_fade = round(_AUDIO_SAMPLE_RATE * _HARD_CUT_FADE_MS / 1000)
+
+    head_overlap = [0] * len(songs)
+    tail_overlap = [0] * len(songs)
+    join_samples = []
+    for i in range(len(songs) - 1):
+        if trans_frames[i]:
+            overlap = round(trans_frames[i] * _AUDIO_SAMPLE_RATE / fps)
+            tail_overlap[i] = overlap
+            head_overlap[i + 1] = overlap
+            join_samples.append(overlap)
+        else:
+            # Missing transition piece: 5 ms crossfade across the cut keeps
+            # total duration unchanged and avoids a click at the boundary.
+            tail_overlap[i] = hard_cut_fade
+            join_samples.append(hard_cut_fade)
+
+    for i, song in enumerate(songs):
+        in_idx = n_vid + i
+        start_sample = max(0, round(song.head_trim * _AUDIO_SAMPLE_RATE) - head_overlap[i])
+        total_samples = head_overlap[i] + seg_samples[i] + tail_overlap[i]
+        end_sample = start_sample + total_samples
+        out_tag = "aout" if len(songs) == 1 else f"a{i}"
+        # first_pts=0 anchors sample 0 to container time 0 when a raw clip's
+        # audio stream starts past 0; apad fills clips whose audio ends early.
+        parts.append(
+            f"[{in_idx}:a]aresample={_AUDIO_SAMPLE_RATE}:first_pts=0,"
+            f"aformat=sample_fmts=fltp:sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo,"
+            f"apad,atrim=start_sample={start_sample}:end_sample={end_sample},"
+            f"asetpts=PTS-STARTPTS[{out_tag}]"
+        )
+
+    if len(songs) > 1:
+        current = "a0"
+        for i, ns in enumerate(join_samples):
+            out_tag = "aout" if i == len(join_samples) - 1 else f"am{i}"
+            parts.append(f"[{current}][a{i + 1}]acrossfade=ns={ns}:o=1[{out_tag}]")
+            current = out_tag
+
+    return video_pieces, ";\n".join(parts)
+
+
+def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps):
+    """Write the assembly filter graph to `path` and return the ordered video pieces."""
+    video_pieces, graph = _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps)
     with open(path, "w", encoding="utf-8") as f:
-        f.write(";\n".join(parts))
+        f.write(graph)
+    return video_pieces
 
 
-def _build_concat_filter_cmd(codec, clip_paths, filter_script, fps, output_path, audio=True):
+def _build_concat_filter_cmd(codec, input_paths, filter_script, fps, output_path):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     inputs = []
-    for path in clip_paths:
+    for path in input_paths:
         inputs += ["-i", path]
-    maps = ["-map", "[vout]"]
-    audio_out_args = ["-an"]
-    if audio:
-        maps += ["-map", "[aout]"]
-        audio_out_args = ["-c:a", "aac", "-ar", "48000", "-b:a", "128k"]
     return [
         "ffmpeg", *inputs,
         "-filter_complex_script", filter_script,
-        *maps,
+        "-map", "[vout]", "-map", "[aout]",
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
-        *audio_out_args,
+        "-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "128k",
         "-y", output_path,
     ]
 
 
-def concatenate_clips(clip_paths, output_path="final_compilation.mp4", codec=None, cw=None, ch=None, fps=None, audio=True):
+def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30):
     """
-    Assembles the whole compilation from every song's segment + the
-    transitions between them (run_pipeline). Safe to call concurrently -
-    the concat list/filter script name is derived from output_path rather
-    than shared, and logging goes through the thread-safe _log().
-
-    By default the video track is a plain stream copy (no re-encode) and
-    only audio is re-encoded - see below. Pass cw/ch/fps to fully re-encode
-    the video too instead, which every current caller does: every clip_path
-    here came out of its own independent ffmpeg process, and each one
-    writes its own fresh SPS/PPS at the start of its bitstream even with
-    identical settings - stream-copying them together leaves those
-    parameter-set changes embedded mid-stream. Most software decoders
-    shrug that off, but it visibly breaks playback (freeze/black frames
-    right at the seam) in players leaning on hardware decode (such as VLC,
-    Discord's embedded player, and mobile players). A stream copy is only
-    safe here when the caller can guarantee every input segment came from
-    the exact same encode session.
-
-    Audio is always re-encoded (not copied): each piece's AAC audio was
-    encoded independently and its duration is rarely an exact multiple of
-    AAC's 1024-sample frame size, so naively stitching the encoded
-    bitstreams together drifts by a fraction of a frame at every boundary,
-    producing non-monotonic DTS. Re-encoding audio here is cheap (audio
-    decode/encode is trivial next to video) and gives a continuous,
-    monotonically increasing timeline.
-
-    When cw/ch/fps are given (every current caller), this uses ffmpeg's
-    concat FILTER rather than the concat demuxer: the demuxer joins each
-    piece's independently-encoded AAC bitstream at the packet level without
-    stripping per-file encoder priming/padding samples, leaving a ~20-40ms
-    near-silent dropout audible as a hiccup at every splice. The concat
-    filter fully decodes every piece and splices raw frames and samples
-    inside one filter graph, so no per-piece encoder artifact survives into
-    the join.
+    Assemble the final compilation in one ffmpeg run from `songs` (ordered
+    SongPiece entries). Video pieces are concatenated and re-encoded into one
+    continuous H.264 stream (so every boundary shares one SPS/PPS for hardware
+    decoders). Audio is built directly from the raw clips in the same filter
+    graph, cut by exact sample counts derived from each video piece's probed
+    frame count, crossfaded across every join, and AAC-encoded once.
     """
-    _log(f"  Concatenating {len(clip_paths)} segment(s) -> {output_path}...")
-    if cw is not None:
-        filter_script = f"{output_path}.filter.txt"
-        _write_concat_filter_script(filter_script, clip_paths, cw, ch, fps, audio=audio)
-        try:
-            _run_ffmpeg(_build_concat_filter_cmd, codec, (clip_paths, filter_script, fps, output_path, audio),
-                        f"CONCAT[{os.path.basename(output_path)}]")
-        finally:
-            os.remove(filter_script)
-        return
+    seg_frames = []
+    trans_frames = []
+    for i, song in enumerate(songs):
+        frames = _probe_frame_count(song.video_path)
+        if frames is None:
+            raise RuntimeError(f"CONCAT failed: could not read frame count for {song.video_path}")
+        seg_frames.append(frames)
+        if i < len(songs) - 1 and song.transition_after:
+            t_frames = _probe_frame_count(song.transition_after)
+            if t_frames is None:
+                raise RuntimeError(f"CONCAT failed: could not read frame count for {song.transition_after}")
+            trans_frames.append(t_frames)
+        else:
+            trans_frames.append(0)
 
-    list_file = f"{output_path}.concat.txt"
-    with open(list_file, "w", encoding="utf-8") as f:
-        for path in clip_paths:
-            abs_path = os.path.abspath(path).replace("\\", "/")
-            f.write(f"file '{abs_path}'\n")
+    filter_script = f"{output_path}.filter.txt"
+    video_pieces = _write_concat_filter_script(filter_script, songs, seg_frames, trans_frames, cw, ch, fps)
+    _log(f"  Concatenating {len(video_pieces)} segment(s) -> {output_path}...")
+    input_paths = video_pieces + [song.raw_clip for song in songs]
     try:
-        result = subprocess.run([
-            "ffmpeg", "-f", "concat", "-safe", "0", "-i", list_file,
-            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "128k",
-            "-y", output_path,
-        ], capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if result.returncode != 0:
-            raise RuntimeError(f"CONCAT failed (ffmpeg exit {result.returncode}): {result.stderr[-500:]}")
+        _run_ffmpeg(
+            _build_concat_filter_cmd, codec,
+            (input_paths, filter_script, fps, output_path),
+            f"CONCAT[{os.path.basename(output_path)}]",
+        )
     finally:
-        os.remove(list_file)
+        if os.path.exists(filter_script):
+            os.remove(filter_script)

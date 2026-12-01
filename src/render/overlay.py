@@ -385,14 +385,13 @@ def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_
     bare copy and an overlaid copy from that same stream, trim the timeline
     pieces from those copies, wipe overlay on/off with xfade, then concat.
 
-    Keeping this in one graph (instead of separate per-phase encodes) means
-    the 24->30 retiming never restarts at an overlay wipe - splitting into
-    separate phase encodes creates seams where A/V drifts even with a
-    continuous audio mux.
+    Keeping this in one graph means the 24->30 retiming never restarts at an
+    overlay wipe, so the video stays in step with the audio track across
+    the wipes.
 
     Inputs: 0 = raw clip already trimmed to this segment's window, 1 = the
-    overlay PNG looped for `total_duration`. Video only - audio is muxed
-    afterward as one continuous track (see encode_song).
+    overlay PNG looped for `total_duration`. Video only - the final assembly
+    builds the audio track (see concatenate_clips).
 
     Relative timeline inside the trimmed input:
         [0, lead_bare)                          bare (edge clips only)
@@ -486,20 +485,15 @@ def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_
 
 def build_transition_filter_complex(cw, ch, video_transition, duration, fps=30):
     """
-    Pure clip-to-clip crossfade between two adjacent clips' bare footage.
-    By the time footage reaches this boundary, each clip has already wiped
-    its own overlay off (see build_song_filter_complex) during its own
-    encode, using up the `duration` seconds this transition sits between -
-    so both sides are plain video here, no overlay involved.
+    Video-only clip-to-clip crossfade between two adjacent clips' bare footage.
+    Each clip wipes its own overlay off during encode_song, so both sides are
+    plain video here.
 
-    Inputs: 0 = clip A's video+audio (its last `duration`s), 1 = clip B's
-    video+audio (its first `duration`s).
+    Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s).
     """
     def _bg(idx, tag):
-        # fps is forced here (not just at final encode) because xfade
-        # blends clip A's and clip B's video directly - if their source
-        # frame rates differ (common across YouTube clips), xfade sees
-        # mismatched frame pacing on its two inputs and blends unevenly.
+        # Match frame rate before xfade so clips with different source frame
+        # rates blend evenly.
         return (
             f"[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
             f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps}[{tag}]"
@@ -508,18 +502,10 @@ def build_transition_filter_complex(cw, ch, video_transition, duration, fps=30):
     return (
         f"{_bg(0, 'bgA')};"
         f"{_bg(1, 'bgB')};"
-        # xfade and acrossfade disagree on what happens after the blend
-        # window: acrossfade stops sharply at exactly `duration`, but xfade
-        # (offset=0) keeps playing clip B's remaining frames past that point
-        # instead of ending there. Clip B's demuxed/retimed frame count
-        # rarely lands exactly on `duration`, so that tail is usually a few
-        # extra frames of unblended clip-B video with no matching audio -
-        # audibly, a brief dead-air stutter right at the end of every
-        # transition. Trimming [vout] back to `duration` keeps video and
-        # audio the same length so the two segments splice cleanly.
+        # xfade (offset=0) keeps emitting clip B's remaining frames past
+        # `duration`; trim caps the transition piece to the target length.
         f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
-        f"trim=duration={duration},setpts=PTS-STARTPTS[vout];"
-        f"[0:a][1:a]acrossfade=d={duration}[aout]"
+        f"trim=duration={duration},setpts=PTS-STARTPTS[vout]"
     )
 
 

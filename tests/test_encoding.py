@@ -492,9 +492,8 @@ class EnsureRawQualityTest(unittest.TestCase):
 
 class EncodeSongSinglePassTest(unittest.TestCase):
     """
-    Guards encode_song's one-pass video encode + continuous audio mux:
-    one ffmpeg video graph for the whole timeline (see build_song_filter_
-    complex), then a mux that matches audio to the probed video duration.
+    Guards encode_song's single-pass video-only segment encode (see
+    build_song_filter_complex).
     """
 
     def setUp(self):
@@ -509,13 +508,11 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         p1.start(); self.addCleanup(p1.stop)
         p2 = mock.patch.object(encoding, "_cached_duration", return_value=20.0)
         p2.start(); self.addCleanup(p2.stop)
-        p3 = mock.patch.object(encoding, "_probe_video_duration", return_value=18.0)
+        p3 = mock.patch.object(encoding.os.path, "exists", return_value=True)
         p3.start(); self.addCleanup(p3.stop)
-        p4 = mock.patch.object(encoding.os.path, "exists", return_value=True)
-        p4.start(); self.addCleanup(p4.stop)
-        p5 = mock.patch.object(encoding.os, "remove")
-        self.remove_mock = p5.start()
-        self.addCleanup(p5.stop)
+        p4 = mock.patch.object(encoding.os, "remove")
+        self.remove_mock = p4.start()
+        self.addCleanup(p4.stop)
 
     def _encode(self, **overrides):
         kwargs = dict(
@@ -526,20 +523,21 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         kwargs.update(overrides)
         return encoding.encode_song(**kwargs)
 
-    def test_encodes_video_once_then_muxes_audio_to_probed_duration(self):
+    def test_encodes_video_only_segment_in_one_pass(self):
         with mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
-            self._encode(head_trim=1.0, tail_trim=1.0)
+            out = self._encode(head_trim=1.0, tail_trim=1.0)
 
-        self.assertEqual(run_ffmpeg.call_count, 2)
-        video_call, mux_call = run_ffmpeg.call_args_list
+        self.assertEqual(out, "clips/seg_song_rank1.mp4")
+        run_ffmpeg.assert_called_once()
+        video_call = run_ffmpeg.call_args
         self.assertIs(video_call.args[0], encoding._build_song_video_cmd)
-        self.assertIs(mux_call.args[0], encoding._build_mux_audio_cmd)
-        # Interior clip: no lead/trail bare; window is full_dur - trims = 18s.
-        # Mux gets (video_only, raw, window_start=1.0, source_dur=18.0, video_dur=18.0, final).
-        mux_args = mux_call.args[2]
-        self.assertEqual(mux_args[2], 1.0)   # audio_start
-        self.assertEqual(mux_args[3], 18.0)  # source_audio_duration
-        self.assertEqual(mux_args[4], 18.0)  # probed video_duration
+        video_args = video_call.args[2]
+        self.assertEqual(video_args[5], 1.0)   # trim_start
+        self.assertEqual(video_args[6], 18.0)  # trim_duration
+        self.assertEqual(video_args[12], "clips/seg_song_rank1.mp4")
+        cmd = encoding._build_song_video_cmd(None, *video_args)
+        self.assertIn("-an", cmd)
+        self.remove_mock.assert_called_once_with("clips/overlay_song_rank1.png")
 
     def test_edge_clip_passes_lead_and_trail_bare_into_video_cmd(self):
         with mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
@@ -559,8 +557,92 @@ class EncodeSongSinglePassTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self._encode()
 
-        # video_only + overlay_png both get a cleanup attempt
-        self.assertGreaterEqual(self.remove_mock.call_count, 2)
+        self.remove_mock.assert_called_once_with("clips/overlay_song_rank1.png")
+
+
+class TransitionAndAssemblyCmdTest(unittest.TestCase):
+    """Guards video-only transitions and continuous-audio assembly graph construction."""
+
+    def test_transition_cmd_is_video_only(self):
+        with mock.patch.object(encoding, "_cached_duration", return_value=15.0):
+            cmd = encoding._build_transition_cmd(
+                None, "raw_a.mp4", "raw_b.mp4", 1920, 1080, 30, "fade", 0.6, "trans.mp4",
+            )
+        self.assertIn("-an", cmd)
+        self.assertNotIn("-c:a", cmd)
+        self.assertNotIn("[aout]", cmd)
+        fg = cmd[cmd.index("-filter_complex") + 1]
+        self.assertNotIn("acrossfade", fg)
+        self.assertIn("[vout]", fg)
+
+    def test_concat_filter_graph_builds_sample_exact_audio_with_transitions(self):
+        songs = [
+            encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.6, transition_after="t01.mp4"),
+            encoding.SongPiece("seg1.mp4", "raw1.mp4", 0.6, 0.6, transition_after="t12.mp4"),
+            encoding.SongPiece("seg2.mp4", "raw2.mp4", 0.6, 0.0, transition_after=None),
+        ]
+        # 30 fps -> 1600 samples/frame; 18 trans frames -> 28800 samples.
+        video_pieces, graph = encoding._build_concat_filter_graph(
+            songs, seg_frames=[162, 144, 162], trans_frames=[18, 18, 0],
+            cw=1920, ch=1080, fps=30,
+        )
+        self.assertEqual(video_pieces, ["seg0.mp4", "t01.mp4", "seg1.mp4", "t12.mp4", "seg2.mp4"])
+        self.assertNotIn("atempo", graph)
+        self.assertIn("concat=n=5:v=1:a=0[vout]", graph)
+        # Raw inputs start at index 5 (after the 5 video pieces).
+        self.assertIn(
+            "[5:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a0]",
+            graph,
+        )
+        self.assertIn(
+            "[6:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a1]",
+            graph,
+        )
+        self.assertIn(
+            "[7:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a2]",
+            graph,
+        )
+        self.assertIn("[a0][a1]acrossfade=ns=28800:o=1[am0]", graph)
+        self.assertIn("[am0][a2]acrossfade=ns=28800:o=1[aout]", graph)
+
+    def test_concat_filter_graph_handles_hard_cut_with_short_fade(self):
+        songs = [
+            encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.6, transition_after=None),
+            encoding.SongPiece("seg1.mp4", "raw1.mp4", 0.6, 0.0, transition_after=None),
+        ]
+        video_pieces, graph = encoding._build_concat_filter_graph(
+            songs, seg_frames=[100, 100], trans_frames=[0, 0],
+            cw=1920, ch=1080, fps=30,
+        )
+        self.assertEqual(video_pieces, ["seg0.mp4", "seg1.mp4"])
+        # 5 ms at 48 kHz = 240 samples; song 0 extends by 240, song 1 starts at 0.6s (28800).
+        self.assertIn("atrim=start_sample=0:end_sample=160240", graph)
+        self.assertIn("atrim=start_sample=28800:end_sample=188800", graph)
+        self.assertIn("[a0][a1]acrossfade=ns=240:o=1[aout]", graph)
+
+    def test_concat_filter_graph_supports_single_song(self):
+        songs = [encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.0, transition_after=None)]
+        video_pieces, graph = encoding._build_concat_filter_graph(
+            songs, seg_frames=[120], trans_frames=[0],
+            cw=1920, ch=1080, fps=30,
+        )
+        self.assertEqual(video_pieces, ["seg0.mp4"])
+        self.assertNotIn("acrossfade", graph)
+        self.assertIn("atrim=start_sample=0:end_sample=192000,asetpts=PTS-STARTPTS[aout]", graph)
+
+    def test_concatenate_clips_cleans_up_filter_script_on_failure(self):
+        songs = [encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.0)]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = f"{tmpdir}/final.mp4"
+            script = f"{out}.filter.txt"
+            with mock.patch.object(encoding, "_probe_frame_count", return_value=90), \
+                 mock.patch.object(encoding, "_run_ffmpeg", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    encoding.concatenate_clips(songs, output_path=out, cw=320, ch=180, fps=30)
+            self.assertFalse(encoding.os.path.exists(script))
 
 
 class SafeFilenameTest(unittest.TestCase):
