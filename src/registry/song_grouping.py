@@ -159,34 +159,75 @@ _TRAILING_MARKER_RE = re.compile(
 _GROUP_PROMPT = """\
 Classify YouTube uploads by the underlying song and artist.
 
-Merge formats of the same song: official MV, lyric video, dance practice, choreography
-video or demo, performance MV/video/film, special performance, stage practice, stage clip
-or cam, live clip or performance, showcase, concert, festival, broadcast or encore stage,
-member focus cams and fancams, plain audio, and visualizers. Different live occasions
-can contain the same song.
-
-Merge arrangements of the same song: remix (including named producer/DJ remixes),
-acoustic, instrumental, vocal, karaoke, a cappella, sped-up or slowed. Merge explicit
-language versions (Japanese Ver., English Ver., Chinese Ver.) and translated title pairs.
-Merge bare and themed version tags such as (Ver. A), (Fix ver.), (That Version),
-(SKZOO ver.), (Director's Cut), (Extended ver.), and (B-side).
+Merge uploads of the same song by the same artist:
+- Any presentation format: official MV, M/V, lyric video, ENG lyric video, dance
+  practice (any camera: fix, moving cam, close-up, front cam, vertical, day 1/2/3
+  progress), choreography video or demo, performance MV, video or film, special or
+  conceptual performance film and its rehearsal, stage practice, live clip, stage,
+  stage cam, broadcast stage, encore, showcase, concert or festival stage, fancam,
+  member focus cam, visualizer, plain audio, and game or avatar dance videos (ZEPETO).
+- Repeat broadcasts that differ only by date or show name, different live occasions
+  of the same song, and a cross-edit (교차 편집) of one song's stages.
+- Arrangements: remix (including named producer/DJ remixes), acoustic, instrumental,
+  vocal, karaoke, a cappella, sped-up, slowed, band ver., piano ver., live ver., and
+  any "(... Ver.)" tag, including bare Ver. A / Ver. B / Ver.1 / Ver.2, themed tags
+  (Winter ver., SKZOO ver., Halloween ver., Moonlight/Sunlight cut), Director's Cut,
+  Extended ver., Uncut, B-side, Plan A / Plan B, Part.1 / Part.2 cuts of one release,
+  and #1 MV / #2 Performance Video.
+- Language versions: (Japanese Ver.), (English Ver.), (Chinese Ver.), (Korean Ver.),
+  and explicit translated title pairs (Love Shot / 宣告 (Love Shot)).
+- The same song in another romanization or in native script (Supernova / 슈퍼노바),
+  and differences in stylized punctuation, spacing, brackets, an [MV] prefix,
+  abbreviation, or expansion.
+- An upload that names the song only by an unambiguous hashtag (#babystep).
+- A producer credit and a feat. credit that name the same collaborator. An upload of
+  the same language version can omit a headline feat. credit.
+- Self MVs, fan music video projects, and member-produced alternate edits of the song.
+- A combined talk-and-stage broadcast that includes an actual performance of the song.
 
 Match romanizations and artist names across scripts and formatting: PLAVE and
 PLAVE(플레이브), Eric Nam and Eric Nam (에릭남), and MIMI (OH MY GIRL) and
 MIMI(미미) (OH MY GIRL) each refer to the same artist.
 
-Keep different artists, numbered sequels (Song and Song 2), different same-language
-native-script song titles, multi-song medleys or combos ('Song A' & 'Song B'), covers,
-and different featuring or collaboration credits separate. An upload of the same
-language version can omit a headline featuring credit. Compare native-script song
-titles character by character. When the identity is uncertain, keep different songs separate.
+Keep these separate:
+- Different artists, even with the same title, including two artists' takes on one
+  OST title.
+- Numbered or qualified sequels: "Supernova" and "Supernova 2".
+- Native-script (Hangul, Japanese, Chinese) titles that differ by even one character,
+  unless they are an explicit language-version pair. Compare them character by
+  character.
+- Different feat. or collaboration credits (feat. X and feat. Y, or a version with an
+  added guest verse and one without).
+- Covers: "Original Song by X", cover contests, survival-show contestants, a self-cam
+  cover of another artist's song, and comedic MV parody series.
+- Medleys or combo videos that name two or more songs ('Candle' & 'I Feel You').
+- Per-member solo "Original Stage" takes where each member performs the whole song
+  alone.
+- A Ver. tag inside the quoted title that names an official mix ("CEREMONY (KARMA
+  Version)") or a special arrangement for a named occasion (Rock Ver. at a festival).
+- When the identity is uncertain, keep the uploads separate.
+
 Use [artist: X] labels as artist context. Use [tags: ...] only as a supporting hint.
 
-Reject non-song uploads: behind-the-scenes, making or shooting footage, MV commentary,
-reaction or 리액션 videos, fanchants or 응원법, release countdowns, poster or MD shoots,
-vlogs, talk segments, episodic documentaries, teasers, and trailers. Put each of those
-upload numbers in rejected. Keep combined interview and stage broadcasts that include
-an actual performance of the song.
+Reject non-song uploads and put each of their numbers in rejected:
+- Behind the scenes, making, MV behind, stage behind, MV shooting, shooting sketches,
+  메이킹, 비하인드, 촬영 현장, 촬영기, filming-set footage, NG cuts, and bloopers. In old
+  2010s titles, "BTS" can mean behind the scenes ('SHOCK' (BTS: Music Video pt.1)).
+- MV commentary, 코멘터리, MV 해석, and MV theory.
+- Reactions, 리액션, watch-alongs, and series that revisit other artists' MVs.
+- Fanchant and 응원법 guides.
+- Release countdowns, MV event milestone celebrations (달성 영상), and view-milestone
+  or pledge (공약) videos, even when they name a content type.
+- Poster, MD, and jacket shoots.
+- Vlogs, talk segments, episodes of the artist's own variety or vlog shows, dorm logs,
+  afterparty talks, standby or monitoring footage, greetings, announcements, and
+  episodic MV documentaries.
+- Teasers, trailers, 미리보기 previews, audio snippets or audio guides that span
+  several tracks, spots, viewing guides, tech demos, casting or fan-event promos,
+  encore VCRs that name no song, and concert history retrospectives.
+Real song titles can contain these words ("Behind U", "Behind The Shine", "Talk that
+Talk", "Small Talk", "BODY TALK", "Love Talk"). Judge the content, not the keyword:
+never reject a song performance because of a word in its title.
 
 Songs already tracked and their stable IDs:
 {existing}
