@@ -15,7 +15,7 @@ Usage:
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
 
-  python run.py decouple                  # clear song groupings so they can be redone (local working DB only, no pull/push)
+  python run.py decouple                  # clear song groupings so they can be redone
   python run.py decouple --genre kpop     # one genre only
 
   python run.py regroup                   # free grouping, then CLI review
@@ -24,14 +24,17 @@ Usage:
 
   python run.py clean-db                  # back up and clean the local registry
 
-  python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs (local working DB only, no pull/push)
+  python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs
   python run.py merge-versions --genre kpop  # one genre only
 
-  python run.py audit                     # force a grouping-quality audit on the local working DB (no pull/push)
+  python run.py audit                     # force a grouping-quality audit on the local working DB
   python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
 
   python run.py pull                      # rebuild the local working copy from the data repo's current state
   python run.py push                      # publish the local working copy's current state to the data repo
+
+Only `sync`, `pull`, and `push` reach the data repo; every other command
+that uses the registry works on the local working copy only.
 
 To stop a run, press Ctrl+C once and let it wrap up the current step
 (finishes any in-flight git commit/push so the data repo is never left
@@ -60,6 +63,10 @@ _YT_DLP_CHECK_INTERVAL = 24 * 60 * 60  # re-check at most once/day
 _PUSH_REMINDER = (
     "Local working copy updated - not pushed. Review the result, then "
     "`python run.py push` when you're ready to publish it to the data repo."
+)
+_AUDIT_PUSH_REMINDER = (
+    "Audit ran on the local working copy and nothing was pushed; "
+    "run `python run.py push` to publish its changes if it made any."
 )
 
 
@@ -257,7 +264,8 @@ def main():
     if args.command == "audit":
         from registry import grouping_audit
 
-        grouping_audit.run_manual_audit(extra_instructions=args.prompt)
+        if grouping_audit.run_manual_audit(extra_instructions=args.prompt):
+            print(_AUDIT_PUSH_REMINDER)
         return
 
     if args.command == "pull":

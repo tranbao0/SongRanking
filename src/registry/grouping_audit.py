@@ -35,11 +35,11 @@ from data already in the registry, no agent call needed to check:
 
 The agent runs headless (prompt piped over stdin, one-shot, no
 back-and-forth possible) with direct write access to the local working
-copy sync already pulled from the data repo (db.LOCAL_WORKING_DB_PATH)
-- it applies its own fixes rather than proposing a diff for a human, since
-this is a lone unattended pass with no concurrent writer to race. Runs
-between sync's own pull and push (see run.py), so its edits are part of
-what gets pushed back at the end. Launched with permission checks
+copy (db.LOCAL_WORKING_DB_PATH) - it applies its own fixes rather than
+proposing a diff for a human, since this is a lone unattended pass with
+no concurrent writer to race. Only `sync` pulls before and pushes after
+its audit; every other caller works on the local working copy only and
+leaves edits local until `push`. Launched with permission checks
 bypassed (see AGENT_CLI_COMMAND) - headless mode has no human to answer
 a permission prompt, so without that flag every edit the agent tries
 would be silently rejected and the audit would be a no-op.
@@ -255,9 +255,9 @@ shards finish" sections each contain their own backup/pull/push steps
 to you: do not run those commands, do not touch the data repo in any way, and do not
 pull or push the registry yourself. You are one unattended pass over the local working
 copy only, exactly as it exists on disk right now - whether it gets pulled before this
-run or pushed back after is entirely up to the process that invoked you (a sync, or an
-operator running `python run.py audit`), never something you do yourself. Skip those
-three sections; follow only the rules, worked examples, and apply/excise procedures.
+run or pushed back after is entirely up to the process that invoked you, never something
+you do yourself. Skip those three sections; follow only the rules, worked examples, and
+apply/excise procedures.
 
 Trigger and scope for this run:
 {scope}
@@ -437,7 +437,7 @@ def _invoke_agent(prompt: str) -> bool:
     return True
 
 
-def run_manual_audit(extra_instructions: str | None = None) -> None:
+def run_manual_audit(extra_instructions: str | None = None) -> bool:
     """
     Force an audit on request (`python run.py audit`),
     outside of any sync and regardless of whether audit_after_sync's
@@ -450,6 +450,8 @@ def run_manual_audit(extra_instructions: str | None = None) -> None:
     is appended to the built prompt verbatim so the operator can narrow
     or redirect this specific run (e.g. "only look at channel X") without
     that instruction persisting anywhere beyond this one invocation.
+
+    Returns whether the agent ran to completion.
     """
     print("  [grouping_audit] Triggering audit: manual run")
     prompt = _build_prompt("periodic", {}, extra_instructions=extra_instructions)
@@ -457,6 +459,7 @@ def run_manual_audit(extra_instructions: str | None = None) -> None:
     if ran:
         _save_state({"syncs_since_audit": 0, "last_audit_date": date.today().isoformat(),
                      "last_audit_reason": "manual"})
+    return ran
 
 
 def run_regroup_handoff(genre: str | None = None, new_song_count: int | None = None) -> bool:
