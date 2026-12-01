@@ -232,33 +232,28 @@ class GroupPromptTest(unittest.TestCase):
     """
 
     def test_rearranged_versions_are_declared_the_same_song(self):
-        """
-        2026-08-10 rule reversal: a remix/acoustic/instrumental/language
-        version now merges with the original instead of staying split -
-        see song_grouping's module docstring. The general "different
-        song" rule (native-script mismatch, a numbered sequel) must still
-        be present, just no longer tied to these terms.
-        """
+        """Arrangements merge while sequels and native-script differences stay separate."""
         prompt = song_grouping._GROUP_PROMPT.lower()
         for term in ("remix", "acoustic", "instrumental"):
             self.assertIn(term, prompt)
-        self.assertIn("same song", prompt)
-        self.assertIn("different song", prompt)  # still true for the general case
+        self.assertIn("merge uploads of the same song", prompt)
+        self.assertIn("numbered or qualified sequels", prompt)
+        self.assertIn("native-script", prompt)
 
     def test_behind_the_scenes_content_is_excluded(self):
         prompt = song_grouping._GROUP_PROMPT.lower()
-        self.assertIn("behind-the-scenes", prompt)
-        self.assertIn("upload numbers in rejected", " ".join(prompt.split()))
+        self.assertIn("behind the scenes", prompt)
+        self.assertIn("put each of their numbers in rejected", prompt)
 
     def test_tags_are_declared_a_hint_not_authoritative(self):
-        """
-        Tags must never be allowed to override what the title (especially
-        native-script text) says - see song_grouping's module docstring on
-        why only the AI tier, never a deterministic tier, reads them at all.
-        """
         prompt = song_grouping._GROUP_PROMPT.lower()
         self.assertIn("tags", prompt)
-        self.assertIn("hint", prompt)
+        self.assertIn("supporting hint", prompt)
+
+    def test_prompt_formats_with_settled_rules(self):
+        prompt = song_grouping._GROUP_PROMPT.format(existing="1: X", entries="1. Y", n=1)
+        self.assertIn("Original Stage", prompt)
+        self.assertIn("Judge the content, not the keyword", prompt)
 
 
 class VideoTagsLabelTest(unittest.TestCase):
