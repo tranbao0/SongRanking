@@ -77,7 +77,7 @@ class MergeVersionsTest(unittest.TestCase):
 
     def test_cancelling_changes_nothing(self):
         with mock.patch("builtins.input", return_value="no"):
-            self.assertEqual(merge_versions.merge_versions(), -1)
+            self.assertFalse(merge_versions.merge_versions())
         self.assertEqual(self._song_ids(), {1, 2, 3, 4})
         self.write_backup.assert_not_called()
 
@@ -85,13 +85,13 @@ class MergeVersionsTest(unittest.TestCase):
         for answer in ("y", "yes", "Y", ""):
             with self.subTest(answer=answer):
                 with mock.patch("builtins.input", return_value=answer):
-                    self.assertEqual(merge_versions.merge_versions(), -1)
+                    self.assertFalse(merge_versions.merge_versions())
         self.assertEqual(self._song_ids(), {1, 2, 3, 4})
 
     def test_confirming_merges_lowest_song_id_survives(self):
         with mock.patch("builtins.input", return_value="merge"):
-            removed = merge_versions.merge_versions()
-        self.assertEqual(removed, 1)
+            changed = merge_versions.merge_versions()
+        self.assertTrue(changed)
         self.assertEqual(self._song_ids(), {1, 3, 4})  # song 2 gone, nothing else touched
 
     def test_videos_are_reassigned_to_the_survivor(self):
@@ -128,12 +128,13 @@ class MergeVersionsTest(unittest.TestCase):
 
     def test_assume_yes_skips_the_prompt(self):
         with mock.patch("builtins.input", side_effect=AssertionError("must not prompt")):
-            self.assertEqual(merge_versions.merge_versions(assume_yes=True), 1)
+            self.assertTrue(merge_versions.merge_versions(assume_yes=True))
+        self.assertEqual(self._song_ids(), {1, 3, 4})
 
     def test_nothing_to_merge_is_a_no_op_without_prompting(self):
         merge_versions.merge_versions(assume_yes=True)  # merges the one real cluster
         with mock.patch("builtins.input", side_effect=AssertionError("must not prompt")):
-            self.assertEqual(merge_versions.merge_versions(), 0)
+            self.assertFalse(merge_versions.merge_versions())
 
     def test_genre_scope_leaves_other_genres_alone(self):
         self.conn.execute(

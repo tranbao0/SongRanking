@@ -37,7 +37,7 @@ cp data/.registry_working.db "data/registry-backup-$(date +%Y%m%d-%H%M%S).db"
 ```
 
 Check whether `data/.registry_working.db` holds unpushed local work before running `python run.py pull` or any command that calls `db.pull_to_local()` (such as `sync`).
-A pull always rebuilds the local working copy from scratch from the data repo and discards unpushed local edits (commands that operate on the local working copy only - `decouple`, `regroup`, `merge-versions`, and `audit` - do not pull or push automatically).
+A pull always rebuilds the local working copy from scratch from the data repo and discards unpushed local edits (commands that operate on the local working copy only - `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` - do not pull or push automatically).
 Look for signs of unpushed work (such as a lower `songs` count than expected or a recent `progress.json` entry with no matching push) before pulling.
 If a pull overwrites local work, `db.pull_to_local()` keeps the 3 most recent `data/registry.<timestamp>.pre-pull.db` backups before rebuilding.
 

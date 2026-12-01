@@ -72,7 +72,7 @@ Run with `python run.py sync`.
 
 ### 2. Chart engine
 
-A chart = genre + metric + time window, defined in `data/charts.yaml`, computed by `charts.py` from the local database only (no network calls).
+A chart = genre + metric + time window, defined in `data/charts.yaml`, computed by `charts.py` from the local database after refreshing view counts for its candidate videos.
 
 | Metric | Meaning |
 |---|---|

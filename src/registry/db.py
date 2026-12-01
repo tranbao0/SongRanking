@@ -196,12 +196,9 @@ def get_connection() -> sqlite3.Connection:
     to reflect the data repo's latest pushed state rather than whatever
     was last pulled.
 
-    If the file exists but isn't a readable SQLite database, schema
-    application raises - explicitly closed before that propagates rather
-    than left for garbage collection, since on Windows an unclosed
-    sqlite3.Connection still holds the underlying file open, and
-    pull_to_local's corrupted-file fallback needs to unlink() this same
-    path immediately after catching that error.
+    If schema application fails (for example, on a corrupted file), the
+    connection is closed before the error propagates so Windows does not
+    keep the file open.
     """
     LOCAL_WORKING_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(LOCAL_WORKING_DB_PATH)

@@ -57,6 +57,15 @@ from shared import config, shutdown
 
 _YT_DLP_CHECK_CACHE = config.YT_DLP_CHECK_CACHE
 _YT_DLP_CHECK_INTERVAL = 24 * 60 * 60  # re-check at most once/day
+_PUSH_REMINDER = (
+    "Local working copy updated - not pushed. Review the result, then "
+    "`python run.py push` when you're ready to publish it to the data repo."
+)
+
+
+def _print_push_reminder(changed: bool) -> None:
+    if changed:
+        print(_PUSH_REMINDER)
 
 
 def _release_parts(version: str) -> tuple[int, ...]:
@@ -218,9 +227,7 @@ def main():
         genres = args.genre or [None]
         if len(genres) > 1:
             parser.error("decouple takes at most one --genre")
-        decouple_mod.decouple(genre=genres[0], assume_yes=args.yes)
-        print("Local working copy updated - not pushed. Review the result, then "
-              "`python run.py push` when you're ready to publish it to the data repo.")
+        _print_push_reminder(decouple_mod.decouple(genre=genres[0], assume_yes=args.yes))
         return
 
     if args.command == "regroup":
@@ -229,9 +236,7 @@ def main():
         genres = args.genre or [None]
         if len(genres) > 1:
             parser.error("regroup takes at most one --genre")
-        regroup_mod.regroup_all(genre=genres[0], use_ai=args.ai)
-        print("Local working copy updated - not pushed. Review the result, then "
-              "`python run.py push` when you're ready to publish it to the data repo.")
+        _print_push_reminder(regroup_mod.regroup_all(genre=genres[0], use_ai=args.ai))
         return
 
     if args.command == "merge-versions":
@@ -240,15 +245,13 @@ def main():
         genres = args.genre or [None]
         if len(genres) > 1:
             parser.error("merge-versions takes at most one --genre")
-        merge_versions.merge_versions(genre=genres[0], assume_yes=args.yes)
-        print("Local working copy updated - not pushed. Review the result, then "
-              "`python run.py push` when you're ready to publish it to the data repo.")
+        _print_push_reminder(merge_versions.merge_versions(genre=genres[0], assume_yes=args.yes))
         return
 
     if args.command == "clean-db":
         from registry import db_hygiene
 
-        db_hygiene.clean_db(assume_yes=args.yes)
+        _print_push_reminder(db_hygiene.clean_db(assume_yes=args.yes))
         return
 
     if args.command == "audit":

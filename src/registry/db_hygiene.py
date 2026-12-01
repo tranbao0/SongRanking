@@ -97,11 +97,11 @@ def _preview_channel_cleanup(conn):
     return changed_flags, anchors
 
 
-def clean_db(assume_yes: bool = False) -> None:
+def clean_db(assume_yes: bool = False) -> bool:
     path = db.LOCAL_WORKING_DB_PATH
     if not path.is_file():
         print("  The local registry does not exist. Run pull first.")
-        return
+        return False
 
     uri = path.resolve().as_uri()
     with closing(sqlite3.connect(f"{uri}?mode=rw", uri=True)) as conn, conn:
@@ -126,9 +126,9 @@ def clean_db(assume_yes: bool = False) -> None:
         for row in legacy[:10]:
             print(f"    {row['title']}")
         if not (changed_flags or video_titles or song_titles or overlaps or legacy or anchors):
-            return
+            return False
         if not assume_yes and input("Apply these changes? [y/N] ").strip().lower() not in {"y", "yes"}:
-            return
+            return False
 
         now = datetime.now()
         backup = path.with_name(f"registry.{now:%Y%m%d-%H%M%S-%f}.pre-clean-db.db")
@@ -144,3 +144,4 @@ def clean_db(assume_yes: bool = False) -> None:
         conn.executemany("UPDATE songs SET channel_id = ? WHERE song_id = ?", anchors)
         conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", overlaps)
         db.reject_ungrouped_videos(conn, legacy, now.isoformat())
+        return True

@@ -64,7 +64,7 @@ class PipelineGroupingTest(unittest.TestCase):
         add_video(self.conn, "stage", "label", "NiziU 'Sour Grapes' Stage Clip")
         with mock.patch.object(db, "get_connection", return_value=self.conn), \
              mock.patch.object(regroup.grouping_audit, "run_regroup_handoff") as handoff:
-            self.assertEqual(regroup.regroup_all(), 2)
+            self.assertTrue(regroup.regroup_all())
         handoff.assert_not_called()
         self.assertEqual({r[0] for r in self.conn.execute("SELECT song_id FROM videos")}, {song_id})
         self.assertEqual({v["uploader"] for v in charts._video_rows(self.conn, "kpop")}, {"NiziU"})
@@ -234,7 +234,7 @@ class PipelineGroupingTest(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT is_shared FROM channels WHERE channel_id = ?", (label,)).fetchone()[0], 1)
                 return []
             find.side_effect = check_flags
-            self.assertEqual(merge_versions.merge_versions(assume_yes=True), 0)
+            self.assertTrue(merge_versions.merge_versions(assume_yes=True))
         self.assertEqual(self.conn.execute("SELECT is_shared FROM channels WHERE channel_id = ?", (label,)).fetchone()[0], 1)
 
     def test_cleanup_backs_up_before_refreshing_flags(self):
@@ -300,7 +300,7 @@ class PipelineGroupingTest(unittest.TestCase):
         with mock.patch.object(db, "get_connection", return_value=self.conn), \
              mock.patch.object(song_grouping, "call_gemini", return_value='{"groups":[],"rejected":[1]}'), \
              mock.patch.object(regroup.grouping_audit, "run_regroup_handoff") as handoff:
-            self.assertEqual(regroup.regroup_all(use_ai=True), 0)
+            self.assertTrue(regroup.regroup_all(use_ai=True))
         handoff.assert_not_called()
         self.assertEqual(self.conn.execute("SELECT video_id FROM rejected_videos").fetchone()[0], "reject")
         for table in ("videos", "view_snapshots", "songs"):

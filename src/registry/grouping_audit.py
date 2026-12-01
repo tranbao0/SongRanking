@@ -237,10 +237,8 @@ def _build_prompt(reason: str, details: dict, extra_instructions: str | None = N
 
     return f"""You are doing an unattended song-grouping quality audit on the K-pop registry
 at {db.LOCAL_WORKING_DB_PATH}, in the SongRanking project rooted at the current working
-directory. This is a local SQLite file, not the data repo directly - it's a working
-copy this sync run pulled from the data repo and will push back once everything
-(including this audit) is done, so editing it directly is exactly the right thing to do,
-not a workaround. This is a one-shot, non-interactive run - there is no human to ask a
+directory. This is the local SQLite working copy, not the data repo directly, so
+editing it directly is the right thing to do. This is a one-shot, non-interactive run - there is no human to ask a
 clarifying question, so make the conservative call (per the doc's "when unsure, don't
 merge" rule) rather than waiting on anything.
 

@@ -1,0 +1,185 @@
+"""
+Verifies that run.py prints the push reminder after local registry commands
+only when the local working copy changed.
+"""
+
+import io
+import tempfile
+import unittest
+import unicodedata
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from .context import add_channel, add_video
+
+import run
+from registry import db, discovery, grouping_audit, song_grouping
+
+PUSH_REMINDER = (
+    "Local working copy updated - not pushed. Review the result, then "
+    "`python run.py push` when you're ready to publish it to the data repo."
+)
+
+
+class PushReminderTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db_path = self.folder / ".registry_working.db"
+        self.enterContext(mock.patch.object(db, "LOCAL_WORKING_DB_PATH", self.db_path))
+        self.enterContext(mock.patch.object(discovery, "CHANNELS_DIR", self.folder))
+        self.enterContext(mock.patch.object(run.config, "load_env"))
+        self.enterContext(mock.patch.object(run.config, "configure_console"))
+        self.enterContext(mock.patch.object(grouping_audit, "run_regroup_handoff", return_value=False))
+
+    def _run_cli(self, *args: str) -> str:
+        with mock.patch("sys.argv", ["run.py", *args]), redirect_stdout(io.StringIO()) as out:
+            run.main()
+        return out.getvalue()
+
+    def _seed_grouped_song(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (1, 'UC_a', 'Dynamite', '2026-01-01')"
+            )
+            add_video(conn, "v1", "UC_a", title="Dynamite (Official MV)", song_id=1)
+            conn.commit()
+
+    def _seed_version_pair(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+                "(1, 'UC_a', 'Dynamite', '2026-01-01'), "
+                "(2, 'UC_a', 'Dynamite (Remix)', '2026-01-01')"
+            )
+            add_video(conn, "v1", "UC_a", title="Dynamite (Official MV)", song_id=1)
+            add_video(conn, "v2", "UC_a", title="Dynamite (Remix)", song_id=2)
+            conn.commit()
+
+    def _seed_cleanable_title(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            title = unicodedata.normalize("NFD", "한글")
+            conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (1, 'UC_a', ?, '2026-01-01')",
+                (title,),
+            )
+            add_video(conn, "v1", "UC_a", title=title, song_id=1)
+            conn.commit()
+
+    def test_decouple_prints_reminder_after_change(self):
+        self._seed_grouped_song()
+        output = self._run_cli("decouple", "--yes")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_decouple_omits_reminder_when_cancelled(self):
+        self._seed_grouped_song()
+        with mock.patch("builtins.input", return_value="no"):
+            output = self._run_cli("decouple")
+        self.assertIn("Cancelled - nothing was changed.", output)
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_decouple_omits_reminder_when_nothing_to_change(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            conn.commit()
+        output = self._run_cli("decouple")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_regroup_prints_reminder_after_grouping_videos(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            add_video(conn, "v1", "UC_a", title="Supernova (Official MV)")
+            conn.commit()
+        output = self._run_cli("regroup")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_regroup_prints_reminder_when_ai_only_rejects_uploads(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            add_video(conn, "v1", "UC_a", title="Unrelated Upload")
+            conn.commit()
+        with mock.patch.object(song_grouping, "call_gemini", return_value='{"groups":[],"rejected":[1]}'):
+            output = self._run_cli("regroup", "--ai")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_regroup_prints_reminder_when_only_shared_flags_change(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_label", "kpop", "Label")
+            conn.commit()
+        (self.folder / "kpop_manual.yaml").write_text(
+            "- channel_id: UC_label\n  shared: true\n", encoding="utf-8",
+        )
+        output = self._run_cli("regroup")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_regroup_omits_reminder_when_nothing_to_change(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            conn.commit()
+        output = self._run_cli("regroup")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_regroup_omits_reminder_when_ai_leaves_uploads_unassigned(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_a", "kpop", "Artist A")
+            add_video(conn, "v1", "UC_a", title="Unique Song")
+            conn.commit()
+        with mock.patch.object(song_grouping, "call_gemini", return_value=None):
+            output = self._run_cli("regroup", "--ai")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_merge_versions_prints_reminder_after_change(self):
+        self._seed_version_pair()
+        output = self._run_cli("merge-versions", "--yes")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_merge_versions_prints_reminder_when_only_shared_flags_change(self):
+        with closing(db.get_connection()) as conn:
+            add_channel(conn, "UC_label", "kpop", "Label")
+            conn.commit()
+        (self.folder / "kpop_manual.yaml").write_text(
+            "- channel_id: UC_label\n  shared: true\n", encoding="utf-8",
+        )
+        output = self._run_cli("merge-versions", "--yes")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_merge_versions_omits_reminder_when_cancelled(self):
+        self._seed_version_pair()
+        with mock.patch("builtins.input", return_value="no"):
+            output = self._run_cli("merge-versions")
+        self.assertIn("Cancelled - nothing was changed.", output)
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_merge_versions_omits_reminder_when_nothing_to_change(self):
+        self._seed_grouped_song()
+        output = self._run_cli("merge-versions")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_clean_db_prints_reminder_after_change(self):
+        self._seed_cleanable_title()
+        output = self._run_cli("clean-db", "--yes")
+        self.assertIn(PUSH_REMINDER, output)
+
+    def test_clean_db_omits_reminder_when_cancelled(self):
+        self._seed_cleanable_title()
+        with mock.patch("builtins.input", return_value="n"):
+            output = self._run_cli("clean-db")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_clean_db_omits_reminder_when_nothing_to_change(self):
+        self._seed_grouped_song()
+        output = self._run_cli("clean-db", "--yes")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_clean_db_omits_reminder_when_local_registry_is_missing(self):
+        output = self._run_cli("clean-db", "--yes")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+
+if __name__ == "__main__":
+    unittest.main()
