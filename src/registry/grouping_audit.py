@@ -7,15 +7,12 @@ Why this exists: song_grouping.py's free/AI tiers handle the common case
 cheaply, but structurally can't do everything - the AI tier only ever
 sees one chunk of one channel at a time, so it can't catch a duplicate
 uploaded to a different channel (see docs/manual-grouping-prompt.md's
-"cross-channel duplicate detection"), and neither tier carries the
-dozens of judgment-call precedents (Ver.-tag semantics, medley
-ambiguity, native-script identity, Making/Behind content that doesn't
-use the word "Behind") that only came out of actually reading titles
-across many audits. Measured on this project: a fresh batch of
-never-reviewed channels needed roughly one correction per eight new
-uploads; the same channels' next incremental sync needed one correction
-in 27,444 videos. That gap is exactly what this module targets, and only
-where it's likely to be big enough to matter.
+"cross-channel duplicate detection"), and neither tier applies the
+worked examples documented in docs/manual-grouping-prompt.md. On a fresh
+batch of unreviewed channels, roughly one upload in eight needs a
+correction; on an incremental sync of already-reviewed channels, the
+rate drops to roughly one in 27,444 videos. That gap is what this
+module targets, and only where it's likely to be big enough to matter.
 
 Three independent triggers, any one of which is enough - each is decided
 from data already in the registry, no agent call needed to check:
@@ -38,7 +35,7 @@ from data already in the registry, no agent call needed to check:
 
 The agent runs headless (prompt piped over stdin, one-shot, no
 back-and-forth possible) with direct write access to the local working
-copy sync already pulled from the hosted registry (db.LOCAL_WORKING_DB_PATH)
+copy sync already pulled from the data repo (db.LOCAL_WORKING_DB_PATH)
 - it applies its own fixes rather than proposing a diff for a human, since
 this is a lone unattended pass with no concurrent writer to race. Runs
 between sync's own pull and push (see run.py), so its edits are part of
@@ -90,11 +87,11 @@ _SETTINGS = {
     "AGENT_CLI_COMMAND": config.grouping_agent_cli,
     "AUDIT_EVERY_N_SYNCS": config.grouping_audit_every_n_syncs,
     # A single channel's new-upload count in one sync that's treated as
-    # carrying the same judgment load as a brand-new channel. Tuned from
-    # this project's own history: a channel that actually needs review
-    # arrives with dozens to low hundreds of new uploads at once; routine
-    # incremental syncs of an already-reviewed channel are usually single
-    # digits (see the module docstring's measurement).
+    # carrying the same judgment load as a brand-new channel. A channel
+    # that needs review typically arrives with dozens to low hundreds of
+    # new uploads at once; routine incremental syncs of an already-reviewed
+    # channel are usually single digits (see the module docstring's
+    # measurement).
     "VOLUME_THRESHOLD": config.grouping_audit_volume_threshold,
     # Generous on purpose: an audit reads and judges titles rather than
     # calling an API, and a large trigger (a new label channel with a
@@ -201,8 +198,8 @@ def _build_prompt(reason: str, details: dict, extra_instructions: str | None = N
             "Video/Live Clip/etc. of the same song landing as separate `songs` rows), and for "
             "Making/Behind/Reaction/Commentary content that got a song row instead of being "
             "excised. If any of these channels is large (call it more than ~150 new videos), "
-            "consider splitting the work across a few parallel Claude Code agents the way past "
-            "large batches were handled (see the doc's precedent history) - for anything smaller "
+            "consider splitting the work across a few parallel Claude Code agents as described in "
+            "the doc's \"How to shard\" section - for anything smaller "
             "a single pass is enough, don't spin up agents you don't need."
         )
     elif reason == "volume_spike":
@@ -233,7 +230,7 @@ def _build_prompt(reason: str, details: dict, extra_instructions: str | None = N
 
     extra_section = (
         f"\nAdditional instructions from the operator for this specific run - follow these,\n"
-        f"but they don't override the DO-NOT-merge list or the data-repo restriction above:\n"
+        f"but they don't override the DO NOT MERGE list or the data-repo restriction above:\n"
         f"{extra_instructions}\n"
         if extra_instructions else ""
     )
@@ -247,9 +244,9 @@ not a workaround. This is a one-shot, non-interactive run - there is no human to
 clarifying question, so make the conservative call (per the doc's "when unsure, don't
 merge" rule) rather than waiting on anything.
 
-Read {METHODOLOGY_DOC.relative_to(_ROOT).as_posix()} in full before doing anything else. It has the complete decided
-rules, the DO-NOT-merge list, the Making/Behind excision rule and its exact SQL patterns,
-and a large "Precedents from prior runs" section with dozens of worked examples - apply
+Read {METHODOLOGY_DOC.relative_to(_ROOT).as_posix()} in full before doing anything else. It has the grouping
+rules, the DO NOT MERGE list, the Making/Behind excision rule and its exact SQL patterns,
+and a "Worked examples" section covering concrete title shapes - apply
 those rather than re-deriving them.
 
 That doc is written primarily for a *separate*, human-run workflow (several manual
@@ -262,7 +259,7 @@ pull or push the registry yourself. You are one unattended pass over the local w
 copy only, exactly as it exists on disk right now - whether it gets pulled before this
 run or pushed back after is entirely up to the process that invoked you (a sync, or an
 operator running `python run.py audit`), never something you do yourself. Skip those
-three sections; follow only the rules, precedents, and apply/excise procedures.
+three sections; follow only the rules, worked examples, and apply/excise procedures.
 
 Trigger and scope for this run:
 {scope}
@@ -275,19 +272,20 @@ single unattended pass with nothing else writing to the database concurrently.
 When done:
 1. Run `DELETE FROM songs WHERE song_id NOT IN (SELECT DISTINCT song_id FROM videos WHERE song_id IS NOT NULL)` once, after all your fixes are applied.
 2. Run `python -m unittest discover -s tests -t .` and confirm it's clean.
-3. This is the step that makes future audits smarter instead of re-deriving the same
+3. This is the step that keeps future audits consistent instead of re-deriving the same
    judgment calls from scratch - don't skip it even on a clean run. If you had to make any
-   judgment call not already covered by {METHODOLOGY_DOC.relative_to(_ROOT).as_posix()}'s "Precedents from prior runs"
-   section (a new Ver.-tag reading, a new non-song content shape, anything you weren't sure
-   was covered), add it there directly, in that section's existing style - that file is
-   what every future run (human or agent) actually reads as "the rules" before doing
-   anything, so a precedent that only lives in a log gets rediscovered the hard way next
-   time instead of applied. Don't touch anything above the "Precedents" heading - those are
-   decided rules, not open for revision by an audit.
+   judgment call not already covered by {METHODOLOGY_DOC.relative_to(_ROOT).as_posix()}'s "Worked examples"
+   section (a new non-song content shape, an ambiguous collab credit, anything you weren't
+   sure was covered), add it under the fitting topic as a present-tense example with the
+   titles, the call, and the reason - with no date, no account of the run, and no mention
+   of who decided. That file is what every later run (human or agent) reads as the rules
+   before doing anything, so a case that only lives in a log gets rediscovered next time
+   instead of applied. Don't change anything above the "Worked examples" heading - those
+   are the grouping rules, not open for revision by an audit.
 4. Separately, append a dated entry to {PROGRESS_FILE.relative_to(_ROOT).as_posix()} (create it if missing, following the
    shape of the existing entries) recording what you reviewed and what you fixed - this is
-   the tracking log, not the rulebook, so a summary is enough; the actual precedent belongs
-   in the doc per step 3, not only here.
+   the tracking log, not the rulebook, so a summary is enough; any new worked example
+   belongs in the doc per step 3, not only here.
 5. If you found nothing to fix, say so plainly in that entry rather than skipping it -
    a clean audit is itself useful information about how well the automated tiers are doing.
 """
@@ -443,7 +441,7 @@ def _invoke_agent(prompt: str) -> bool:
 
 def run_manual_audit(extra_instructions: str | None = None) -> None:
     """
-    Force an audit at the operator's request (`python run.py audit`),
+    Force an audit on request (`python run.py audit`),
     outside of any sync and regardless of whether audit_after_sync's
     three triggers would fire on their own. Reuses the periodic-backstop
     prompt (the whole-registry duplicate scan) since that trigger's scope
