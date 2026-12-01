@@ -22,14 +22,18 @@ month's file, never rewrites history, which keeps git's history growing
 proportional to new content rather than to total size. See
 _FULL_DUMP_TABLES/_APPEND_TABLES below.
 
-`sync`/`decouple`/`regroup` do not read or write the data repo statement
-by statement - thousands of small per-video and per-channel writes would
-each cost a git operation otherwise. `pull_to_local()` materializes a
-local working copy (LOCAL_WORKING_DB_PATH) from the data repo's current
-files once at the start; every command that mutates the registry runs
-against that local file at local-disk speed; `push_from_local()`
-re-derives the data repo's files from that local file once at the end,
-and commits and pushes them.
+Registry commands do not read or write the data repo statement by
+statement - every command runs against the local working copy
+(LOCAL_WORKING_DB_PATH) at local-disk speed. `sync` is the only work
+command that pulls and pushes automatically: it calls `pull_to_local()`
+at the start to materialize LOCAL_WORKING_DB_PATH from the data repo's
+files and `push_from_local()` at the end to re-derive those files,
+commit, and push. `decouple`, `regroup`, `merge-versions`, `clean-db`,
+and `audit` operate on LOCAL_WORKING_DB_PATH only without pulling or
+pushing; their changes stay local until `python run.py push` calls
+`push_from_local()`. Running `pull` or `sync` before pushing rebuilds
+LOCAL_WORKING_DB_PATH from the data repo and overwrites unpushed local
+changes in the working copy (after saving a pre-pull backup).
 
 The data repo has exactly one writer and is the single source of truth;
 everyone else pulls a read-only copy. Both pull and push are always full
@@ -310,10 +314,10 @@ def pull_to_local() -> None:
     filename order, which is chronological - see _APPEND_DATE_COLUMN) into
     a fresh schema.
 
-    Always a full rebuild from the data repo. Call once, before any
-    of sync/decouple/regroup's own work, so a fresh run sees whatever was
-    last pushed and skips re-spending YouTube/Gemini budget on channels
-    the data repo already has current data for.
+    Always a full rebuild from the data repo. Called by `pull` and at the
+    start of `sync` so a sync sees whatever was last pushed and skips
+    re-spending YouTube/Gemini budget on channels the data repo already
+    has current data for.
     """
     _sync_data_repo()
     _backup_and_prune_local()
@@ -458,9 +462,9 @@ def push_from_local() -> None:
     commit simply not yet on the remote, which the next push carries
     along harmlessly).
 
-    Always a full publish of the local working copy. Call once, after all
-    of sync/decouple/regroup's own work - including any grouping_audit
-    pass - is done.
+    Always a full publish of the local working copy. Called by `push` and
+    at the end of `sync` once discovery, catalog, snapshot, and any
+    grouping_audit pass finish.
     """
     _sync_data_repo()
     local = get_connection()
