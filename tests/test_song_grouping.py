@@ -226,7 +226,7 @@ class ArtistIndexTest(unittest.TestCase):
 
 class GroupPromptTest(unittest.TestCase):
     """
-    Pins two grouping rules that are decisions rather than mechanics, so
+    Pins grouping rules that are decisions rather than mechanics, so
     they can't be edited out of the prompt unnoticed.
     """
 
@@ -258,6 +258,23 @@ class GroupPromptTest(unittest.TestCase):
         prompt = song_grouping._GROUP_PROMPT.format(existing="1: X", entries="1. Y", n=1)
         self.assertIn("Never merge a medley into one of the songs it names", prompt)
         self.assertIn("never put it in rejected", prompt)
+
+    def test_every_ver_tag_merges_in_prompt_and_normalization(self):
+        merge_section, separate_section = song_grouping._GROUP_PROMPT.split(
+            "Keep these as separate songs", 1
+        )
+        self.assertNotIn("ver.", separate_section.lower())
+        self.assertNotIn("official mix", separate_section.lower())
+        self.assertNotIn("KARMA", separate_section)
+        self.assertIn("KARMA Version", merge_section)
+        self.assertEqual(
+            normalize_title("'CEREMONY (KARMA Version)'"),
+            normalize_title("'CEREMONY'"),
+        )
+        self.assertEqual(
+            normalize_title("Song (Rock Ver.)"),
+            normalize_title("Song"),
+        )
 
 
 class VideoTagsLabelTest(unittest.TestCase):

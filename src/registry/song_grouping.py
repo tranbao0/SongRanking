@@ -154,7 +154,9 @@ Merge uploads of the same song by the same artist:
   of the same song, and a cross-edit (교차 편집) of one song's stages.
 - Arrangements: remix (including named producer/DJ remixes), acoustic, instrumental,
   vocal, karaoke, a cappella, sped-up, slowed, band ver., piano ver., live ver., and
-  any "(... Ver.)" tag, including bare Ver. A / Ver. B / Ver.1 / Ver.2, themed tags
+  any "(... Ver.)" or "(... Version)" tag, also inside the quoted title, including a
+  named official mix (CEREMONY (KARMA Version)), an arrangement for a named occasion
+  (Rock Ver. at a festival), bare Ver. A / Ver. B / Ver.1 / Ver.2, themed tags
   (Winter ver., SKZOO ver., Halloween ver., Moonlight/Sunlight cut), Director's Cut,
   Extended ver., Uncut, B-side, Plan A / Plan B, Part.1 / Part.2 cuts of one release,
   and #1 MV / #2 Performance Video.
@@ -191,8 +193,6 @@ never put it in rejected:
   Never merge a medley into one of the songs it names.
 - Per-member solo "Original Stage" takes where each member performs the whole song
   alone.
-- A Ver. tag inside the quoted title that names an official mix ("CEREMONY (KARMA
-  Version)") or a special arrangement for a named occasion (Rock Ver. at a festival).
 - When the identity is uncertain, keep the uploads separate.
 
 Use [artist: X] labels as artist context. Use [tags: ...] only as a supporting hint.
