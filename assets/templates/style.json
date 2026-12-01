@@ -1,6 +1,5 @@
 {
   "font_bold":    "C:/Windows/Fonts/malgunbd.ttf",
-  "font_regular": "C:/Windows/Fonts/malgun.ttf",
 
   "canvas": {
     "width":  2560,
@@ -42,7 +41,7 @@
     "fontsize":   29,
     "color_up":   [110, 231, 183],
     "color_down": [248, 113, 113],
-    "color_same": [170, 170, 170]
+    "color_same": [220, 223, 235]
   },
 
   "divider": {
@@ -57,9 +56,9 @@
     "color":             [255, 255, 255],
     "max_width_reserve": 293,
     "separator":         "  by  ",
-    "separator_color":   [130, 134, 160],
+    "separator_color":   [220, 223, 235],
     "artist_fontsize":   31,
-    "artist_color":      [160, 165, 195]
+    "artist_color":      [220, 223, 235]
   },
 
   "row_gap": -3,
@@ -68,9 +67,9 @@
     "group_gap":   45,
     "value_gap":   12,
     "fontsize":    32,
-    "label_color": [175, 178, 200],
+    "label_color": [220, 223, 235],
     "items": [
-      {"key": "released", "label": "RELEASED:",           "value_color": [200, 205, 255]},
+      {"key": "released", "label": "RELEASED:",           "value_color": [220, 223, 235]},
       {"key": "peak",      "label": "PEAK:",               "value_color": [0, 229, 255]},
       {"key": "months",    "label": "MONTHS ON CHARTS:",   "value_color": [105, 255, 113]},
       {"key": "views",     "label": "VIEWS:",              "value_color": [255, 215, 0]}

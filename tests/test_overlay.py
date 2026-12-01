@@ -103,6 +103,128 @@ class BuildOverlayImageTest(unittest.TestCase):
         )
 
 
+class BarTypographyAndToneTest(unittest.TestCase):
+    """Verify every bar text uses font_bold, unified neutral tone, and rank-change accent colors."""
+
+    NEUTRAL_TONE = [220, 223, 235]
+
+    def setUp(self):
+        self.style = overlay.load_style()
+
+    def test_style_has_no_regular_font_and_uses_unified_neutral_tone(self):
+        self.assertNotIn("font_regular", self.style)
+        self.assertIn("font_bold", self.style)
+        self.assertEqual(self.style["rank_change"]["color_same"], self.NEUTRAL_TONE)
+        self.assertEqual(self.style["title"]["separator_color"], self.NEUTRAL_TONE)
+        self.assertEqual(self.style["title"]["artist_color"], self.NEUTRAL_TONE)
+        self.assertEqual(self.style["stats"]["label_color"], self.NEUTRAL_TONE)
+        items_by_key = {item["key"]: item for item in self.style["stats"]["items"]}
+        self.assertEqual(items_by_key["released"]["value_color"], self.NEUTRAL_TONE)
+
+    def test_every_drawn_text_uses_bold_face(self):
+        font_paths = []
+        real_font = overlay._font
+
+        def record_font(path, size):
+            font_paths.append(path)
+            return real_font(path, size)
+
+        with mock.patch("render.overlay._font", side_effect=record_font):
+            overlay.build_overlay_image(
+                self.style,
+                rank=1, title="Supernova", artist="aespa", peak=1,
+                release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+                entry_type="new_entry", views_gained=1_234_567, rank_change="↑3",
+            )
+
+        self.assertGreater(len(font_paths), 0)
+        self.assertEqual(set(font_paths), {self.style["font_bold"]})
+
+    def test_neutral_and_rank_change_fills_in_draw_calls(self):
+        from PIL import ImageDraw
+
+        def capture_draws(rank_change):
+            calls = []
+            real_text = ImageDraw.ImageDraw.text
+
+            def record_text(draw_self, xy, text, *args, **kwargs):
+                calls.append((text, kwargs.get("fill")))
+                return real_text(draw_self, xy, text, *args, **kwargs)
+
+            with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+                overlay.build_overlay_image(
+                    self.style,
+                    rank=20, title="Supernova", artist="aespa", peak=1,
+                    release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+                    entry_type="highest_jump", views_gained=1_234_567,
+                    rank_change=rank_change,
+                )
+            return dict(calls)
+
+        neutral_rgba = (*self.NEUTRAL_TONE, 255)
+        same_fills = capture_draws("\u2014")
+        for text in (
+            "(\u2014)",
+            self.style["title"]["separator"],
+            "AESPA",
+            "RELEASED:",
+            "2024.05.13",
+            "PEAK:",
+            "MONTHS ON CHARTS:",
+            "VIEWS:",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(same_fills[text], neutral_rgba)
+
+        up_fills = capture_draws("↑3")
+        self.assertEqual(up_fills["(↑3)"], (*self.style["rank_change"]["color_up"], 255))
+
+        down_fills = capture_draws("↓12")
+        self.assertEqual(down_fills["(↓12)"], (*self.style["rank_change"]["color_down"], 255))
+
+
+class BadgeSmoothingTest(unittest.TestCase):
+    """Verify the badge circle and ring have smooth antialiased edges."""
+
+    def test_badge_outer_edge_has_intermediate_alpha_steps(self):
+        import copy
+
+        style = copy.deepcopy(overlay.load_style())
+        style["bar"]["opacity"] = 0.0
+        img = overlay.build_overlay_image(
+            style,
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="new_entry", views_gained=1_234_567, rank_change="↑3",
+        )
+
+        bg = style["badge"]
+        dia = bg["diameter"]
+        cw = style["canvas"]["width"]
+        center_x = cw - bg["margin_right"] - dia // 2
+        x0 = center_x - dia // 2 - 4
+        x1 = center_x + dia // 2 + 4
+        ring_alpha = bg["ring_alpha"]
+
+        # Sample the badge column band; bar opacity is 0 so only badge pixels are non-zero.
+        crop = img.crop((x0, style["canvas"]["height"] - 400, x1, style["canvas"]["height"]))
+        alphas = set(crop.getchannel("A").tobytes())
+        outer_mid = [a for a in alphas if 0 < a < ring_alpha]
+        inner_mid = [a for a in alphas if ring_alpha < a < 255]
+
+        self.assertGreaterEqual(len(outer_mid), 20)
+        self.assertGreaterEqual(len(inner_mid), 20)
+        # Interior away from text stays exact badge fill color.
+        bbox = crop.getbbox()
+        self.assertIsNotNone(bbox)
+        interior_x = (bbox[0] + bbox[2]) // 2
+        interior_y = bbox[1] + bg["ring_width"] + 15
+        self.assertEqual(
+            crop.getpixel((interior_x, interior_y)),
+            (*style["badge_types"]["new_entry"]["color"], 255),
+        )
+
+
 class ResolveFontPathTest(unittest.TestCase):
     def setUp(self):
         overlay._resolve_font_path.cache_clear()
@@ -119,7 +241,7 @@ class ResolveFontPathTest(unittest.TestCase):
 
     def test_falls_back_to_first_installed_bold_hangul_font(self):
         configured = "C:/Windows/Fonts/malgunbd.ttf"
-        nanum_bold = overlay._FALLBACK_FONTS[0][0]
+        nanum_bold = overlay._FALLBACK_FONTS[0]
 
         def exists(path):
             return path == nanum_bold
@@ -127,28 +249,16 @@ class ResolveFontPathTest(unittest.TestCase):
         with mock.patch("render.overlay.os.path.exists", side_effect=exists):
             self.assertEqual(overlay._resolve_font_path(configured), nanum_bold)
 
-    def test_matches_regular_face_for_non_bold_path(self):
-        configured = "C:/Windows/Fonts/malgun.ttf"
-        nanum_regular = overlay._FALLBACK_FONTS[0][1]
-
-        def exists(path):
-            return path == nanum_regular
-
-        with mock.patch("render.overlay.os.path.exists", side_effect=exists):
-            self.assertEqual(overlay._resolve_font_path(configured), nanum_regular)
-
-    def test_bundled_faces_render_hangul_without_system_fonts(self):
+    def test_bundled_bold_face_renders_hangul_without_system_fonts(self):
         fonts = context._SRC.parent / "assets" / "fonts"
         with mock.patch("render.overlay.os.path.exists",
                         side_effect=lambda path: Path(path).parent == fonts and Path(path).is_file()):
-            for configured, face in (("malgunbd.ttf", "Bold"), ("malgun.ttf", "Regular")):
-                with self.subTest(face=face):
-                    path = "C:/Windows/Fonts/" + configured
-                    self.assertEqual(Path(overlay._resolve_font_path(path)),
-                                     fonts / f"NanumGothic-{face}.ttf")
-                    font = overlay._font(path, 32)
-                    self.assertIsNotNone(font.getmask("한").getbbox())
-                    self.assertNotEqual(bytes(font.getmask("한")), bytes(font.getmask("글")))
+            path = "C:/Windows/Fonts/malgunbd.ttf"
+            self.assertEqual(Path(overlay._resolve_font_path(path)),
+                             fonts / "NanumGothic-Bold.ttf")
+            font = overlay._font(path, 32)
+            self.assertIsNotNone(font.getmask("한").getbbox())
+            self.assertNotEqual(bytes(font.getmask("한")), bytes(font.getmask("글")))
 
     def test_returns_original_path_when_no_fallback_is_installed(self):
         configured = "C:/Windows/Fonts/malgunbd.ttf"

@@ -153,11 +153,11 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
         if raw_last_rank:
             last_rank = int(raw_last_rank)
             if new_rank < last_rank:
-                song["_rank_change"] = "↑"
+                song["_rank_change"] = f"↑{last_rank - new_rank}"
             elif new_rank > last_rank:
-                song["_rank_change"] = "↓"
+                song["_rank_change"] = f"↓{new_rank - last_rank}"
             else:
-                song["_rank_change"] = "—"
+                song["_rank_change"] = "\u2014"
         else:
             song["_rank_change"] = ""
 
