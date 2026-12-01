@@ -255,6 +255,11 @@ class GroupPromptTest(unittest.TestCase):
         self.assertIn("Original Stage", prompt)
         self.assertIn("Judge the content, not the keyword", prompt)
 
+    def test_medleys_and_separate_songs_are_not_rejected(self):
+        prompt = song_grouping._GROUP_PROMPT.format(existing="1: X", entries="1. Y", n=1)
+        self.assertIn("Never merge a medley into one of the songs it names", prompt)
+        self.assertIn("never put it in rejected", prompt)
+
 
 class VideoTagsLabelTest(unittest.TestCase):
     """
@@ -643,7 +648,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         calls = []
 
         def _fake_call_gemini(prompt, model=None, **kwargs):
-            calls.append({"prompt": prompt, **kwargs})
+            calls.append({"prompt": prompt, "model": model, **kwargs})
             return responses[min(len(calls) - 1, len(responses) - 1)]
 
         with mock.patch.object(song_grouping, "call_gemini", _fake_call_gemini):
@@ -656,8 +661,9 @@ class GroupChannelVideosTest(unittest.TestCase):
         good = '[{"existing_id": null, "members": [1]}]'
         _, calls, recorded = self._group_with_responses(new, [good])
         self.assertEqual(calls, 1)
+        self.assertEqual(recorded[0]["model"], "gemini-4-hydrogen")
         self.assertEqual(recorded[0]["response_schema"], song_grouping._GROUP_RESPONSE_SCHEMA)
-        self.assertEqual(recorded[0]["thinking_level"], "medium")
+        self.assertEqual(recorded[0]["thinking_level"], "low")
 
     def test_unreadable_response_leaves_videos_unassigned(self):
         """

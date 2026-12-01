@@ -156,6 +156,10 @@ _TRAILING_MARKER_RE = re.compile(
     r"(?:\s+(?:" + "|".join(sorted((re.escape(m) for m in _UPLOAD_TYPE_MARKERS), key=len, reverse=True)) + r"))+$"
 )
 
+# Grouping runs on Gemini 4 Hydrogen with low thinking.
+_GROUP_MODEL = "gemini-4-hydrogen"
+_GROUP_THINKING_LEVEL = "low"
+
 _GROUP_PROMPT = """\
 Classify YouTube uploads by the underlying song and artist.
 
@@ -165,7 +169,14 @@ Merge uploads of the same song by the same artist:
   progress), choreography video or demo, performance MV, video or film, special or
   conceptual performance film and its rehearsal, stage practice, live clip, stage,
   stage cam, broadcast stage, encore, showcase, concert or festival stage, fancam,
-  member focus cam, visualizer, plain audio, and game or avatar dance videos (ZEPETO).
+  member focus cam, visualizer, lyric ASMR and lyric calligraphy videos, plain audio,
+  and game or avatar dance videos (ZEPETO).
+- Intro performances, special stages, and award-show or year-end stages of the
+  artist's own song, and their practice videos ('IDOL' Intro Performance @2018 MMA,
+  2019 MMA 'Dionysus' Intro Performance Dance Practice).
+- Channel series clips (BANGTAN BOMB, T:TIME, and similar) that show a stage or
+  practice of one named song (Last day of 'FAKE LOVE' stage, V's hard dance
+  practice), and dance practice or performance video sketch clips of one song.
 - Repeat broadcasts that differ only by date or show name, different live occasions
   of the same song, and a cross-edit (교차 편집) of one song's stages.
 - Arrangements: remix (including named producer/DJ remixes), acoustic, instrumental,
@@ -189,7 +200,9 @@ Match romanizations and artist names across scripts and formatting: PLAVE and
 PLAVE(플레이브), Eric Nam and Eric Nam (에릭남), and MIMI (OH MY GIRL) and
 MIMI(미미) (OH MY GIRL) each refer to the same artist.
 
-Keep these separate:
+Keep these as separate songs. Each one is still a song upload: give it its own
+group (or merge it only with uploads of that same cover, medley, or take), and
+never put it in rejected:
 - Different artists, even with the same title, including two artists' takes on one
   OST title.
 - Numbered or qualified sequels: "Supernova" and "Supernova 2".
@@ -198,9 +211,11 @@ Keep these separate:
   character.
 - Different feat. or collaboration credits (feat. X and feat. Y, or a version with an
   added guest verse and one without).
-- Covers: "Original Song by X", cover contests, survival-show contestants, a self-cam
+- Covers: "Original Song by X" or "Original Song: X", special stages of another
+  artist's song, cover contests, survival-show contestants, a self-cam
   cover of another artist's song, and comedic MV parody series.
 - Medleys or combo videos that name two or more songs ('Candle' & 'I Feel You').
+  Never merge a medley into one of the songs it names.
 - Per-member solo "Original Stage" takes where each member performs the whole song
   alone.
 - A Ver. tag inside the quoted title that names an official mix ("CEREMONY (KARMA
@@ -210,7 +225,7 @@ Keep these separate:
 Use [artist: X] labels as artist context. Use [tags: ...] only as a supporting hint.
 
 Reject non-song uploads and put each of their numbers in rejected:
-- Behind the scenes, making, MV behind, stage behind, MV shooting, shooting sketches,
+- Behind the scenes, making, MV behind, stage behind, MV shooting, MV shooting sketches,
   메이킹, 비하인드, 촬영 현장, 촬영기, filming-set footage, NG cuts, and bloopers. In old
   2010s titles, "BTS" can mean behind the scenes ('SHOCK' (BTS: Music Video pt.1)).
 - MV commentary, 코멘터리, MV 해석, and MV theory.
@@ -227,7 +242,9 @@ Reject non-song uploads and put each of their numbers in rejected:
   encore VCRs that name no song, and concert history retrospectives.
 Real song titles can contain these words ("Behind U", "Behind The Shine", "Talk that
 Talk", "Small Talk", "BODY TALK", "Love Talk"). Judge the content, not the keyword:
-never reject a song performance because of a word in its title.
+never reject a song performance because of a word in its title. Covers, medleys,
+special stages, stage cams, lyric clips that play the song, and talk-and-stage
+broadcasts with a performance are song uploads: never reject them.
 
 Songs already tracked and their stable IDs:
 {existing}
@@ -702,8 +719,9 @@ def _ai_group_chunk(
     for attempt in range(_MAX_PARSE_ATTEMPTS):
         text = call_gemini(
             prompt,
+            model=_GROUP_MODEL,
             response_schema=_GROUP_RESPONSE_SCHEMA,
-            thinking_level="medium",
+            thinking_level=_GROUP_THINKING_LEVEL,
         )
         if text is None:
             break  # transport failure, already retried inside call_gemini
