@@ -183,6 +183,48 @@ class BarTypographyAndToneTest(unittest.TestCase):
         self.assertEqual(down_fills["(↓12)"], (*self.style["rank_change"]["color_down"], 255))
 
 
+class BadgeSmoothingTest(unittest.TestCase):
+    """Verify the badge circle and ring have smooth antialiased edges."""
+
+    def test_badge_outer_edge_has_intermediate_alpha_steps(self):
+        import copy
+
+        style = copy.deepcopy(overlay.load_style())
+        style["bar"]["opacity"] = 0.0
+        img = overlay.build_overlay_image(
+            style,
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="new_entry", views_gained=1_234_567, rank_change="↑3",
+        )
+
+        bg = style["badge"]
+        dia = bg["diameter"]
+        cw = style["canvas"]["width"]
+        center_x = cw - bg["margin_right"] - dia // 2
+        x0 = center_x - dia // 2 - 4
+        x1 = center_x + dia // 2 + 4
+        ring_alpha = bg["ring_alpha"]
+
+        # Sample the badge column band; bar opacity is 0 so only badge pixels are non-zero.
+        crop = img.crop((x0, style["canvas"]["height"] - 400, x1, style["canvas"]["height"]))
+        alphas = set(crop.getchannel("A").tobytes())
+        outer_mid = [a for a in alphas if 0 < a < ring_alpha]
+        inner_mid = [a for a in alphas if ring_alpha < a < 255]
+
+        self.assertGreaterEqual(len(outer_mid), 20)
+        self.assertGreaterEqual(len(inner_mid), 20)
+        # Interior away from text stays exact badge fill color.
+        bbox = crop.getbbox()
+        self.assertIsNotNone(bbox)
+        interior_x = (bbox[0] + bbox[2]) // 2
+        interior_y = bbox[1] + bg["ring_width"] + 15
+        self.assertEqual(
+            crop.getpixel((interior_x, interior_y)),
+            (*style["badge_types"]["new_entry"]["color"], 255),
+        )
+
+
 class ResolveFontPathTest(unittest.TestCase):
     def setUp(self):
         overlay._resolve_font_path.cache_clear()

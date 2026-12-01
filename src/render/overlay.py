@@ -133,6 +133,18 @@ def _fit_fontsize(draw, font_path, text, max_width, start_size, min_size):
     return _font(font_path, min_size)
 
 
+def _render_badge_disc(diameter, fill_rgba, ring_rgba, ring_width, scale=4, pad=2):
+    """Draw the badge circle and ring at high resolution and downsample for smooth edges."""
+    box = diameter + 1 + 2 * pad
+    hi = Image.new("RGBA", (box * scale, box * scale), (0, 0, 0, 0))
+    hi_draw = ImageDraw.Draw(hi)
+    p0 = pad * scale
+    p1 = (pad + diameter + 1) * scale - 1
+    hi_draw.ellipse([p0, p0, p1, p1], fill=fill_rgba)
+    hi_draw.ellipse([p0, p0, p1, p1], outline=ring_rgba, width=ring_width * scale)
+    return hi.resize((box, box), Image.Resampling.LANCZOS)
+
+
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, entry_type="", views_gained=None, rank_change=""):
     """
@@ -345,9 +357,17 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         circle_x = int(center_x - dia / 2)
         circle_y = int(center_y - dia / 2)
 
-        draw.ellipse([circle_x, circle_y, circle_x + dia, circle_y + dia], fill=_rgba(bt["color"]))
-        draw.ellipse([circle_x, circle_y, circle_x + dia, circle_y + dia],
-                     outline=_rgba(bg["ring_color"], bg["ring_alpha"]), width=bg["ring_width"])
+        badge_pad = 2
+        badge_layer = _render_badge_disc(
+            dia,
+            _rgba(bt["color"]),
+            _rgba(bg["ring_color"], bg["ring_alpha"]),
+            bg["ring_width"],
+            pad=badge_pad,
+        )
+        bx = circle_x - badge_pad
+        by = circle_y - badge_pad
+        img.alpha_composite(badge_layer, (max(0, bx), max(0, by)), (max(0, -bx), max(0, -by)))
 
         max_line_w = dia * 0.8
         l1 = bt["line1"]
