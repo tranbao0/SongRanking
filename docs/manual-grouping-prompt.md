@@ -37,7 +37,7 @@ cp data/.registry_working.db "data/registry-backup-$(date +%Y%m%d-%H%M%S).db"
 ```
 
 Check whether `data/.registry_working.db` holds unpushed local work before running `python run.py pull` or any command that calls `db.pull_to_local()` (such as `sync`).
-A pull always rebuilds the local working copy from scratch from the data repo and discards unpushed local edits (commands that operate on the local working copy only - `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` - do not pull or push automatically).
+A pull always rebuilds the local working copy from scratch from the data repo and discards unpushed local edits (only `sync`, `pull`, and `push` reach the data repo; every other registry command works on the local working copy only).
 Look for signs of unpushed work (such as a lower `songs` count than expected or a recent `progress.json` entry with no matching push) before pulling.
 If a pull overwrites local work, `db.pull_to_local()` keeps the 3 most recent `data/registry.<timestamp>.pre-pull.db` backups before rebuilding.
 
@@ -87,10 +87,8 @@ does not hold unpushed local edits and was not just refreshed by `sync` or
 
     python -c "from registry import db; db.pull_to_local()"
 
-Commands that edit only the local working copy (`decouple`, `regroup`,
-`merge-versions`, `audit`) do not pull or push automatically. Check for
-unpushed local work before pulling, because a pull rebuilds the working
-copy from scratch from the data repo.
+Only `sync`, `pull`, and `push` reach the data repo; every other registry command works on the local working copy only.
+Check for unpushed local work before pulling, because a pull rebuilds the working copy from scratch from the data repo.
 
 When your session's approved batches are applied, push them back so the
 data repo (the source of truth every machine reads) has them:
@@ -709,7 +707,7 @@ python -c "import sqlite3; print(sqlite3.connect('data/.registry_working.db').ex
 python -c "from registry import db; db.push_from_local()"
 ```
 
-Confirm every shard has pushed (or push once here after applying all shards' changes to the local working copy) before treating the pass as done, because the data repo is what the next sync/chart run and every other machine reads.
+Confirm every shard has pushed (or push once here after applying all shards' changes to the local working copy) before treating the pass as done, because the data repo is what the next sync and every other machine reads.
 Delete leftover session scratch under `data/.grouping-audit/{candidates,scripts,reports,shards}/` and any pre-merge DB backups once the push succeeds (same cleanup as Procedure step 7).
 Keep `progress.json` (and `state.json` / `log.jsonl` if present).
 

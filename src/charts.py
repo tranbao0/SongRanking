@@ -248,11 +248,10 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
     limit       = limit if limit is not None else definition["limit"]
     window_days = definition.get("window_days")
 
-    # Reads the local working copy, same as sync/decouple/regroup - the
-    # data repo itself is just files in git, not a queryable database (see
-    # db.py's module docstring). This reflects whatever the last `pull`/`sync`
-    # left in the local working copy; run `python run.py pull` first if
-    # you want it to reflect the data repo's latest pushed state.
+    # Reads the local working copy, like every registry command - the data
+    # repo itself is files in git, not a queryable database (see db.py's
+    # module docstring). Only `sync`, `pull`, and `push` reach the data
+    # repo; run `python run.py pull` first for the latest pushed state.
     conn = db.get_connection()
     try:
         # Refresh view_snapshots for the candidate pool before reading it,

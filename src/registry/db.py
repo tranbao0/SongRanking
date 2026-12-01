@@ -28,10 +28,10 @@ statement - every command runs against the local working copy
 command that pulls and pushes automatically: it calls `pull_to_local()`
 at the start to materialize LOCAL_WORKING_DB_PATH from the data repo's
 files and `push_from_local()` at the end to re-derive those files,
-commit, and push. `decouple`, `regroup`, `merge-versions`, `clean-db`,
-and `audit` operate on LOCAL_WORKING_DB_PATH only without pulling or
-pushing; their changes stay local until `python run.py push` calls
-`push_from_local()`. Running `pull` or `sync` before pushing rebuilds
+commit, and push. Only `sync`, `pull`, and `push` reach the data repo;
+every other registry command operates on LOCAL_WORKING_DB_PATH only, and
+its changes stay local until `python run.py push` calls `push_from_local()`.
+Running `pull` or `sync` before pushing rebuilds
 LOCAL_WORKING_DB_PATH from the data repo and overwrites unpushed local
 changes in the working copy (after saving a pre-pull backup).
 
@@ -189,12 +189,11 @@ def get_connection() -> sqlite3.Connection:
     """
     Open a connection to the local working copy, creating the schema (and
     applying any pending column migrations) on first use. Row factory
-    returns dict-like rows so callers can index by column name. This is
-    what every registry-mutating command (sync/decouple/regroup) and
-    grouping_audit.py's headless agent actually reads/writes, and also
-    what charts.py reads from - call pull_to_local() first if you want it
-    to reflect the data repo's latest pushed state rather than whatever
-    was last pulled.
+    returns dict-like rows so callers can index by column name. Every
+    registry command, grouping_audit.py's headless agent, and charts.py
+    read or write this file directly - only `sync`, `pull`, and `push`
+    reach the data repo, so call pull_to_local() first if you want it to
+    reflect the data repo's latest pushed state.
 
     If schema application fails (for example, on a corrupted file), the
     connection is closed before the error propagates so Windows does not

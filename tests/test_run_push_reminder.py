@@ -1,6 +1,7 @@
 """
 Verifies that run.py prints the push reminder after local registry commands
-only when the local working copy changed.
+only when the local working copy changed, and prints the audit publishing
+notice only when the audit agent runs to completion.
 """
 
 import io
@@ -20,6 +21,10 @@ PUSH_REMINDER = (
     "Local working copy updated - not pushed. Review the result, then "
     "`python run.py push` when you're ready to publish it to the data repo."
 )
+AUDIT_PUSH_REMINDER = (
+    "Audit ran on the local working copy and nothing was pushed; "
+    "run `python run.py push` to publish its changes if it made any."
+)
 
 
 class PushReminderTest(unittest.TestCase):
@@ -31,6 +36,7 @@ class PushReminderTest(unittest.TestCase):
         self.enterContext(mock.patch.object(run.config, "load_env"))
         self.enterContext(mock.patch.object(run.config, "configure_console"))
         self.enterContext(mock.patch.object(grouping_audit, "run_regroup_handoff", return_value=False))
+        self.enterContext(mock.patch.object(grouping_audit, "STATE_FILE", self.folder / "state.json"))
 
     def _run_cli(self, *args: str) -> str:
         with mock.patch("sys.argv", ["run.py", *args]), redirect_stdout(io.StringIO()) as out:
@@ -178,6 +184,18 @@ class PushReminderTest(unittest.TestCase):
 
     def test_clean_db_omits_reminder_when_local_registry_is_missing(self):
         output = self._run_cli("clean-db", "--yes")
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_audit_prints_publishing_notice_when_agent_completes(self):
+        with mock.patch.object(grouping_audit, "_invoke_agent", return_value=True):
+            output = self._run_cli("audit")
+        self.assertIn(AUDIT_PUSH_REMINDER, output)
+        self.assertNotIn(PUSH_REMINDER, output)
+
+    def test_audit_omits_publishing_notice_when_agent_does_not_complete(self):
+        with mock.patch.object(grouping_audit, "_invoke_agent", return_value=False):
+            output = self._run_cli("audit")
+        self.assertNotIn(AUDIT_PUSH_REMINDER, output)
         self.assertNotIn(PUSH_REMINDER, output)
 
 

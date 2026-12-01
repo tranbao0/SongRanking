@@ -136,7 +136,7 @@ Text, not a binary database file, is what actually makes git a good fit here: an
 
 Registry commands work against a local SQLite working copy (`data/.registry_working.db`) at local-disk speed with zero git operations during catalog or grouping work.
 `sync` is the only work command that pulls and pushes on its own: it pulls the data repo into `data/.registry_working.db` at the start and commits and pushes the updated state at the end.
-`decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` operate on `data/.registry_working.db` only and do not pull or push.
+Apart from `sync`, `pull`, and `push`, all other registry commands work on `data/.registry_working.db` only and do not pull or push.
 Their changes stay local until you run `python run.py push`.
 Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (after saving a pre-pull backup).
 
@@ -155,7 +155,7 @@ REGISTRY_DATA_REPO_URL=git@github.com:your-org/your-registry-data-repo.git
 `decouple`'s backup (see [Redoing grouping](#redoing-grouping)) is a plain copy of `data/.registry_working.db` taken before `decouple` changes it.
 Restoring it means copying it back to `data/.registry_working.db`, then running `python run.py push` if you already pushed the decoupled state.
 
-`sync` pulls and pushes automatically, while `pull` and `push` run the two halves on their own (including publishing changes from `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit`):
+`sync` pulls and pushes automatically, while `pull` and `push` run the two halves on their own (including publishing local edits from any other command):
 
 ```bash
 python run.py pull    # rebuild the local working copy from the data repo's current state
@@ -216,8 +216,8 @@ If an ungrouped upload has a snapshot from the newest date, run `regroup` before
 
 ### Manual registry pull/push
 
-Only `sync` pulls and pushes automatically around its work.
-`decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` modify `data/.registry_working.db` locally without pulling or pushing, so their changes stay local until you run `python run.py push`.
+Only `sync`, `pull`, and `push` reach the data repo; `sync` pulls and pushes around its work.
+Every other registry command works on `data/.registry_working.db` only, so local changes stay there until you run `python run.py push`.
 Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (saving a pre-pull backup first).
 Use `pull` and `push` directly to sync the local working copy, publish local edits, or inspect and restore the registry:
 
@@ -506,8 +506,8 @@ Errors that cannot succeed - a bad key, a malformed request - are not retried at
 | Path | What it is |
 |---|---|
 | Data repo (`REGISTRY_DATA_REPO_URL`) | channels, videos, songs (same-song groupings), view_snapshots, rejected_videos - the durable source of truth, as SQL text. See [Git-synced registry database](#git-synced-registry-database). |
-| `data/.registry-data/` | Local checkout of the data repo `pull`/`push` clone/commit against. Its own separate git repository. Git-ignored. |
-| `data/.registry_working.db` | Local SQLite working copy used by registry commands and `chart`. `pull` and `sync` rebuild it from the data repo; `push` and `sync` publish it back; `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` edit it locally without pulling or pushing. Safe to delete once local changes are pushed. Git-ignored. |
+| `data/.registry-data/` | Local checkout of the data repo `sync`/`pull`/`push` use. Its own separate git repository. Git-ignored. |
+| `data/.registry_working.db` | Local SQLite working copy used by registry commands and `chart`. `pull` and `sync` rebuild it from the data repo; `push` and `sync` publish it back; every other command that uses it works locally without pulling or pushing. Safe to delete once local changes are pushed. Git-ignored. |
 | `data/registry.<timestamp>.pre-decouple.db` | Local backup written before a `decouple`. Git-ignored. |
 | `data/registry.<timestamp>.pre-pull.db` | Local backup of the working copy written before `pull` or `sync` overwrites it. Only the 3 most recent are kept. Git-ignored. |
 | `data/channels/<genre>_manual.yaml` | Hand-curated channel additions per genre. Tracked in git. |
