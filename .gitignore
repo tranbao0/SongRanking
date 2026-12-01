@@ -1,5 +1,7 @@
 # Video assets
-assets/clips/*.mp4
+assets/clips/*
+!assets/clips/.gitkeep
+assets/templates/_preview.png
 *.mp4
 
 # Local data caches and databases
@@ -8,14 +10,12 @@ data/*.db
 data/*.db.bak
 data/*.db-wal
 data/*.db-shm
+data/*.db-journal
 data/.yt_dlp_update_check.json
 data/.api_usage.json
-# Grouping-audit sidecars (progress/state/log + session scratch).
-# Whole directory is local-only - see docs/manual-grouping-prompt.md
-# "Session file layout". Leading-dot dir names need an explicit rule;
-# gitignore's `*` does not match a leading `.`.
+# Grouping-audit progress, state, log, and session files - see
+# docs/manual-grouping-prompt.md "Session file layout".
 data/.grouping-audit/
-assets/clips/_concat_list.txt
 scripts/*.py
 scripts/*.txt
 
