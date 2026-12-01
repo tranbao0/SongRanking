@@ -1,7 +1,9 @@
 """
 Hands the registry off to a subscription-based CLI coding agent (Claude
 Code, or whatever the operator has configured) for a song-grouping
-quality audit after a sync.
+quality audit. It runs automatically during `sync` when a trigger fires,
+on demand via `python run.py audit`, or at the end of default
+`python run.py regroup` when free-tier grouping creates new songs.
 
 Why this exists: song_grouping.py's free/AI tiers handle the common case
 cheaply, but structurally can't do everything - the AI tier only ever
@@ -14,8 +16,9 @@ correction; on an incremental sync of already-reviewed channels, the
 rate drops to roughly one in 27,444 videos. That gap is what this
 module targets, and only where it's likely to be big enough to matter.
 
-Three independent triggers, any one of which is enough - each is decided
-from data already in the registry, no agent call needed to check:
+During `sync`, three independent triggers decide whether to run the audit,
+any one of which is enough - each is decided from data already in the
+registry, no agent call needed to check:
 
 - A brand-new channel appeared this sync. Its whole catalog needs a
   first read, which is the highest-value case there is (see the
@@ -365,9 +368,8 @@ def _invoke_agent(prompt: str) -> bool:
     Run the configured agent CLI with `prompt` on stdin, streaming its
     progress to the console live and logging the raw transcript to
     LOG_FILE for after-the-fact review. Returns whether it actually ran
-    to completion - a missing CLI or a timeout doesn't raise, since a
-    failed audit is a missed quality-improvement opportunity, not a
-    reason to fail the sync that triggered it.
+    to completion - a missing CLI or a timeout doesn't raise, so a
+    failed audit never fails the command that started it.
     """
     # subprocess with shell=False resolves a bare command through
     # CreateProcess on Windows, which only auto-appends .exe - never the
