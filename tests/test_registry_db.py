@@ -35,8 +35,8 @@ class SchemaTest(unittest.TestCase):
     def test_redundant_video_id_index_is_gone(self):
         """
         view_snapshots' primary key already leads with video_id, so a
-        separate index on it could never be chosen - it only cost write
-        time on every snapshot insert.
+        separate index on it is never chosen and only adds write overhead
+        on every snapshot insert.
         """
         self.assertNotIn("idx_snapshots_video", self._index_names("view_snapshots"))
 

@@ -415,7 +415,7 @@ class NormalizeTitleTest(unittest.TestCase):
             "ZHOUMI 'Starry Night' (Korean Ver.) Uncontact LIVE Performance Video",
         ))
 
-    def test_named_ver_tag_off_a_dance_or_performance_video_now_merges(self):
+    def test_named_ver_tag_off_a_dance_or_performance_video_merges(self):
         """
         A producer/DJ-alias Ver. tag and a language Ver. tag on a Lyric
         Video or Official MV merge with the plain upload.

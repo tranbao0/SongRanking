@@ -1,11 +1,10 @@
 """
 Guards channel exclusion, the mechanism for pruning genre false positives.
 
-A popularity-seeded provider once tagged international acts as kpop,
-labelled impeccably by their own labels. No
-title-level filter can reject those: an Oasis "Official Lyric Video" looks
-exactly like the K-pop uploads we want. The channel has to be pruned, and
-the pruning has to reach content already catalogued from it.
+No title-level filter can separate an international act's well-formatted
+upload (such as an Oasis "Official Lyric Video") from a K-pop upload.
+The channel has to be pruned, and the pruning has to reach content already
+catalogued from it.
 """
 
 import unittest

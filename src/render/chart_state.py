@@ -1,8 +1,7 @@
 """
-Chart state: reading/writing songs.csv, merging in prior-run history
-(views/rank deltas), and assigning rank-change badges. Split out of
-pipeline.py so the CSV schema and ranking rules live in one place separate
-from the download/encode orchestration.
+Chart state: reading and writing songs.csv, merging prior-run history
+(views/rank deltas), and assigning rank-change badges. Holds the CSV
+schema and ranking rules separately from download/encode orchestration.
 """
 
 import csv

@@ -272,8 +272,8 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     # Centered in the padded content area rather than pinned to content_top:
     # the block's actual height (from fixed font metrics) is smaller than
     # the space padding_top/padding_bottom leave for it, so anchoring to the
-    # top dumped all that slack below row 2 - title hugging the bar's top
-    # edge while a visibly empty gap sat under the stats row.
+    # top leaves all that slack below row 2 (title hugging the bar's top
+    # edge with an empty gap under the stats row).
     block_h = title_h + style["row_gap"] + value_h
     row1_y = content_top + max(0, (content_bottom - content_top - block_h) / 2)
     row1_baseline = row1_y + title_font.getmetrics()[0]
@@ -386,8 +386,9 @@ def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_
     pieces from those copies, wipe overlay on/off with xfade, then concat.
 
     Keeping this in one graph (instead of separate per-phase encodes) means
-    the 24->30 retiming never restarts at an overlay wipe - those phase
-    seams were where audio glitched even with a continuous audio mux.
+    the 24->30 retiming never restarts at an overlay wipe - splitting into
+    separate phase encodes creates seams where A/V drifts even with a
+    continuous audio mux.
 
     Inputs: 0 = raw clip already trimmed to this segment's window, 1 = the
     overlay PNG looped for `total_duration`. Video only - audio is muxed

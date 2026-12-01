@@ -38,7 +38,7 @@ class ExistingVideosTest(unittest.TestCase):
         return {r["video_id"] for r in catalog._existing_videos(self.conn, channel_id)}
 
     def test_artist_channel_sees_songs_anchored_to_it(self):
-        """The regression: without this the artist's own MV duplicates the song."""
+        """Without anchor matching, the artist's own MV duplicates the song."""
         self.assertEqual(self._ids("UC_artist"), {"agg_vid"})
 
     def test_channel_still_sees_its_own_videos(self):

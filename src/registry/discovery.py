@@ -7,12 +7,9 @@ per-genre yaml adds what it cannot - label, distributor and broadcaster
 channels have no Wikidata artist entry however much of the genre they
 carry - and an exclude yaml prunes anything that shouldn't be tracked.
 
-A popularity-seeded provider (kworb's per-country YouTube charts) was
-tried and removed. Country charts rank what charts *in* a market rather
-than what belongs to a genre, so it kept introducing acts from other
-genres entirely, and their uploads are labelled impeccably enough by
-their own labels that no title-level filter could tell them apart. The
-channels it found that were worth keeping are curated in the manual yaml.
+Genre membership is decided per channel: uploads from other genres carry
+the same standard label formatting, so no title-level filter can separate
+them.
 
 A third yaml, `<genre>_manual_videos.yaml`, pins individual videos rather
 than whole channels - for a genre song that sits on a channel which is

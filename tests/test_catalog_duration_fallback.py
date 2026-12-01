@@ -44,9 +44,9 @@ class FetchVideoDetailsTest(unittest.TestCase):
         )
 
     def test_tags_default_to_empty_when_the_backend_omits_them(self):
-        """A fetch result with no tags key (e.g. an older mock, or a video
-        with none) must not raise - see _video_tags_label's own tolerance
-        for the same case downstream in song_grouping."""
+        """A fetch result with no tags key (e.g. a video with none) must not
+        raise - see _video_tags_label's own tolerance for the same case
+        downstream in song_grouping."""
         details, _ = self._fetch(["v1"], {"https://www.youtube.com/watch?v=v1": {"duration": 210}})
         self.assertEqual(details, {"v1": {"duration": 210, "tags": []}})
 

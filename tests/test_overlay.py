@@ -43,7 +43,7 @@ def _new_fade(cw, fade_h, bar_color, bar_alpha):
 
 
 class FadeRampTest(unittest.TestCase):
-    def test_pixel_identical_to_previous_construction(self):
+    def test_pixel_identical_to_reference(self):
         # Includes the real style.json geometry plus edge sizes: a 1px-tall
         # strip exercises the max(height-1, 1) divide-by-zero guard.
         for cw, fade_h in ((1920, 90), (1080, 40), (640, 1), (1, 5)):
