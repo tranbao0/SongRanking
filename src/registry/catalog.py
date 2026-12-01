@@ -98,13 +98,8 @@ def _prefetch_channel_statuses(youtube, channel_ids: list[str]) -> dict[str, tup
     prefetch never silently drops a channel for the whole run.
 
     A quota-exceeded error is NOT caught here - it propagates to
-    sync_videos' caller, same as _channel_status raising one would have:
-    every remaining chunk (and every remaining channel) would fail the
-    same way, so the whole run stops there rather than limping through
-    chunks that can't succeed. Because this is ~50x cheaper in quota than
-    the per-channel version, hitting that wall during the prefetch itself
-    is now a much narrower case than it used to be - see this function's
-    caller for what "narrower" means for resumability.
+    sync_videos, because every remaining chunk and channel would fail the
+    same way, so the whole run stops immediately.
     """
     statuses: dict[str, tuple[str | None, int | None]] = {}
     for chunk in chunked_ids(channel_ids):
@@ -172,13 +167,9 @@ def _fetch_video_details(youtube, video_ids: list[str]) -> dict[str, dict]:
     chunk turned away by the quota guard falls back to yt-dlp (bot-
     detection-paced - see metadata.py's _throttle) instead of this step
     ending the whole channel loop the moment quota runs out. `youtube` is
-    unused - batch_fetch_metadata builds its own per-thread client - kept
-    so this call site doesn't need to change.
-
-    Named "details" rather than "durations" (its previous name) since it
-    also carries tags now - both ride along on the same snippet fetch at
-    no extra quota cost, so there was never a reason to fetch them
-    separately.
+    unused because batch_fetch_metadata builds its own per-thread client.
+    Both duration and tags ride along on the same metadata fetch at no
+    extra quota cost.
     """
     if not video_ids:
         return {}
@@ -413,12 +404,11 @@ def _sync_channel(
     all built once per run by sync_videos and shared unchanged across
     every call.
 
-    Returns the number of new videos upserted for this channel. Returns
-    None instead if a non-quota YouTube HTTP error skipped this channel
-    entirely - the caller doesn't count that as processed, matching
-    sync_videos' original behavior of not advancing `processed` for a
-    single broken channel. Raises api_budget.QuotaExceededError or a
-    quota-flavored HTTP error to tell the caller to stop the whole run.
+    Returns the number of new videos upserted for this channel, or None if
+    a non-quota YouTube HTTP error skipped this channel so the caller does
+    not advance `processed` for a broken channel. Raises
+    api_budget.QuotaExceededError or a quota-flavored HTTP error to tell
+    the caller to stop the whole run.
     """
     channel_id = row["channel_id"]
     try:
@@ -582,19 +572,12 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
     be skipped on the next run via last_catalog_sync ordering.
 
     Every non-manual-video channel's status (uploads playlist + video
-    count) is batch-fetched once up front via _prefetch_channel_statuses,
-    before any channel's own walk/grouping/commit work starts - see that
-    function's docstring for the quota math. This doesn't change the
-    resumability of the expensive per-channel work below: that's still
-    walked and committed one channel at a time, in the same order, so a
-    QuotaExceededError there still stops with exactly as many channels
-    already committed as today. What changes is only where the *status*
-    check's own quota risk sits: it's now one cheap batch instead of up to
-    `total` separate 1-unit calls interleaved through the loop, so hitting
-    the budget wall during it (rather than during the walk) becomes the
-    rare case, not the common one - and if it does happen, nothing has
-    been processed yet regardless, exactly like a QuotaExceededError on
-    this run's very first channel would have meant before.
+    count) is batch-fetched once up front via _prefetch_channel_statuses
+    before per-channel walking, grouping, and commits start. Each channel
+    is then walked and committed individually in order, so a
+    QuotaExceededError mid-run preserves all channels committed so far; if
+    quota runs out during the initial status batch, the run stops before
+    processing any channel.
 
     `channel_ids` and `genres` are independent, combinable scopes (both
     given narrows to their intersection) - same pattern as

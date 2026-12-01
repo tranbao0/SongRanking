@@ -3,54 +3,39 @@ Local-working-copy-backed registry, synced with a private git repo (the
 "data repo"): genre-tagged channels, their catalogued videos, song
 groupings across duplicate uploads, and daily view-count snapshots. This
 is the historical data store that chart computation (charts.py) reads
-from - separate from data/songs.csv, which remains the render pipeline's
-own per-chart working file.
-
-Git-synced rather than a single local SQLite file: the registry used to
-live at data/registry.db, inside this repo's OneDrive-synced folder, which
-gives no real multi-writer safety for a single binary file (a delete on
-one machine silently propagates to every synced machine) - that cost a
-real data-loss incident. It then moved to a hosted Turso (libSQL)
-database, which fixed that but made every statement a network round trip
-(too slow at this project's scale) and cost a paid hosted service for
-something that only ever has one writer.
+from - separate from data/songs.csv, which is the render pipeline's
+per-chart working file.
 
 The data repo (REGISTRY_DATA_REPO_URL) holds the registry as deterministic
 SQL text, not a binary database file - see DATA_REPO_PATH's layout below.
-Text diffs/compresses far better than a SQLite file's binary layout (which
-re-diffs almost entirely on nearly any change), and lets the owner's daily
+Text diffs and compresses far better than a SQLite file's binary layout
+(which re-diffs almost entirely on nearly any change), and lets each daily
 push double as real version control (git log/diff/revert over readable
-INSERT statements) without ever committing a binary blob. `channels`,
-`songs`, and `videos` stay small (low tens of thousands of rows) and are
-fully re-dumped on every push - simple, and cheap enough to redo every
-time. `rejected_videos` and `view_snapshots` are the two tables with real
+INSERT statements) without committing a binary blob. `channels`, `songs`,
+and `videos` stay small (low tens of thousands of rows) and are fully
+re-dumped on every push - simple, and cheap enough to redo every time.
+`rejected_videos` and `view_snapshots` are the two tables with real
 long-term growth (hundreds of thousands of rows and climbing by design),
 so those are append-only chunk files (one per calendar month, keyed off
 each row's own date column) - a routine push only touches the current
-month's file, never rewrites history, which is what keeps git's history
-growing proportional to new content rather than to total size. See
+month's file, never rewrites history, which keeps git's history growing
+proportional to new content rather than to total size. See
 _FULL_DUMP_TABLES/_APPEND_TABLES below.
 
-`sync`/`decouple`/`regroup` don't read/write the data repo statement by
-statement - `pull_to_local()` materializes a *local* working copy
-(LOCAL_WORKING_DB_PATH) from the data repo's current files once, at the
-start; every command that mutates the registry does its own work against
-that local file at local-disk speed; `push_from_local()` re-derives the
-data repo's files from that local file's current state once, at the end,
-and commits+pushes them. This is the same shape the Turso-backed design
-used, for the same reason (thousands of small per-video/per-channel
-writes would each cost a git operation otherwise) - only the transport
-underneath changed.
+`sync`/`decouple`/`regroup` do not read or write the data repo statement
+by statement - thousands of small per-video and per-channel writes would
+each cost a git operation otherwise. `pull_to_local()` materializes a
+local working copy (LOCAL_WORKING_DB_PATH) from the data repo's current
+files once at the start; every command that mutates the registry runs
+against that local file at local-disk speed; `push_from_local()`
+re-derives the data repo's files from that local file once at the end,
+and commits and pushes them.
 
-Both pull and push are always full operations now, not a merge/override
-choice: pull_to_local() always rebuilds the local working copy from
-scratch from whatever the data repo currently holds, and push_from_local()
-always publishes the local working copy's complete current state. The
-old merge mode existed to reconcile two independently-writable copies
-without either one silently discarding the other's data - unnecessary
-now that there is exactly one writer (this project's owner) and the git
-repo is unambiguously the single source of truth. `python run.py pull`/
-`push` no longer take an --override flag; see run.py.
+The data repo has exactly one writer and is the single source of truth;
+everyone else pulls a read-only copy. Both pull and push are always full
+operations: `pull_to_local()` always rebuilds the local working copy from
+scratch from the data repo, and `push_from_local()` always publishes the
+local working copy's complete current state.
 """
 
 import shutil
@@ -133,17 +118,16 @@ DROP INDEX IF EXISTS idx_snapshots_video;
 
 _ADD_SHARED_FLAG = "ALTER TABLE channels ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0"
 
-# Columns added after the initial release - ALTER TABLE ADD COLUMN doesn't
-# have an IF NOT EXISTS form, so each is applied individually and the
-# "duplicate column" error (already-migrated databases) is swallowed.
+# Schema migrations for columns added to existing databases. SQLite's
+# ALTER TABLE ADD COLUMN has no IF NOT EXISTS form, so each runs
+# individually and "duplicate column" errors are ignored.
 _MIGRATIONS = [
     "ALTER TABLE videos ADD COLUMN song_id INTEGER REFERENCES songs(song_id)",
     "ALTER TABLE channels ADD COLUMN last_catalog_sync TEXT",
     "ALTER TABLE channels ADD COLUMN last_known_video_count INTEGER",
-    # JSON-encoded list of the uploader's own creator-supplied tags, empty/
-    # NULL for a video catalogued before this column existed. See
-    # song_grouping's module docstring for why this only ever feeds the AI
-    # tier's context, never a deterministic tier's matching key.
+    # JSON-encoded list of the uploader's creator-supplied tags, empty or
+    # NULL when absent. Used only as a supporting hint in the AI grouping
+    # prompt, never in a deterministic tier's matching key.
     "ALTER TABLE videos ADD COLUMN tags TEXT",
     _ADD_SHARED_FLAG,
 ]
@@ -305,11 +289,8 @@ def _load_dump_file(conn: sqlite3.Connection, path: Path) -> None:
     each statement individually (Python's sqlite3 module only commits a
     *pending* transaction before running a script, it doesn't wrap the
     script's own statements in one) - for a chunk file with hundreds of
-    thousands of rows, that's hundreds of thousands of individual fsyncs.
-    Measured directly: this is the same fix the old Turso-era code made
-    for its own per-chunk network pushes (see this module's history),
-    just missed here on the file-loading side - a few seconds instead of
-    several minutes for this registry's largest table.
+    thousands of rows, that's hundreds of thousands of individual fsyncs
+    (several minutes instead of a few seconds for the largest table).
     """
     if not path.exists():
         return
@@ -329,8 +310,7 @@ def pull_to_local() -> None:
     filename order, which is chronological - see _APPEND_DATE_COLUMN) into
     a fresh schema.
 
-    Always a full rebuild - see module docstring for why the old
-    merge/override distinction no longer applies. Call once, before any
+    Always a full rebuild from the data repo. Call once, before any
     of sync/decouple/regroup's own work, so a fresh run sees whatever was
     last pushed and skips re-spending YouTube/Gemini budget on channels
     the data repo already has current data for.
@@ -478,10 +458,9 @@ def push_from_local() -> None:
     commit simply not yet on the remote, which the next push carries
     along harmlessly).
 
-    Always a full publish - see module docstring for why the old
-    merge/override distinction no longer applies. Call once, after all of
-    sync/decouple/regroup's own work - including any grouping_audit pass
-    - is done.
+    Always a full publish of the local working copy. Call once, after all
+    of sync/decouple/regroup's own work - including any grouping_audit
+    pass - is done.
     """
     _sync_data_repo()
     local = get_connection()

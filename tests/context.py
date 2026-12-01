@@ -2,7 +2,7 @@
 Puts src/ on sys.path so tests import the same way run.py does, and gives
 tests a throwaway registry database.
 
-Nothing here touches data/registry.db or any real API. Every test builds
+Nothing here touches data/.registry_working.db or any real API. Every test builds
 its own temporary database, and no test imports a module at a point where
 it would make a network call - the goal is that `python -m unittest` is
 always safe to run mid-sync.
@@ -95,9 +95,8 @@ def add_snapshot(conn, video_id, snapshot_date, views):
 def fake_gemini_assign_singles(prompt, model=None, **kwargs):
     """
     Stub for call_gemini that succeeds and assigns every numbered title
-    its own new song. Catalog/sync tests used to pass None and rely on
-    the old "mint singletons on failure" behavior; failures now leave
-    song_id NULL, so tests that need a grouped row must succeed explicitly.
+    its own new song. Failed calls leave song_id NULL, so tests that need
+    a grouped row must return a valid grouping response.
     """
     import re
     match = re.search(r"numbered 1 to (\d+)", prompt)

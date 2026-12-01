@@ -1,9 +1,9 @@
 """
 Guards the manual-video pinning path (discovery.py's `<genre>_manual_videos.yaml`
-and catalog.py's `_sync_manual_video_channel`), added so a song whose only
-upload sits on a channel that's mostly a different genre entirely - a
-movie studio, a late-night show - can be tracked without adopting that
-channel's whole upload history via the full `<genre>_manual.yaml` path.
+and catalog.py's `_sync_manual_video_channel`), which tracks an individual
+song on a channel that is mostly another genre - a movie studio or a
+late-night show - without adopting that channel's whole upload history via
+`<genre>_manual.yaml`.
 
 No test reaches the network.
 """
@@ -198,10 +198,9 @@ class SyncVideosSkipsManualVideoChannelsTest(unittest.TestCase):
     def test_only_the_normal_channel_is_walked(self):
         walked = []
 
-        # sync_videos excludes "manual_video" rows before it even asks
-        # _prefetch_channel_statuses for status (see catalog.py) - this
-        # stands in for that batch and records exactly what it was asked
-        # about, same as the old per-channel _channel_status stub did.
+        # sync_videos excludes "manual_video" rows before asking
+        # _prefetch_channel_statuses for status; this stub records which
+        # channel IDs were passed to the batch check.
         def _prefetch(youtube, channel_ids):
             walked.extend(channel_ids)
             return {cid: (f"PL_{cid}", 0) for cid in channel_ids}

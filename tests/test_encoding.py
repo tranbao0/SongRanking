@@ -139,10 +139,9 @@ class DownloadProbeInteractionTest(unittest.TestCase):
 
     def test_failed_silence_shift_does_not_clobber_the_original_raw(self):
         """
-        Regression for rank-16 FAKE LOVE: a failed leading-silence re-download
-        used to --force-overwrite the same raw path, wipe the good file, then
-        still return that path ("keeping original clip"). Encode later died
-        with "No such file or directory".
+        A failed leading-silence re-download must write to a temporary path
+        and leave the original raw clip and its cached duration intact, so
+        encoding still has a valid input file.
         """
         url = "https://example.com/watch?v=7C2z4GqqS5E"
         raw = encoding.cached_clip_path(url)

@@ -56,25 +56,18 @@ class ResponseCutOff(Exception):
 # can also match songs created by earlier chunks in the same channel.
 CHUNK_SIZE = 140
 
-# Retried rather than surfaced as a hard error, because a failed call used
-# to mint locked singletons. Sync now leaves those videos with song_id
-# NULL instead, and regroup can finish them - but a transient 429 that
-# isn't retried still costs a wasted attempt and delays grouping, so
-# transport retries remain worthwhile.
+# Transient transport errors are retried so a brief 429 or server error
+# does not waste an attempt and defer grouping to a later regroup run.
 #
-# Patience is sized for the failure seen in practice, which is not a brief
-# blip: a 500 "currently experiencing high demand" on a Flash model can
-# persist for minutes. Four attempts backing off 4s/8s/16s wait roughly
-# half a minute, where 3 attempts at 2s/4s gave up after six seconds and
-# stranded the chunk. Bounded rather than generous because every attempt
-# is counted against the day's budget, so a sustained outage must not
-# spend the whole allowance on retries.
+# A 500 "currently experiencing high demand" error can persist past a brief
+# blip, so four attempts backing off 4s/8s/16s wait roughly half a minute.
+# Retries stay bounded because every attempt counts against the daily
+# budget, so a sustained outage cannot spend the whole allowance.
 _MAX_ATTEMPTS = 4
 _BACKOFF_BASE = 4.0
 
-# One Client per process/api key. Creating a new Client on every attempt
-# (and every parallel chunk) paid setup cost for no benefit - the SDK is
-# safe to share across threads for independent interactions.create calls.
+# One Client per process and API key to avoid repeated setup cost; the SDK
+# is safe to share across threads for independent interactions.create calls.
 _CLIENT = None
 _CLIENT_KEY = None
 _CLIENT_LOCK = threading.Lock()
@@ -188,9 +181,9 @@ def call_gemini(
     error occurs. Raises ResponseCutOff when Gemini reaches the output cap.
 
     `response_schema` is an optional JSON Schema passed through
-    Interactions `response_format`, so the API enforces structured JSON
-    instead of relying on prompt wording. `thinking_level` maps to
-    generation_config (Gemini 3.x); pass None to leave the model default.
+    Interactions `response_format`, so the API enforces structured JSON.
+    `thinking_level` maps to generation_config (Gemini 3.x); pass None to
+    leave the model default.
     """
     if not _SDK_AVAILABLE:
         print("  [gemini_client] 'google-genai' package not installed - skipping AI call.")
