@@ -5,7 +5,7 @@ import concurrent.futures
 from render import encoding
 from render.overlay import load_style
 from render.encoding import (
-    detect_hw_encoder, download_song, encode_song, encode_transition, concatenate_clips, _log,
+    SongPiece, detect_hw_encoder, download_song, encode_song, encode_transition, concatenate_clips, _log,
     cached_clip, ensure_raw_quality, read_raw_window, probe_height,
 )
 from render.chart_state import (
@@ -317,7 +317,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # blends it into the adjacent clip. Trim amounts are decided from each
     # song's fixed position in `countdown`, before any downloads finish, so
     # this pipelining isn't held up waiting to learn the final success list.
-    completed_by_rank, raw_by_rank, failed = {}, {}, []
+    completed_by_rank, raw_by_rank, trims_by_rank, failed = {}, {}, {}, []
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
     dl_stage_start = time.monotonic()
@@ -342,6 +342,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             idx = rank_to_index[song["rank"]]
             head_trim = 0.0 if idx == 0 else transition_duration
             tail_trim = 0.0 if idx == n - 1 else transition_duration
+            trims_by_rank[song["rank"]] = (head_trim, tail_trim)
             if enc_stage_start is None:
                 enc_stage_start = time.monotonic()
             encode_future = enc_pool.submit(_encode, song, raw_clip, head_trim, tail_trim)
@@ -402,31 +403,31 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # encoding.RAW_CACHE_DIR, keyed by video ID, so a song still on the
     # chart next run reuses the same file instead of re-downloading it.
 
-    # Reassemble in countdown order, interleaving each song's segment with
-    # the transition into its successor (when one was built).
-    segments = []
+    # Reassemble in countdown order, pairing each completed song with its
+    # raw clip, trims, and the transition into its successor (when built).
+    assembly_songs = []
     for i, song in enumerate(countdown):
         rank = song["rank"]
-        if rank in completed_by_rank:
-            segments.append(completed_by_rank[rank])
+        if rank not in completed_by_rank:
+            continue
+        head_trim, tail_trim = trims_by_rank[rank]
+        transition_after = None
         if i < n - 1:
             pair = (rank, countdown[i + 1]["rank"])
-            if pair in transition_by_pair:
-                segments.append(transition_by_pair[pair])
+            transition_after = transition_by_pair.get(pair)
+        assembly_songs.append(SongPiece(
+            video_path=completed_by_rank[rank],
+            raw_clip=raw_by_rank[rank],
+            head_trim=head_trim,
+            tail_trim=tail_trim,
+            transition_after=transition_after,
+        ))
 
     concat_time = 0.0
-    if segments:
+    if assembly_songs:
         t0 = time.monotonic()
-        # Full re-encode, not a stream copy: every seg_/trans_ file came from
-        # its own independent ffmpeg process, so each one injects its own
-        # SPS/PPS at its boundary even with identical settings. Stream-
-        # copying them together leaves those parameter-set changes embedded
-        # mid-stream, which most software decoders shrug off but which
-        # visibly breaks playback in players that lean on hardware decode
-        # (such as VLC, Discord's embedded player, and mobile players, where
-        # video freezes or blacks out right at each seam).
         compilation_path = f"{clips_dir}/final_compilation.mp4"
-        concatenate_clips(segments, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
+        concatenate_clips(assembly_songs, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
