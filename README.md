@@ -125,7 +125,7 @@ pip install -r requirements.txt   # install all Python dependencies
 
 `YOUTUBE_API_KEY`: required for `sync`; optional for `chart`, `csv`, and `search`.
 `GEMINI_API_KEY`: optional, used for AI title cleanup and song grouping; both fall back to non-AI behavior if unset.
-`REGISTRY_DATA_REPO_URL`: required for `sync`/`chart`/`decouple`/`regroup` - see below.
+`REGISTRY_DATA_REPO_URL`: required for `sync`, `pull`, and `push` - see below.
 
 ## Git-synced registry database
 
@@ -134,7 +134,11 @@ The data repo has one writer, and everyone else pulls a read-only copy.
 
 Text, not a binary database file, is what actually makes git a good fit here: an unchanged row produces a byte-identical line, so git's own diffing/delta compression carries the "what actually changed" signal - a raw SQLite file's binary layout re-diffs almost entirely on nearly any change, which would make the repo's history balloon fast at this registry's scale (hundreds of thousands of rows). `channels`/`songs`/`videos` are small and re-dumped in full on every push; `rejected_videos`/`view_snapshots` are the two tables with real long-term growth, so those are append-only chunk files (one per calendar month) that a routine push only appends to, never rewrites. See `src/registry/db.py`'s module docstring for the full reasoning.
 
-`sync`/`decouple`/`regroup` don't read/write the data repo statement-by-statement, though - each opens with exactly one `git pull` (into a local working copy, `data/.registry_working.db`) and closes with exactly one `git commit` + `push`, same as this project's own backup-and-import discipline. Everything in between - the actual API-driven catalog work, `grouping_audit.py`'s headless agent - runs against that local file at local-disk speed, with zero git operations in the middle.
+Registry commands work against a local SQLite working copy (`data/.registry_working.db`) at local-disk speed with zero git operations during catalog or grouping work.
+`sync` is the only work command that pulls and pushes on its own: it pulls the data repo into `data/.registry_working.db` at the start and commits and pushes the updated state at the end.
+`decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` operate on `data/.registry_working.db` only and do not pull or push.
+Their changes stay local until you run `python run.py push`.
+Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (after saving a pre-pull backup).
 
 **One-time setup** (once per registry, not per machine): create a new private git repo (e.g. on GitHub) to hold the registry data - it starts empty, `push_from_local()` populates it on the first `sync`/`push`.
 
@@ -144,20 +148,21 @@ Add its URL to `.env`:
 REGISTRY_DATA_REPO_URL=git@github.com:your-org/your-registry-data-repo.git
 ```
 
-**Every other machine** just needs the same `.env` value and read access to that repo - no shared local file, no per-machine setup beyond that; each machine's own `sync` pulls a fresh working copy for itself.
+**Every other machine** just needs the same `.env` value and read access to that repo - no shared local file, no per-machine setup beyond that; `pull` (or `sync` on the writer machine) builds a fresh working copy for itself.
 
 **Read-only demo access** - for people who want to try the system without building their own registry from scratch - is self-service: [tools/demo-access](tools/demo-access) is a small Cloudflare Worker that auto-invites anyone who signs in with GitHub as a pull-only collaborator on the data repo, no manual per-person invite needed. See that directory's README for one-time setup.
 
-`decouple`'s backup (see [Redoing grouping](#redoing-grouping)) is a plain copy of that local working copy, taken before decouple's own changes land - restoring it means putting it back at `data/.registry_working.db` before `push_from_local()` runs.
+`decouple`'s backup (see [Redoing grouping](#redoing-grouping)) is a plain copy of `data/.registry_working.db` taken before `decouple` changes it.
+Restoring it means copying it back to `data/.registry_working.db`, then running `python run.py push` if you already pushed the decoupled state.
 
-`sync`/`decouple`/`regroup` each pull then push automatically, but the two halves are also available on their own:
+`sync` pulls and pushes automatically, while `pull` and `push` run the two halves on their own (including publishing changes from `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit`):
 
 ```bash
 python run.py pull    # rebuild the local working copy from the data repo's current state
 python run.py push    # publish the local working copy's current state to the data repo
 ```
 
-`pull` writes a timestamped backup of whatever the local working copy held (`data/registry.<timestamp>.pre-pull.db`) before rebuilding it, and keeps only the 3 most recent such backups - restoring one means putting it back at `data/.registry_working.db` before `push` runs.
+`pull` (and `sync` at startup) writes a timestamped backup of `data/.registry_working.db` (`data/registry.<timestamp>.pre-pull.db`) before rebuilding it, keeping only the 3 most recent backups - restoring one means putting it back at `data/.registry_working.db` before `push` runs.
 `push` has no equivalent backup on the data-repo side, since the data repo's own git history is the durable copy - its commit log is itself a point-in-time record of every previous state.
 
 ## Commands
@@ -206,11 +211,15 @@ python run.py regroup --ai              # use Gemini for uploads that need it
 Run `python run.py clean-db` to normalize titles, clear duplicate rejected records, and move legacy non-song uploads out of the video list.
 Review the counts and sample titles before confirming, or use `--yes` to apply the cleanup directly.
 The command saves a timestamped backup before changing the local registry.
+It updates `data/.registry_working.db` locally without pulling or pushing; run `python run.py push` when ready to publish the cleaned state.
 If an ungrouped upload has a snapshot from the newest date, run `regroup` before retrying the legacy upload cleanup.
 
 ### Manual registry pull/push
 
-`sync`/`decouple`/`regroup` each pull then push automatically around their own work - these expose the two halves on their own, for inspecting or restoring the registry without running a full command:
+Only `sync` pulls and pushes automatically around its work.
+`decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` modify `data/.registry_working.db` locally without pulling or pushing, so their changes stay local until you run `python run.py push`.
+Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (saving a pre-pull backup first).
+Use `pull` and `push` directly to sync the local working copy, publish local edits, or inspect and restore the registry:
 
 ```bash
 python run.py pull                      # rebuild the local working copy from the data repo's current state
@@ -498,9 +507,9 @@ Errors that cannot succeed - a bad key, a malformed request - are not retried at
 |---|---|
 | Data repo (`REGISTRY_DATA_REPO_URL`) | channels, videos, songs (same-song groupings), view_snapshots, rejected_videos - the durable source of truth, as SQL text. See [Git-synced registry database](#git-synced-registry-database). |
 | `data/.registry-data/` | Local checkout of the data repo `pull`/`push` clone/commit against. Its own separate git repository. Git-ignored. |
-| `data/.registry_working.db` | Local working copy `sync`/`decouple`/`regroup`/`pull`/`push` rebuild from the data repo, do their own work against, and push back. Ephemeral - safe to delete. Git-ignored. |
+| `data/.registry_working.db` | Local SQLite working copy used by registry commands and `chart`. `pull` and `sync` rebuild it from the data repo; `push` and `sync` publish it back; `decouple`, `regroup`, `merge-versions`, `clean-db`, and `audit` edit it locally without pulling or pushing. Safe to delete once local changes are pushed. Git-ignored. |
 | `data/registry.<timestamp>.pre-decouple.db` | Local backup written before a `decouple`. Git-ignored. |
-| `data/registry.<timestamp>.pre-pull.db` | Local backup of the working copy written before a `pull` overwrites it. Only the 3 most recent are kept. Git-ignored. |
+| `data/registry.<timestamp>.pre-pull.db` | Local backup of the working copy written before `pull` or `sync` overwrites it. Only the 3 most recent are kept. Git-ignored. |
 | `data/channels/<genre>_manual.yaml` | Hand-curated channel additions per genre. Tracked in git. |
 | `data/channels/<genre>_exclude.yaml` | Hand-curated channel exclusions per genre. Tracked in git. |
 | `data/channels/<genre>_manual_videos.yaml` | Hand-curated individually pinned videos per genre. Tracked in git. |

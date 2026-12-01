@@ -18,14 +18,16 @@ the part that is expensive:
     calls, and re-deriving them costs those calls again.
 
 A timestamped backup is taken before anything is written, so an
-accidental run is recoverable without re-spending any quota. `db.get_connection()`
-is the local working copy `sync`/`decouple` already pulled from the hosted
-registry (see db.py's module docstring) - a plain local SQLite file, so
-the backup is just a file copy of it, taken before this run's own changes
-land. Restoring it means putting it back in place (as
-db.LOCAL_WORKING_DB_PATH) before this command's own push_from_local()
-step runs - or, if that's already happened, pushing the backup file up
-via a one-off pull_to_local()-shaped script.
+accidental run is recoverable without re-spending any quota. This command
+operates on the local working copy (db.LOCAL_WORKING_DB_PATH, see db.py's
+module docstring) without pulling from or pushing to the data repo, so
+the backup is a plain file copy taken before this run's changes land.
+Changes stay local until `python run.py push` runs, and running `pull` or
+`sync` before pushing rebuilds the local working copy from the data repo
+and overwrites unpushed local changes (after saving a pre-pull backup).
+Restoring this backup means copying it back to db.LOCAL_WORKING_DB_PATH,
+then running `python run.py push` if the decoupled state was already
+pushed.
 """
 
 import shutil
