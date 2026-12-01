@@ -20,36 +20,26 @@ def load_style(path=config.STYLE_FILE):
 
 
 _FALLBACK_FONTS = (
-    # (bold, regular) pairs, in preference order. First existing face wins.
-    ("/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
-     "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
-    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    # Bold Hangul faces, in preference order. First existing face wins.
+    "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     # macOS ships a Korean font at a stable path.
-    ("/System/Library/Fonts/AppleSDGothicNeo.ttc",
-     "/System/Library/Fonts/AppleSDGothicNeo.ttc"),
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
 )
-
-
-def _looks_bold(path):
-    base = os.path.basename(path).lower()
-    return "bold" in base or "bd" in base
 
 
 @lru_cache(maxsize=None)
 def _resolve_font_path(path):
     """
-    Prefer the configured face, then an installed Hangul face, then the
-    bundled Hangul face. Cache the result for each configured path.
+    Prefer the configured face, then an installed bold Hangul face, then the
+    bundled bold Hangul face. Cache the result for each configured path.
     """
     if os.path.exists(path):
         return path
-    bold = _looks_bold(path)
-    for bold_path, regular_path in _FALLBACK_FONTS:
-        candidate = bold_path if bold else regular_path
+    for candidate in _FALLBACK_FONTS:
         if os.path.exists(candidate):
             return candidate
-    bundled = config.BUNDLED_FONT_BOLD if bold else config.BUNDLED_FONT_REGULAR
+    bundled = config.BUNDLED_FONT_BOLD
     return str(bundled) if os.path.exists(bundled) else path
 
 
@@ -159,7 +149,6 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     stats) is flat-colored per the style config.
     """
     fb = style["font_bold"]
-    fr = style["font_regular"]
     cw = style.get("canvas", {}).get("width", 1920)
     ch = style.get("canvas", {}).get("height", 1080)
 
@@ -241,7 +230,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     title_font  = _font(fb, t["fontsize"])
     # "by" always renders in the artist's own font/size, never the title's -
     # it's part of the same visual unit as the artist name, not the title.
-    artist_font = _font(fr, t["artist_fontsize"])
+    artist_font = _font(fb, t["artist_fontsize"])
 
     # The separator and artist are fixed for the whole loop, so they're
     # measured once instead of re-measured on every character dropped.
@@ -257,9 +246,9 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         display_title += "…"
 
     st = style["stats"]
-    label_font = _font(fr, st["fontsize"])
-    value_font = _font(fr, st["fontsize"])
-    delta_font = _font(fr, st["fontsize"])
+    label_font = _font(fb, st["fontsize"])
+    value_font = _font(fb, st["fontsize"])
+    delta_font = _font(fb, st["fontsize"])
 
     # ── Vertical layout: title row, then stats row, then rank spans both ───
     # Row height comes from the font's fixed ascent+descent, not the specific
@@ -294,21 +283,21 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
     if rank_change:
         rc = style["rank_change"]
-        color_map = {"↑": rc["color_up"], "↓": rc["color_down"], "—": rc["color_same"]}
+        color_map = {"↑": rc["color_up"], "↓": rc["color_down"], "\u2014": rc["color_same"]}
         rc_h = _measure(draw, rc_font, rc_display)[3]
         rc_x = left_x + rank_w + rc["chip_gap"]
         _draw_text(draw, rc_x, rank_center_y - rc_h / 2, rc_display, rc_font,
-                   _rgba(color_map.get(rank_change, rc["color_same"])))
+                   _rgba(color_map.get(rank_change[0], rc["color_same"])))
 
     draw.line([(div_x, row1_y), (div_x, block_bottom)],
               fill=_rgba(d["color"], d["alpha"]), width=d["width"])
 
     # ── Row 1: title, then "by" + artist sharing one baseline ──────────────
     # All three pieces sit on row1_baseline rather than each being centered
-    # on its own ink bbox, so "by ARTIST" (smaller, regular weight) reads as
-    # part of the same text line as the title instead of floating at a
-    # slightly different height. "by" always uses artist_font (same size/
-    # weight as the artist name), never the title's font.
+    # on its own ink bbox, so "by ARTIST" (smaller) reads as part of the
+    # same text line as the title instead of floating at a slightly
+    # different height. "by" always uses artist_font (same size as the
+    # artist name), never the title's font.
     tw = _draw_baseline(draw, text_x, row1_baseline, display_title, title_font, _rgba(t["color"]))
     sep_x = text_x + tw
     sw = _draw_baseline(draw, sep_x, row1_baseline, t["separator"], artist_font, _rgba(t["separator_color"]))
