@@ -181,10 +181,9 @@ class ArtistIndexTest(unittest.TestCase):
 
     def test_names_ending_in_a_non_word_character_are_matchable(self):
         """
-        Regression test. These were previously unmatchable: \\b after "+"
-        finds no word/non-word transition, so r"\\bMAMAMOO\\+\\b" never
-        matched "MAMAMOO+ - HIP" and that artist's uploads were filtered
-        off shared channels entirely.
+        Artist names ending in a non-word character (such as "MAMAMOO+") must
+        still match: a plain \\b after "+" finds no word/non-word transition
+        and would drop that artist's uploads on shared channels.
         """
         index = song_grouping.build_artist_index(_compile(_ARTIST_NAMES))
         for title, expected in [
@@ -198,7 +197,7 @@ class ArtistIndexTest(unittest.TestCase):
                 self.assertEqual(index.match(title), expected)
 
     def test_names_glued_to_a_longer_word_still_do_not_match(self):
-        """The looser anchoring must not start matching substrings."""
+        """Artist anchoring must not match substrings inside a longer word."""
         index = song_grouping.build_artist_index(_compile(_ARTIST_NAMES))
         for title in ["BTSX - Not Them", "XIU - Different", "f(x)4WALLS", "100%COTTON"]:
             with self.subTest(title=title):
@@ -206,8 +205,8 @@ class ArtistIndexTest(unittest.TestCase):
 
     def test_word_edged_names_anchor_exactly_as_word_boundaries_did(self):
         """
-        The other 623 of 631 confirmed artists start and end with word
-        characters, and for those the new anchoring must be a no-op.
+        For artist names that start and end with word characters,
+        artist_pattern must match the same boundaries as \\b.
         """
         for name in ["BTS", "IU", "aespa", "에스파", "NCT 127", "NewJeans"]:
             old = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
@@ -279,8 +278,7 @@ class VideoTagsLabelTest(unittest.TestCase):
         self.assertEqual(song_grouping._video_tags_label(v), "Dynamite, BTS")
 
     def test_missing_tags_column_yields_empty_string(self):
-        """A video dict with no 'tags' key at all - e.g. from before this
-        column existed, or a caller that never populated it."""
+        """A video dict with no 'tags' key returns an empty string."""
         self.assertEqual(song_grouping._video_tags_label({"title": "x"}), "")
 
     def test_null_and_empty_tags_yield_empty_string(self):
@@ -309,12 +307,9 @@ class VideoTagsLabelTest(unittest.TestCase):
 
 class NormalizeTitleTest(unittest.TestCase):
     """
-    Tier 2 is the only tier that can link two uploads of a song reliably -
-    the AI tier only sees one chunk at a time, so anything it must link
-    across a chunk boundary it structurally cannot. Measured on a
-    141-title set with known groupings, stripping trailing unbracketed
-    upload-type phrases took tier 2 from 0/79 correct links to 79/79 with
-    no wrong merges, and cut titles reaching the AI by 74%.
+    Guards title normalization for the free deterministic grouping tiers,
+    which strip upload-type markers, version tags, arrangements, and
+    language tags so predictable same-song pairs merge without AI calls.
     """
 
     def _same(self, a, b):
@@ -378,13 +373,9 @@ class NormalizeTitleTest(unittest.TestCase):
 
     def test_camera_angle_qualifiers_on_dance_practice_match_the_mv(self):
         """
-        A pure camera/take qualifier - "(Moving Cam ver.)", "(Fix ver.)" -
-        names which camera recorded the same dance practice, not a
-        different arrangement. Found missing a match entirely (title
-        survived normalization with "dance practice video moving cam ver"
-        still attached) in a 2026-08-05 whole-registry audit of VIXX's
-        "향 (Scentist)" - neither the bracket-keyword check nor the
-        trailing-marker regex recognized bare "moving"/"cam"/"fix" words.
+        A camera/take qualifier - "(Moving Cam ver.)", "(Fix ver.)" - names
+        which camera recorded the same dance practice and must strip cleanly
+        so the upload matches the official MV.
         """
         self.assertTrue(self._same(
             "빅스(VIXX) - '향 (Scentist)' Official M/V",
@@ -397,12 +388,8 @@ class NormalizeTitleTest(unittest.TestCase):
 
     def test_any_ver_tag_on_a_dance_or_performance_video_matches_the_mv(self):
         """
-        On a Dance Practice / Performance Video / Choreography Video, a
-        named Ver. tag is a costume theme or occasion, never a producer
-        alias or a rearrangement (there's no separate audio mix to credit
-        on a dance recording) - so it always merges, unlike the same-
-        looking tag on a Lyric Video or Visualizer (see the do-not-merge
-        counterexample below).
+        Named Ver. tags on a Dance Practice or Performance Video (such as
+        costume themes or camera takes) merge with the official MV.
         """
         self.assertTrue(self._same(
             "OH MY GIRL(오마이걸) - BLACK MIRROR M/V",
@@ -415,11 +402,9 @@ class NormalizeTitleTest(unittest.TestCase):
 
     def test_language_ver_tag_merges_regardless_of_video_type(self):
         """
-        2026-08-10 rule reversal: a different-language re-recording now
-        merges with the original - see song_grouping's module docstring.
-        RIIZE ("Love 119 (Japanese Ver.)" Dance Practice / plain
-        Performance Video) and ZHOUMI (Chinese-Ver/Korean-Ver "Uncontact
-        LIVE Performance Video" pair) previously stayed split here.
+        Different-language re-recordings merge with the original and with
+        each other regardless of video type (for example, RIIZE's
+        "Love 119 (Japanese Ver.)" and ZHOUMI's Chinese/Korean pair).
         """
         self.assertTrue(self._same(
             "RIIZE 라이즈 'Love 119' Performance Video",
@@ -432,10 +417,8 @@ class NormalizeTitleTest(unittest.TestCase):
 
     def test_named_ver_tag_off_a_dance_or_performance_video_now_merges(self):
         """
-        2026-08-10 rule reversal: a producer/DJ-alias Ver. tag (a remix
-        credit) and a language Ver. tag on a Lyric Video/Official MV now
-        both merge with the plain upload, same as any other rearrangement
-        or language version - see song_grouping's module docstring.
+        A producer/DJ-alias Ver. tag and a language Ver. tag on a Lyric
+        Video or Official MV merge with the plain upload.
         """
         self.assertTrue(self._same(
             "ATEEZ(에이티즈) - 'BAD' Official MV",
@@ -447,21 +430,18 @@ class NormalizeTitleTest(unittest.TestCase):
         ))
 
     def test_bare_numbered_ver_tag_matches_regardless_of_video_type(self):
-        """"Decided: merge bare (Ver.) tags too" - a number/letter alone is
-        never a producer alias, so this holds even off a dance/performance
-        video (contrast with the named-tag test above)."""
+        """A bare numbered Ver. tag merges with the plain title."""
         self.assertTrue(self._same("OH MY GIRL 'LIAR LIAR'", "OH MY GIRL 'LIAR LIAR (ver.2)'"))
 
     def test_remix_and_named_producer_remix_merge_with_the_original(self):
-        """2026-08-10 rule reversal: a remix - bare or named after its
-        producer/DJ - is now the same song as the original."""
+        """A bare or named producer/DJ remix merges with the original."""
         self.assertTrue(self._same("Dynamite", "Dynamite (Remix)"))
         self.assertTrue(self._same("LEMONADE", "LEMONADE (2Spade Remix)"))
         self.assertTrue(self._same("LEMONADE", "LEMONADE (Sara Landry Remix)"))
 
     def test_arrangement_variants_merge_with_the_original(self):
-        """2026-08-10 rule reversal: acoustic/instrumental/vocal/karaoke/
-        a cappella/sped-up/slowed versions are now the same song."""
+        """Acoustic, instrumental, vocal, karaoke, a cappella, sped-up,
+        and slowed versions merge with the original."""
         for other in [
             "Dynamite (Acoustic Ver.)", "Dynamite (Instrumental)", "Dynamite (Inst.)",
             "Dynamite (Vocal Ver.)", "Dynamite (Karaoke Ver.)", "Dynamite (A Cappella)",
@@ -477,10 +457,8 @@ class NormalizeTitleTest(unittest.TestCase):
 
     def test_nfd_titles_match_their_nfc_counterpart(self):
         """
-        Some titles arrive with Hangul stored as NFD (decomposed Jamo)
-        rather than NFC (precomposed syllables) - visually identical, a
-        different code point sequence. A 2026-08-05 whole-registry audit
-        found 138 existing video titles stored this way.
+        Titles with Hangul stored as NFD (decomposed Jamo) must normalize
+        to the same key as their visually identical NFC (precomposed) form.
         """
         import unicodedata
         nfc_title = "장나라 Jang nara - 아마도 사랑이겠죠 M/V"
@@ -656,7 +634,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         return result, len(calls), calls
 
     def test_ai_calls_pass_structured_response_schema(self):
-        """API-enforced JSON shape is what lets the prompt drop format instructions."""
+        """Grouping calls pass the response schema so the API enforces JSON shape."""
         new = [{"video_id": "a", "title": "Song One"}]
         good = '[{"existing_id": null, "members": [1]}]'
         _, calls, recorded = self._group_with_responses(new, [good])
@@ -759,7 +737,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         self.assertEqual(anchored["channel_id"], "UC_home")
 
     def test_accepts_a_raw_pattern_list_as_well_as_an_index(self):
-        """catalog passes an index; the older list form must still work."""
+        """group_channel_videos accepts both a raw pattern list and a prebuilt index."""
         patterns = _compile(["TWICE"])
         new = [{"video_id": "v1", "title": "TWICE - Some Song"}]
 

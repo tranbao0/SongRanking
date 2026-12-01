@@ -1,6 +1,5 @@
 """
-Guards catalog._fetch_video_details, which used to run its own
-videos().list call directly and now delegates to
+Guards catalog._fetch_video_details, which delegates to
 youtube_api.batch_fetch_metadata - the same chunked/concurrent fetch
 snapshot.py uses for view counts - so a quota-blocked chunk falls back to
 yt-dlp instead of ending the sync.

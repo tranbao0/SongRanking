@@ -1,32 +1,23 @@
 """
-One-off migration: merges already-grouped `songs` rows that split a single
-underlying song into several rows purely because of a remix/acoustic/
-instrumental/vocal/karaoke/a cappella/sped-up/slowed/language-version tag -
-the DO-NOT-merge rule song_grouping.py used to enforce for those tags,
-reversed 2026-08-10 (see song_grouping's module docstring and
-docs/manual-grouping-prompt.md's Rules-section note).
+Merges already-grouped `songs` rows that split a single underlying song
+across separate rows purely because of an arrangement or language tag
+(remix, acoustic, instrumental, vocal, karaoke, a cappella, sped-up,
+slowed, or language version).
 
-Not something a normal sync or `regroup` picks up on its own: grouping is
-additive (see song_grouping's module docstring) and only ever classifies a
-video that doesn't have a song_id yet, so two already-song_id'd videos that
-now normalize to the same key under the updated normalize_title stay split
-forever unless something explicitly reconsiders them. This module is that
-one-off reconsideration - run once after the rule change, not part of the
-regular sync/regroup/audit cycle.
+Normal `sync` and `regroup` do not pick these up on their own: grouping is
+additive (see song_grouping's module docstring) and never revisits a video
+that already has a song_id, so already-grouped videos that normalize to
+the same key stay split unless explicitly reconsidered.
 
-Follows docs/manual-grouping-prompt.md's own "How to apply a merge"
-convention: lowest song_id survives, canonical_title resets to the shortest
-title among the group's videos, and any songs row left with no videos is
-deleted.
+Follows docs/manual-grouping-prompt.md's "How to apply a merge" convention:
+the lowest song_id survives, canonical_title resets to the shortest title
+among the group's videos, and any songs row left with no videos is deleted.
 
-Only catches version pairs whose titles still share enough text to
-normalize together under the new rule - overwhelmingly the bracket-tagged
-cases ("(Acoustic Ver.)", "(Remix)", "(Japanese Ver.)", "(Sped Up Ver.)",
-...) that make up the vast majority of this project's real data (see the
-doc's own precedent list). A handful of non-bracket-shaped exceptions (a
-producer-collab title like "WORK Pt.2 - ATEEZ X Don Diablo") won't be found
-here and are left for a future AI-assisted or manual pass, the same way the
-doc already treats similar edge cases as out of scope for a single sweep.
+Matches version pairs whose titles normalize to the same key - mainly
+bracket-tagged cases ("(Acoustic Ver.)", "(Remix)", "(Japanese Ver.)",
+"(Sped Up Ver.)", ...). Non-bracket-shaped exceptions (such as a
+producer-collab title like "WORK Pt.2 - ATEEZ X Don Diablo") are left for
+an AI-assisted or manual pass.
 """
 
 import shutil

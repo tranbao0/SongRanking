@@ -46,14 +46,10 @@ Three tiers, cheapest first:
      additive and never revisits an assigned song_id.
 
 A re-arranged version of a song - remix, acoustic, instrumental, vocal,
-karaoke, a cappella, sped-up/slowed - counts as the SAME song here, not
-a different one: it merges into the original's entry, same as an
-official MV and its dance practice would. A different-language
-re-recording ("(Japanese Ver.)", "(English Ver.)", ...) merges the same
-way. (Operator-directed reversal, 2026-08-10, of the opposite rule this
-project ran under through the 2026-08-06 - 2026-08-10 whole-registry
-audit - see docs/manual-grouping-prompt.md's Precedents section for that
-history.)
+karaoke, a cappella, sped-up/slowed - counts as the same song and merges
+into the original's entry, just like an official MV and its dance
+practice. A different-language re-recording ("(Japanese Ver.)",
+"(English Ver.)", ...) merges the same way.
 
 Each Gemini chunk sees the songs created by earlier chunks on the same channel.
 """
@@ -75,59 +71,36 @@ _VIDEO_TYPE_KEYWORDS = (
 
 # Camera-angle/take qualifiers on a Dance Practice or Performance Video -
 # "(Moving Cam ver.)", "(Fix ver.)", "(Close-up ver.)" - name which camera
-# recorded the same performance, not a different arrangement or a producer/
-# occasion credit, so per the doc's decided rules these always merge with
-# the plain upload. None of these words double as a producer name, remix
-# credit, or language/occasion tag in this project's data (unlike a bare
-# "ver"/"version", which does - e.g. "(Steve Aoki Ver.)", "(Japanese Ver.)"
-# - so this list is intentionally narrower than _VIDEO_TYPE_KEYWORDS and
-# matched with \b rather than substring-in-content, to avoid "cam" matching
-# inside an unrelated word (a producer surname, say). Checked separately
-# from _VIDEO_TYPE_KEYWORDS because a bracket containing only one of these
-# words and no other video-type keyword - "(Moving Cam ver.)" contains
-# neither "video" nor "performance" - previously survived normalization
-# untouched and silently blocked tier 1/2 from linking a Dance Practice
-# upload to its own song (VIXX's "향 (Scentist)" Dance Practice Video
-# (Moving Cam ver.)" never matched its own Official M/V, found in a
-# 2026-08-05 whole-registry audit).
+# recorded the same performance and merge with the plain upload. Matched
+# with \b rather than substring-in-content so words like "cam" do not match
+# inside unrelated words. Checked separately from _VIDEO_TYPE_KEYWORDS
+# because a bracket containing only one of these words (e.g. "(Moving Cam)")
+# has no other video-type keyword and would otherwise stay intact.
 _CAMERA_ANGLE_RE = re.compile(
     r"\b(moving|fix(?:ed)?|cam|close-?up|onetake|one-take|front-?cam|vertical|horizontal)\b",
     re.IGNORECASE,
 )
 
-# A "(...Ver.)" tag always merges with the plain upload, regardless of
-# what the tag says or what kind of video it's attached to - a costume
-# theme ("Halloween ver."), a camera angle, an occasion, a producer/remix
-# alias ("Steve Aoki Ver."), or a language ("Japanese Ver.") are all
-# presentational from this project's perspective as of the 2026-08-10
-# rule reversal (see the module docstring): a remix or a different-
-# language re-recording is another version of the SAME song now, not a
-# different one, so there's no longer a category of Ver. tag that should
-# block a merge. (Previously this was gated to a Dance/Performance/
-# Choreography video and excluded language names - see git history if
-# that narrower rule is ever needed again.)
+# A "(...Ver.)" tag merges with the plain upload regardless of its wording
+# or video type: costume themes ("Halloween ver."), camera angles,
+# occasions, producer/remix aliases ("Steve Aoki Ver."), and languages
+# ("Japanese Ver.") all count as versions of the same song.
 _VER_TAG_RE = re.compile(r"\bver(?:sion)?\.?\b", re.IGNORECASE)
 
-# A rearrangement/mix marker - "(Remix)", a named producer/DJ remix
-# ("(Sara Landry Remix)", matched via the word "remix"), "(Acoustic
-# Ver.)", "(Instrumental)"/"(Inst.)", "(Vocal Ver.)", "(Karaoke Ver.)",
-# "(A Cappella)"/"(Acapella)", "(Sped Up Ver.)", "(Slowed)" - merges with
-# the plain upload (2026-08-10 rule reversal: these used to be the
-# single most common DO-NOT-merge case in this data; now they're the
-# same song, presented as a different mix). Matched with \b, not
-# substring-in-content like _VIDEO_TYPE_KEYWORDS, so "inst" doesn't
-# false-positive inside an unrelated word.
+# Rearrangement/mix markers - "(Remix)", named producer/DJ remixes
+# ("(Sara Landry Remix)"), "(Acoustic Ver.)", "(Instrumental)"/"(Inst.)",
+# "(Vocal Ver.)", "(Karaoke Ver.)", "(A Cappella)"/"(Acapella)", "(Sped Up
+# Ver.)", "(Slowed)" - merge with the plain upload. Matched with \b rather
+# than substring-in-content so "inst" does not match inside unrelated words.
 _ARRANGEMENT_RE = re.compile(
     r"\b(remix|acoustic|instrumental|inst\.?|vocal|karaoke|a\s*cappella|acapella|"
     r"sped[\s-]?up|slowed)\b",
     re.IGNORECASE,
 )
 
-# A language name, bracketed with or without a "Ver." tag - "(Japanese
-# Ver.)", "(Japanese)", "(Chinese Ver.)" - merges with the plain upload.
-# A different-language re-recording is a different vocal take of the
-# same song, but per the 2026-08-10 rule reversal that now counts as
-# another version of the SAME song, same as a remix or an acoustic take.
+# Bracketed language names with or without a "Ver." tag - "(Japanese
+# Ver.)", "(Japanese)", "(Chinese Ver.)" - merge with the plain upload as
+# versions of the same song.
 _LANGUAGE_RE = re.compile(
     r"\b(korean|japanese|chinese|english|mandarin|cantonese|thai|spanish|french|german)\b",
     re.IGNORECASE,
@@ -547,10 +520,10 @@ _MALFORMED_RESPONSE_ERRORS = (
 # call_gemini already retries the transport itself, so a None from it is
 # a failure that has exhausted its own retries and won't improve here.
 #
-# Kept at 1 now that response_format enforces JSON shape at the API: a
-# parse failure under structured outputs is rare and almost never fixed by
-# re-asking, and each re-ask is a full billed request against a permanent-
-# singleton failure mode we no longer need to insure this way.
+# Set to 1 because response_format enforces JSON shape at the API: a parse
+# failure under structured outputs is rare and almost never fixed by
+# re-asking, each re-ask is a full billed request, and failed chunks stay
+# unassigned (song_id NULL) for regroup.
 _MAX_PARSE_ATTEMPTS = 1
 
 
@@ -575,8 +548,8 @@ def _video_tags_label(v) -> str:
     """
     Comma-joined tags for one video, ready to drop into an AI-tier prompt
     label - "" (meaning: omit the "[tags: ...]" suffix entirely) for a
-    video with no tags, an unparseable tags column, or one catalogued
-    before this column existed. `videos.tags` is stored as a JSON-encoded
+    video with no tags, a missing tags column, or an unparseable tags
+    value. `videos.tags` is stored as a JSON-encoded
     list (see catalog.py); tolerant of it already being a list (a video
     dict built fresh in this sync run, not yet round-tripped through the
     database) so callers don't need to care which shape they have.
@@ -845,9 +818,8 @@ def group_channel_videos(
         else []
     )
     if chunks:
-        # Even a single chunk is a real network call that can retry with
-        # growing backoff on a rate limit - printing only for >2 chunks
-        # made that stretch look identical to a silent hang.
+        # Print progress even for a single chunk: a network call can retry
+        # with growing backoff on a rate limit, and silence looks like a hang.
         print(f"    {len(singles)} title(s) need AI grouping ({len(chunks)} chunk(s))...")
 
     resolved: list[tuple[int | None, list[dict]]] = [(None, members) for members in confident]

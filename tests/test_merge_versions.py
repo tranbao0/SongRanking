@@ -1,14 +1,13 @@
 """
-Guards merge_versions, the one-off migration that merges already-grouped
-`songs` rows split apart by a remix/acoustic/language/etc. tag under the
-DO-NOT-merge rule song_grouping.py enforced before the 2026-08-10 reversal.
+Guards merge_versions, which merges already-grouped `songs` rows split
+only by an arrangement or language tag.
 
 What is pinned here mirrors test_decouple.py's concerns for the same
 reason: this also merges view counts across chart entries, so it refuses to
 act without confirmation, takes a backup first, never touches videos
 directly, and its clustering must respect the same channel-anchor and
-artist scoping song_grouping's own matching already does - a merge across
-the wrong scope silently fuses two different songs' view counts.
+artist scoping song_grouping's matching uses - a merge across the wrong
+scope silently fuses two different songs' view counts.
 """
 
 import unittest

@@ -3,10 +3,9 @@ Guards the registry schema, snapshot.take_snapshot's pending query, and
 the git-based data repo sync (pull_to_local/push_from_local) - see
 db.py's module docstring for the overall design.
 
-The index assertions are deliberately about query *plans* rather than about
-which indexes exist: the point of the change was that snapshot lookups stop
-scanning a table that grows by one row per video per day, and a plan is the
-only thing that actually states that.
+The index assertions check query *plans* rather than index names alone, so
+snapshot lookups cannot regress to scanning a table that grows by one row
+per video per day.
 """
 
 import os
@@ -233,7 +232,7 @@ class GitSyncTest(unittest.TestCase):
     `git` subprocess calls, no network. Covers: the full round trip, the
     append-only fast path staying a no-op when nothing changed, and the
     rare-delete fallback to a full chunk-file regeneration (see db.py's
-    _needs_full_regen).
+    _sync_append_table).
     """
 
     def setUp(self):
@@ -349,10 +348,9 @@ class GitSyncTest(unittest.TestCase):
 
     def test_rare_delete_triggers_full_regeneration_not_a_stale_append(self):
         """
-        The only thing that ever deletes from view_snapshots/rejected_videos
-        is discovery.py's _purge_excluded (channel exclusion) - simulated
-        here directly as a row delete, since that's the observable effect
-        db.py's push logic needs to detect (see _needs_full_regen).
+        Channel exclusion and ungrouped-video rejection can delete rows from
+        view_snapshots; this simulates a row delete directly, since that is
+        the observable effect _sync_append_table must detect.
         """
         self._seed_local()
         db.push_from_local()
@@ -391,10 +389,8 @@ class GitSyncTest(unittest.TestCase):
 
     def test_pull_discards_local_only_rows_not_yet_pushed(self):
         """
-        pull_to_local() is always a full rebuild now - a locally-added row
-        that was never pushed must not survive a pull, same as the old
-        override=True behavior (there is no merge mode anymore; see db.py's
-        module docstring).
+        pull_to_local() is always a full rebuild from the data repo, so a
+        locally-added row that was never pushed must not survive a pull.
         """
         self._seed_local()
         db.push_from_local()
@@ -424,10 +420,8 @@ class GitSyncTest(unittest.TestCase):
 
     def test_pull_recovers_from_a_corrupted_local_file(self):
         """
-        The local file has been genuinely corrupted before in this project
-        (data/.registry_working.db.corrupted-backup-before-restore) - a
-        pull must still self-heal by discarding and rebuilding it rather
-        than raising.
+        If the local working copy is corrupted, pull_to_local() must
+        discard and rebuild it from the data repo instead of raising.
         """
         self._seed_local()
         db.push_from_local()

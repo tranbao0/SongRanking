@@ -54,9 +54,7 @@ Channel discovery, per genre:
 - **Manual yaml** - `data/channels/<genre>_manual.yaml` (additions) and `data/channels/<genre>_exclude.yaml` (exclusions).
   Wikidata links an artist to their *own* channel, so label, distributor and broadcaster channels have no entry there however much of the genre they carry. Those are curated by hand.
 
-> A popularity-seeded provider (per-country YouTube charts) was tried and removed.
-> A country chart ranks what charts *in* a market, not what belongs to a genre, so it kept introducing acts from other genres entirely - and because their uploads are labelled impeccably by their own labels, no title-level filter could tell them apart from the real thing.
-> Genre membership has to be decided per channel, which is what the two yaml files are for.
+> Genre membership is decided per channel via Wikidata and the two yaml files, because official label uploads cannot be separated by genre from their titles alone.
 
 `catalog.py`:
 - Walks each channel's uploads via the YouTube Data API.
@@ -66,7 +64,7 @@ Channel discovery, per genre:
   Three tiers, cheapest first: exact normalized-title match against existing videos, local clustering among new uploads, then a Gemini pass for whatever is left.
   The first two tiers are free and deterministic, and normalization strips upload-type markers whether or not they are bracketed (`'Dynamite' Official MV` and `'Dynamite' Dance Practice` resolve to the same key), so most same-song pairs never reach the AI at all.
   On large multi-artist channels the AI tier also tags each title with its Wikidata-confirmed artist, to keep different artists' same-titled songs from merging.
-  A re-arranged version counts as a different song: remixes, acoustic, instrumental and sped-up versions each chart separately from the original.
+  A re-arranged or other-language version counts as the same song: remixes, acoustic, instrumental, sped-up and language versions add their views to the original's entry.
 
 `snapshot.py` records each tracked video's current view count once per run (`view_snapshots` table).
 
@@ -131,10 +129,8 @@ pip install -r requirements.txt   # install all Python dependencies
 
 ## Git-synced registry database
 
-The registry (`channels`, `videos`, `songs`, `view_snapshots`, `rejected_videos`) lives in a private git repo (the "data repo") as deterministic SQL text, rather than a local SQLite file or a hosted database.
-This exists because the registry used to be `data/registry.db`, a local file inside this repo's OneDrive-synced folder - and OneDrive gives no real multi-writer safety for a single binary file: a delete on one machine silently propagates to every synced machine, with no real history beyond whatever survives in a Recycle Bin.
-That cost a real data-loss incident.
-It then moved to a hosted Turso (libSQL) database, which fixed the multi-writer problem but cost a paid service and a network round trip per statement for something that only ever has one writer (the project owner - everyone else pulls a read-only copy).
+The registry (`channels`, `videos`, `songs`, `view_snapshots`, `rejected_videos`) lives in a private git repo (the "data repo") as deterministic SQL text.
+The data repo has one writer, and everyone else pulls a read-only copy.
 
 Text, not a binary database file, is what actually makes git a good fit here: an unchanged row produces a byte-identical line, so git's own diffing/delta compression carries the "what actually changed" signal - a raw SQLite file's binary layout re-diffs almost entirely on nearly any change, which would make the repo's history balloon fast at this registry's scale (hundreds of thousands of rows). `channels`/`songs`/`videos` are small and re-dumped in full on every push; `rejected_videos`/`view_snapshots` are the two tables with real long-term growth, so those are append-only chunk files (one per calendar month) that a routine push only appends to, never rewrites. See `src/registry/db.py`'s module docstring for the full reasoning.
 
@@ -382,7 +378,7 @@ Leave `GEMINI_API_KEY` unset and the AI steps are skipped entirely, reporting on
 Grouping still runs its two free tiers; anything they can't match stays its own song, and nothing is dropped.
 
 On the current registry that costs less than it sounds.
-The free tiers already merge the predictable cases, and the residue the AI tier would judge is dominated by pairs that should stay separate anyway - remixes, and different songs by one artist whose titles overlap because the artist's name dominates them.
+The free tiers already merge the predictable cases, and the residue the AI tier would judge is dominated by different songs by one artist whose titles overlap because the artist's name dominates them.
 
 A budget-stopped `sync` resumes from the least-recently-synced channel on the next run - no completed work is redone.
 
@@ -490,7 +486,7 @@ Grouping therefore sends large chunks (`CHUNK_SIZE` in `src/shared/gemini_client
 Failures are retried at the transport layer inside `gemini_client`.
 If a Gemini request fails after retries, the videos stay unassigned for a later `regroup` or `regroup --ai` run.
 Rate limits and transient server errors use jittered backoff.
-Grouping requests pass a JSON Schema via Interactions `response_format`, so the API enforces parseable output and the prompt no longer teaches JSON shape.
+Grouping requests pass a JSON Schema via Interactions `response_format`, so the API enforces parseable output.
 Errors that cannot succeed - a bad key, a malformed request - are not retried at all, since every attempt is a billed request.
 
 ## Data files
@@ -549,11 +545,11 @@ python -m unittest discover -s tests -t .
 
 Standard library `unittest`, no extra dependencies and no test runner to install.
 
-No test reaches the network, spends API quota, or touches `data/registry.db` - every one builds its own in-memory database, and the YouTube and Gemini calls are stubbed.
+No test reaches the network, spends API quota, or touches `data/.registry_working.db` - every one builds its own in-memory database, and the YouTube and Gemini calls are stubbed.
 The suite is therefore safe to run while a `sync` is in progress.
 
-Several tests are differential: they keep a previous implementation as an oracle and assert the current one matches it across randomized inputs.
-That is how the SQL rewrite of the view lookup and the artist-matching index are pinned, and any test whose docstring says *"Do not optimise"* is one of those oracles.
+Several tests are differential: they keep a simple reference implementation as an oracle and assert the production implementation matches it across randomized inputs.
+That is how the SQL view lookup and the artist-matching index are pinned, and any test whose docstring says *"Do not optimise"* is one of those oracles.
 
 > **Note:** Video clips and databases are excluded from version control via `.gitignore` (GitHub file size limits).
 >

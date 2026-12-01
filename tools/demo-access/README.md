@@ -1,17 +1,10 @@
 # Demo registry access
 
-A small Cloudflare Worker that gives anyone with a GitHub account
-self-service, read-only access to the private registry data repo (see the
-main README's "Git-synced registry database" section) - no email, no
-manual per-person invite from the project owner, and unlike making the
-data repo public, not crawlable/scrapable by anything that can't complete
-a real GitHub login.
+A small Cloudflare Worker that gives anyone with a GitHub account self-service, read-only access to the private registry data repo (see the main README's "Git-synced registry database" section).
+Requiring a real GitHub login keeps the private data repo off-limits to automated crawlers while letting visitors invite themselves.
 
-"Sign in with GitHub" on the page this Worker serves auto-invites the
-visitor as a pull-only collaborator on the data repo, using a separate
-owner-held credential (`GITHUB_INVITE_PAT`) to actually perform the
-invite - the visitor's own OAuth token is only ever used to read back
-their username, never to touch the repo.
+"Sign in with GitHub" on the page this Worker serves auto-invites the visitor as a pull-only collaborator on the data repo, using a separate configured credential (`GITHUB_INVITE_PAT`) to perform the invite.
+The visitor's own OAuth token is only used to read their username, never to touch the repo.
 
 ## One-time setup
 
