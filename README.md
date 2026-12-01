@@ -338,9 +338,11 @@ Real example, from `data/channels/kpop_manual_videos.yaml`: the *KPop Demon Hunt
 `sync`'s deterministic + AI grouping tiers (see [Architecture](#architecture)) handle the common case cheaply, but they are structurally limited, not just imperfectly tuned:
 
 - The AI tier only ever sees one chunk of one channel at a time, so it cannot catch the same song uploaded to a *different* channel (an artist's own channel and a label/aggregator channel like a broadcaster both posting the same MV).
-- Neither tier can apply judgment to genuinely ambiguous cases - is a `(Rock Ver.)` tag a real rearrangement or just a stage cut? Is a bracketed `[Artist TV Behind]` show name actually behind-the-scenes footage, or a real performance video released under a branded show? - the kind of call that only comes from reading the title (and often the native-script text) directly.
+- Neither tier can judge genuinely ambiguous titles directly, such as whether a bracketed `[Artist TV Behind]` show name is behind-the-scenes footage or a real performance video released under a branded show.
+  Those calls come from reading the title and any native-script text directly.
 
-`docs/manual-grouping-prompt.md` is the accumulated methodology for doing that reading by hand, built up over repeated audits of this project's own registry: the decided rules (what merges, what doesn't), a large "Precedents from prior runs" section of worked examples, and the exact SQL for applying a fix once you've found one. It's meant to be pasted directly into a fresh coding-agent session (Claude Code or similar) pointed at your `data/.registry_working.db`.
+`docs/manual-grouping-prompt.md` holds the grouping rules, a "Worked examples" section, and the exact SQL for applying a fix.
+Paste its prompt into a coding-agent session (Claude Code or similar) pointed at `data/.registry_working.db`.
 
 **When you need this:**
 - After a channel's *first* sync (its whole catalog is unreviewed).
@@ -469,7 +471,8 @@ GROUPING_AUDIT_VOLUME_THRESHOLD=50    # new uploads on one channel in one sync t
 GROUPING_AGENT_TIMEOUT=3600           # seconds to wait before giving up on the agent
 ```
 
-The agent runs headless (its prompt piped over stdin, one shot, no back-and-forth), reads `docs/manual-grouping-prompt.md` for the full methodology, and is told to apply fixes directly to the local working copy rather than propose a diff - safe here because this is a lone unattended pass with nothing else writing to it at the same time, and its edits become part of what `sync` pushes back to the data repo once it finishes. It's also told to fold anything it learns that isn't already in that doc's precedents section back into it, so the next audit (human or agent) inherits the judgment call instead of re-deriving it.
+The agent runs headless (its prompt piped over stdin, one shot, no back-and-forth), reads `docs/manual-grouping-prompt.md` for the grouping rules, and applies fixes directly to the local working copy - safe here because this is a lone unattended pass with nothing else writing to it at the same time, and its edits become part of what `sync` pushes back to the data repo once it finishes.
+It also adds any new judgment call not already covered to that doc's "Worked examples" section, so later audits apply it instead of re-deriving it.
 
 It's safe to run alongside routine syncs, and safe to skip a cycle if the agent CLI isn't available: a missed correction just sits as a minor chart inaccuracy until the next audit catches it. `view_snapshots` keys on `video_id`, not `song_id`, and a chart re-aggregates through `videos.song_id` at render time - so a late grouping fix never loses or corrupts anything already collected.
 
