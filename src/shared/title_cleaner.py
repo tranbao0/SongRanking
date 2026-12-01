@@ -14,7 +14,7 @@ import concurrent.futures
 import json
 
 from shared import gemini_client
-from shared.gemini_client import call_gemini, chunked
+from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
 
 # Chunks are independent - each cleans a disjoint slice of `songs` in place -
 # so running them concurrently only hides each call's network latency.
@@ -62,17 +62,27 @@ _CLEAN_RESPONSE_SCHEMA = {
 
 
 def _clean_chunk(songs: list[dict]) -> None:
-    """Clean one chunk's titles/artists in place. Leaves them unchanged on any failure."""
+    """Clean titles and artists in place, splitting chunks on cutoffs."""
     entries = "\n".join(
         f"{i + 1}. title: {s['title']} | artist: {s['artist']}"
         for i, s in enumerate(songs)
     )
 
-    text = call_gemini(
-        _PROMPT_TEMPLATE.format(entries=entries),
-        response_schema=_CLEAN_RESPONSE_SCHEMA,
-        thinking_level=_THINKING_LEVEL,
-    )
+    try:
+        text = call_gemini(
+            _PROMPT_TEMPLATE.format(entries=entries),
+            response_schema=_CLEAN_RESPONSE_SCHEMA,
+            thinking_level=_THINKING_LEVEL,
+        )
+    except ResponseCutOff:
+        if len(songs) > MIN_SPLIT_SIZE:
+            middle = len(songs) // 2
+            print(f"  [title_cleaner] Gemini response cut off - splitting {len(songs)} titles.")
+            _clean_chunk(songs[:middle])
+            _clean_chunk(songs[middle:])
+        else:
+            print("  [title_cleaner] Gemini response cut off - using original titles.")
+        return
     if text is None:
         return
 

@@ -1,0 +1,39 @@
+import json
+import re
+import unittest
+from unittest import mock
+
+from . import context
+
+from shared import gemini_client, title_cleaner
+
+
+class CleanTitlesTest(unittest.TestCase):
+    def test_cut_off_chunk_is_cleaned_in_two_halves(self):
+        songs = [{"title": f"Song {i} Official MV", "artist": "Artist Official"} for i in range(120)]
+        sizes = []
+
+        def clean(prompt, **kwargs):
+            titles = re.findall(r"^\d+\. title: (.+) Official MV \| artist:", prompt, re.MULTILINE)
+            sizes.append(len(titles))
+            if len(titles) > 60:
+                raise gemini_client.ResponseCutOff
+            return json.dumps([{"title": title, "artist": "Artist"} for title in titles])
+
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", side_effect=clean):
+            self.assertIs(title_cleaner.clean_titles(songs), songs)
+
+        self.assertEqual(sizes, [120, 60, 60])
+        self.assertEqual(songs, [{"title": f"Song {i}", "artist": "Artist"} for i in range(120)])
+
+    def test_cut_off_at_split_limit_preserves_original_titles(self):
+        songs = [{"title": f"Song {i} Official MV", "artist": "Artist Official"} for i in range(10)]
+        original = [song.copy() for song in songs]
+
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", side_effect=gemini_client.ResponseCutOff) as clean:
+            title_cleaner.clean_titles(songs)
+
+        self.assertEqual(songs, original)
+        clean.assert_called_once()

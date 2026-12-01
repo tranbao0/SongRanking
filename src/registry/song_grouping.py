@@ -61,11 +61,12 @@ Each Gemini chunk sees the songs created by earlier chunks on the same channel.
 import json
 import re
 import unicodedata
+from collections import deque
 from datetime import datetime
 from enum import Enum, auto
 
 from shared import gemini_client
-from shared.gemini_client import call_gemini, chunked
+from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
 
 _VIDEO_TYPE_KEYWORDS = (
     "official", "mv", "m/v", "lyric", "performance", "practice",
@@ -826,18 +827,33 @@ def group_channel_videos(
                 video_song_map[video["video_id"]] = song_id
 
     assign(resolved)
-    for i, chunk in enumerate(chunks, 1):
+    pending = deque(chunks)
+    processed = 0
+    while pending:
+        chunk = pending.popleft()
+        processed += 1
         candidates = _scoped_candidates(
             chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id,
         )
         anchors = {song_anchors[sid] for sid in candidates if sid in song_anchors}
-        result = _ai_group_chunk(chunk, candidates, artist_index, label_existing_artists=len(anchors) != 1)
+        try:
+            result = _ai_group_chunk(chunk, candidates, artist_index, label_existing_artists=len(anchors) != 1)
+        except ResponseCutOff:
+            if len(chunk) > MIN_SPLIT_SIZE:
+                middle = len(chunk) // 2
+                print(f"  [song_grouping] Gemini response cut off - splitting {len(chunk)} videos.")
+                pending.appendleft(chunk[middle:])
+                pending.appendleft(chunk[:middle])
+            else:
+                print(f"  [song_grouping] Gemini response cut off - leaving {len(chunk)} "
+                      "video(s) with song_id NULL for regroup.")
+            result = None
         if result is not None:
             groups, rejected = result
             assign(groups)
             if rejected_out is not None:
                 rejected_out.update(rejected)
-        if len(chunks) > 2 and i % 5 == 0:
-            print(f"      ...chunk {i}/{len(chunks)}")
+        if processed % 5 == 0:
+            print(f"      ...chunk {processed}/{processed + len(pending)}")
 
     return video_song_map
