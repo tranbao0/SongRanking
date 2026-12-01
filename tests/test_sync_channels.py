@@ -1,11 +1,9 @@
 """
 Guards discovery.sync_channels's per-genre commit and failure isolation.
 
-Before this, the whole function committed once at the end and let a
-discover_genre() failure propagate - so a Wikidata blip on the second of
-two genres would discard the first genre's already-discovered channels too
-(never committed) and abort the run instead of just skipping the broken
-genre.
+Each genre commits independently and a discover_genre() failure skips only
+that genre, so a Wikidata blip on a later genre does not discard earlier
+genres' discovered channels or abort the run.
 
 No test reaches the network.
 """

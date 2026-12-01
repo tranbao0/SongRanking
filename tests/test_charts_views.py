@@ -1,14 +1,12 @@
 """
-Guards charts._latest_and_baseline_views, which was rewritten from "read
-every snapshot for the genre and keep the last one per video in Python"
-into two indexed lookups per video.
+Guards charts._latest_and_baseline_views, which computes each video's
+latest and baseline view counts with two indexed lookups per video.
 
-The main test here is differential: the previous implementation is kept
-verbatim below as a reference oracle, and both are run over randomised
-snapshot histories. That is a stronger check than asserting fixed expected
-values, because the interesting cases are the awkward ones - videos with no
-snapshots, gaps in history, a baseline landing exactly on the cutoff, a
-window older than any snapshot taken.
+The main test here is differential: a simple reference implementation is
+kept below as an oracle, and both are run over randomised snapshot
+histories to cover awkward cases - videos with no snapshots, gaps in
+history, a baseline landing exactly on the cutoff, and a window older
+than any snapshot taken.
 """
 
 import random
@@ -21,7 +19,7 @@ import charts
 
 
 def _reference_impl(conn, genre, window_days):
-    """The pre-rewrite implementation, kept as an oracle. Do not optimise."""
+    """Simple reference implementation, kept as an oracle. Do not optimise."""
     rows = conn.execute(
         """
         SELECT vs.video_id, vs.snapshot_date, vs.views
@@ -147,8 +145,8 @@ class LatestAndBaselineViewsTest(unittest.TestCase):
 
     def test_uses_an_index_rather_than_scanning_snapshots(self):
         """
-        The point of the rewrite: cost must not grow with history length.
-        A full SCAN of view_snapshots would reintroduce exactly that.
+        Lookup cost must not grow with history length; a full SCAN of
+        view_snapshots would scale linearly with stored snapshots.
         """
         add_channel(self.conn, "UC_kpop")
         add_video(self.conn, "v1", "UC_kpop")

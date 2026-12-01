@@ -1,8 +1,7 @@
 """
-End-to-end cover for charts.compute_chart, so the rewritten view lookup is
-exercised through the path that actually renders rather than only in
-isolation - including song grouping, which is the reason a chart entry's
-view count is a sum rather than a single video's number.
+End-to-end cover for charts.compute_chart, exercising the view lookup
+through the rendering path - including song grouping, where a chart
+entry's view count is the sum across its videos.
 
 Chart definitions are stubbed rather than read from data/charts.yaml, so
 these tests don't break when a real chart's limit or window is retuned.

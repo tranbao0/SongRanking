@@ -54,7 +54,7 @@ Channel discovery, per genre:
 - **Manual yaml** - `data/channels/<genre>_manual.yaml` (additions) and `data/channels/<genre>_exclude.yaml` (exclusions).
   Wikidata links an artist to their *own* channel, so label, distributor and broadcaster channels have no entry there however much of the genre they carry. Those are curated by hand.
 
-> Genre membership is decided per channel via Wikidata and the two yaml files, because official label uploads cannot be separated by genre from their titles alone.
+> Channel discovery decides genre membership per channel via Wikidata and the two yaml files, because official label uploads cannot be separated by genre from their titles alone.
 
 `catalog.py`:
 - Walks each channel's uploads via the YouTube Data API.

@@ -1,11 +1,11 @@
 """
-Guards the overlay bar's fade, which was rebuilt from a full-width
-putdata() into a 1px column stretched with NEAREST.
+Guards the overlay bar's fade, which builds a 1px vertical alpha ramp and
+stretches it across the canvas width with NEAREST.
 
 This is a rendered artifact, so the bar is checked for pixel-exact
-equality against the previous construction rather than for being
-"close enough" - a fade that is off by one alpha step per row would be
-invisible in a diff but is still a rendering change.
+equality against a simple reference implementation - a fade that is off by
+one alpha step per row would be invisible in a diff but is still a
+rendering change.
 """
 
 import unittest
@@ -20,7 +20,7 @@ from render import overlay
 
 
 def _reference_fade(cw, fade_h, bar_color, bar_alpha):
-    """The pre-rewrite construction, kept as an oracle. Do not optimise."""
+    """Simple reference implementation, kept as an oracle. Do not optimise."""
     col = Image.new("RGB", (1, max(fade_h, 1)))
     px = col.load()
     for y in range(fade_h):
@@ -67,10 +67,7 @@ class FadeRampTest(unittest.TestCase):
 
 
 class BuildOverlayImageTest(unittest.TestCase):
-    """
-    End-to-end smoke test over the real style, mostly to catch the truncation
-    loop's hoisted measurements changing what actually renders.
-    """
+    """End-to-end smoke test over the real style, including title truncation."""
 
     def setUp(self):
         self.style = overlay.load_style()

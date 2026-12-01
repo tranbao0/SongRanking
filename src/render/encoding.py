@@ -1,8 +1,8 @@
 """
 Download + encode stage: pulling clips with yt-dlp, burning in overlays with
-ffmpeg, and concatenating the final compilation. Split out of pipeline.py so
-the orchestration logic (main run flow) isn't tangled with subprocess/ffmpeg
-plumbing.
+ffmpeg, and concatenating the final compilation. Kept separate from
+pipeline.py so orchestration logic stays decoupled from subprocess and
+ffmpeg plumbing.
 """
 
 import json
@@ -159,16 +159,14 @@ def _build_song_video_cmd(codec, raw_clip, overlay_png, cw, ch, fps, trim_start,
 # and the per-attempt soft ceiling that keeps a hung client from stalling
 # the whole download pool.
 
-# The cookies tier deliberately does NOT pin a player_client the way the
-# android tier does: cookies are only reached after the default rotation
-# and quality-preserving clients already failed, and letting yt-dlp pick
-# from its full client list (now including tv, which serves adaptive
-# formats to authenticated sessions without a PO token) recovers full
-# resolution. Pinning to a single cookie-compatible client like mweb
-# forces every cookies-tier download onto that client's progressive-only
-# format 18 (360p) even when a better client would have worked - verified
-# against live cache: every clip previously downloaded via a pinned
-# cookies client came out 640x360.
+# The cookies tier does not pin a player_client the way the android tier
+# does: cookies are only reached after the default rotation and
+# quality-preserving clients fail, and letting yt-dlp pick from its full
+# client list (including tv, which serves adaptive formats to authenticated
+# sessions without a PO token) recovers full resolution. Pinning a single
+# cookie-compatible client such as mweb limits cookies-tier downloads to
+# progressive-only format 18 (640x360) even when another authenticated
+# client can serve adaptive high-resolution streams.
 
 
 def _probe_duration(path):
@@ -314,7 +312,7 @@ def write_raw_window(raw_clip: str, start, end) -> None:
 def read_raw_window(raw_clip: str) -> tuple[str, str] | None:
     """(start, end) written by write_raw_window, or None if missing/corrupt."""
     candidates = [raw_window_path(raw_clip)]
-    # Legacy beside-file sidecar from before id-keyed windows.
+    # Legacy beside-file sidecar.
     beside = f"{raw_clip}.window"
     if beside not in candidates:
         candidates.append(beside)
@@ -813,9 +811,9 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     - as one ffmpeg video encode, then muxes a single continuous audio
     track from the same raw window. One graph (see build_song_filter_
     complex) keeps the 24->30 retiming continuous across overlay wipes;
-    splitting those into separately-encoded phases restarted pulldown at
-    exactly the appear/disappear seams and drifted A/V even with continuous
-    audio. The wipe-in/out windows are `overlay_duration` seconds each
+    splitting those into separately-encoded phases restarts pulldown at
+    the appear/disappear seams and drifts A/V even with continuous audio.
+    The wipe-in/out windows are `overlay_duration` seconds each
     (from style's transition config) and live entirely inside this clip's
     own footage; the bare bookend windows only exist for the first/last
     song in the countdown (head_trim/tail_trim == 0), since every other
@@ -993,12 +991,9 @@ def _write_concat_filter_script(path, clip_paths, cw, ch, fps, audio=True):
     boundary - AAC's 1024-sample frame size doesn't divide evenly into an
     arbitrary cut point, so a piece's audio routinely comes out a few
     dozen milliseconds off its own video, even after those commands cap
-    both streams to their intended duration. Tried padding the gap with
-    actual silence (atrim+apad) first: it does make the two streams equal
-    length, but silence is still silence - it just relocates the audible
-    dropout to a predictable spot (the end of whichever piece fell short)
-    instead of removing it. A sub-1%, inaudible speed adjustment closes
-    the same gap without ever inserting dead air.
+    both streams to their intended duration. A sub-1%, inaudible speed
+    adjustment closes that gap without inserting silence (which would
+    leave an audible dropout at the end of any short segment).
     """
     parts = []
     for i, clip_path in enumerate(clip_paths):
@@ -1060,10 +1055,10 @@ def concatenate_clips(clip_paths, output_path="final_compilation.mp4", codec=Non
     identical settings - stream-copying them together leaves those
     parameter-set changes embedded mid-stream. Most software decoders
     shrug that off, but it visibly breaks playback (freeze/black frames
-    right at the seam) in players leaning on hardware decode - confirmed in
-    VLC, Discord's embedded player, and mobile players. A stream copy is
-    only safe here when the caller can guarantee every input segment came
-    from the exact same encode session.
+    right at the seam) in players leaning on hardware decode (such as VLC,
+    Discord's embedded player, and mobile players). A stream copy is only
+    safe here when the caller can guarantee every input segment came from
+    the exact same encode session.
 
     Audio is always re-encoded (not copied): each piece's AAC audio was
     encoded independently and its duration is rarely an exact multiple of
@@ -1073,18 +1068,14 @@ def concatenate_clips(clip_paths, output_path="final_compilation.mp4", codec=Non
     decode/encode is trivial next to video) and gives a continuous,
     monotonically increasing timeline.
 
-    Re-encoding alone isn't enough, though - when cw/ch/fps are given
-    (every current caller), this uses ffmpeg's concat FILTER, not the
-    concat demuxer, specifically for the audio: the demuxer joins each
-    piece's independently-encoded AAC bitstream at the packet level, and
-    every one of those bitstreams carries its own encoder priming/padding
-    samples (from being encoded standalone) that the demuxer never strips
-    - measured as an actual ~20-40ms near-silent dropout landing right on
-    the seam in the rendered output, audible as a hiccup at every splice
-    even though the "video" side of that same demuxer approach was already
-    correct. The concat filter instead fully decodes every piece and
-    splices raw frames/samples inside one filter graph, so no per-piece
-    encoder artifact survives into the join.
+    When cw/ch/fps are given (every current caller), this uses ffmpeg's
+    concat FILTER rather than the concat demuxer: the demuxer joins each
+    piece's independently-encoded AAC bitstream at the packet level without
+    stripping per-file encoder priming/padding samples, leaving a ~20-40ms
+    near-silent dropout audible as a hiccup at every splice. The concat
+    filter fully decodes every piece and splices raw frames and samples
+    inside one filter graph, so no per-piece encoder artifact survives into
+    the join.
     """
     _log(f"  Concatenating {len(clip_paths)} segment(s) -> {output_path}...")
     if cw is not None:
