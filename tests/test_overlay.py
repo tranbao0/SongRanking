@@ -251,14 +251,15 @@ class BadgeSmoothingTest(unittest.TestCase):
             entry_type="new_entry", views_gained=1_234_567, rank_change="↑3",
         )
 
-        bg = style["badge"]
-        dia = bg["diameter"]
+        box, bx, by = overlay.badge_geometry(style)
         cw = style["canvas"]["width"]
-        center_x = cw - bg["margin_right"] - dia // 2
-        x0 = center_x - dia // 2 - 20
-        x1 = center_x + dia // 2 + 20
+        ch = style["canvas"]["height"]
+        self.assertGreaterEqual(bx, 0)
+        self.assertGreaterEqual(by, 0)
+        self.assertLessEqual(bx + box, cw)
+        self.assertLessEqual(by + box, ch)
 
-        crop = img.crop((x0, style["canvas"]["height"] - 400, x1, style["canvas"]["height"]))
+        crop = img.crop((bx, by, bx + box, by + box))
         alphas = set(crop.getchannel("A").tobytes())
         mid_alphas = [a for a in alphas if 0 < a < 255]
         self.assertGreaterEqual(len(mid_alphas), 30)
@@ -266,12 +267,14 @@ class BadgeSmoothingTest(unittest.TestCase):
         # Sample two interior points inside the flat core away from text and bars
         # to confirm uniform flat signature color (no gradient shading).
         core_rgb = tuple(style["badge_types"]["new_entry"]["color"])
+        bg = style["badge"]
+        center_x = cw - bg["margin_right"] - bg["diameter"] // 2
         bar = style["bar"]
-        bar_bottom = style["canvas"]["height"] - bar["bottom_margin"]
+        bar_bottom = ch - bar["bottom_margin"]
         bar_top = bar_bottom - bar["solid_height"]
         center_y = (bar_top + bar_bottom) // 2
-        left_sample = img.getpixel((center_x - 56, center_y))
-        right_sample = img.getpixel((center_x + 56, center_y))
+        left_sample = img.getpixel((center_x - 70, center_y))
+        right_sample = img.getpixel((center_x + 70, center_y))
         self.assertEqual(left_sample, (*core_rgb, 255))
         self.assertEqual(right_sample, (*core_rgb, 255))
 
@@ -313,25 +316,74 @@ class BadgeSmoothingTest(unittest.TestCase):
         below_px = img.getpixel((bar["spine_width"] + 20, bar_top + 10))
         self.assertGreater(rail_px[0], below_px[0])
 
-    def test_detached_badge_animation_rotates_and_pulses_outer_rings(self):
+    def test_detached_badge_animation_rotates_and_bounces_core_and_rings(self):
         style = overlay.load_style()
-        f_form = overlay.render_badge_frame(style, "highest_jump", 0.12, 5.0, scale=2)
-        f_hold_a = overlay.render_badge_frame(style, "highest_jump", 1.5, 5.0, beat=0.0, scale=2)
-        f_hold_b = overlay.render_badge_frame(style, "highest_jump", 2.5, 5.0, beat=0.0, scale=2)
-        f_beat = overlay.render_badge_frame(style, "highest_jump", 1.5, 5.0, beat=1.0, scale=2)
-        f_exit = overlay.render_badge_frame(style, "highest_jump", 4.92, 5.0, scale=2)
+        f_form = overlay.render_badge_frame(style, "highest_jump", 0.18, 6.0, scale=2)
+        f_hold_a = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=0.0, scale=2)
+        f_hold_b = overlay.render_badge_frame(style, "highest_jump", 3.0, 6.0, beat=0.0, scale=2)
+        f_beat = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=1.35, scale=2)
+        f_exit = overlay.render_badge_frame(style, "highest_jump", 5.90, 6.0, scale=2)
 
         self.assertNotEqual(f_form.tobytes(), f_hold_a.tobytes())
         self.assertNotEqual(f_hold_a.tobytes(), f_hold_b.tobytes())
         self.assertNotEqual(f_hold_a.tobytes(), f_beat.tobytes())
         self.assertNotEqual(f_hold_a.tobytes(), f_exit.tobytes())
 
-        # Core pixel stays flat and identical under beat pulse (only outer rings expand).
+        # Beat pulse pushes outer ring pixels farther from center and bounces
+        # the core disc outward while keeping its flat signature fill intact.
+        self.assertGreater(f_beat.getbbox()[2], f_hold_a.getbbox()[2])
         cx = f_hold_a.width // 2
         cy = f_hold_a.height // 2
-        self.assertEqual(f_hold_a.getpixel((cx - 56, cy)), f_beat.getpixel((cx - 56, cy)))
-        # Beat pulse pushes outer ring pixels farther from center.
-        self.assertGreater(f_beat.getbbox()[2], f_hold_a.getbbox()[2])
+        core_rgb = tuple(style["badge_types"]["highest_jump"]["color"])
+        self.assertEqual(f_beat.getpixel((cx - 72, cy)), (*core_rgb, 255))
+        # Just outside the resting core bezel (r_bezel=88*u), the bounced core
+        # expands into the gap while staying clear of the inner orbital ring.
+        u = style["badge"]["diameter"] / 206.0
+        bezel_edge_x = cx + int(round(90.5 * u))
+        self.assertNotEqual(f_hold_a.getpixel((bezel_edge_x, cy)), f_beat.getpixel((bezel_edge_x, cy)))
+        self.assertGreater(f_beat.getpixel((bezel_edge_x, cy))[3], 200)
+
+        # Verify the cached-core fast hold path also bounces the core cleanly
+        # and matches the uncached bounding box and core geometry across beats.
+        core_cache = overlay._build_badge_core_cache(style, "highest_jump", scale=4)
+        for bt in (0.0, 0.25, 0.6, 1.0, 1.45):
+            u_frame_2x = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=bt, scale=2)
+            u_frame_4x = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=bt, scale=4)
+            c_frame = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=bt, cached_core=core_cache, scale=2)
+            self.assertEqual(c_frame.getbbox(), u_frame_2x.getbbox(), f"bbox mismatch at beat={bt}")
+            # Measure subpixel core bezel radius along the horizontal midline
+            # (inside the gap before the inner color orbital arc) to pin cached
+            # core scale to the uncached reference within anti-aliasing tolerance.
+            scan_end = cx + int(round((91.0 + 7.0 * bt) * u))
+            r_u = sum(u_frame_4x.getpixel((x, cy))[3] for x in range(cx, scan_end)) / 255.0
+            r_c = sum(c_frame.getpixel((x, cy))[3] for x in range(cx, scan_end)) / 255.0
+            self.assertLessEqual(
+                abs(r_c - r_u), 0.30,
+                f"cached core radius drifted at beat={bt}: cached={r_c:.2f}, uncached={r_u:.2f}",
+            )
+            # Check pixel difference across the core disc interior + bezel edge.
+            core_span = int(round(90.0 * u * (1.0 + 0.068 * bt))) + 2
+            u_core = u_frame_4x.crop((cx - core_span, cy - core_span, cx + core_span, cy + core_span)).tobytes()
+            c_core = c_frame.crop((cx - core_span, cy - core_span, cx + core_span, cy + core_span)).tobytes()
+            mad = sum(abs(a - b) for a, b in zip(u_core, c_core)) / len(u_core)
+            self.assertLess(mad, 1.5, f"cached core pixel MAD too high at beat={bt}: {mad:.2f}")
+
+        # Verify formation-to-hold handover at beat=0.0 keeps core radius steady.
+        f_pre = overlay.render_badge_frame(style, "highest_jump", 1.05 - 1.0 / 30.0, 6.0, beat=0.0, scale=2)
+        f_hold0 = overlay.render_badge_frame(style, "highest_jump", 1.05, 6.0, beat=0.0, cached_core=core_cache, scale=2)
+        scan0 = cx + int(round(91.0 * u))
+        r_pre = sum(f_pre.getpixel((x, cy))[3] for x in range(cx, scan0)) / 255.0
+        r_hold0 = sum(f_hold0.getpixel((x, cy))[3] for x in range(cx, scan0)) / 255.0
+        self.assertLessEqual(
+            abs(r_hold0 - r_pre), 0.30,
+            f"formation-to-hold handover core radius jump: pre={r_pre:.2f}, hold={r_hold0:.2f}",
+        )
+
+        c_rest = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=0.0, cached_core=core_cache, scale=2)
+        c_beat = overlay.render_badge_frame(style, "highest_jump", 2.0, 6.0, beat=1.35, cached_core=core_cache, scale=2)
+        self.assertEqual(c_beat.getpixel((cx - 72, cy)), (*core_rgb, 255))
+        self.assertNotEqual(c_rest.getpixel((bezel_edge_x, cy)), c_beat.getpixel((bezel_edge_x, cy)))
+        self.assertGreater(c_beat.getpixel((bezel_edge_x, cy))[3], 200)
 
     def test_extract_beat_envelope_locks_to_song_bpm(self):
         import array

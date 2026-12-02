@@ -9,70 +9,70 @@
 
   "transition": {
     "video_type":            "fade",
-    "overlay_duration":      0.7,
-    "overlay_exit_duration": 0.45,
+    "overlay_duration":      1.35,
+    "overlay_exit_duration": 0.85,
     "duration":              0.6
   },
 
   "bar": {
-    "solid_height":    176,
+    "solid_height":    196,
     "fade_height":     24,
-    "bottom_margin":   67,
+    "bottom_margin":   116,
     "color":           [8, 9, 18],
-    "opacity":         0.93,
-    "opacity_right":   0.15,
-    "margin_left":     64,
-    "margin_right":    64,
-    "padding_top":     24,
-    "padding_bottom":  24,
+    "opacity":         0.94,
+    "opacity_right":   0.30,
+    "margin_left":     108,
+    "margin_right":    112,
+    "padding_top":     26,
+    "padding_bottom":  26,
     "spine_width":     7,
     "spine_alpha":     245,
     "rank_panel_color": [14, 16, 30],
-    "rank_panel_alpha": 52,
-    "rail_top_alpha":   54,
-    "rail_bottom_alpha": 36
+    "rank_panel_alpha": 56,
+    "rail_top_alpha":   58,
+    "rail_bottom_alpha": 38
   },
 
   "rank": {
-    "fontsize":      67,
+    "fontsize":      74,
     "color":         [255, 199, 46],
     "shadow_color":  [0, 0, 0],
-    "shadow_alpha":  130,
+    "shadow_alpha":  195,
     "shadow_offset": [0, 3]
   },
 
   "rank_change": {
-    "chip_gap":   26,
-    "fontsize":   31,
+    "chip_gap":   28,
+    "fontsize":   35,
     "color_up":   [110, 231, 183],
     "color_down": [248, 113, 113],
     "color_same": [220, 223, 235]
   },
 
   "divider": {
-    "gap":        32,
+    "gap":        34,
     "width":      2,
     "color":      [255, 255, 255],
-    "alpha":      72,
-    "tick_alpha": 130
+    "alpha":      78,
+    "tick_alpha": 135
   },
 
   "title": {
-    "fontsize":          52,
+    "fontsize":          58,
     "color":             [255, 255, 255],
-    "max_width_reserve": 293,
+    "max_width_reserve": 330,
     "separator":         "  by  ",
     "separator_color":   [220, 223, 235],
-    "artist_fontsize":   31,
+    "artist_fontsize":   36,
     "artist_color":      [220, 223, 235]
   },
 
-  "row_gap": -3,
+  "row_gap": -2,
 
   "stats": {
-    "group_gap":   45,
+    "group_gap":   38,
     "value_gap":   12,
-    "fontsize":    32,
+    "fontsize":    36,
     "label_color": [220, 223, 235],
     "items": [
       {"key": "released", "label": "RELEASED:",           "value_color": [220, 223, 235]},
@@ -85,14 +85,14 @@
   },
 
   "badge": {
-    "diameter":            206,
-    "margin_right":        72,
+    "diameter":            254,
+    "margin_right":        112,
     "center_y_offset":     0,
     "ring_color":          [255, 255, 255],
     "ring_alpha":          245,
-    "fontsize":            34,
+    "fontsize":            33,
     "min_fontsize":        20,
-    "kicker_fontsize":     20,
+    "kicker_fontsize":     19,
     "kicker_min_fontsize": 15,
     "line_gap":            7,
     "text_color":          [255, 255, 255]
