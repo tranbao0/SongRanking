@@ -1,11 +1,12 @@
 import json
+import math
 import os
 import sys
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 
 if __name__ == "__main__" and not __package__:
@@ -122,27 +123,221 @@ def _halpha_ramp(width, height, max_alpha, min_alpha):
     return row.resize((max(width, 1), max(height, 1)), Image.NEAREST)
 
 
-def _fit_fontsize(draw, font_path, text, max_width, start_size, min_size):
-    """Shrink font size until `text` fits within max_width (never below min_size)."""
-    size = start_size
+def _measure_tracked(draw, font, text, tracking=0):
+    text = unicodedata.normalize("NFC", text)
+    _, _, w, h = _measure(draw, font, text)
+    if tracking == 0 or len(text) <= 1:
+        return w, h
+    advances = [draw.textlength(ch, font=font) for ch in text]
+    l_first = _measure(draw, font, text[0])[0]
+    l_last, _, w_last, _ = _measure(draw, font, text[-1])
+    total_w = sum(advances[:-1]) + tracking * (len(text) - 1) + l_last + w_last - l_first
+    return total_w, h
+
+
+def _draw_tracked_centered(draw, cx, y, text, font, fill, tracking=0):
+    text = unicodedata.normalize("NFC", text)
+    if tracking == 0 or len(text) <= 1:
+        l, t, w, h = _measure(draw, font, text)
+        draw.text((cx - w / 2 - l, y - t), text, font=font, fill=fill)
+        return w, h
+    _, t_all, _, h_all = _measure(draw, font, text)
+    advances = [draw.textlength(ch, font=font) for ch in text]
+    l_first = _measure(draw, font, text[0])[0]
+    l_last, _, w_last, _ = _measure(draw, font, text[-1])
+    total_w = sum(advances[:-1]) + tracking * (len(text) - 1) + l_last + w_last - l_first
+    x_cursor = cx - total_w / 2 - l_first
+    ty = y - t_all
+    for ch, adv in zip(text, advances):
+        draw.text((x_cursor, ty), ch, font=font, fill=fill)
+        x_cursor += adv + tracking
+    return total_w, h_all
+
+
+def _fit_tracked_font(draw, font_path, text, max_width, start_size, min_size, tracking=0):
+    size = int(round(start_size))
+    min_size = int(round(min_size))
     while size > min_size:
         font = _font(font_path, size)
-        if _text_w(draw, font, text) <= max_width:
+        if _measure_tracked(draw, font, text, tracking=tracking)[0] <= max_width:
             return font
         size -= 2
     return _font(font_path, min_size)
 
 
-def _render_badge_disc(diameter, fill_rgba, ring_rgba, ring_width, scale=4, pad=2):
-    """Draw the badge circle and ring at high resolution and downsample for smooth edges."""
-    box = diameter + 1 + 2 * pad
-    hi = Image.new("RGBA", (box * scale, box * scale), (0, 0, 0, 0))
-    hi_draw = ImageDraw.Draw(hi)
-    p0 = pad * scale
-    p1 = (pad + diameter + 1) * scale - 1
-    hi_draw.ellipse([p0, p0, p1, p1], fill=fill_rgba)
-    hi_draw.ellipse([p0, p0, p1, p1], outline=ring_rgba, width=ring_width * scale)
-    return hi.resize((box, box), Image.Resampling.LANCZOS)
+def _mix_rgb(c1, c2, t):
+    return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
+
+
+def _add_drop_shadow(layer_rgba, offset=(0, 3), blur=6, alpha_scale=0.30):
+    pad = blur * 2 + max(abs(offset[0]), abs(offset[1])) + 4
+    w, h = layer_rgba.size
+    out = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    sh_alpha = layer_rgba.split()[3].point(lambda a: int(a * alpha_scale))
+    shadow = Image.new("RGBA", out.size, (0, 0, 0, 0))
+    sh_patch = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+    sh_patch.putalpha(sh_alpha)
+    shadow.paste(sh_patch, (pad + offset[0], pad + offset[1]))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+    out.alpha_composite(shadow, (0, 0))
+    out.alpha_composite(layer_rgba, (pad, pad))
+    return out, pad
+
+
+def _circle_ring_mask(size, cx, cy, r_out, r_in):
+    outer = Image.new("L", size, 0)
+    ImageDraw.Draw(outer).ellipse([cx - r_out, cy - r_out, cx + r_out, cy + r_out], fill=255)
+    inner = Image.new("L", size, 0)
+    ImageDraw.Draw(inner).ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], fill=255)
+    return ImageChops.subtract(outer, inner)
+
+
+def _draw_arc_band(img, cx, cy, r_out, r_in, start_deg, end_deg, fill_rgba):
+    steps = max(24, int(abs(end_deg - start_deg) * 1.5))
+    pts = []
+    for i in range(steps + 1):
+        a = math.radians(start_deg + (end_deg - start_deg) * (i / steps))
+        pts.append((cx + r_out * math.cos(a), cy + r_out * math.sin(a)))
+    for i in range(steps, -1, -1):
+        a = math.radians(start_deg + (end_deg - start_deg) * (i / steps))
+        pts.append((cx + r_in * math.cos(a), cy + r_in * math.sin(a)))
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).polygon(pts, fill=fill_rgba)
+    img.alpha_composite(layer, (0, 0))
+
+
+def _parse_rank_change(rank_change):
+    head = rank_change[0]
+    if head == "↑":
+        return "up", rank_change[1:].strip()
+    if head == "↓":
+        return "down", rank_change[1:].strip()
+    return "same", ""
+
+
+def _render_rank_change_mark(font_path, rc_cfg, direction, amount, scale=4):
+    """Draw the unboxed rank-change chevron and amount (or steady bar) with 4x supersampling."""
+    color_key = {"up": "color_up", "down": "color_down", "same": "color_same"}[direction]
+    color_rgb = _rgb(rc_cfg[color_key])
+
+    if direction == "same":
+        w, h = 26, 12
+        hi = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+        d = ImageDraw.Draw(hi)
+        bh = 4 * scale
+        cy = (h * scale) // 2
+        d.rectangle([2 * scale, cy - bh // 2 + 2 * scale, (w - 2) * scale, cy + bh // 2 + 2 * scale],
+                    fill=(0, 0, 0, 120))
+        d.rectangle([2 * scale, cy - bh // 2, (w - 2) * scale, cy + bh // 2],
+                    fill=(*color_rgb, 240))
+        return hi.resize((w, h), Image.Resampling.BOX)
+
+    iw, ih, gap = 22 * scale, 15 * scale, 9 * scale
+    pad = 6 * scale
+    l = t = nw = nh = 0
+    font = None
+    if amount:
+        font = _font(font_path, rc_cfg["fontsize"] * scale)
+        tmp = Image.new("RGBA", (1, 1))
+        l, t, nw, nh = _measure(ImageDraw.Draw(tmp), font, amount)
+
+    total_w = pad + iw + (gap + nw if amount else 0) + pad
+    total_h = max(nh, ih) + 2 * pad
+    hi = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(hi)
+
+    cy = total_h / 2
+    ix0 = pad
+    iy0 = cy - ih / 2
+    st = 5.2 * scale
+    cx_i = ix0 + iw / 2
+    if direction == "up":
+        pts = [
+            (ix0, iy0 + ih), (cx_i, iy0), (ix0 + iw, iy0 + ih),
+            (ix0 + iw - st * 1.15, iy0 + ih), (cx_i, iy0 + st * 1.38), (ix0 + st * 1.15, iy0 + ih),
+        ]
+    else:
+        pts = [
+            (ix0, iy0), (cx_i, iy0 + ih), (ix0 + iw, iy0),
+            (ix0 + iw - st * 1.15, iy0), (cx_i, iy0 + ih - st * 1.38), (ix0 + st * 1.15, iy0),
+        ]
+    d.polygon([(x, y + 2 * scale) for x, y in pts], fill=(0, 0, 0, 130))
+    d.polygon(pts, fill=(*color_rgb, 255))
+
+    if amount:
+        nx = ix0 + iw + gap - l
+        ny = cy - nh / 2 - t
+        d.text((nx, ny + 2 * scale), amount, font=font, fill=(0, 0, 0, 130))
+        d.text((nx, ny), amount, font=font, fill=(*color_rgb, 255))
+
+    return hi.resize((max(1, round(total_w / scale)), max(1, round(total_h / scale))), Image.Resampling.BOX)
+
+
+def _render_badge(font_path, bg_cfg, bt_cfg, scale=4):
+    """Draw the flat circular arc badge with 4x supersampling and a grounding shadow."""
+    dia = bg_cfg["diameter"]
+    w_out = dia + 8
+    sz = (w_out * scale, w_out * scale)
+    hi = Image.new("RGBA", sz, (0, 0, 0, 0))
+    cx = cy = (w_out * scale) / 2
+    u = (dia / 206.0) * scale
+
+    color_rgb = _rgb(bt_cfg["color"])
+    deep_rgb = _mix_rgb(color_rgb, (10, 12, 22), 0.30)
+    ring_rgb = _rgb(bg_cfg["ring_color"])
+    ring_alpha = bg_cfg["ring_alpha"]
+    text_rgb = _rgb(bg_cfg["text_color"])
+
+    # Outer opposing white orbital arcs and thinner color counter-arcs.
+    _draw_arc_band(hi, cx, cy, 102 * u, 95.5 * u, 188, 286, (*ring_rgb, ring_alpha))
+    _draw_arc_band(hi, cx, cy, 102 * u, 95.5 * u, 8, 106, (*ring_rgb, ring_alpha))
+    _draw_arc_band(hi, cx, cy, 100.5 * u, 96.8 * u, 300, 354, (*color_rgb, 255))
+    _draw_arc_band(hi, cx, cy, 100.5 * u, 96.8 * u, 120, 174, (*color_rgb, 255))
+
+    # Two-tone flat disc: deeper outer bezel and bright signature core.
+    d = ImageDraw.Draw(hi)
+    r_bezel = 90.5 * u
+    r_core = 84 * u
+    d.ellipse([cx - r_bezel, cy - r_bezel, cx + r_bezel, cy + r_bezel], fill=(*deep_rgb, 255))
+    d.ellipse([cx - r_core, cy - r_core, cx + r_core, cy + r_core], fill=(*color_rgb, 255))
+
+    # Crisp separator hairline, interior top/bottom arcs, and framing bars.
+    sep = _circle_ring_mask(sz, cx, cy, r_core + 1.8 * u, r_core)
+    sep_layer = Image.new("RGBA", sz, (*ring_rgb, 255))
+    sep_layer.putalpha(ImageChops.multiply(sep, Image.new("L", sz, 215)))
+    hi.alpha_composite(sep_layer, (0, 0))
+
+    _draw_arc_band(hi, cx, cy, 74 * u, 72.2 * u, 220, 320, (*ring_rgb, 130))
+    _draw_arc_band(hi, cx, cy, 74 * u, 72.2 * u, 40, 140, (*ring_rgb, 130))
+
+    d = ImageDraw.Draw(hi)
+    d.rectangle([cx - 12 * u, cy - 58 * u, cx + 12 * u, cy - 55 * u], fill=(*ring_rgb, 220))
+    d.rectangle([cx - 12 * u, cy + 55 * u, cx + 12 * u, cy + 58 * u], fill=(*ring_rgb, 165))
+
+    l1 = bt_cfg["line1"]
+    l2 = bt_cfg["line2"]
+    tr1 = (2.5 if len(l1) <= 2 else 3.5) * u
+    tr2 = 1.0 * u
+    f1 = _fit_tracked_font(
+        d, font_path, l1, 122 * u,
+        bg_cfg["kicker_fontsize"] * u, bg_cfg["kicker_min_fontsize"] * u, tracking=tr1,
+    )
+    f2 = _fit_tracked_font(
+        d, font_path, l2, 136 * u,
+        bg_cfg["fontsize"] * u, bg_cfg["min_fontsize"] * u, tracking=tr2,
+    )
+    _, h1 = _measure_tracked(d, f1, l1, tracking=tr1)
+    _, h2 = _measure_tracked(d, f2, l2, tracking=tr2)
+    gap = bg_cfg["line_gap"] * u
+    total_h = h1 + gap + h2
+    y1 = cy - total_h / 2 - 1 * u
+    y2 = y1 + h1 + gap
+
+    _draw_tracked_centered(d, cx, y1, l1, f1, (*text_rgb, 235), tracking=tr1)
+    _draw_tracked_centered(d, cx, y2, l2, f2, (*text_rgb, 255), tracking=tr2)
+
+    down = hi.resize((w_out, w_out), Image.Resampling.BOX)
+    return _add_drop_shadow(down, offset=(0, 3), blur=6, alpha_scale=0.30)
 
 
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
@@ -224,13 +419,12 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     rank_w, rank_h = _measure(draw, rank_font, rank_text)[2:]
 
     next_x = left_x + rank_w
-    rc_font = rc_w = rc_display = None
+    rc_img = None
     if rank_change:
         rc = style["rank_change"]
-        rc_font = _font(fb, rc["fontsize"])
-        rc_display = f"({rank_change})"
-        rc_w = _text_w(draw, rc_font, rc_display)
-        next_x += rc["chip_gap"] + rc_w
+        rc_dir, rc_amount = _parse_rank_change(rank_change)
+        rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
+        next_x += rc["chip_gap"] + rc_img.width
 
     d = style["divider"]
     div_x = next_x + d["gap"]
@@ -287,22 +481,27 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     rank_y = max(content_top, min(rank_y, content_bottom - rank_h))
     rank_center_y = rank_y + rank_h / 2
 
-    # ── Rank number ─────────────────────────────────────────────────────────
+    # ── Rank number, rank change, and divider ──────────────────────────────
+    # Composite translucent shadow and divider so they blend over the bar
+    # without replacing its alpha channel.
+    translucent_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    tl_draw = ImageDraw.Draw(translucent_layer)
     shadow_off = r["shadow_offset"]
-    _draw_text(draw, left_x + shadow_off[0], rank_y + shadow_off[1], rank_text, rank_font,
+    _draw_text(tl_draw, left_x + shadow_off[0], rank_y + shadow_off[1], rank_text, rank_font,
                (*_rgb(r["shadow_color"]), r["shadow_alpha"]))
+    tl_draw.line([(div_x, row1_y), (div_x, block_bottom)],
+                 fill=_rgba(d["color"], d["alpha"]), width=d["width"])
+    img.alpha_composite(translucent_layer, (0, 0))
+
+    draw = ImageDraw.Draw(img)
     _draw_text(draw, left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
 
-    if rank_change:
+    if rc_img is not None:
         rc = style["rank_change"]
-        color_map = {"↑": rc["color_up"], "↓": rc["color_down"], "\u2014": rc["color_same"]}
-        rc_h = _measure(draw, rc_font, rc_display)[3]
-        rc_x = left_x + rank_w + rc["chip_gap"]
-        _draw_text(draw, rc_x, rank_center_y - rc_h / 2, rc_display, rc_font,
-                   _rgba(color_map.get(rank_change[0], rc["color_same"])))
-
-    draw.line([(div_x, row1_y), (div_x, block_bottom)],
-              fill=_rgba(d["color"], d["alpha"]), width=d["width"])
+        rc_x = int(round(left_x + rank_w + rc["chip_gap"]))
+        rc_y = int(round(rank_center_y - rc_img.height / 2))
+        img.alpha_composite(rc_img, (rc_x, rc_y))
+        draw = ImageDraw.Draw(img)
 
     # ── Row 1: title, then "by" + artist sharing one baseline ──────────────
     # All three pieces sit on row1_baseline rather than each being centered
@@ -346,43 +545,19 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
         cx += st["group_gap"]
 
-    # ── Entry badge: flat-colored circle, bottom-right ─────────────────────
+    # ── Entry badge: flat circular arc seal, bottom-right ──────────────────
     badge_types = style.get("badge_types", {})
     if entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
-        dia = bg["diameter"]
-        center_x = cw - bg["margin_right"] - dia // 2
+        badge_layer, badge_pad = _render_badge(fb, bg, bt)
+        visible_w = badge_layer.width - 2 * badge_pad
+        visible_h = badge_layer.height - 2 * badge_pad
+        center_x = cw - bg["margin_right"] - bg["diameter"] // 2
         center_y = rank_center_y + bg["center_y_offset"]
-        circle_x = int(center_x - dia / 2)
-        circle_y = int(center_y - dia / 2)
-
-        badge_pad = 2
-        badge_layer = _render_badge_disc(
-            dia,
-            _rgba(bt["color"]),
-            _rgba(bg["ring_color"], bg["ring_alpha"]),
-            bg["ring_width"],
-            pad=badge_pad,
-        )
-        bx = circle_x - badge_pad
-        by = circle_y - badge_pad
-        img.alpha_composite(badge_layer, (max(0, bx), max(0, by)), (max(0, -bx), max(0, -by)))
-
-        max_line_w = dia * 0.8
-        l1 = bt["line1"]
-        l2 = bt["line2"]
-        f1 = _fit_fontsize(draw, fb, l1, max_line_w, bg["fontsize"], bg["min_fontsize"])
-        f2 = _fit_fontsize(draw, fb, l2, max_line_w, bg["fontsize"], bg["min_fontsize"])
-        h1 = _measure(draw, f1, l1)[3]
-        h2 = _measure(draw, f2, l2)[3]
-        total_h = h1 + bg["line_gap"] + h2
-        y1 = center_y - total_h / 2
-        y2 = y1 + h1 + bg["line_gap"]
-        w1 = _text_w(draw, f1, l1)
-        w2 = _text_w(draw, f2, l2)
-        _draw_text(draw, center_x - w1 / 2, y1, l1, f1, _rgba(bg["text_color"]))
-        _draw_text(draw, center_x - w2 / 2, y2, l2, f2, _rgba(bg["text_color"]))
+        bx = int(round(center_x - visible_w / 2 - badge_pad))
+        by = int(round(center_y - visible_h / 2 - badge_pad))
+        img.alpha_composite(badge_layer, (bx, by))
 
     return img
 
