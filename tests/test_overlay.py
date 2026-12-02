@@ -369,7 +369,7 @@ class BadgeSmoothingTest(unittest.TestCase):
             self.assertLess(mad, 1.5, f"cached core pixel MAD too high at beat={bt}: {mad:.2f}")
 
         # Verify formation-to-hold handover at beat=0.0 keeps core radius steady.
-        f_pre = overlay.render_badge_frame(style, "highest_jump", 1.05 - 1.0 / 30.0, 6.0, beat=0.0, scale=2)
+        f_pre = overlay.render_badge_frame(style, "highest_jump", 1.05 - 1.0 / 30.0, 6.0, beat=0.0, scale=4)
         f_hold0 = overlay.render_badge_frame(style, "highest_jump", 1.05, 6.0, beat=0.0, cached_core=core_cache, scale=2)
         scan0 = cx + int(round(91.0 * u))
         r_pre = sum(f_pre.getpixel((x, cy))[3] for x in range(cx, scan0)) / 255.0
@@ -521,6 +521,47 @@ class BadgeSmoothingTest(unittest.TestCase):
         static_strip = static_img.crop((0, band_top, layers["cw"], band_top + band_h))
         self.assertEqual(f_end.tobytes(), static_strip.tobytes())
         self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
+
+    def test_unranked_overlay_omits_rank_stats_and_badge(self):
+        from PIL import ImageDraw
+
+        style = overlay.load_style()
+        drawn_texts = []
+        real_text = ImageDraw.ImageDraw.text
+
+        def record_text(draw_self, xy, text, *args, **kwargs):
+            drawn_texts.append(text)
+            return real_text(draw_self, xy, text, *args, **kwargs)
+
+        kwargs = dict(
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2026.11.24", months_on_chart=1, views=14_820_510,
+            views_gained=500_000, rank_change="↑3", ranked=False,
+        )
+        with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+            img = overlay.build_overlay_image(style, entry_type="new_entry", **kwargs)
+
+        self.assertIn("Supernova", drawn_texts)
+        self.assertIn("AESPA", drawn_texts)
+        self.assertIn("RELEASED:", drawn_texts)
+        self.assertNotIn("VIEWS:", drawn_texts)
+        self.assertNotIn("1.", drawn_texts)
+        self.assertNotIn("PEAK:", drawn_texts)
+        self.assertNotIn("MONTHS ON CHARTS:", drawn_texts)
+        self.assertFalse(any("(+500,000)" in t for t in drawn_texts))
+
+        # No badge pixels drawn in the badge zone, and side-swipe settles cleanly.
+        box, bx, by = overlay.badge_geometry(style)
+        # Check above the bar inside the badge box where the outer rings would extend.
+        bar = style["bar"]
+        bar_top = style["canvas"]["height"] - bar["bottom_margin"] - bar["solid_height"] - bar["fade_height"]
+        above_bar_badge = img.crop((bx, by, bx + box, bar_top))
+        self.assertIsNone(above_bar_badge.getbbox())
+
+        layers = overlay._build_bar_layers(style, **kwargs)
+        f_end = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
+        static_strip = img.crop((0, layers["band_top"], layers["cw"], layers["band_top"] + layers["band_h"]))
+        self.assertEqual(f_end.tobytes(), static_strip.tobytes())
 
     def test_all_badge_types_render_cleanly(self):
         style = overlay.load_style()
