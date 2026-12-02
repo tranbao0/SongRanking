@@ -4,7 +4,7 @@ Command runner for the SongRanking pipeline.
 Usage:
   python run.py csv
   python run.py csv --limit 10
-  python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart's video with no network/API calls
+  python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart's video from its saved CSV with no network/API calls (keeps chart order and rules)
   python run.py search
   python run.py search --q "blackpink songs"
   python run.py search --q "blackpink songs" --limit 10
@@ -140,7 +140,8 @@ def main():
     parser.add_argument("--name", metavar="CHART_NAME",
                         help="Chart to compute, from data/charts.yaml (chart mode only)")
     parser.add_argument("--file", metavar="CSV_PATH",
-                        help="CSV to build from (csv mode only; default: data/songs.csv)")
+                        help="CSV to build from (csv mode only; default: data/songs.csv). "
+                             "A chart state file under data/charts/ keeps that chart's saved order and rules.")
     parser.add_argument("--offline", action="store_true",
                         help="csv mode only: skip the live metadata fetch and build straight "
                              "from the CSV's own last-saved values (rank/views won't be refreshed). "

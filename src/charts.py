@@ -35,7 +35,8 @@ def load_definition(name: str) -> dict:
     definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8"))
     for entry in definitions:
         if entry["name"] == name:
-            return entry
+            ranked = True if entry.get("ranked") is None else bool(entry["ranked"])
+            return {**entry, "ranked": ranked}
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
 
 

@@ -366,5 +366,14 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(set(captured), {"top1", "top2", "top3", "recent_extra", "unmeasured_extra"})
 
 
+class LoadDefinitionRankedTest(unittest.TestCase):
+    def test_ranked_defaults_to_true_when_omitted(self):
+        self.assertIs(charts.load_definition("kpop_alltime")["ranked"], True)
+        self.assertIs(charts.load_definition("kpop_newest")["ranked"], True)
+
+    def test_kpop_new_2weeks_loads_ranked_false(self):
+        self.assertIs(charts.load_definition("kpop_new_2weeks")["ranked"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

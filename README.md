@@ -187,11 +187,13 @@ python run.py sync --genre kpop              # refresh a single genre (repeatabl
 
 python run.py chart --name kpop_alltime      # compute + render a named chart from data/charts.yaml
 python run.py chart --name kpop_alltime --limit 10
+python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart video from its saved CSV with no network calls
 ```
 
 A sync with no genre uses the genres already in the registry.
 An empty registry starts with all supported genres.
 Use `--genre <name>` to add a genre.
+A chart CSV under `data/charts/` in `csv` mode keeps that chart's active songs, saved order, and `ranked` setting.
 
 ### Redoing grouping
 
@@ -281,12 +283,15 @@ Charts are configuration in `data/charts.yaml`. Each entry:
   window_days: 7                # only used by "gained"; use null otherwise
   published_within_days: null   # optional; keep only songs released in the last N days
   views_delta_days: null        # overlay "views gained" baseline retention; 30 = monthly
+  ranked: true                  # optional; false treats the chart as an ordered list without badges
   limit: 50                     # how many songs to include
 ```
 
 `views_delta_days` controls the CSV overlay delta, not chart ranking.
 `null` (default) rewrites the baseline every chart run, so gained is only since the last run.
 A value like `30` keeps one fixed `views_baseline` for that many days so gained accumulates across runs in the period, then resets.
+`ranked` defaults to `true`.
+Set `ranked: false` for an ordered list that skips rank movement, peaks, and badges.
 
 Adding a chart = adding an entry, for any combination of an existing genre + metric.
 

@@ -1,6 +1,7 @@
 import os
 import time
 import concurrent.futures
+from pathlib import Path
 
 from render import encoding
 from render.overlay import load_style
@@ -54,7 +55,22 @@ def _avg(times):
     return sum(times) / len(times) if times else 0.0
 
 
-def _load_offline(csv_path, limit, label):
+def _chart_name_for_csv(csv_file) -> str | None:
+    """Return the chart name when csv_file is a defined chart's state CSV."""
+    if not csv_file:
+        return None
+    path = Path(csv_file).resolve()
+    if path.parent != config.CHARTS_DIR.resolve() or path.suffix.lower() != ".csv":
+        return None
+    from charts import load_definition
+    try:
+        load_definition(path.stem)
+    except ValueError:
+        return None
+    return path.stem
+
+
+def _load_offline(csv_path, limit, label, active_only=False):
     """
     Read `csv_path` and use its own last-saved columns as this run's
     metadata - see songs_from_csv for why. Shared by csv mode's --offline
@@ -62,8 +78,12 @@ def _load_offline(csv_path, limit, label):
     offline-render code path instead of two that could drift apart.
     """
     songs = songs_from_csv(csv_path)
+    if active_only:
+        songs = [s for s in songs if (s.get("rank") or "").strip()]
+        songs.sort(key=lambda s: int(s["rank"]))
     if limit:
-        songs.sort(key=lambda s: int(s.get("rank") or 9999))
+        if not active_only:
+            songs.sort(key=lambda s: int(s.get("rank") or 9999))
         songs = songs[:limit]
         print(f"  Using top {limit} {label} from {csv_path}.\n")
     return songs
@@ -86,60 +106,72 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # "views gained" delta. Set per chart in data/charts.yaml
     # (views_delta_days); None means rewrite the baseline every run.
     views_delta_days = None
+    ranked = True
+
+    if not chart_name and not search and csv_file:
+        matched_chart = _chart_name_for_csv(csv_file)
+        if matched_chart:
+            chart_name = matched_chart
+            offline = True
 
     if chart_name:
         from charts import compute_chart, load_definition
         from shared.title_cleaner import clean_titles as clean_titles_fn
         csv_path = config.CHARTS_DIR / f"{chart_name}.csv"
         os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-        views_delta_days = load_definition(chart_name).get("views_delta_days")
-        print(f'Computing chart "{chart_name}"...\n')
-        try:
-            results = compute_chart(chart_name, limit=limit)
-        except Exception as e:
-            # compute_chart's registry/view-refresh step is the one thing
-            # in this branch that depends on the outside world (YouTube
-            # API quota/key, network) - anything else going wrong here is
-            # a real bug that should still surface. Falling back to the
-            # last-saved csv_path rather than aborting means a dead API
-            # key doesn't block re-rendering a chart whose data hasn't
-            # changed since the last successful run.
-            if not os.path.exists(csv_path):
-                print(f"Chart computation failed ({e}) and no cached {csv_path} exists to fall back to. Exiting.")
-                return
-            print(f"Chart computation failed ({e})")
-            print(f"  Falling back to the last-saved {csv_path} instead of aborting.\n")
-            songs = _load_offline(csv_path, limit, "songs")
+        definition = load_definition(chart_name)
+        views_delta_days = definition.get("views_delta_days")
+        ranked = definition.get("ranked", True)
+        if offline:
+            songs = _load_offline(csv_path, limit, "songs", active_only=True)
         else:
-            if not results:
-                print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
-                return
-            history = load_history(csv_path)
-            songs   = songs_from_search(results, history)
-
-            # A song already on this chart's CSV keeps its previously-cleaned
-            # title/artist rather than being re-sent to Gemini from its raw
-            # source title every run - compute_chart always returns the full
-            # chart (unlike search's small fresh-results set), so without this
-            # every run would re-clean the same ~200 songs it cleaned last time.
-            cleaned = {
-                row["url"]: (row["title"], row["artist"])
-                for row in load_songs(csv_path)
-            } if os.path.exists(csv_path) else {}
-
-            new_songs = []
-            for song in songs:
-                cached = cleaned.get(song["url"])
-                if cached:
-                    song["title"], song["artist"] = cached
-                else:
-                    new_songs.append(song)
-
-            if new_songs:
-                print(f"Cleaning up titles via AI for {len(new_songs)} new song(s)...")
-                clean_titles_fn(new_songs)
+            print(f'Computing chart "{chart_name}"...\n')
+            try:
+                results = compute_chart(chart_name, limit=limit)
+            except Exception as e:
+                # compute_chart's registry/view-refresh step is the one thing
+                # in this branch that depends on the outside world (YouTube
+                # API quota/key, network) - anything else going wrong here is
+                # a real bug that should still surface. Falling back to the
+                # last-saved csv_path rather than aborting means a dead API
+                # key doesn't block re-rendering a chart whose data hasn't
+                # changed since the last successful run.
+                if not os.path.exists(csv_path):
+                    print(f"Chart computation failed ({e}) and no cached {csv_path} exists to fall back to. Exiting.")
+                    return
+                print(f"Chart computation failed ({e})")
+                print(f"  Falling back to the last-saved {csv_path} instead of aborting.\n")
+                songs = _load_offline(csv_path, limit, "songs", active_only=True)
             else:
-                print("No new songs on this chart - reusing already-cleaned titles.\n")
+                if not results:
+                    print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
+                    return
+                history = load_history(csv_path)
+                songs   = songs_from_search(results, history)
+
+                # A song already on this chart's CSV keeps its previously-cleaned
+                # title/artist rather than being re-sent to Gemini from its raw
+                # source title every run - compute_chart always returns the full
+                # chart (unlike search's small fresh-results set), so without this
+                # every run would re-clean the same ~200 songs it cleaned last time.
+                cleaned = {
+                    row["url"]: (row["title"], row["artist"])
+                    for row in load_songs(csv_path)
+                } if os.path.exists(csv_path) else {}
+
+                new_songs = []
+                for song in songs:
+                    cached = cleaned.get(song["url"])
+                    if cached:
+                        song["title"], song["artist"] = cached
+                    else:
+                        new_songs.append(song)
+
+                if new_songs:
+                    print(f"Cleaning up titles via AI for {len(new_songs)} new song(s)...")
+                    clean_titles_fn(new_songs)
+                else:
+                    print("No new songs on this chart - reusing already-cleaned titles.\n")
     elif search:
         csv_path = DATA_FILE
         from shared.title_cleaner import clean_titles as clean_titles_fn
@@ -184,21 +216,32 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     clips_dir = os.path.join(CLIPS_DIR, run_slug)
     os.makedirs(clips_dir, exist_ok=True)
 
-    ranked = pre_fetch_all(songs, batch_fetch_metadata, views_delta_days=views_delta_days)
-    determine_badges(ranked)
+    songs = pre_fetch_all(
+        songs, batch_fetch_metadata,
+        views_delta_days=views_delta_days,
+        preserve_order=bool(chart_name),
+        ranked=ranked,
+    )
+    if ranked:
+        determine_badges(songs)
 
-    print("Rankings by view count:")
-    for s in ranked:
-        gained     = s["_views_gained"]
-        change     = s["_rank_change"]
-        badge      = _BADGE_LABELS.get(s["_entry_type"], "")
-        gained_str = f"  (+{gained:,} gained)" if gained is not None else ""
-        change_str = f" {change}" if change else " (new)"
-        badge_str  = f"  [{badge}]" if badge else ""
-        print(f"  Rank {s['rank']}{change_str}: {s['title']} - {s['_meta']['views']:,} views{gained_str}{badge_str}")
+    if not ranked:
+        print("Chart order:")
+        for s in songs:
+            print(f"  {s['rank']}. {s['title']} - {s['_meta']['views']:,} views ({s['_meta']['release_date']})")
+    else:
+        print("Chart rankings:" if chart_name else "Rankings by view count:")
+        for s in songs:
+            gained     = s["_views_gained"]
+            change     = s["_rank_change"]
+            badge      = _BADGE_LABELS.get(s["_entry_type"], "")
+            gained_str = f"  (+{gained:,} gained)" if gained is not None else ""
+            change_str = f" {change}" if change else " (new)"
+            badge_str  = f"  [{badge}]" if badge else ""
+            print(f"  Rank {s['rank']}{change_str}: {s['title']} - {s['_meta']['views']:,} views{gained_str}{badge_str}")
     print()
 
-    countdown = list(reversed(ranked))
+    countdown = list(reversed(songs))
     n = len(countdown)
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     t_pipeline_start = time.monotonic()
@@ -431,7 +474,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
-    save_run_state(ranked, csv_path, views_delta_days=views_delta_days)
+    save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked)
     print(f"Updated {csv_path} for next run.\n")
 
     total_time = time.monotonic() - t_pipeline_start
