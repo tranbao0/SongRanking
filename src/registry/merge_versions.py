@@ -35,52 +35,105 @@ def _write_backup() -> Path:
     return backup
 
 
-def _index_by_channel(conn) -> dict:
-    """
-    {channel_id: artist index to use when matching that channel's songs} -
-    built once per genre for channels marked as shared.
-    """
-    artist_patterns, _ = _confirmed_artists(conn)
+def _artist_scope(conn):
+    artist_patterns, channels_by_genre = _confirmed_artists(conn)
     index_by_genre = {
-        genre: song_grouping.build_artist_index(patterns) for genre, patterns in artist_patterns.items()
+        genre: song_grouping.build_artist_index(patterns)
+        for genre, patterns in artist_patterns.items()
     }
-    no_index = song_grouping.build_artist_index([])
-
-    indexes = {}
-    for row in conn.execute("SELECT channel_id, genre, is_shared FROM channels"):
-        indexes[row["channel_id"]] = (
-            index_by_genre.get(row["genre"], no_index) if row["is_shared"] else no_index
-        )
-    return indexes
+    primary_by_channel: dict[str, str] = {}
+    for artists in channels_by_genre.values():
+        for homes in artists.values():
+            primary = homes[0]
+            for channel_id in homes:
+                primary_by_channel.setdefault(channel_id, primary)
+    return index_by_genre, channels_by_genre, primary_by_channel
 
 
 def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     """
-    Group existing songs, per anchor channel, by song_grouping's current
-    match key (same key tier 1/2 already uses for new uploads - see
-    song_grouping._match_key). Returns a list of clusters (each a list of
-    2+ song_ids that should become one song); a song already alone under
-    its key isn't included. `genre` scopes to songs anchored on a channel
-    of that genre, same as decouple/regroup's --genre.
+    Group existing songs across an artist's channels by song_grouping's match
+    key across canonical and member video titles. Returns clusters of 2+
+    song_ids that should become one song.
     """
-    index_by_channel = _index_by_channel(conn)
+    index_by_genre, channels_by_genre, primary_by_channel = _artist_scope(conn)
     no_index = song_grouping.build_artist_index([])
 
-    query = "SELECT s.song_id, s.channel_id, s.canonical_title FROM songs s"
+    query = (
+        "SELECT s.song_id, s.channel_id, s.canonical_title, c.genre, c.is_shared "
+        "FROM songs s JOIN channels c ON c.channel_id = s.channel_id"
+    )
     params: list = []
     if genre is not None:
-        query += " JOIN channels c ON c.channel_id = s.channel_id WHERE c.genre = ?"
+        query += " WHERE c.genre = ?"
         params.append(genre)
+    songs = conn.execute(query, params).fetchall()
+    if not songs:
+        return []
 
-    keyed: dict[tuple, list[int]] = {}
-    for row in conn.execute(query, params):
-        index = index_by_channel.get(row["channel_id"], no_index)
-        key = song_grouping._match_key(row["canonical_title"], index)
-        if key is None:
-            continue
-        keyed.setdefault((row["channel_id"], key), []).append(row["song_id"])
+    song_ids = {row["song_id"] for row in songs}
+    titles_by_song: dict[int, list[str]] = {row["song_id"]: [row["canonical_title"]] for row in songs}
+    for row in conn.execute("SELECT song_id, title FROM videos WHERE song_id IS NOT NULL"):
+        if row["song_id"] in song_ids:
+            titles_by_song[row["song_id"]].append(row["title"])
 
-    return [song_ids for song_ids in keyed.values() if len(song_ids) > 1]
+    parent: dict[int, int] = {}
+
+    def _find(x: int) -> int:
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    first_seen: dict[tuple, int] = {}
+    for row in songs:
+        sid = row["song_id"]
+        titles = titles_by_song[sid]
+        song_genre = row["genre"]
+        index = index_by_genre.get(song_genre, no_index)
+        if row["is_shared"]:
+            homes_by_artist = channels_by_genre.get(song_genre, {})
+            matched_homes = None
+            for title in titles:
+                artist = index.match_performer(title)
+                if artist and artist in homes_by_artist:
+                    matched_homes = homes_by_artist[artist]
+                    break
+            if matched_homes:
+                bucket = matched_homes[0]
+                key_index = no_index
+            else:
+                bucket = row["channel_id"]
+                key_index = index
+        else:
+            bucket = primary_by_channel.get(row["channel_id"], row["channel_id"])
+            key_index = no_index
+
+        for title in titles:
+            key = song_grouping._match_key(title, key_index)
+            if key is None:
+                continue
+            scoped_key = (bucket, key)
+            existing = first_seen.get(scoped_key)
+            if existing is not None:
+                _union(existing, sid)
+            else:
+                first_seen[scoped_key] = sid
+
+    grouped: dict[int, list[int]] = {}
+    for row in songs:
+        sid = row["song_id"]
+        grouped.setdefault(_find(sid), []).append(sid)
+
+    return [sorted(ids) for ids in grouped.values() if len(ids) > 1]
 
 
 def summarise(conn, clusters: list[list[int]], genre: str | None = None) -> dict:
@@ -121,9 +174,10 @@ def describe(summary: dict) -> str:
         f"  songs after            : {summary['songs_after']}",
         f"  videos reassigned      : {summary['videos_touched']}",
         "",
-        "  Each cluster is a set of songs on the same anchor channel whose titles",
-        "  normalize to the same key because arrangement, version, and language",
-        "  tags are ignored (see song_grouping.py's module docstring).",
+        "  Each cluster is a set of songs for the same artist (across its channels",
+        "  and any shared-channel uploads) whose titles normalize to the same key",
+        "  because arrangement, version, and language tags are ignored (see",
+        "  song_grouping.py's module docstring).",
         "  Survivor = lowest song_id; canonical_title resets to the shortest title",
         "  among the group's videos, per docs/manual-grouping-prompt.md's merge",
         "  convention. A timestamped backup is written before any change.",
@@ -172,13 +226,27 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> bool:
             survivor = min(song_ids)
             others = [sid for sid in song_ids if sid != survivor]
             placeholders = ",".join("?" * len(others))
+            all_placeholders = ",".join("?" * len(song_ids))
+
+            non_shared = conn.execute(
+                f"SELECT s.channel_id FROM songs s JOIN channels c ON c.channel_id = s.channel_id "
+                f"WHERE s.song_id IN ({all_placeholders}) AND c.is_shared = 0 "
+                f"ORDER BY s.song_id ASC LIMIT 1",
+                song_ids,
+            ).fetchone()
+            if non_shared:
+                conn.execute(
+                    "UPDATE songs SET channel_id = ? WHERE song_id = ? AND channel_id IN "
+                    "(SELECT channel_id FROM channels WHERE is_shared = 1)",
+                    (non_shared["channel_id"], survivor),
+                )
 
             conn.execute(
                 f"UPDATE videos SET song_id = ? WHERE song_id IN ({placeholders})",
                 [survivor, *others],
             )
             shortest = conn.execute(
-                "SELECT title FROM videos WHERE song_id = ? ORDER BY LENGTH(title) ASC LIMIT 1",
+                "SELECT title FROM videos WHERE song_id = ? ORDER BY LENGTH(title) ASC, video_id ASC LIMIT 1",
                 (survivor,),
             ).fetchone()
             if shortest:
