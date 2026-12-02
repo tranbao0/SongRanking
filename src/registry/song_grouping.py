@@ -107,6 +107,14 @@ _LANGUAGE_RE = re.compile(
 )
 
 _BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
+_QUALITY_BRACKET_RE = re.compile(r"[\(\[\{]\s*(?:4k|uhd|hd|fhd|1080p|60fps)\s*[\)\]\}]", re.IGNORECASE)
+_INLINE_VER_RE = re.compile(
+    r"-\s*(?:(?:jp|jpn|kr|kor|cn|chn|en|eng|korean|japanese|chinese|english|"
+    r"mandarin|cantonese|thai|spanish|french|german)\s+)?"
+    r"ver(?:sion)?\.?(?:\s*[\w.]+)?\s*-",
+    re.IGNORECASE,
+)
+_TRAILING_HANDLE_RE = re.compile(r"(?:\s+@[\w.-]+)+\s*$")
 _MV_TOKEN_RE = re.compile(r"\bm\s*/\s*v\b|\bmv\b", re.IGNORECASE)
 _PERFORMANCE_MV_SUFFIX = re.compile(r"\s+performance\s+(?:m\s*/\s*v|mv)\b\W*$", re.IGNORECASE)
 _PUNCT_RE = re.compile(r"[^\w\s]")
@@ -117,13 +125,16 @@ _UPLOAD_TYPE_MARKERS = [
     "official music video", "official lyric video", "official performance video",
     "official dance practice", "special performance video", "dance performance video",
     "choreography version", "choreography video", "performance version", "official video",
-    "official audio", "official mv", "music video", "lyric video", "lyrics video",
-    "dance practice video", "choreography practice video", "choreography practice",
-    "dance practice", "dance version", "performance video", "practice video",
-    "band version", "visualizer", "official", "audio", "instrumental",
-    "remix", "acoustic", "vocal", "karaoke", "acapella", "a cappella",
-    "sped up", "slowed", "performance mv", "live dance practice", "special performance",
-    "stage practice", "stage clip", "stage cam", "live performance", "choreography demo",
+    "official audio", "official mv", "music video hd", "music video", "lyric video",
+    "lyrics video", "lyric visualizer", "lyrics visualizer", "dance practice video",
+    "choreography practice video", "choreography practice", "dance practice",
+    "dance version", "dance performance", "dance video", "performance video",
+    "performance practice", "performance film", "practice video", "band version",
+    "visualizer", "official", "audio clip", "audio", "instrumental", "remix",
+    "acoustic", "vocal", "karaoke", "acapella", "a cappella", "sped up", "slowed",
+    "performance mv", "live dance practice", "special performance", "stage practice",
+    "stage video", "stage clip", "stage cam", "live performance", "live clip",
+    "live stage", "choreography demo", "mv hd",
 ]
 _TRAILING_MARKER_RE = re.compile(
     r"(?:\s+(?:" + "|".join(sorted((re.escape(m) for m in _UPLOAD_TYPE_MARKERS), key=len, reverse=True)) + r"))+$"
@@ -189,7 +200,9 @@ never put it in rejected:
 - Covers: "Original Song by X" or "Original Song: X", special stages of another
   artist's song, cover contests, survival-show contestants, a self-cam
   cover of another artist's song, and comedic MV parody series.
-- Medleys or combo videos that name two or more songs ('Candle' & 'I Feel You').
+- Medleys or combo videos that name two or more songs ('Candle' & 'I Feel You'),
+  including titles that pair 'Intro' with a song ('Intro' + 'Given-Taken',
+  'Intro+SUN KISS', "Intro" & "Just right").
   Never merge a medley into one of the songs it names.
 - Per-member solo "Original Stage" takes where each member performs the whole song
   alone.
@@ -262,10 +275,13 @@ def normalize_title(title: str) -> str:
             or _VER_TAG_RE.search(content)
             or _ARRANGEMENT_RE.search(content)
             or _LANGUAGE_RE.search(content)
+            or bool(_QUALITY_BRACKET_RE.fullmatch(content))
         )
         return "" if is_marker else match.group(0)
 
     text = unicodedata.normalize("NFC", title)
+    text = _TRAILING_HANDLE_RE.sub("", text)
+    text = _INLINE_VER_RE.sub(" ", text)
     text = _BRACKET_RE.sub(_strip_bracket, text)
     text = _PERFORMANCE_MV_SUFFIX.sub("", text)
     text = _MV_TOKEN_RE.sub(" ", text)
@@ -1152,13 +1168,6 @@ def group_channel_videos(
     if not unresolved:
         return video_song_map
 
-    # Videos within this batch of unresolved new uploads that exact-match
-    # each other (title, and artist when artist_patterns applies) are
-    # assumed to be a brand new song without an AI check against existing
-    # songs - the per-video lookup above already ruled out an exact match
-    # against anything existing, and a same-batch upload coincidentally
-    # exact-normalizing to an existing song under a different title style
-    # is rare enough to accept.
     local_groups = _local_cluster(unresolved, artist_index)
     confident = [members for members in local_groups.values() if len(members) > 1]
     singles    = [members[0] for members in local_groups.values() if len(members) == 1]
@@ -1184,20 +1193,29 @@ def group_channel_videos(
         if anchor is not None:
             song_anchors[song_id] = anchor
 
+    ai_available = use_ai and (call_gemini is not gemini_client.call_gemini or gemini_client.is_available())
+    cluster_members: dict[str, list[dict]] = {}
+    ai_items = list(singles)
+    resolved: list[tuple[int | None, list[dict]]] = []
+    if confident and existing_songs and ai_available:
+        # Send one shortest-title representative per local cluster to tier 3
+        # so multi-upload batches still match against existing songs and rejections.
+        for members in confident:
+            rep = min(members, key=lambda v: len(v["title"]))
+            cluster_members[rep["video_id"]] = members
+            ai_items.append(rep)
+    else:
+        resolved = [(None, members) for members in confident]
+
     # Checked before any chunking work: with no key there is nothing for the
     # AI tier to do, and building prompts only to discard them would cost a
     # pass over every remaining title plus a log line per chunk.
-    chunks = (
-        chunked(singles)
-        if use_ai and (call_gemini is not gemini_client.call_gemini or gemini_client.is_available())
-        else []
-    )
+    chunks = chunked(ai_items) if ai_available else []
     if chunks:
         # Print progress even for a single chunk: a network call can retry
         # with growing backoff on a rate limit, and silence looks like a hang.
-        print(f"    {len(singles)} title(s) need AI grouping ({len(chunks)} chunk(s))...")
+        print(f"    {len(ai_items)} title(s) need AI grouping ({len(chunks)} chunk(s))...")
 
-    resolved: list[tuple[int | None, list[dict]]] = [(None, members) for members in confident]
     if singles and not chunks:
         if use_ai:
             # Gemini unavailable on a sync path: same outcome as a failed
@@ -1256,9 +1274,21 @@ def group_channel_videos(
             result = None
         if result is not None:
             groups, rejected = result
-            assign(groups)
+            expanded_groups = [
+                (
+                    song_id,
+                    [item for video in members for item in cluster_members.get(video["video_id"], [video])],
+                )
+                for song_id, members in groups
+            ]
+            assign(expanded_groups)
             if rejected_out is not None:
-                rejected_out.update(rejected)
+                for vid in rejected:
+                    expanded = cluster_members.get(vid)
+                    if expanded:
+                        rejected_out.update(member["video_id"] for member in expanded)
+                    else:
+                        rejected_out.add(vid)
         if processed % 5 == 0:
             print(f"      ...chunk {processed}/{processed + len(pending)}")
 

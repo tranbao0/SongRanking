@@ -383,6 +383,7 @@ class GroupPromptTest(unittest.TestCase):
         prompt = song_grouping._GROUP_PROMPT.format(existing="1: X", entries="1. Y", n=1)
         self.assertIn("Never merge a medley into one of the songs it names", prompt)
         self.assertIn("never put it in rejected", prompt)
+        self.assertIn("'Intro' +", prompt)
 
     def test_every_ver_tag_merges_in_prompt_and_normalization(self):
         merge_section, separate_section = song_grouping._GROUP_PROMPT.split(
@@ -608,6 +609,41 @@ class NormalizeTitleTest(unittest.TestCase):
         self.assertNotEqual(nfc_title, nfd_title, "test fixture should actually differ byte-for-byte")
         self.assertTrue(self._same(nfc_title, nfd_title))
 
+    def test_trailing_handles_inline_ver_tags_and_quality_markers_normalize(self):
+        groups = (
+            (
+                'ITZY "WANNABE" M/V @ITZY',
+                'ITZY "WANNABE" Dance Practice',
+                'ITZY「WANNABE -Japanese ver.-」Music Video',
+            ),
+            (
+                "BLACKPINK - 'How You Like That' M/V",
+                "BLACKPINK - 「How you like that -JP Ver.-」 MV",
+            ),
+            (
+                "BIGBANG - FANTASTIC BABY M/V",
+                "BIGBANG - FANTASTIC BABY -Ver. Final- M/V (Japanese Short Ver.)",
+                "BIGBANG - FANTASTIC BABY -Ver.0- M/V (Japanese Short Ver.)",
+            ),
+            (
+                'YUNA “Ice Cream” M/V',
+                "YUNA - Ice Cream (Audio Clip)",
+                'YUNA "Ice Cream" Dance Practice (Moving Ver.) (4K)',
+            ),
+            (
+                'Stray Kids "This & That" M/V',
+                'Stray Kids "This & That (That Version)" Lyric Visualizer',
+            ),
+            (
+                'Stray Kids "CASE 143" M/V',
+                'Stray Kids 『CASE 143 -Japanese ver.-』 Music Video',
+            ),
+        )
+        for titles in groups:
+            with self.subTest(titles=titles):
+                keys = {normalize_title(t) for t in titles}
+                self.assertEqual(len(keys), 1, f"expected one key, got {keys}")
+
 
 class MatchKeyTest(unittest.TestCase):
     def test_key_is_bare_title_without_artists(self):
@@ -682,6 +718,43 @@ class GroupChannelVideosTest(unittest.TestCase):
         result, calls = self._group([], new)
         self.assertEqual(calls, 0)
         self.assertEqual(result["a"], result["b"])
+
+    def test_same_batch_cluster_checks_existing_songs_via_tier_three(self):
+        existing = [{"video_id": "mv", "title": 'NAYEON "BABY ANGEL" M/V', "song_id": 7}]
+        new = [
+            {"video_id": "fix", "title": 'BABY ANGEL Choreography Video (Fix ver.)'},
+            {"video_id": "mov", "title": 'BABY ANGEL Choreography Video (Moving ver.)'},
+        ]
+        prompts = []
+
+        def _fake(prompt, model=None, **kwargs):
+            prompts.append(prompt)
+            return '{"groups":[{"existing_id":7,"members":[1]}],"rejected":[]}'
+
+        with mock.patch.object(song_grouping, "call_gemini", _fake):
+            result = song_grouping.group_channel_videos(self.conn, "UC_a", existing, new)
+
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('7: NAYEON "BABY ANGEL" M/V', prompts[0])
+        self.assertEqual(result, {"fix": 7, "mov": 7})
+
+    def test_same_batch_cluster_rejection_applies_to_every_member(self):
+        existing = [{"video_id": "mv", "title": 'Artist "Hit Song" M/V', "song_id": 9}]
+        new = [
+            {"video_id": "r1", "title": 'Artist "Hit Song" Behind Clip (Fix ver.)'},
+            {"video_id": "r2", "title": 'Artist "Hit Song" Behind Clip (Moving ver.)'},
+        ]
+        rejected = set()
+        with mock.patch.object(
+            song_grouping, "call_gemini",
+            lambda prompt, model=None, **kwargs: '{"groups":[],"rejected":[1]}',
+        ):
+            result = song_grouping.group_channel_videos(
+                self.conn, "UC_a", existing, new, rejected_out=rejected,
+            )
+
+        self.assertEqual(result, {})
+        self.assertEqual(rejected, {"r1", "r2"})
 
     def test_ai_prompt_includes_tags_for_a_video_that_has_them(self):
         """Tags reach the AI tier's prompt (as a hint, not a matching key -
