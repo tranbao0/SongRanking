@@ -333,32 +333,58 @@ class BadgeSmoothingTest(unittest.TestCase):
         # Beat pulse pushes outer ring pixels farther from center.
         self.assertGreater(f_beat.getbbox()[2], f_hold_a.getbbox()[2])
 
-    def test_extract_beat_envelope_detects_bass_hits(self):
+    def test_extract_beat_envelope_locks_to_song_bpm(self):
         import array
         import math
         import tempfile
         import wave
 
         with tempfile.TemporaryDirectory() as tmp:
-            wav = Path(tmp) / "kick.wav"
+            wav = Path(tmp) / "bpm120.wav"
             sr = 48000
+            dur = 4.0
             samples = array.array("h")
-            # 2s clip: loud 80 Hz burst at 0.5-0.65s and 1.3-1.45s, silent elsewhere.
-            for i in range(sr * 2):
+            # 4s clip at 120 BPM (beat every 0.5s from 0.25s) over a steady synth pad.
+            for i in range(int(sr * dur)):
                 t = i / sr
-                active = (0.5 <= t <= 0.65) or (1.3 <= t <= 1.45)
-                val = int(28000 * math.sin(2 * math.pi * 80 * t)) if active else 0
+                phase = (t - 0.25) % 0.5
+                kick = math.exp(-phase * 35.0) * math.sin(2 * math.pi * 75 * t) if t >= 0.25 else 0.0
+                pad = 0.20 * math.sin(2 * math.pi * 110 * t)
+                val = int(max(-32767, min(32767, 26000 * (kick + pad))))
                 samples.append(val)
             with wave.open(str(wav), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(sr)
                 wf.writeframes(samples.tobytes())
-            env = overlay.extract_beat_envelope(str(wav), 0.0, 2.0, fps=30)
-            self.assertEqual(len(env), 60)
-            self.assertLess(max(env[:12]), 0.1)
-            self.assertGreater(max(env[14:22]), 0.6)
-            self.assertGreater(max(env[38:46]), 0.6)
+            env = overlay.extract_beat_envelope(str(wav), 0.0, dur, fps=30)
+            self.assertEqual(len(env), 120)
+            # Every 120 BPM beat (at 0.25, 0.75, 1.25, ..., 3.75s) triggers a strong pulse.
+            for beat_t in (0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75):
+                fi = int(round(beat_t * 30))
+                self.assertGreater(max(env[max(0, fi - 1) : min(120, fi + 3)]), 0.7, f"missed beat at {beat_t}s")
+
+    def test_bar_entrance_end_matches_static_overlay_pixels(self):
+        style = overlay.load_style()
+        kwargs = dict(
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            views_gained=1_234_567, rank_change="↑3",
+        )
+        layers = overlay._build_bar_layers(style, **kwargs)
+        f_start = overlay._render_bar_transition_frame(layers, 0.05, mode="enter")
+        f_mid = overlay._render_bar_transition_frame(layers, 0.45, mode="enter")
+        f_end = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
+        f_exit_mid = overlay._render_bar_transition_frame(layers, 0.5, mode="exit")
+        self.assertNotEqual(f_start.tobytes(), f_mid.tobytes())
+        self.assertNotEqual(f_mid.tobytes(), f_end.tobytes())
+        self.assertNotEqual(f_end.tobytes(), f_exit_mid.tobytes())
+
+        static_img = overlay.build_overlay_image(style, entry_type="", include_badge=False, **kwargs)
+        band_top = layers["band_top"]
+        band_h = layers["band_h"]
+        static_strip = static_img.crop((0, band_top, layers["cw"], band_top + band_h))
+        self.assertEqual(f_end.tobytes(), static_strip.tobytes())
 
     def test_all_badge_types_render_cleanly(self):
         style = overlay.load_style()

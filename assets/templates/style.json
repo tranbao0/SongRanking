@@ -8,11 +8,10 @@
   },
 
   "transition": {
-    "video_type":       "fade",
-    "overlay_type":      "wiperight",
-    "overlay_exit_type": "wipeleft",
-    "overlay_duration":  0.5,
-    "duration":          0.6
+    "video_type":            "fade",
+    "overlay_duration":      0.7,
+    "overlay_exit_duration": 0.45,
+    "duration":              0.6
   },
 
   "bar": {

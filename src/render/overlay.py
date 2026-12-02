@@ -285,6 +285,16 @@ def _ease_in_cubic(t):
     return t ** 3
 
 
+def _ease_out_quart(t):
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 4
+
+
+def _ease_in_quart(t):
+    t = max(0.0, min(1.0, t))
+    return t ** 4
+
+
 def _ease_out_back(t, s=0.95):
     t = max(0.0, min(1.0, t))
     u = t - 1.0
@@ -311,14 +321,14 @@ def _draw_badge_arcs(hi, cx, cy, u, color_rgb, ring_rgb, ring_alpha, *,
         return
     a_w = int(round(ring_alpha * arc_alpha))
     a_c = int(round(255 * arc_alpha))
-    # Outer white orbit expands more than the inner color orbit on bass hits
+    # Outer white orbit expands more than the inner color orbit on beats
     # for subtle flat-graphic parallax while keeping the core stationary.
-    pulse_w = 6.0 * beat
-    pulse_c = 3.5 * beat
+    pulse_w = 9.5 * beat
+    pulse_c = 5.5 * beat
 
     ro_w = (104.5 * arc_scale + pulse_w) * u
     ri_w = (98.2 * arc_scale + pulse_w) * u
-    span_w = 88.0 * arc_span_mult
+    span_w = (88.0 + 6.0 * beat) * arc_span_mult
     for base_ang in (190.0, 10.0):
         s0 = base_ang + spin_cw
         _draw_arc_band(hi, cx, cy, ro_w, ri_w, s0, s0 + span_w, (*ring_rgb, a_w))
@@ -454,55 +464,161 @@ def _render_badge(font_path, bg_cfg, bt_cfg, scale=4):
 
 def extract_beat_envelope(raw_clip, start, duration, fps=30):
     """
-    Extract a per-frame normalized bass onset envelope [0.0, 1.0] from raw_clip
-    using ffmpeg low-pass PCM output and pure stdlib math.
+    Estimate the clip's tempo (BPM) and beat phase from two-band onset flux
+    (low kick band + mid percussion band) and return a per-frame normalized
+    beat pulse envelope [0.0, 1.0] locked to the song's rhythm.
     """
     n_frames = max(1, int(round(duration * fps)))
-    sample_rate = 4800
+    sample_rate = 8000
+    hop_hz = 100
+    hop = sample_rate // hop_hz
+    af = (
+        f"[0:a]aresample={sample_rate},pan=mono|c0=0.5*c0+0.5*c1,asplit=2[lo][mid];"
+        "[lo]lowpass=f=170[l];[mid]highpass=f=220,lowpass=f=3200[m];"
+        "[l][m]amerge=inputs=2[aout]"
+    )
     cmd = [
         "ffmpeg", "-v", "error",
         "-ss", f"{start:.6f}", "-t", f"{duration:.6f}",
         "-i", raw_clip,
-        "-vn", "-af", "lowpass=f=160",
-        "-f", "s16le", "-ac", "1", "-ar", str(sample_rate),
+        "-filter_complex", af, "-map", "[aout]",
+        "-f", "s16le", "-ac", "2", "-ar", str(sample_rate),
         "pipe:1",
     ]
     res = subprocess.run(cmd, capture_output=True, check=False)
     if res.returncode != 0:
         stderr = res.stderr.decode("utf-8", errors="replace")
         raise RuntimeError(
-            f"Bass extract failed (ffmpeg exit {res.returncode}): {stderr[-400:]}"
+            f"Beat extract failed (ffmpeg exit {res.returncode}): {stderr[-400:]}"
         )
 
-    pcm = res.stdout[: len(res.stdout) - (len(res.stdout) % 2)]
+    pcm = res.stdout[: len(res.stdout) - (len(res.stdout) % 4)]
     samples = array.array("h")
     samples.frombytes(pcm)
 
-    spf = max(1, int(round(sample_rate / fps)))
-    rms_vals = []
-    for i in range(n_frames):
-        chunk = samples[i * spf : (i + 1) * spf]
-        if not chunk:
-            rms_vals.append(0.0)
-        else:
-            rms_vals.append(math.sqrt(sum(s * s for s in chunk) / len(chunk)))
+    n_hops = (len(samples) // 2) // hop
+    if n_hops < 4:
+        return [0.0] * n_frames
 
-    sorted_rms = sorted(rms_vals)
-    p90 = sorted_rms[int(0.90 * (len(sorted_rms) - 1))]
-    # Quiet floor keeps silent or soft clips calm and avoids amplifying background noise.
-    norm_scale = max(p90, 900.0)
+    # Two-band log-compressed RMS at 10 ms resolution preserves drum transients
+    # even inside loud sustained choruses.
+    lo_log = []
+    mid_log = []
+    tot_rms = []
+    for k in range(n_hops):
+        base = k * hop * 2
+        sl = sm = 0.0
+        for j in range(0, hop * 2, 2):
+            vl = samples[base + j]
+            vm = samples[base + j + 1]
+            sl += vl * vl
+            sm += vm * vm
+        lo_log.append(math.log1p(math.sqrt(sl / hop) / 400.0))
+        mid_log.append(math.log1p(math.sqrt(sm / hop) / 400.0))
+        tot_rms.append(math.sqrt((sl + sm) / hop))
 
-    win = max(4, int(round(fps * 0.45)))
-    half = win // 2
-    decay = 0.72 ** (30.0 / max(fps, 1))
+    sorted_rms = sorted(tot_rms)
+    p85 = sorted_rms[int(0.85 * (len(sorted_rms) - 1))]
+    # Quiet floor keeps silent clips calm without amplifying noise.
+    if p85 < 400.0:
+        return [0.0] * n_frames
+
+    flux = [0.0] * n_hops
+    for k in range(1, n_hops):
+        flux[k] = 1.35 * max(0.0, lo_log[k] - lo_log[k - 1]) + 0.85 * max(0.0, mid_log[k] - mid_log[k - 1])
+
+    win = 15
+    nov = [0.0] * n_hops
+    for k in range(n_hops):
+        lo_i = max(0, k - win)
+        hi_i = min(n_hops, k + win + 1)
+        mean_v = sum(flux[lo_i:hi_i]) / (hi_i - lo_i)
+        nov[k] = max(0.0, flux[k] - mean_v * 0.85)
+
+    kern = (0.15, 0.22, 0.26, 0.22, 0.15)
+    smooth = [0.0] * n_hops
+    for k in range(n_hops):
+        acc = 0.0
+        for d_i, w_i in enumerate(kern, -2):
+            idx = k + d_i
+            if 0 <= idx < n_hops:
+                acc += nov[idx] * w_i
+        smooth[k] = acc
+
+    # 4-beat bar comb autocorrelation over 75-175 BPM (lags 34-80 hops).
+    min_lag, max_lag = 34, 80
+    beat_hits = [0.0] * n_frames
+    ac = {}
+    for lag in range(min_lag, min(n_hops, max_lag * 4 + 2)):
+        cnt = n_hops - lag
+        ac[lag] = sum(nov[k] * nov[k + lag] for k in range(cnt)) / cnt
+
+    best_lag = 48
+    best_score = -1.0
+    for lag in range(min_lag, min(max_lag + 1, n_hops)):
+        bpm = 60.0 * hop_hz / lag
+        prior = math.exp(-0.5 * (math.log2(bpm / 128.0) / 0.65) ** 2)
+        score = (
+            0.40 * ac.get(lag, 0.0)
+            + 0.30 * ac.get(lag * 2, 0.0)
+            + 0.10 * ac.get(lag * 3, 0.0)
+            + 0.20 * ac.get(lag * 4, 0.0)
+        ) * prior
+        if score > best_score:
+            best_score = score
+            best_lag = lag
+
+    # Parabolic sub-hop refinement around best_lag.
+    ym = ac.get(best_lag - 1, ac.get(best_lag, 0.0))
+    y0 = ac.get(best_lag, 0.0)
+    yp = ac.get(best_lag + 1, y0)
+    denom = ym - 2.0 * y0 + yp
+    delta = max(-0.5, min(0.5, 0.5 * (ym - yp) / denom)) if abs(denom) > 1e-12 else 0.0
+    period_hops = best_lag + delta
+
+    # Sweep phase phi to align the beat grid to the song's onset peaks.
+    best_phi = 0.0
+    best_p_score = -1.0
+    for pi in range(max(1, int(round(period_hops * 2)))):
+        phi = pi * 0.5
+        sc = 0.0
+        t_h = phi
+        while t_h < n_hops:
+            idx = int(round(t_h))
+            if idx < n_hops:
+                sc += smooth[idx]
+            t_h += period_hops
+        if sc > best_p_score:
+            best_p_score = sc
+            best_phi = phi
+
+    # Place beat impulses on the locked grid (snapping +-30 ms to strong local peaks)
+    # weighted by local musical loudness so quiet sections breathe gently.
+    t_h = best_phi
+    while t_h < n_hops:
+        center = min(n_hops - 1, int(round(t_h)))
+        lo_i = max(0, center - 3)
+        hi_i = min(n_hops - 1, center + 3)
+        pk = max(range(lo_i, hi_i + 1), key=lambda idx: smooth[idx])
+        hit_s = (pk / hop_hz) if smooth[pk] > smooth[center] * 1.15 else (t_h / hop_hz)
+
+        # Local loudness window (+-120 ms) scales quiet vs full-chorus beats.
+        r_lo = max(0, pk - 12)
+        r_hi = min(n_hops, pk + 13)
+        local_rms = sum(tot_rms[r_lo:r_hi]) / max(1, r_hi - r_lo)
+        if local_rms > p85 * 0.12:
+            amp = 0.35 + 0.65 * min(1.0, local_rms / max(p85, 1.0))
+            fi = int(round(hit_s * fps))
+            if 0 <= fi < n_frames:
+                beat_hits[fi] = max(beat_hits[fi], amp)
+        t_h += period_hops
+    period_frames = max(4.0, (period_hops / hop_hz) * fps)
+
+    # Tempo-scaled crisp decay so each pulse snaps out on the beat and returns cleanly.
+    decay = 0.16 ** (1.0 / max(2.0, period_frames * 0.55))
     env = []
     level = 0.0
-    for i, val in enumerate(rms_vals):
-        lo = max(0, i - half)
-        hi_i = min(len(rms_vals), i + half + 1)
-        baseline = sum(rms_vals[lo:hi_i]) / max(1, hi_i - lo)
-        excess = max(0.0, val - baseline * 1.08) / norm_scale
-        hit = min(1.0, excess * 2.4)
+    for hit in beat_hits:
         level = max(hit, level * decay)
         env.append(level)
     return env
@@ -662,6 +778,7 @@ def render_badge_animation(style, entry_type, duration, fps, out_path, beat_enve
             proc.stdin.write(frame.tobytes())
         proc.stdin.close()
         stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.stderr.close()
         rc = proc.wait()
         if rc != 0:
             raise RuntimeError(f"Badge animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
@@ -669,25 +786,62 @@ def render_badge_animation(style, entry_type, duration, fps, out_path, beat_enve
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        if proc.stderr:
+            proc.stderr.close()
         raise
     return out_path
 
 
-def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
-                         views, entry_type="", views_gained=None, rank_change="",
-                         include_badge=True):
-    """
-    Render the full bottom-bar overlay as an RGBA PNG-ready image, sized to the
-    style's canvas. ffmpeg composites this over the video with a plain `overlay`
-    filter - Pillow does the actual drawing (Hangul via Malgun Gothic, or a
-    fallback Hangul font when that path is missing) since drawtext/drawbox
-    can't do soft-edged gradients cleanly.
+def _scale_layer_alpha(layer_rgba, factor):
+    if factor >= 0.999:
+        return layer_rgba
+    out = layer_rgba.copy()
+    out.putalpha(out.split()[3].point(lambda a: int(a * factor)))
+    return out
 
-    The bar sits `bottom_margin` px above the frame's bottom edge so it isn't
-    covered by YouTube's timeline/scrubber overlay during playback. The only
-    gradients in the design are the bar's own fade-to-solid top edge and its
-    mirrored solid-to-fade bottom edge; every other element (rank, badge,
-    stats) is flat-colored per the style config.
+
+def _soft_sweep_mask(width, height, x_start, x_edge, feather=56):
+    """Horizontal mask that is opaque from x_start to x_edge with a soft feathered front."""
+    row = Image.new("L", (max(width, 1), 1))
+    vals = []
+    f_start = x_edge - feather
+    for x in range(width):
+        if x < x_start:
+            vals.append(0)
+        elif x <= f_start:
+            vals.append(255)
+        elif x < x_edge:
+            vals.append(int(255 * (x_edge - x) / max(feather, 1)))
+        else:
+            vals.append(0)
+    row.putdata(vals)
+    return row.resize((max(width, 1), max(height, 1)), Image.NEAREST)
+
+
+def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg, frac=1.0):
+    """Draw the vertical divider growing outward from its midpoint by `frac` in [0, 1]."""
+    if frac <= 0.01:
+        return
+    cy = (y_top + y_bot) / 2.0
+    half_h = ((y_bot - y_top) / 2.0) * frac
+    yt = cy - half_h
+    yb = cy + half_h
+    draw = ImageDraw.Draw(layer_rgba)
+    draw.line([(div_x, yt), (div_x, yb)], fill=_rgba(d_cfg["color"], int(round(d_cfg["alpha"] * min(1.0, frac * 1.4)))), width=d_cfg["width"])
+    tick_alpha = d_cfg.get("tick_alpha", 0)
+    if tick_alpha > 0 and frac > 0.35:
+        ta = int(round(tick_alpha * min(1.0, (frac - 0.35) / 0.65)))
+        tick_rgba = _rgba(d_cfg["color"], ta)
+        draw.rectangle([div_x - 3, yt, div_x + 4, yt + 2], fill=tick_rgba)
+        draw.rectangle([div_x - 3, yb - 2, div_x + 4, yb], fill=tick_rgba)
+
+
+def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
+                      views, views_gained=None, rank_change=""):
+    """
+    Pre-render the bar into separate strip-sized RGBA layers (backdrop, spine,
+    rank, row1, row2) plus geometry metadata so static holds and choreographed
+    entrance/exit animations share pixel-identical layout.
     """
     fb = style["font_bold"]
     cw = style.get("canvas", {}).get("width", 1920)
@@ -695,62 +849,51 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
     bar = style["bar"]
     solid_h = bar["solid_height"]
-    fade_h  = bar["fade_height"]
+    fade_h = bar["fade_height"]
     bottom_margin = bar.get("bottom_margin", 0)
     bar_bottom = ch - bottom_margin
     bar_top = bar_bottom - solid_h
     fade_top = bar_top - fade_h
+    bottom_fade_h = min(fade_h, bottom_margin)
+    band_top = fade_top
+    band_h = (bar_bottom + bottom_fade_h) - band_top
+
+    bar_top_l = bar_top - band_top
+    bar_bottom_l = bar_bottom - band_top
     bar_color = _rgb(bar["color"])
     bar_alpha = bar["opacity"] * 255
-    # The whole bar - fades and solid alike - also dims left to right, down
-    # to this floor at the right edge, so it reads as one long horizontal
-    # blur rather than a uniform-opacity rectangle with only its top/bottom
-    # edges soft.
     min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
 
-    img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    # ── Gradient fades above and below the solid bar ────────────────────────
-    # Everything else (rank, stats, badge) is drawn with flat fills per the
-    # style constraints. Each region's alpha is the product of its vertical
-    # fraction ramp (0->1 for the top fade, flat 1 for the solid strip, 1->0
-    # for the bottom fade) and the shared horizontal ramp - ImageChops.
-    # multiply does that per-pixel product directly on the 8-bit masks.
-    h_fade_top = _halpha_ramp(cw, fade_h, bar_alpha, min_alpha)
-    v_fade_top = _valpha_ramp(cw, fade_h, 255)
-    fade_img = Image.new("RGBA", (cw, fade_h), (*bar_color, 0))
-    fade_img.putalpha(ImageChops.multiply(v_fade_top, h_fade_top))
-    img.paste(fade_img, (0, fade_top), fade_img)
+    # ── Backdrop layer (bar gradient fades + subtle rank panel + fading rails) ──
+    backdrop = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if fade_h > 0:
+        h_fade_top = _halpha_ramp(cw, fade_h, bar_alpha, min_alpha)
+        v_fade_top = _valpha_ramp(cw, fade_h, 255)
+        fade_img = Image.new("RGBA", (cw, fade_h), (*bar_color, 0))
+        fade_img.putalpha(ImageChops.multiply(v_fade_top, h_fade_top))
+        backdrop.paste(fade_img, (0, 0), fade_img)
 
     solid_img = Image.new("RGBA", (cw, solid_h), (*bar_color, 0))
     solid_img.putalpha(_halpha_ramp(cw, solid_h, bar_alpha, min_alpha))
-    img.paste(solid_img, (0, bar_top), solid_img)
+    backdrop.paste(solid_img, (0, bar_top_l), solid_img)
 
-    # The bottom fade is capped to bottom_margin (rather than reusing fade_h
-    # like the top fade does) so it always finishes dissolving to fully
-    # transparent right at the canvas edge. Since the canvas ends bottom_
-    # margin px below the bar, a fade taller than that gets hard-clipped
-    # mid-gradient - visible as a sharp cutoff line that reads as a floating
-    # box instead of the bar bleeding into the footage below it.
-    bottom_fade_h = min(fade_h, bottom_margin)
     if bottom_fade_h > 0:
         h_fade_bottom = _halpha_ramp(cw, bottom_fade_h, bar_alpha, min_alpha)
         v_fade_bottom = _valpha_ramp(cw, bottom_fade_h, 255).transpose(Image.FLIP_TOP_BOTTOM)
         bottom_fade_img = Image.new("RGBA", (cw, bottom_fade_h), (*bar_color, 0))
         bottom_fade_img.putalpha(ImageChops.multiply(v_fade_bottom, h_fade_bottom))
-        img.paste(bottom_fade_img, (0, bar_bottom), bottom_fade_img)
+        backdrop.paste(bottom_fade_img, (0, bar_bottom_l), bottom_fade_img)
 
-    left_x  = bar["margin_left"]
+    left_x = bar["margin_left"]
     right_x = cw - bar["margin_right"]
-    content_top    = bar_top + bar["padding_top"]
-    content_bottom = bar_bottom - bar["padding_bottom"]
+    content_top = bar_top_l + bar["padding_top"]
+    content_bottom = bar_bottom_l - bar["padding_bottom"]
 
-    # ── Horizontal layout: rank width fixes where the divider/title start ──
+    tmp_draw = ImageDraw.Draw(backdrop)
     r = style["rank"]
     rank_font = _font(fb, r["fontsize"])
     rank_text = f"{rank}."
-    rank_w, rank_h = _measure(draw, rank_font, rank_text)[2:]
+    rank_w, rank_h = _measure(tmp_draw, rank_font, rank_text)[2:]
 
     next_x = left_x + rank_w
     rc_img = None
@@ -767,21 +910,16 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     text_x = div_x + d["gap"]
     max_title_w = right_x - text_x - t["max_width_reserve"]
 
-    title_font  = _font(fb, t["fontsize"])
-    # "by" always renders in the artist's own font/size, never the title's -
-    # it's part of the same visual unit as the artist name, not the title.
+    title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
-
-    # The separator and artist are fixed for the whole loop, so they're
-    # measured once instead of re-measured on every character dropped.
     artist_text = artist.upper()
-    fixed_w = _text_w(draw, artist_font, t["separator"]) + _text_w(draw, artist_font, artist_text)
+    fixed_w = _text_w(tmp_draw, artist_font, t["separator"]) + _text_w(tmp_draw, artist_font, artist_text)
 
     display_title = title
-    full_w = _text_w(draw, title_font, display_title) + fixed_w
+    full_w = _text_w(tmp_draw, title_font, display_title) + fixed_w
     while full_w > max_title_w and len(display_title) > 3:
         display_title = display_title[:-1]
-        full_w = _text_w(draw, title_font, display_title + "…") + fixed_w
+        full_w = _text_w(tmp_draw, title_font, display_title + "…") + fixed_w
     if display_title != title:
         display_title += "…"
 
@@ -790,19 +928,8 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     value_font = _font(fb, st["fontsize"])
     delta_font = _font(fb, st["fontsize"])
 
-    # ── Vertical layout: title row, then stats row, then rank spans both ───
-    # Row height comes from the font's fixed ascent+descent, not the specific
-    # string's ink bbox - titles with descenders (e.g. "Soda Pop") would
-    # otherwise measure taller than ones without, throwing off row spacing
-    # inconsistently from clip to clip.
     title_h = sum(title_font.getmetrics())
     value_h = sum(value_font.getmetrics())
-
-    # Centered in the padded content area rather than pinned to content_top:
-    # the block's actual height (from fixed font metrics) is smaller than
-    # the space padding_top/padding_bottom leave for it, so anchoring to the
-    # top leaves all that slack below row 2 (title hugging the bar's top
-    # edge with an empty gap under the stats row).
     block_h = title_h + style["row_gap"] + value_h
     row1_y = content_top + max(0, (content_bottom - content_top - block_h) / 2)
     row1_baseline = row1_y + title_font.getmetrics()[0]
@@ -811,72 +938,66 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     block_bottom = row2_y + value_h
 
     rank_center_y = (row1_y + block_bottom) / 2
-    rank_y = rank_center_y - rank_h / 2
-    rank_y = max(content_top, min(rank_y, content_bottom - rank_h))
+    rank_y = max(content_top, min(rank_center_y - rank_h / 2, content_bottom - rank_h))
     rank_center_y = rank_y + rank_h / 2
 
-    # ── Bar structural accents, rank shadow, and divider ───────────────────
-    # Composite translucent accents, shadow, and divider so they blend over the
-    # bar without replacing its alpha channel.
-    translucent_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    tl_draw = ImageDraw.Draw(translucent_layer)
-
+    # Composite subtle rank panel and fading top/bottom rails onto backdrop.
     spine_w = bar.get("spine_width", 0)
-    panel_alpha = bar.get("rank_panel_alpha", 0)
-    if panel_alpha > 0 and bar["opacity"] > 0:
-        panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
-        tl_draw.rectangle([spine_w, bar_top, int(div_x), bar_bottom], fill=(*panel_rgb, panel_alpha))
+    if bar["opacity"] > 0:
+        acc = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        ad = ImageDraw.Draw(acc)
+        panel_alpha = bar.get("rank_panel_alpha", 0)
+        if panel_alpha > 0:
+            panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
+            ad.rectangle([spine_w, bar_top_l, int(div_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
+        rail_w = cw - spine_w
+        rail_top_a = bar.get("rail_top_alpha", 0)
+        rail_bot_a = bar.get("rail_bottom_alpha", 0)
+        if rail_w > 0:
+            if rail_top_a > 0:
+                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
+                acc.alpha_composite(top_rail, (spine_w, bar_top_l))
+            if rail_bot_a > 0:
+                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
+                acc.alpha_composite(bot_rail, (spine_w, bar_bottom_l - 2))
+        backdrop.alpha_composite(acc, (0, 0))
+
+    # ── Spine layer (gold left edge anchor) ─────────────────────────────────
+    spine_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     if spine_w > 0 and bar["opacity"] > 0:
         spine_alpha = bar.get("spine_alpha", 245)
-        tl_draw.rectangle([0, bar_top, spine_w, bar_bottom], fill=(*_rgb(r["color"]), spine_alpha))
+        ImageDraw.Draw(spine_layer).rectangle(
+            [0, bar_top_l, spine_w, bar_bottom_l],
+            fill=(*_rgb(r["color"]), spine_alpha),
+        )
 
-    rail_w = cw - spine_w
-    rail_top_a = bar.get("rail_top_alpha", 0)
-    rail_bot_a = bar.get("rail_bottom_alpha", 0)
-    if rail_w > 0 and bar["opacity"] > 0:
-        if rail_top_a > 0:
-            top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-            top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
-            translucent_layer.alpha_composite(top_rail, (spine_w, bar_top))
-        if rail_bot_a > 0:
-            bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-            bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
-            translucent_layer.alpha_composite(bot_rail, (spine_w, bar_bottom - 2))
-
+    # ── Rank + movement chevron layer ───────────────────────────────────────
+    rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     shadow_off = r["shadow_offset"]
-    _draw_text(tl_draw, left_x + shadow_off[0], rank_y + shadow_off[1], rank_text, rank_font,
-               (*_rgb(r["shadow_color"]), r["shadow_alpha"]))
-    tl_draw.line([(div_x, row1_y), (div_x, block_bottom)],
-                 fill=_rgba(d["color"], d["alpha"]), width=d["width"])
-    tick_alpha = d.get("tick_alpha", 0)
-    if tick_alpha > 0:
-        tick_rgba = _rgba(d["color"], tick_alpha)
-        tl_draw.rectangle([div_x - 3, row1_y, div_x + 4, row1_y + 2], fill=tick_rgba)
-        tl_draw.rectangle([div_x - 3, block_bottom - 2, div_x + 4, block_bottom], fill=tick_rgba)
-    img.alpha_composite(translucent_layer, (0, 0))
-
-    draw = ImageDraw.Draw(img)
-    _draw_text(draw, left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
-
+    _draw_text(ImageDraw.Draw(sh_layer), left_x + shadow_off[0], rank_y + shadow_off[1],
+               rank_text, rank_font, (*_rgb(r["shadow_color"]), r["shadow_alpha"]))
+    rank_layer.alpha_composite(sh_layer, (0, 0))
+    _draw_text(ImageDraw.Draw(rank_layer), left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
     if rc_img is not None:
         rc = style["rank_change"]
         rc_x = int(round(left_x + rank_w + rc["chip_gap"]))
         rc_y = int(round(rank_center_y - rc_img.height / 2))
-        img.alpha_composite(rc_img, (rc_x, rc_y))
-        draw = ImageDraw.Draw(img)
+        rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
-    # ── Row 1: title, then "by" + artist sharing one baseline ──────────────
-    # All three pieces sit on row1_baseline rather than each being centered
-    # on its own ink bbox, so "by ARTIST" (smaller) reads as part of the
-    # same text line as the title instead of floating at a slightly
-    # different height. "by" always uses artist_font (same size as the
-    # artist name), never the title's font.
-    tw = _draw_baseline(draw, text_x, row1_baseline, display_title, title_font, _rgba(t["color"]))
+    # ── Row 1 layer: title + "by" + artist ──────────────────────────────────
+    row1_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    r1_draw = ImageDraw.Draw(row1_layer)
+    tw = _draw_baseline(r1_draw, text_x, row1_baseline, display_title, title_font, _rgba(t["color"]))
     sep_x = text_x + tw
-    sw = _draw_baseline(draw, sep_x, row1_baseline, t["separator"], artist_font, _rgba(t["separator_color"]))
-    _draw_baseline(draw, sep_x + sw, row1_baseline, artist_text, artist_font, _rgba(t["artist_color"]))
+    sw = _draw_baseline(r1_draw, sep_x, row1_baseline, t["separator"], artist_font, _rgba(t["separator_color"]))
+    _draw_baseline(r1_draw, sep_x + sw, row1_baseline, artist_text, artist_font, _rgba(t["artist_color"]))
 
-    # ── Row 2: stats as plain label + value groups (no dots, no sub-boxes) ─
+    # ── Row 2 layer: stats ──────────────────────────────────────────────────
+    row2_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    r2_draw = ImageDraw.Draw(row2_layer)
     values = {
         "released": release_date,
         "peak":     peak,
@@ -887,34 +1008,242 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     for item in st["items"]:
         key = item["key"]
         value_text = str(values[key])
-
-        lh = _measure(draw, label_font, item["label"])[3]
-        lw, _ = _draw_text(draw, cx, row2_center_y - lh / 2, item["label"], label_font, _rgba(st["label_color"]))
+        lh = _measure(r2_draw, label_font, item["label"])[3]
+        lw, _ = _draw_text(r2_draw, cx, row2_center_y - lh / 2, item["label"], label_font, _rgba(st["label_color"]))
         cx += lw + st["value_gap"]
 
-        vh = _measure(draw, value_font, value_text)[3]
-        vw, _ = _draw_text(draw, cx, row2_center_y - vh / 2, value_text, value_font, _rgba(item["value_color"]))
+        vh = _measure(r2_draw, value_font, value_text)[3]
+        vw, _ = _draw_text(r2_draw, cx, row2_center_y - vh / 2, value_text, value_font, _rgba(item["value_color"]))
         cx += vw
 
         if key == "views" and views_gained is not None:
             sign = "+" if views_gained >= 0 else ""
             delta_text = f" ({sign}{views_gained:,})"
-            up = views_gained >= 0
-            delta_color = st["delta_color_up"] if up else st["delta_color_down"]
-            dh = _measure(draw, delta_font, delta_text)[3]
-            dw, _ = _draw_text(draw, cx, row2_center_y - dh / 2, delta_text, delta_font, _rgba(delta_color))
+            delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
+            dh = _measure(r2_draw, delta_font, delta_text)[3]
+            dw, _ = _draw_text(r2_draw, cx, row2_center_y - dh / 2, delta_text, delta_font, _rgba(delta_color))
             cx += dw
-
         cx += st["group_gap"]
 
-    # ── Entry badge: flat circular arc seal, bottom-right ──────────────────
+    return {
+        "cw": cw,
+        "ch": ch,
+        "band_top": band_top,
+        "band_h": band_h,
+        "bar_top_l": bar_top_l,
+        "bar_bottom_l": bar_bottom_l,
+        "spine_w": spine_w,
+        "div_x": div_x,
+        "row1_y": row1_y,
+        "row2_y": row2_y,
+        "block_bottom": block_bottom,
+        "rank_center_y": rank_center_y + band_top,
+        "d_cfg": d,
+        "r_cfg": r,
+        "bar_cfg": bar,
+        "backdrop": backdrop,
+        "spine": spine_layer,
+        "rank_layer": rank_layer,
+        "row1_layer": row1_layer,
+        "row2_layer": row2_layer,
+    }
+
+
+def _render_bar_transition_frame(layers, t_norm, mode="enter"):
+    """
+    Render one strip-sized (cw x band_h) RGBA frame of the choreographed bar
+    entrance or exit animation.
+    """
+    cw = layers["cw"]
+    band_h = layers["band_h"]
+    bar_top_l = layers["bar_top_l"]
+    bar_bottom_l = layers["bar_bottom_l"]
+    spine_w = layers["spine_w"]
+    div_x = layers["div_x"]
+    row1_y = layers["row1_y"]
+    row2_y = layers["row2_y"]
+    block_bottom = layers["block_bottom"]
+
+    frame = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+
+    if mode == "enter":
+        p_spine = _ease_out_cubic(min(1.0, t_norm / 0.26))
+        p_bar = _ease_out_quart(max(0.0, min(1.0, (t_norm - 0.08) / 0.52)))
+        p_div = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.20) / 0.44)))
+        p_rank = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.20) / 0.46)))
+        p_r1 = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.28) / 0.52)))
+        p_r2 = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.40) / 0.56)))
+        rank_dx = int(round(-20 * (1.0 - p_rank)))
+        r1_dy = int(round(16 * (1.0 - p_r1)))
+        r2_dy = int(round(14 * (1.0 - p_r2)))
+    else:
+        # Clean reverse cascade back into the gold spine.
+        p_r2 = 1.0 - _ease_in_cubic(min(1.0, t_norm / 0.44))
+        p_r1 = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.08) / 0.46)))
+        p_rank = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.16) / 0.46)))
+        p_div = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.16) / 0.44)))
+        p_bar = 1.0 - _ease_in_quart(max(0.0, min(1.0, (t_norm - 0.30) / 0.58)))
+        p_spine = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.66) / 0.34)))
+        rank_dx = int(round(-16 * (1.0 - p_rank)))
+        r1_dy = int(round(14 * (1.0 - p_r1)))
+        r2_dy = int(round(12 * (1.0 - p_r2)))
+
+    # 1. Eased bar sweep-out from spine_w to full width with soft feathered front.
+    if p_bar > 0.005:
+        if p_bar >= 0.999:
+            frame.alpha_composite(layers["backdrop"], (0, 0))
+        else:
+            x_edge = int(round(spine_w + (cw - spine_w + 56) * p_bar))
+            mask = _soft_sweep_mask(cw, band_h, spine_w, x_edge, feather=56)
+            bd = layers["backdrop"].copy()
+            bd.putalpha(ImageChops.multiply(bd.split()[3], mask))
+            frame.alpha_composite(bd, (0, 0))
+
+    # 2. Gold left spine expanding/collapsing from vertical midpoint.
+    if spine_w > 0 and layers["bar_cfg"]["opacity"] > 0 and p_spine > 0.01:
+        if p_spine >= 0.999:
+            frame.alpha_composite(layers["spine"], (0, 0))
+        else:
+            cy = (bar_top_l + bar_bottom_l) / 2.0
+            half_h = ((bar_bottom_l - bar_top_l) / 2.0) * p_spine
+            sp = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+            spine_alpha = layers["bar_cfg"].get("spine_alpha", 245)
+            ImageDraw.Draw(sp).rectangle(
+                [0, int(round(cy - half_h)), spine_w, int(round(cy + half_h))],
+                fill=(*_rgb(layers["r_cfg"]["color"]), spine_alpha),
+            )
+            frame.alpha_composite(sp, (0, 0))
+
+    # 3. Architectural divider drawing out from center.
+    if p_div > 0.01:
+        div_l = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        _draw_divider_on(div_l, div_x, row1_y, block_bottom, layers["d_cfg"], frac=p_div)
+        frame.alpha_composite(div_l, (0, 0))
+
+    # 4. Rank + chevron glide-in (clipped cleanly right of the spine).
+    if p_rank > 0.01:
+        rl = _scale_layer_alpha(layers["rank_layer"], p_rank)
+        if rank_dx == 0:
+            frame.alpha_composite(rl, (0, 0))
+        else:
+            dest_x = max(spine_w, spine_w + rank_dx)
+            src_x = dest_x - rank_dx
+            frame.alpha_composite(rl.crop((src_x, 0, cw, band_h)), (dest_x, 0))
+
+    # 5. Row 1 masked baseline rise.
+    if p_r1 > 0.01:
+        r1 = _scale_layer_alpha(layers["row1_layer"], p_r1)
+        if r1_dy == 0:
+            frame.alpha_composite(r1, (0, 0))
+        else:
+            clip_bot = min(band_h, int(round(row2_y + 10)))
+            src_top = max(0, -r1_dy)
+            src_bot = max(src_top, clip_bot - r1_dy)
+            if src_bot > src_top:
+                frame.alpha_composite(r1.crop((0, src_top, cw, src_bot)), (0, src_top + r1_dy))
+
+    # 6. Row 2 staggered masked baseline rise.
+    if p_r2 > 0.01:
+        r2 = _scale_layer_alpha(layers["row2_layer"], p_r2)
+        if r2_dy == 0:
+            frame.alpha_composite(r2, (0, 0))
+        else:
+            clip_top = max(0, int(round(row2_y - 4)))
+            clip_bot = min(band_h, int(round(block_bottom + 8)))
+            src_top = max(0, clip_top - r2_dy)
+            src_bot = max(src_top, min(band_h, clip_bot - r2_dy))
+            if src_bot > src_top:
+                frame.alpha_composite(r2.crop((0, src_top, cw, src_bot)), (0, src_top + r2_dy))
+
+    return frame
+
+
+def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
+                         views, views_gained=None, rank_change="",
+                         mode="enter", duration=0.7, fps=30, out_path):
+    """
+    Encode the choreographed bar entrance or exit strip (cw x band_h) as a
+    compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
+    Returns (out_path, band_top).
+    """
+    layers = _build_bar_layers(
+        style, rank=rank, title=title, artist=artist, peak=peak,
+        release_date=release_date, months_on_chart=months_on_chart,
+        views=views, views_gained=views_gained, rank_change=rank_change,
+    )
+    cw, band_h = layers["cw"], layers["band_h"]
+    n_frames = max(1, int(round(duration * fps)))
+
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{cw}x{band_h}", "-pix_fmt", "rgba", "-r", str(fps),
+            "-i", "-",
+            "-c:v", "qtrle",
+            out_path,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        for fi in range(n_frames):
+            t_norm = fi / max(n_frames - 1, 1) if n_frames > 1 else 1.0
+            frame = _render_bar_transition_frame(layers, t_norm, mode=mode)
+            proc.stdin.write(frame.tobytes())
+        proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.stderr.close()
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"Bar {mode} animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stderr:
+            proc.stderr.close()
+        raise
+    return out_path, layers["band_top"]
+
+
+def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
+                         views, entry_type="", views_gained=None, rank_change="",
+                         include_badge=True):
+    """
+    Render the full bottom-bar overlay as an RGBA PNG-ready image, sized to the
+    style's canvas. Uses the shared bar layer builder so the static hold matches
+    the choreographed entrance and exit animations pixel-for-pixel.
+    """
+    layers = _build_bar_layers(
+        style, rank=rank, title=title, artist=artist, peak=peak,
+        release_date=release_date, months_on_chart=months_on_chart,
+        views=views, views_gained=views_gained, rank_change=rank_change,
+    )
+    cw, ch = layers["cw"], layers["ch"]
+    band_top, band_h = layers["band_top"], layers["band_h"]
+
+    strip = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    strip.alpha_composite(layers["backdrop"], (0, 0))
+    strip.alpha_composite(layers["spine"], (0, 0))
+    div_l = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    _draw_divider_on(div_l, layers["div_x"], layers["row1_y"], layers["block_bottom"], layers["d_cfg"], frac=1.0)
+    strip.alpha_composite(div_l, (0, 0))
+    strip.alpha_composite(layers["rank_layer"], (0, 0))
+    strip.alpha_composite(layers["row1_layer"], (0, 0))
+    strip.alpha_composite(layers["row2_layer"], (0, 0))
+
+    img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    img.alpha_composite(strip, (0, band_top))
+
     badge_types = style.get("badge_types", {})
     if include_badge and entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
-        badge_layer = _render_badge(fb, bg, bt)
+        badge_layer = _render_badge(style["font_bold"], bg, bt)
         center_x = cw - bg["margin_right"] - bg["diameter"] // 2
-        center_y = rank_center_y + bg["center_y_offset"]
+        center_y = layers["rank_center_y"] + bg["center_y_offset"]
         bx = int(round(center_x - badge_layer.width / 2))
         by = int(round(center_y - badge_layer.height / 2))
         img.alpha_composite(badge_layer, (bx, by))
@@ -922,117 +1251,55 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     return img
 
 
-def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_duration,
-                              lead_bare, trail_bare, total_duration,
-                              badge_pos=None, badge_start=0.0, badge_end=None):
+def build_song_filter_complex(
+    cw, ch, fps, total_frames, bar_y,
+    in_start_frame, in_end_frame, out_start_frame, out_end_frame,
+    badge_pos=None, badge_start_frame=0, badge_end_frame=None,
+):
     """
-    One-pass video graph for a full song segment. Scale/pad/fps once, build a
-    bare copy and an overlaid copy from that same stream, trim the timeline
-    pieces from those copies, wipe overlay on/off with xfade, then concat.
+    One-pass video graph for a full song segment.
 
-    Keeping this in one graph means the 24->30 retiming never restarts at an
-    overlay wipe, so the video stays in step with the audio track across
-    the wipes.
-
-    Inputs: 0 = raw clip already trimmed to this segment's window, 1 = the
-    overlay PNG looped for `total_duration`. Video only - the final assembly
-    builds the audio track (see concatenate_clips).
-
-    Relative timeline inside the trimmed input:
-        [0, lead_bare)                          bare (edge clips only)
-        [lead_bare, lead_bare+od)               wipe bare -> overlay
-        [lead_bare+od, total-trail-od)          static overlay
-        [total-trail-od, total-trail)           wipe overlay -> bare
-        [total-trail, total)                    bare (edge clips only)
+    Keeps `[0:v]` as one unbroken video stream capped at `total_frames`, locked
+    to timebase `1/fps` so every overlay offset and active window uses exact
+    whole frame numbers:
+      input 1 = static hold bar PNG  [in_end_frame, out_start_frame)
+      input 2 = bar entrance clip    [in_start_frame, in_end_frame)
+      input 3 = bar exit clip        [out_start_frame, out_end_frame)
+      input 4 = optional badge clip  [badge_start_frame, badge_end_frame)
     """
-    od = overlay_duration
-    in_start = lead_bare
-    in_end = lead_bare + od
-    out_start = total_duration - trail_bare - od
-    out_end = out_start + od
-
-    # How many consumers each master stream needs (always the wipe/static
-    # pieces; lead/trail only when this is an edge clip).
-    bare_n = 2 + (1 if lead_bare else 0) + (1 if trail_bare else 0)
-    ov_n = 3
-
     parts = [
         (
             f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
             f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,"
-            f"fps={fps},setsar=1,split=2[bare0][base]"
+            f"fps={fps},trim=end_frame={total_frames},"
+            f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1[v0]"
         ),
-        # -loop'd image inputs default to 25fps - force match so xfade and
-        # concat see identical frame pacing on every branch.
-        f"[1:v]fps={fps}[ovsrc]",
-        f"[base][ovsrc]overlay=0:0:format=auto[ov0]",
-        f"[bare0]split={bare_n}" + "".join(f"[b{i}]" for i in range(bare_n)),
-        f"[ov0]split={ov_n}" + "".join(f"[o{i}]" for i in range(ov_n)),
+        f"[1:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS[ovhold]",
+        f"[2:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{in_start_frame}[barin]",
+        f"[3:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{out_start_frame}[barout]",
+        (
+            f"[v0][barin]overlay=x=0:y={bar_y}:"
+            f"enable='between(n,{in_start_frame},{in_end_frame - 1})':"
+            f"eof_action=pass:format=auto[v1]"
+        ),
+        (
+            f"[v1][ovhold]overlay=x=0:y=0:"
+            f"enable='between(n,{in_end_frame},{out_start_frame - 1})':"
+            f"eof_action=pass:format=auto[v2]"
+        ),
     ]
-
-    bi = oi = 0  # next unused split pad on bare / overlay
-    segments = []
-
-    def _take_bare():
-        nonlocal bi
-        tag = f"b{bi}"
-        bi += 1
-        return tag
-
-    def _take_ov():
-        nonlocal oi
-        tag = f"o{oi}"
-        oi += 1
-        return tag
-
-    def _trim(src, start, end, dst):
-        parts.append(f"[{src}]trim=start={start}:end={end},setpts=PTS-STARTPTS[{dst}]")
-
-    if lead_bare:
-        src = _take_bare()
-        _trim(src, 0, lead_bare, "vlead")
-        segments.append("[vlead]")
-
-    bare_in = _take_bare()
-    ov_in = _take_ov()
-    _trim(bare_in, in_start, in_end, "bare_in")
-    _trim(ov_in, in_start, in_end, "ov_in")
-    # Cap xfade output to `od` - same reason as build_transition_filter_
-    # complex: xfade can emit a few extra frames past duration=.
+    bar_final_tag = "vbar" if badge_pos is not None else "vout"
     parts.append(
-        f"[bare_in][ov_in]xfade=transition={overlay_enter}:duration={od}:offset=0,"
-        f"trim=duration={od},setpts=PTS-STARTPTS[vin]"
+        f"[v2][barout]overlay=x=0:y={bar_y}:"
+        f"enable='between(n,{out_start_frame},{out_end_frame - 1})':"
+        f"eof_action=pass:format=auto[{bar_final_tag}]"
     )
-    segments.append("[vin]")
-
-    ov_static = _take_ov()
-    _trim(ov_static, in_end, out_start, "vstatic")
-    segments.append("[vstatic]")
-
-    ov_out = _take_ov()
-    bare_out = _take_bare()
-    _trim(ov_out, out_start, out_end, "ov_out")
-    _trim(bare_out, out_start, out_end, "bare_out")
-    parts.append(
-        f"[ov_out][bare_out]xfade=transition={overlay_exit}:duration={od}:offset=0,"
-        f"trim=duration={od},setpts=PTS-STARTPTS[vwipeout]"
-    )
-    segments.append("[vwipeout]")
-
-    if trail_bare:
-        src = _take_bare()
-        _trim(src, out_end, total_duration, "vtrail")
-        segments.append("[vtrail]")
-
-    if badge_pos is None:
-        parts.append(f"{''.join(segments)}concat=n={len(segments)}:v=1:a=0[vout]")
-    else:
+    if badge_pos is not None:
         bx, by = badge_pos
-        parts.append(f"{''.join(segments)}concat=n={len(segments)}:v=1:a=0[vbar]")
-        parts.append(f"[2:v]fps={fps},setpts=PTS-STARTPTS+{badge_start:.6f}/TB[bdg]")
+        parts.append(f"[4:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
         enable = (
-            f":enable='between(t,{badge_start:.6f},{badge_end:.6f})'"
-            if badge_end is not None else ""
+            f":enable='between(n,{badge_start_frame},{badge_end_frame - 1})'"
+            if badge_end_frame is not None else ""
         )
         parts.append(f"[vbar][bdg]overlay=x={bx}:y={by}{enable}:eof_action=pass:format=auto[vout]")
     return ";\n".join(parts)
