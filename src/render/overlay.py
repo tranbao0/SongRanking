@@ -321,14 +321,14 @@ def _draw_badge_arcs(hi, cx, cy, u, color_rgb, ring_rgb, ring_alpha, *,
         return
     a_w = int(round(ring_alpha * arc_alpha))
     a_c = int(round(255 * arc_alpha))
-    # Outer white orbit expands more than the inner color orbit on beats
-    # for subtle flat-graphic parallax while keeping the core stationary.
-    pulse_w = 9.5 * beat
-    pulse_c = 5.5 * beat
+    # Outer white orbit expands more than the inner color orbit on beats and
+    # volume swells for flat-graphic parallax while keeping the core steady.
+    pulse_w = 11.0 * beat
+    pulse_c = 6.5 * beat
 
     ro_w = (104.5 * arc_scale + pulse_w) * u
     ri_w = (98.2 * arc_scale + pulse_w) * u
-    span_w = (88.0 + 6.0 * beat) * arc_span_mult
+    span_w = (88.0 + 7.5 * beat) * arc_span_mult
     for base_ang in (190.0, 10.0):
         s0 = base_ang + spin_cw
         _draw_arc_band(hi, cx, cy, ro_w, ri_w, s0, s0 + span_w, (*ring_rgb, a_w))
@@ -428,7 +428,7 @@ def _draw_badge_core(hi, cx, cy, u, font_path, bg_cfg, bt_cfg, *,
 
 
 def _badge_box_size(bg_cfg):
-    return max(64, int(round(288 * (bg_cfg["diameter"] / 206.0))))
+    return max(64, int(round(306 * (bg_cfg["diameter"] / 206.0))))
 
 
 def badge_geometry(style):
@@ -464,9 +464,10 @@ def _render_badge(font_path, bg_cfg, bt_cfg, scale=4):
 
 def extract_beat_envelope(raw_clip, start, duration, fps=30):
     """
-    Estimate the clip's tempo (BPM) and beat phase from two-band onset flux
-    (low kick band + mid percussion band) and return a per-frame normalized
-    beat pulse envelope [0.0, 1.0] locked to the song's rhythm.
+    Estimate the clip's tempo (BPM), beat phase, and 4-beat downbeat from
+    two-band onset flux (low kick band + mid percussion band) and return a
+    per-frame beat-and-volume pulse envelope in [0.0, 1.45] locked to the
+    song's rhythm.
     """
     n_frames = max(1, int(round(duration * fps)))
     sample_rate = 8000
@@ -592,8 +593,10 @@ def extract_beat_envelope(raw_clip, start, duration, fps=30):
             best_p_score = sc
             best_phi = phi
 
-    # Place beat impulses on the locked grid (snapping +-30 ms to strong local peaks)
-    # weighted by local musical loudness so quiet sections breathe gently.
+    # Collect locked beat grid (snapping +-30 ms to strong local peaks) and
+    # identify the 4-beat downbeat phase (Beat 1) by strongest bass impact.
+    p90 = sorted_rms[int(0.90 * (len(sorted_rms) - 1))]
+    grid_beats = []
     t_h = best_phi
     while t_h < n_hops:
         center = min(n_hops - 1, int(round(t_h)))
@@ -602,25 +605,57 @@ def extract_beat_envelope(raw_clip, start, duration, fps=30):
         pk = max(range(lo_i, hi_i + 1), key=lambda idx: smooth[idx])
         hit_s = (pk / hop_hz) if smooth[pk] > smooth[center] * 1.15 else (t_h / hop_hz)
 
-        # Local loudness window (+-120 ms) scales quiet vs full-chorus beats.
         r_lo = max(0, pk - 12)
         r_hi = min(n_hops, pk + 13)
         local_rms = sum(tot_rms[r_lo:r_hi]) / max(1, r_hi - r_lo)
-        if local_rms > p85 * 0.12:
-            amp = 0.35 + 0.65 * min(1.0, local_rms / max(p85, 1.0))
+        # Measure peak low-band level in a +-30 ms window around the beat so
+        # Beat 1 scoring is insensitive to single-hop peak jitter.
+        lo_peak = max(lo_log[max(0, pk - 3) : min(n_hops, pk + 4)])
+        is_interior = (4 <= pk <= n_hops - 5)
+        grid_beats.append((hit_s, local_rms, lo_peak, is_interior))
+        t_h += period_hops
+
+    phase_sums = [0.0, 0.0, 0.0, 0.0]
+    phase_counts = [0, 0, 0, 0]
+    for b_idx, (_, l_rms, lo_peak, is_interior) in enumerate(grid_beats):
+        if not is_interior:
+            continue
+        m = b_idx % 4
+        phase_sums[m] += lo_peak * 2.0 + (l_rms / max(p90, 1.0))
+        phase_counts[m] += 1
+    phase_scores = [phase_sums[m] / max(1, phase_counts[m]) for m in range(4)]
+    downbeat_phase = max(range(4), key=lambda m: phase_scores[m])
+
+    for b_idx, (hit_s, local_rms, _, _) in enumerate(grid_beats):
+        if local_rms > p85 * 0.10:
+            vol_factor = 0.25 + 0.75 * min(1.15, local_rms / max(p90, 1.0))
+            accent = 1.38 if (b_idx % 4 == downbeat_phase) else 0.76
+            amp = min(1.45, vol_factor * accent)
             fi = int(round(hit_s * fps))
             if 0 <= fi < n_frames:
                 beat_hits[fi] = max(beat_hits[fi], amp)
-        t_h += period_hops
     period_frames = max(4.0, (period_hops / hop_hz) * fps)
 
-    # Tempo-scaled crisp decay so each pulse snaps out on the beat and returns cleanly.
-    decay = 0.16 ** (1.0 / max(2.0, period_frames * 0.55))
+    # Continuous smoothed volume curve so loud chorus swells lift the floating
+    # rings while quiet verses stay calm.
+    vol_env = []
+    v_smooth = 0.0
+    for fi in range(n_frames):
+        h_idx = min(n_hops - 1, int(round((fi / fps) * hop_hz)))
+        v_lo = max(0, h_idx - 3)
+        v_hi = min(n_hops, h_idx + 4)
+        v_rms = sum(tot_rms[v_lo:v_hi]) / max(1, v_hi - v_lo)
+        v_norm = min(1.15, v_rms / max(p90, 1.0)) ** 1.4
+        v_smooth = 0.55 * v_smooth + 0.45 * v_norm
+        vol_env.append(v_smooth)
+
+    # Tempo-scaled crisp decay combined with the volume floor.
+    decay = 0.14 ** (1.0 / max(2.0, period_frames * 0.52))
     env = []
     level = 0.0
-    for hit in beat_hits:
+    for fi, hit in enumerate(beat_hits):
         level = max(hit, level * decay)
-        env.append(level)
+        env.append(min(1.45, level + vol_env[fi] * 0.22))
     return env
 
 
@@ -818,30 +853,23 @@ def _soft_sweep_mask(width, height, x_start, x_edge, feather=56):
     return row.resize((max(width, 1), max(height, 1)), Image.NEAREST)
 
 
-def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg, frac=1.0):
-    """Draw the vertical divider growing outward from its midpoint by `frac` in [0, 1]."""
-    if frac <= 0.01:
-        return
-    cy = (y_top + y_bot) / 2.0
-    half_h = ((y_bot - y_top) / 2.0) * frac
-    yt = cy - half_h
-    yb = cy + half_h
+def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg):
+    """Draw the vertical divider with top and bottom end ticks."""
     draw = ImageDraw.Draw(layer_rgba)
-    draw.line([(div_x, yt), (div_x, yb)], fill=_rgba(d_cfg["color"], int(round(d_cfg["alpha"] * min(1.0, frac * 1.4)))), width=d_cfg["width"])
+    draw.line([(div_x, y_top), (div_x, y_bot)], fill=_rgba(d_cfg["color"], d_cfg["alpha"]), width=d_cfg["width"])
     tick_alpha = d_cfg.get("tick_alpha", 0)
-    if tick_alpha > 0 and frac > 0.35:
-        ta = int(round(tick_alpha * min(1.0, (frac - 0.35) / 0.65)))
-        tick_rgba = _rgba(d_cfg["color"], ta)
-        draw.rectangle([div_x - 3, yt, div_x + 4, yt + 2], fill=tick_rgba)
-        draw.rectangle([div_x - 3, yb - 2, div_x + 4, yb], fill=tick_rgba)
+    if tick_alpha > 0:
+        tick_rgba = _rgba(d_cfg["color"], tick_alpha)
+        draw.rectangle([div_x - 3, y_top, div_x + 4, y_top + 2], fill=tick_rgba)
+        draw.rectangle([div_x - 3, y_bot - 2, div_x + 4, y_bot], fill=tick_rgba)
 
 
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change=""):
     """
-    Pre-render the bar into separate strip-sized RGBA layers (backdrop, spine,
-    rank, row1, row2) plus geometry metadata so static holds and choreographed
-    entrance/exit animations share pixel-identical layout.
+    Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
+    text+rank+divider plane (`content_plane`) plus geometry metadata so static
+    holds and horizontal side-swipe transitions share pixel-identical layout.
     """
     fb = style["font_bold"]
     cw = style.get("canvas", {}).get("width", 1920)
@@ -1025,6 +1053,16 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
             cx += dw
         cx += st["group_gap"]
 
+    base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    base_plane.alpha_composite(backdrop, (0, 0))
+    base_plane.alpha_composite(spine_layer, (0, 0))
+
+    content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    _draw_divider_on(content_plane, div_x, row1_y, block_bottom, d)
+    content_plane.alpha_composite(rank_layer, (0, 0))
+    content_plane.alpha_composite(row1_layer, (0, 0))
+    content_plane.alpha_composite(row2_layer, (0, 0))
+
     return {
         "cw": cw,
         "ch": ch,
@@ -1033,127 +1071,108 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "bar_top_l": bar_top_l,
         "bar_bottom_l": bar_bottom_l,
         "spine_w": spine_w,
-        "div_x": div_x,
-        "row1_y": row1_y,
-        "row2_y": row2_y,
-        "block_bottom": block_bottom,
         "rank_center_y": rank_center_y + band_top,
-        "d_cfg": d,
         "r_cfg": r,
         "bar_cfg": bar,
-        "backdrop": backdrop,
-        "spine": spine_layer,
-        "rank_layer": rank_layer,
-        "row1_layer": row1_layer,
-        "row2_layer": row2_layer,
+        "base_plane": base_plane,
+        "content_plane": content_plane,
     }
 
 
 def _render_bar_transition_frame(layers, t_norm, mode="enter"):
     """
-    Render one strip-sized (cw x band_h) RGBA frame of the choreographed bar
-    entrance or exit animation.
+    Render one strip-sized (cw x band_h) RGBA frame of the high-fidelity
+    horizontal side-swipe bar entrance or exit animation.
     """
     cw = layers["cw"]
     band_h = layers["band_h"]
     bar_top_l = layers["bar_top_l"]
     bar_bottom_l = layers["bar_bottom_l"]
     spine_w = layers["spine_w"]
-    div_x = layers["div_x"]
-    row1_y = layers["row1_y"]
-    row2_y = layers["row2_y"]
-    block_bottom = layers["block_bottom"]
+    base_plane = layers["base_plane"]
+    content_plane = layers["content_plane"]
+
+    # Settled boundary frames match the static hold PNG pixel-for-pixel.
+    if (mode == "enter" and t_norm >= 0.999) or (mode == "exit" and t_norm <= 0.001):
+        out = base_plane.copy()
+        out.alpha_composite(content_plane, (0, 0))
+        return out
+    if (mode == "enter" and t_norm <= 0.001) or (mode == "exit" and t_norm >= 0.999):
+        return Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
 
     frame = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
 
     if mode == "enter":
-        p_spine = _ease_out_cubic(min(1.0, t_norm / 0.26))
-        p_bar = _ease_out_quart(max(0.0, min(1.0, (t_norm - 0.08) / 0.52)))
-        p_div = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.20) / 0.44)))
-        p_rank = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.20) / 0.46)))
-        p_r1 = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.28) / 0.52)))
-        p_r2 = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.40) / 0.56)))
-        rank_dx = int(round(-20 * (1.0 - p_rank)))
-        r1_dy = int(round(16 * (1.0 - p_r1)))
-        r2_dy = int(round(14 * (1.0 - p_r2)))
+        p = _ease_out_quart(t_norm)
+        x_front = int(round((cw + 48) * p))
+        content_dx = int(round(-28 * (1.0 - p)))
+        content_alpha = min(1.0, p * 1.35)
+        # Gold leading blade fades smoothly as the swipe reaches the right edge.
+        blade_fade = min(1.0, t_norm / 0.10) * min(1.0, (1.0 - t_norm) / 0.24)
+        trail_dir = -1
     else:
-        # Clean reverse cascade back into the gold spine.
-        p_r2 = 1.0 - _ease_in_cubic(min(1.0, t_norm / 0.44))
-        p_r1 = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.08) / 0.46)))
-        p_rank = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.16) / 0.46)))
-        p_div = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.16) / 0.44)))
-        p_bar = 1.0 - _ease_in_quart(max(0.0, min(1.0, (t_norm - 0.30) / 0.58)))
-        p_spine = 1.0 - _ease_in_cubic(max(0.0, min(1.0, (t_norm - 0.66) / 0.34)))
-        rank_dx = int(round(-16 * (1.0 - p_rank)))
-        r1_dy = int(round(14 * (1.0 - p_r1)))
-        r2_dy = int(round(12 * (1.0 - p_r2)))
+        p = 1.0 - _ease_in_quart(t_norm)
+        x_front = int(round((cw + 48) * p))
+        content_dx = int(round(-22 * (1.0 - p)))
+        content_alpha = min(1.0, p * 1.45)
+        blade_fade = min(1.0, t_norm / 0.14) * min(1.0, (1.0 - t_norm) / 0.14)
+        trail_dir = 1
 
-    # 1. Eased bar sweep-out from spine_w to full width with soft feathered front.
-    if p_bar > 0.005:
-        if p_bar >= 0.999:
-            frame.alpha_composite(layers["backdrop"], (0, 0))
-        else:
-            x_edge = int(round(spine_w + (cw - spine_w + 56) * p_bar))
-            mask = _soft_sweep_mask(cw, band_h, spine_w, x_edge, feather=56)
-            bd = layers["backdrop"].copy()
-            bd.putalpha(ImageChops.multiply(bd.split()[3], mask))
-            frame.alpha_composite(bd, (0, 0))
+    # 1. Reveal bar backdrop + gold spine behind the eased horizontal wipe front.
+    if x_front > 0:
+        base_mask = _soft_sweep_mask(cw, band_h, 0, x_front, feather=32)
+        base_vis = base_plane.copy()
+        base_vis.putalpha(ImageChops.multiply(base_vis.split()[3], base_mask))
+        frame.alpha_composite(base_vis, (0, 0))
 
-    # 2. Gold left spine expanding/collapsing from vertical midpoint.
-    if spine_w > 0 and layers["bar_cfg"]["opacity"] > 0 and p_spine > 0.01:
-        if p_spine >= 0.999:
-            frame.alpha_composite(layers["spine"], (0, 0))
+    # 2. Text, rank, and divider ride the same horizontal swipe with trailing
+    #    momentum, clipped cleanly behind the leading wipe blade.
+    content_front = max(0, x_front - 18)
+    if content_front > spine_w and content_alpha > 0.01:
+        shifted = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        c_scaled = _scale_layer_alpha(content_plane, content_alpha)
+        if content_dx == 0:
+            shifted = c_scaled
         else:
-            cy = (bar_top_l + bar_bottom_l) / 2.0
-            half_h = ((bar_bottom_l - bar_top_l) / 2.0) * p_spine
-            sp = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-            spine_alpha = layers["bar_cfg"].get("spine_alpha", 245)
-            ImageDraw.Draw(sp).rectangle(
-                [0, int(round(cy - half_h)), spine_w, int(round(cy + half_h))],
-                fill=(*_rgb(layers["r_cfg"]["color"]), spine_alpha),
+            dest_x = max(spine_w, spine_w + content_dx)
+            src_x = dest_x - content_dx
+            shifted.alpha_composite(c_scaled.crop((src_x, 0, cw, band_h)), (dest_x, 0))
+        c_mask = _soft_sweep_mask(cw, band_h, spine_w, content_front, feather=36)
+        shifted.putalpha(ImageChops.multiply(shifted.split()[3], c_mask))
+        frame.alpha_composite(shifted, (0, 0))
+
+    # 3. Crisp flat gold leading wipe blade + subtle trailing slipstream.
+    if blade_fade > 0.02 and 0 <= x_front < cw + 36 and layers["bar_cfg"]["opacity"] > 0:
+        gold_rgb = _rgb(layers["r_cfg"]["color"])
+        blade_w = 6
+        trail_w = 40
+        bx0 = max(0, x_front - blade_w)
+        bx1 = min(cw, x_front)
+        blade_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(blade_layer)
+        # Trailing flat slipstream behind the blade.
+        t_max_a = int(round(88 * blade_fade))
+        if trail_dir < 0:
+            tx0 = max(0, bx0 - trail_w)
+            tx1 = bx0
+            if tx1 > tx0:
+                slip = Image.new("RGBA", (tx1 - tx0, bar_bottom_l - bar_top_l), (*gold_rgb, 0))
+                slip.putalpha(_halpha_ramp(tx1 - tx0, bar_bottom_l - bar_top_l, 0, t_max_a))
+                blade_layer.alpha_composite(slip, (tx0, bar_top_l))
+        else:
+            tx0 = bx1
+            tx1 = min(cw, bx1 + trail_w)
+            if tx1 > tx0:
+                slip = Image.new("RGBA", (tx1 - tx0, bar_bottom_l - bar_top_l), (*gold_rgb, 0))
+                slip.putalpha(_halpha_ramp(tx1 - tx0, bar_bottom_l - bar_top_l, t_max_a, 0))
+                blade_layer.alpha_composite(slip, (tx0, bar_top_l))
+        # Razor-sharp gold leading blade.
+        if bx1 > bx0:
+            bd.rectangle(
+                [bx0, bar_top_l, bx1, bar_bottom_l],
+                fill=(*gold_rgb, int(round(240 * blade_fade))),
             )
-            frame.alpha_composite(sp, (0, 0))
-
-    # 3. Architectural divider drawing out from center.
-    if p_div > 0.01:
-        div_l = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-        _draw_divider_on(div_l, div_x, row1_y, block_bottom, layers["d_cfg"], frac=p_div)
-        frame.alpha_composite(div_l, (0, 0))
-
-    # 4. Rank + chevron glide-in (clipped cleanly right of the spine).
-    if p_rank > 0.01:
-        rl = _scale_layer_alpha(layers["rank_layer"], p_rank)
-        if rank_dx == 0:
-            frame.alpha_composite(rl, (0, 0))
-        else:
-            dest_x = max(spine_w, spine_w + rank_dx)
-            src_x = dest_x - rank_dx
-            frame.alpha_composite(rl.crop((src_x, 0, cw, band_h)), (dest_x, 0))
-
-    # 5. Row 1 masked baseline rise.
-    if p_r1 > 0.01:
-        r1 = _scale_layer_alpha(layers["row1_layer"], p_r1)
-        if r1_dy == 0:
-            frame.alpha_composite(r1, (0, 0))
-        else:
-            clip_bot = min(band_h, int(round(row2_y + 10)))
-            src_top = max(0, -r1_dy)
-            src_bot = max(src_top, clip_bot - r1_dy)
-            if src_bot > src_top:
-                frame.alpha_composite(r1.crop((0, src_top, cw, src_bot)), (0, src_top + r1_dy))
-
-    # 6. Row 2 staggered masked baseline rise.
-    if p_r2 > 0.01:
-        r2 = _scale_layer_alpha(layers["row2_layer"], p_r2)
-        if r2_dy == 0:
-            frame.alpha_composite(r2, (0, 0))
-        else:
-            clip_top = max(0, int(round(row2_y - 4)))
-            clip_bot = min(band_h, int(round(block_bottom + 8)))
-            src_top = max(0, clip_top - r2_dy)
-            src_bot = max(src_top, min(band_h, clip_bot - r2_dy))
-            if src_bot > src_top:
-                frame.alpha_composite(r2.crop((0, src_top, cw, src_bot)), (0, src_top + r2_dy))
+        frame.alpha_composite(blade_layer, (0, 0))
 
     return frame
 
@@ -1222,17 +1241,10 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         views=views, views_gained=views_gained, rank_change=rank_change,
     )
     cw, ch = layers["cw"], layers["ch"]
-    band_top, band_h = layers["band_top"], layers["band_h"]
+    band_top = layers["band_top"]
 
-    strip = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    strip.alpha_composite(layers["backdrop"], (0, 0))
-    strip.alpha_composite(layers["spine"], (0, 0))
-    div_l = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    _draw_divider_on(div_l, layers["div_x"], layers["row1_y"], layers["block_bottom"], layers["d_cfg"], frac=1.0)
-    strip.alpha_composite(div_l, (0, 0))
-    strip.alpha_composite(layers["rank_layer"], (0, 0))
-    strip.alpha_composite(layers["row1_layer"], (0, 0))
-    strip.alpha_composite(layers["row2_layer"], (0, 0))
+    strip = layers["base_plane"].copy()
+    strip.alpha_composite(layers["content_plane"], (0, 0))
 
     img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     img.alpha_composite(strip, (0, band_top))
