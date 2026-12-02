@@ -1,6 +1,8 @@
+import array
 import json
 import math
 import os
+import subprocess
 import sys
 import unicodedata
 from functools import lru_cache
@@ -273,75 +275,407 @@ def _render_rank_change_mark(font_path, rc_cfg, direction, amount, scale=4):
     return hi.resize((max(1, round(total_w / scale)), max(1, round(total_h / scale))), Image.Resampling.BOX)
 
 
-def _render_badge(font_path, bg_cfg, bt_cfg, scale=4):
-    """Draw the flat circular arc badge with 4x supersampling and a grounding shadow."""
-    dia = bg_cfg["diameter"]
-    w_out = dia + 8
-    sz = (w_out * scale, w_out * scale)
-    hi = Image.new("RGBA", sz, (0, 0, 0, 0))
-    cx = cy = (w_out * scale) / 2
-    u = (dia / 206.0) * scale
+def _ease_out_cubic(t):
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
 
+
+def _ease_in_cubic(t):
+    t = max(0.0, min(1.0, t))
+    return t ** 3
+
+
+def _ease_out_back(t, s=0.95):
+    t = max(0.0, min(1.0, t))
+    u = t - 1.0
+    return 1.0 + (s + 1.0) * (u ** 3) + s * (u ** 2)
+
+
+def _apply_shadow_in_box(layer_rgba, offset=(0, 3), blur=5, alpha_scale=0.30):
+    """Composite a subtle grounding drop shadow inside the layer's own bounds."""
+    sh_alpha = layer_rgba.split()[3].point(lambda a: int(a * alpha_scale))
+    shadow = Image.new("RGBA", layer_rgba.size, (0, 0, 0, 0))
+    sh_patch = Image.new("RGBA", layer_rgba.size, (0, 0, 0, 255))
+    sh_patch.putalpha(sh_alpha)
+    shadow.paste(sh_patch, offset)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+    shadow.alpha_composite(layer_rgba, (0, 0))
+    return shadow
+
+
+def _draw_badge_arcs(hi, cx, cy, u, color_rgb, ring_rgb, ring_alpha, *,
+                     spin_cw=0.0, spin_ccw=0.0, arc_scale=1.0, arc_alpha=1.0,
+                     arc_span_mult=1.0, beat=0.0):
+    """Draw the two detached floating orbital arc rings on non-colliding concentric tracks."""
+    if arc_alpha <= 0.01:
+        return
+    a_w = int(round(ring_alpha * arc_alpha))
+    a_c = int(round(255 * arc_alpha))
+    # Outer white orbit expands more than the inner color orbit on bass hits
+    # for subtle flat-graphic parallax while keeping the core stationary.
+    pulse_w = 6.0 * beat
+    pulse_c = 3.5 * beat
+
+    ro_w = (104.5 * arc_scale + pulse_w) * u
+    ri_w = (98.2 * arc_scale + pulse_w) * u
+    span_w = 88.0 * arc_span_mult
+    for base_ang in (190.0, 10.0):
+        s0 = base_ang + spin_cw
+        _draw_arc_band(hi, cx, cy, ro_w, ri_w, s0, s0 + span_w, (*ring_rgb, a_w))
+        if arc_span_mult > 0.5:
+            _draw_arc_band(
+                hi, cx, cy, ro_w, ri_w,
+                s0 + span_w + 7.0, s0 + span_w + 13.0,
+                (*ring_rgb, int(a_w * 0.78)),
+            )
+
+    ro_c = (95.6 * arc_scale + pulse_c) * u
+    ri_c = (91.6 * arc_scale + pulse_c) * u
+    span_c = 70.0 * arc_span_mult
+    for base_ang in (298.0, 118.0):
+        s0 = base_ang + spin_ccw
+        _draw_arc_band(hi, cx, cy, ro_c, ri_c, s0, s0 + span_c, (*color_rgb, a_c))
+        if arc_span_mult > 0.5:
+            _draw_arc_band(
+                hi, cx, cy, ro_c, ri_c,
+                s0 - 11.0, s0 - 6.0,
+                (*color_rgb, int(a_c * 0.85)),
+            )
+
+
+def _draw_badge_core(hi, cx, cy, u, font_path, bg_cfg, bt_cfg, *,
+                     core_scale=1.0, core_alpha=1.0, inner_alpha=1.0,
+                     text1_alpha=1.0, text2_alpha=1.0, text1_dy=0.0, text2_dy=0.0):
+    """Draw the stationary two-tone flat core disc, framing bars, and two-tier typography."""
+    sz = hi.size
     color_rgb = _rgb(bt_cfg["color"])
     deep_rgb = _mix_rgb(color_rgb, (10, 12, 22), 0.30)
     ring_rgb = _rgb(bg_cfg["ring_color"])
-    ring_alpha = bg_cfg["ring_alpha"]
     text_rgb = _rgb(bg_cfg["text_color"])
 
-    # Outer opposing white orbital arcs and thinner color counter-arcs.
-    _draw_arc_band(hi, cx, cy, 102 * u, 95.5 * u, 188, 286, (*ring_rgb, ring_alpha))
-    _draw_arc_band(hi, cx, cy, 102 * u, 95.5 * u, 8, 106, (*ring_rgb, ring_alpha))
-    _draw_arc_band(hi, cx, cy, 100.5 * u, 96.8 * u, 300, 354, (*color_rgb, 255))
-    _draw_arc_band(hi, cx, cy, 100.5 * u, 96.8 * u, 120, 174, (*color_rgb, 255))
+    if core_scale > 0.02 and core_alpha > 0.01:
+        core_layer = Image.new("RGBA", sz, (0, 0, 0, 0))
+        cd = ImageDraw.Draw(core_layer)
+        r_bezel = 88.0 * core_scale * u
+        r_core = 81.5 * core_scale * u
+        ca = int(round(255 * core_alpha))
+        cd.ellipse([cx - r_bezel, cy - r_bezel, cx + r_bezel, cy + r_bezel], fill=(*deep_rgb, ca))
+        cd.ellipse([cx - r_core, cy - r_core, cx + r_core, cy + r_core], fill=(*color_rgb, ca))
 
-    # Two-tone flat disc: deeper outer bezel and bright signature core.
-    d = ImageDraw.Draw(hi)
-    r_bezel = 90.5 * u
-    r_core = 84 * u
-    d.ellipse([cx - r_bezel, cy - r_bezel, cx + r_bezel, cy + r_bezel], fill=(*deep_rgb, 255))
-    d.ellipse([cx - r_core, cy - r_core, cx + r_core, cy + r_core], fill=(*color_rgb, 255))
+        sep = _circle_ring_mask(sz, cx, cy, r_core + 1.8 * u, r_core)
+        sep_layer = Image.new("RGBA", sz, (*ring_rgb, 255))
+        sep_layer.putalpha(ImageChops.multiply(sep, Image.new("L", sz, int(round(220 * core_alpha)))))
+        core_layer.alpha_composite(sep_layer, (0, 0))
+        hi.alpha_composite(core_layer, (0, 0))
 
-    # Crisp separator hairline, interior top/bottom arcs, and framing bars.
-    sep = _circle_ring_mask(sz, cx, cy, r_core + 1.8 * u, r_core)
-    sep_layer = Image.new("RGBA", sz, (*ring_rgb, 255))
-    sep_layer.putalpha(ImageChops.multiply(sep, Image.new("L", sz, 215)))
-    hi.alpha_composite(sep_layer, (0, 0))
+    if inner_alpha > 0.01:
+        span_in = 96.0 * inner_alpha
+        ia = int(round(135 * inner_alpha))
+        _draw_arc_band(hi, cx, cy, 72.0 * u, 70.2 * u, 270.0 - span_in / 2, 270.0 + span_in / 2, (*ring_rgb, ia))
+        _draw_arc_band(hi, cx, cy, 72.0 * u, 70.2 * u, 90.0 - span_in / 2, 90.0 + span_in / 2, (*ring_rgb, ia))
+        bar_hw = 12.0 * inner_alpha * u
+        bd = ImageDraw.Draw(hi)
+        bd.rectangle([cx - bar_hw, cy - 56 * u, cx + bar_hw, cy - 53 * u], fill=(*ring_rgb, int(225 * inner_alpha)))
+        bd.rectangle([cx - bar_hw, cy + 53 * u, cx + bar_hw, cy + 56 * u], fill=(*ring_rgb, int(170 * inner_alpha)))
 
-    _draw_arc_band(hi, cx, cy, 74 * u, 72.2 * u, 220, 320, (*ring_rgb, 130))
-    _draw_arc_band(hi, cx, cy, 74 * u, 72.2 * u, 40, 140, (*ring_rgb, 130))
-
-    d = ImageDraw.Draw(hi)
-    d.rectangle([cx - 12 * u, cy - 58 * u, cx + 12 * u, cy - 55 * u], fill=(*ring_rgb, 220))
-    d.rectangle([cx - 12 * u, cy + 55 * u, cx + 12 * u, cy + 58 * u], fill=(*ring_rgb, 165))
+    if text1_alpha <= 0.01 and text2_alpha <= 0.01:
+        return
 
     l1 = bt_cfg["line1"]
     l2 = bt_cfg["line2"]
     tr1 = (2.5 if len(l1) <= 2 else 3.5) * u
     tr2 = 1.0 * u
+    td = ImageDraw.Draw(hi)
     f1 = _fit_tracked_font(
-        d, font_path, l1, 122 * u,
+        td, font_path, l1, 118 * u,
         bg_cfg["kicker_fontsize"] * u, bg_cfg["kicker_min_fontsize"] * u, tracking=tr1,
     )
     f2 = _fit_tracked_font(
-        d, font_path, l2, 136 * u,
+        td, font_path, l2, 132 * u,
         bg_cfg["fontsize"] * u, bg_cfg["min_fontsize"] * u, tracking=tr2,
     )
-    _, h1 = _measure_tracked(d, f1, l1, tracking=tr1)
-    _, h2 = _measure_tracked(d, f2, l2, tracking=tr2)
+    _, h1 = _measure_tracked(td, f1, l1, tracking=tr1)
+    _, h2 = _measure_tracked(td, f2, l2, tracking=tr2)
     gap = bg_cfg["line_gap"] * u
     total_h = h1 + gap + h2
     y1 = cy - total_h / 2 - 1 * u
     y2 = y1 + h1 + gap
 
-    _draw_tracked_centered(d, cx, y1, l1, f1, (*text_rgb, 235), tracking=tr1)
-    _draw_tracked_centered(d, cx, y2, l2, f2, (*text_rgb, 255), tracking=tr2)
+    if text1_alpha > 0.01:
+        t1_layer = Image.new("RGBA", sz, (0, 0, 0, 0))
+        _draw_tracked_centered(
+            ImageDraw.Draw(t1_layer), cx, y1 + text1_dy * u, l1, f1,
+            (*text_rgb, int(round(235 * text1_alpha))), tracking=tr1,
+        )
+        hi.alpha_composite(t1_layer, (0, 0))
+    if text2_alpha > 0.01:
+        t2_layer = Image.new("RGBA", sz, (0, 0, 0, 0))
+        _draw_tracked_centered(
+            ImageDraw.Draw(t2_layer), cx, y2 + text2_dy * u, l2, f2,
+            (*text_rgb, int(round(255 * text2_alpha))), tracking=tr2,
+        )
+        hi.alpha_composite(t2_layer, (0, 0))
 
-    down = hi.resize((w_out, w_out), Image.Resampling.BOX)
-    return _add_drop_shadow(down, offset=(0, 3), blur=6, alpha_scale=0.30)
+
+def _badge_box_size(bg_cfg):
+    return max(64, int(round(288 * (bg_cfg["diameter"] / 206.0))))
+
+
+def badge_geometry(style):
+    """Return (box_size, bx, by) for placing the detached badge box on the canvas."""
+    cw = style.get("canvas", {}).get("width", 1920)
+    ch = style.get("canvas", {}).get("height", 1080)
+    bar = style["bar"]
+    bg = style["badge"]
+    bar_bottom = ch - bar.get("bottom_margin", 0)
+    bar_top = bar_bottom - bar["solid_height"]
+    center_y = (bar_top + bar_bottom) / 2 + bg.get("center_y_offset", 0)
+    center_x = cw - bg["margin_right"] - bg["diameter"] // 2
+    box = _badge_box_size(bg)
+    return box, int(round(center_x - box / 2)), int(round(center_y - box / 2))
+
+
+def _render_badge(font_path, bg_cfg, bt_cfg, scale=4):
+    """Draw the settled flat circular dual-arc badge with 4x supersampling."""
+    box = _badge_box_size(bg_cfg)
+    sz = (box * scale, box * scale)
+    hi = Image.new("RGBA", sz, (0, 0, 0, 0))
+    cx = cy = (box * scale) / 2
+    u = (bg_cfg["diameter"] / 206.0) * scale
+
+    _draw_badge_arcs(
+        hi, cx, cy, u, _rgb(bt_cfg["color"]), _rgb(bg_cfg["ring_color"]), bg_cfg["ring_alpha"],
+    )
+    _draw_badge_core(hi, cx, cy, u, font_path, bg_cfg, bt_cfg)
+
+    down = hi.resize((box, box), Image.Resampling.BOX)
+    return _apply_shadow_in_box(down, offset=(0, 3), blur=5, alpha_scale=0.30)
+
+
+def extract_beat_envelope(raw_clip, start, duration, fps=30):
+    """
+    Extract a per-frame normalized bass onset envelope [0.0, 1.0] from raw_clip
+    using ffmpeg low-pass PCM output and pure stdlib math.
+    """
+    n_frames = max(1, int(round(duration * fps)))
+    sample_rate = 4800
+    cmd = [
+        "ffmpeg", "-v", "error",
+        "-ss", f"{start:.6f}", "-t", f"{duration:.6f}",
+        "-i", raw_clip,
+        "-vn", "-af", "lowpass=f=160",
+        "-f", "s16le", "-ac", "1", "-ar", str(sample_rate),
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, capture_output=True, check=False)
+    if res.returncode != 0:
+        stderr = res.stderr.decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"Bass extract failed (ffmpeg exit {res.returncode}): {stderr[-400:]}"
+        )
+
+    pcm = res.stdout[: len(res.stdout) - (len(res.stdout) % 2)]
+    samples = array.array("h")
+    samples.frombytes(pcm)
+
+    spf = max(1, int(round(sample_rate / fps)))
+    rms_vals = []
+    for i in range(n_frames):
+        chunk = samples[i * spf : (i + 1) * spf]
+        if not chunk:
+            rms_vals.append(0.0)
+        else:
+            rms_vals.append(math.sqrt(sum(s * s for s in chunk) / len(chunk)))
+
+    sorted_rms = sorted(rms_vals)
+    p90 = sorted_rms[int(0.90 * (len(sorted_rms) - 1))]
+    # Quiet floor keeps silent or soft clips calm and avoids amplifying background noise.
+    norm_scale = max(p90, 900.0)
+
+    win = max(4, int(round(fps * 0.45)))
+    half = win // 2
+    decay = 0.72 ** (30.0 / max(fps, 1))
+    env = []
+    level = 0.0
+    for i, val in enumerate(rms_vals):
+        lo = max(0, i - half)
+        hi_i = min(len(rms_vals), i + half + 1)
+        baseline = sum(rms_vals[lo:hi_i]) / max(1, hi_i - lo)
+        excess = max(0.0, val - baseline * 1.08) / norm_scale
+        hit = min(1.0, excess * 2.4)
+        level = max(hit, level * decay)
+        env.append(level)
+    return env
+
+
+def render_badge_frame(style, entry_type, t_local, duration, *, beat=0.0,
+                       cached_core=None, scale=4):
+    """
+    Render one RGBA frame of the detached animated badge at local time t_local.
+    Formation -> dual counter-rotating hold (with beat pulse on outer rings) -> eased exit.
+    """
+    bg_cfg = style["badge"]
+    bt_cfg = style["badge_types"][entry_type]
+    box = _badge_box_size(bg_cfg)
+
+    form_dur = min(0.68, duration * 0.35)
+    exit_dur = min(0.40, duration * 0.25)
+    in_hold = form_dur <= t_local <= (duration - exit_dur)
+    in_exit = t_local > (duration - exit_dur)
+
+    color_rgb = _rgb(bt_cfg["color"])
+    ring_rgb = _rgb(bg_cfg["ring_color"])
+    ring_alpha = bg_cfg["ring_alpha"]
+
+    if in_hold and cached_core is not None:
+        # Fast hold path: only the two floating outer orbital rings move.
+        arc_scale_s = 2
+        sz = (box * arc_scale_s, box * arc_scale_s)
+        hi = Image.new("RGBA", sz, (0, 0, 0, 0))
+        cx = cy = (box * arc_scale_s) / 2
+        u = (bg_cfg["diameter"] / 206.0) * arc_scale_s
+        _draw_badge_arcs(
+            hi, cx, cy, u, color_rgb, ring_rgb, ring_alpha,
+            spin_cw=t_local * 24.0, spin_ccw=-t_local * 18.0,
+            beat=beat,
+        )
+        arcs_down = hi.resize((box, box), Image.Resampling.BOX)
+        arcs_shadowed = _apply_shadow_in_box(arcs_down, offset=(0, 3), blur=5, alpha_scale=0.30)
+        frame = arcs_shadowed
+        frame.alpha_composite(cached_core, (0, 0))
+        return frame
+
+    if in_exit:
+        pe = (t_local - (duration - exit_dur)) / max(exit_dur, 1e-6)
+        e_in = _ease_in_cubic(pe)
+        core_scale = 1.0 - 0.22 * e_in
+        core_alpha = 1.0 - e_in
+        arc_scale = 1.0 + 0.24 * e_in
+        arc_alpha = 1.0 - e_in
+        arc_span_mult = 1.0 - 0.55 * e_in
+        inner_alpha = max(0.0, 1.0 - pe * 1.6)
+        text1_alpha = max(0.0, 1.0 - pe * 1.8)
+        text2_alpha = max(0.0, 1.0 - pe * 1.5)
+        text1_dy = -6.0 * e_in
+        text2_dy = 6.0 * e_in
+        extra_cw = 38.0 * e_in
+        extra_ccw = -32.0 * e_in
+        active_beat = 0.0
+    elif in_hold:
+        core_scale = core_alpha = arc_scale = arc_alpha = arc_span_mult = 1.0
+        inner_alpha = text1_alpha = text2_alpha = 1.0
+        text1_dy = text2_dy = extra_cw = extra_ccw = 0.0
+        active_beat = beat
+    else:
+        f_scale = form_dur / 0.68
+        p_arc = min(1.0, t_local / max(0.48 * f_scale, 1e-6))
+        e_arc = _ease_out_cubic(p_arc)
+        arc_scale = 1.28 - 0.28 * e_arc
+        arc_alpha = min(1.0, p_arc * 2.2)
+        arc_span_mult = 0.22 + 0.78 * e_arc
+        extra_cw = -58.0 * (1.0 - e_arc)
+        extra_ccw = 48.0 * (1.0 - e_arc)
+
+        p_core = max(0.0, min(1.0, (t_local - 0.10 * f_scale) / max(0.34 * f_scale, 1e-6)))
+        core_scale = _ease_out_back(p_core, s=0.95) if p_core > 0 else 0.0
+        core_alpha = min(1.0, p_core * 2.8)
+
+        p_inner = max(0.0, min(1.0, (t_local - 0.24 * f_scale) / max(0.32 * f_scale, 1e-6)))
+        inner_alpha = _ease_out_cubic(p_inner)
+
+        p_t1 = max(0.0, min(1.0, (t_local - 0.28 * f_scale) / max(0.28 * f_scale, 1e-6)))
+        e_t1 = _ease_out_cubic(p_t1)
+        text1_alpha = e_t1
+        text1_dy = 10.0 * (1.0 - e_t1)
+
+        p_t2 = max(0.0, min(1.0, (t_local - 0.36 * f_scale) / max(0.30 * f_scale, 1e-6)))
+        e_t2 = _ease_out_cubic(p_t2)
+        text2_alpha = e_t2
+        text2_dy = 12.0 * (1.0 - e_t2)
+        active_beat = beat * e_arc
+
+    sz = (box * scale, box * scale)
+    hi = Image.new("RGBA", sz, (0, 0, 0, 0))
+    cx = cy = (box * scale) / 2
+    u = (bg_cfg["diameter"] / 206.0) * scale
+
+    _draw_badge_arcs(
+        hi, cx, cy, u, color_rgb, ring_rgb, ring_alpha,
+        spin_cw=t_local * 24.0 + extra_cw,
+        spin_ccw=-t_local * 18.0 + extra_ccw,
+        arc_scale=arc_scale, arc_alpha=arc_alpha, arc_span_mult=arc_span_mult,
+        beat=active_beat,
+    )
+    _draw_badge_core(
+        hi, cx, cy, u, style["font_bold"], bg_cfg, bt_cfg,
+        core_scale=core_scale, core_alpha=core_alpha, inner_alpha=inner_alpha,
+        text1_alpha=text1_alpha, text2_alpha=text2_alpha,
+        text1_dy=text1_dy, text2_dy=text2_dy,
+    )
+    down = hi.resize((box, box), Image.Resampling.BOX)
+    return _apply_shadow_in_box(down, offset=(0, 3), blur=5, alpha_scale=0.30)
+
+
+def render_badge_animation(style, entry_type, duration, fps, out_path, beat_envelope=None):
+    """
+    Encode the detached animated badge as a compact lossless RGBA QuickTime
+    Animation (qtrle) video at `out_path`.
+    """
+    bg_cfg = style["badge"]
+    bt_cfg = style["badge_types"][entry_type]
+    box = _badge_box_size(bg_cfg)
+    n_frames = max(1, int(round(duration * fps)))
+    env = beat_envelope if beat_envelope is not None else [0.0] * n_frames
+
+    # Pre-render the stationary 4x-supersampled core once for fast hold frames.
+    core_scale = 4
+    core_hi = Image.new("RGBA", (box * core_scale, box * core_scale), (0, 0, 0, 0))
+    cx = cy = (box * core_scale) / 2
+    u = (bg_cfg["diameter"] / 206.0) * core_scale
+    _draw_badge_core(core_hi, cx, cy, u, style["font_bold"], bg_cfg, bt_cfg)
+    cached_core = _apply_shadow_in_box(
+        core_hi.resize((box, box), Image.Resampling.BOX),
+        offset=(0, 3), blur=5, alpha_scale=0.30,
+    )
+
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{box}x{box}", "-pix_fmt", "rgba", "-r", str(fps),
+            "-i", "-",
+            "-c:v", "qtrle",
+            out_path,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        for fi in range(n_frames):
+            t_local = fi / fps
+            beat = env[fi] if fi < len(env) else 0.0
+            frame = render_badge_frame(
+                style, entry_type, t_local, duration,
+                beat=beat, cached_core=cached_core, scale=2,
+            )
+            proc.stdin.write(frame.tobytes())
+        proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"Badge animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        raise
+    return out_path
 
 
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
-                         views, entry_type="", views_gained=None, rank_change=""):
+                         views, entry_type="", views_gained=None, rank_change="",
+                         include_badge=True):
     """
     Render the full bottom-bar overlay as an RGBA PNG-ready image, sized to the
     style's canvas. ffmpeg composites this over the video with a plain `overlay`
@@ -481,16 +815,44 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     rank_y = max(content_top, min(rank_y, content_bottom - rank_h))
     rank_center_y = rank_y + rank_h / 2
 
-    # ── Rank number, rank change, and divider ──────────────────────────────
-    # Composite translucent shadow and divider so they blend over the bar
-    # without replacing its alpha channel.
+    # ── Bar structural accents, rank shadow, and divider ───────────────────
+    # Composite translucent accents, shadow, and divider so they blend over the
+    # bar without replacing its alpha channel.
     translucent_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     tl_draw = ImageDraw.Draw(translucent_layer)
+
+    spine_w = bar.get("spine_width", 0)
+    panel_alpha = bar.get("rank_panel_alpha", 0)
+    if panel_alpha > 0 and bar["opacity"] > 0:
+        panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
+        tl_draw.rectangle([spine_w, bar_top, int(div_x), bar_bottom], fill=(*panel_rgb, panel_alpha))
+    if spine_w > 0 and bar["opacity"] > 0:
+        spine_alpha = bar.get("spine_alpha", 245)
+        tl_draw.rectangle([0, bar_top, spine_w, bar_bottom], fill=(*_rgb(r["color"]), spine_alpha))
+
+    rail_w = cw - spine_w
+    rail_top_a = bar.get("rail_top_alpha", 0)
+    rail_bot_a = bar.get("rail_bottom_alpha", 0)
+    if rail_w > 0 and bar["opacity"] > 0:
+        if rail_top_a > 0:
+            top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+            top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
+            translucent_layer.alpha_composite(top_rail, (spine_w, bar_top))
+        if rail_bot_a > 0:
+            bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+            bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
+            translucent_layer.alpha_composite(bot_rail, (spine_w, bar_bottom - 2))
+
     shadow_off = r["shadow_offset"]
     _draw_text(tl_draw, left_x + shadow_off[0], rank_y + shadow_off[1], rank_text, rank_font,
                (*_rgb(r["shadow_color"]), r["shadow_alpha"]))
     tl_draw.line([(div_x, row1_y), (div_x, block_bottom)],
                  fill=_rgba(d["color"], d["alpha"]), width=d["width"])
+    tick_alpha = d.get("tick_alpha", 0)
+    if tick_alpha > 0:
+        tick_rgba = _rgba(d["color"], tick_alpha)
+        tl_draw.rectangle([div_x - 3, row1_y, div_x + 4, row1_y + 2], fill=tick_rgba)
+        tl_draw.rectangle([div_x - 3, block_bottom - 2, div_x + 4, block_bottom], fill=tick_rgba)
     img.alpha_composite(translucent_layer, (0, 0))
 
     draw = ImageDraw.Draw(img)
@@ -547,23 +909,22 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
     # ── Entry badge: flat circular arc seal, bottom-right ──────────────────
     badge_types = style.get("badge_types", {})
-    if entry_type and entry_type in badge_types:
+    if include_badge and entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
-        badge_layer, badge_pad = _render_badge(fb, bg, bt)
-        visible_w = badge_layer.width - 2 * badge_pad
-        visible_h = badge_layer.height - 2 * badge_pad
+        badge_layer = _render_badge(fb, bg, bt)
         center_x = cw - bg["margin_right"] - bg["diameter"] // 2
         center_y = rank_center_y + bg["center_y_offset"]
-        bx = int(round(center_x - visible_w / 2 - badge_pad))
-        by = int(round(center_y - visible_h / 2 - badge_pad))
+        bx = int(round(center_x - badge_layer.width / 2))
+        by = int(round(center_y - badge_layer.height / 2))
         img.alpha_composite(badge_layer, (bx, by))
 
     return img
 
 
 def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_duration,
-                              lead_bare, trail_bare, total_duration):
+                              lead_bare, trail_bare, total_duration,
+                              badge_pos=None, badge_start=0.0, badge_end=None):
     """
     One-pass video graph for a full song segment. Scale/pad/fps once, build a
     bare copy and an overlaid copy from that same stream, trim the timeline
@@ -663,7 +1024,17 @@ def build_song_filter_complex(cw, ch, fps, overlay_enter, overlay_exit, overlay_
         _trim(src, out_end, total_duration, "vtrail")
         segments.append("[vtrail]")
 
-    parts.append(f"{''.join(segments)}concat=n={len(segments)}:v=1:a=0[vout]")
+    if badge_pos is None:
+        parts.append(f"{''.join(segments)}concat=n={len(segments)}:v=1:a=0[vout]")
+    else:
+        bx, by = badge_pos
+        parts.append(f"{''.join(segments)}concat=n={len(segments)}:v=1:a=0[vbar]")
+        parts.append(f"[2:v]fps={fps},setpts=PTS-STARTPTS+{badge_start:.6f}/TB[bdg]")
+        enable = (
+            f":enable='between(t,{badge_start:.6f},{badge_end:.6f})'"
+            if badge_end is not None else ""
+        )
+        parts.append(f"[vbar][bdg]overlay=x={bx}:y={by}{enable}:eof_action=pass:format=auto[vout]")
     return ";\n".join(parts)
 
 

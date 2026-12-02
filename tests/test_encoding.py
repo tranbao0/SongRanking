@@ -559,6 +559,34 @@ class EncodeSongSinglePassTest(unittest.TestCase):
 
         self.remove_mock.assert_called_once_with("clips/overlay_song_rank1.png")
 
+    def test_badged_song_builds_detached_badge_overlay_and_cleans_both_temps(self):
+        style = {
+            **self.style,
+            "bar": {"solid_height": 176, "bottom_margin": 67},
+            "badge": {"diameter": 206, "margin_right": 72, "center_y_offset": 0},
+            "badge_types": {"highest_jump": {"line1": "HIGHEST", "line2": "JUMP", "color": [8, 168, 111]}},
+        }
+        with (
+            mock.patch.object(encoding, "extract_beat_envelope", return_value=[0.0] * 100) as beat_mock,
+            mock.patch.object(encoding, "render_badge_animation") as badge_mock,
+            mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg,
+        ):
+            self._encode(style=style, entry_type="highest_jump", head_trim=1.0, tail_trim=1.0)
+
+        beat_mock.assert_called_once()
+        badge_mock.assert_called_once()
+        video_args = run_ffmpeg.call_args.args[2]
+        self.assertEqual(video_args[13], "clips/badge_song_rank1.mov")
+        cmd = encoding._build_song_video_cmd(None, *video_args)
+        self.assertIn("clips/badge_song_rank1.mov", cmd)
+        fg = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[vbar][bdg]overlay=", fg)
+        self.assertIn("enable='between(t,", fg)
+        self.assertEqual(
+            [c.args[0] for c in self.remove_mock.call_args_list],
+            ["clips/overlay_song_rank1.png", "clips/badge_song_rank1.mov"],
+        )
+
 
 class TransitionAndAssemblyCmdTest(unittest.TestCase):
     """Guards video-only transitions and continuous-audio assembly graph construction."""

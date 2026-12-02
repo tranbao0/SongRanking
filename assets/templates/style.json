@@ -16,16 +16,22 @@
   },
 
   "bar": {
-    "solid_height":   176,
-    "fade_height":    24,
-    "bottom_margin":  67,
-    "color":          [8, 9, 18],
-    "opacity":        0.93,
-    "opacity_right":  0.15,
-    "margin_left":    64,
-    "margin_right":   64,
-    "padding_top":    24,
-    "padding_bottom": 24
+    "solid_height":    176,
+    "fade_height":     24,
+    "bottom_margin":   67,
+    "color":           [8, 9, 18],
+    "opacity":         0.93,
+    "opacity_right":   0.15,
+    "margin_left":     64,
+    "margin_right":    64,
+    "padding_top":     24,
+    "padding_bottom":  24,
+    "spine_width":     7,
+    "spine_alpha":     245,
+    "rank_panel_color": [14, 16, 30],
+    "rank_panel_alpha": 52,
+    "rail_top_alpha":   54,
+    "rail_bottom_alpha": 36
   },
 
   "rank": {
@@ -45,10 +51,11 @@
   },
 
   "divider": {
-    "gap":    32,
-    "width":  3,
-    "color":  [255, 255, 255],
-    "alpha":  55
+    "gap":        32,
+    "width":      2,
+    "color":      [255, 255, 255],
+    "alpha":      72,
+    "tick_alpha": 130
   },
 
   "title": {
