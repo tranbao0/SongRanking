@@ -223,6 +223,38 @@ class ContinuousAudioSeamTest(unittest.TestCase):
         self.assertGreater(burst_start_s, 0.70, f"audio started too early ({burst_start_s:.4f}s)")
         self.assertLess(burst_start_s, 0.82, f"audio started too late ({burst_start_s:.4f}s)")
 
+    def test_non_integer_trim_window_caps_output_at_exact_rounded_frames(self):
+        # 20.02s at 24000/1001 fps with 0.37/1.13 trims yields 555.63 frames at
+        # 30 fps (rounded to 556); uncapped fps conversion emits 557.
+        raw = os.path.join(self.work, "raw_2002.mp4")
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "lavfi", "-i", f"color=c=black:s={self.CW}x{self.CH}:r=24000/1001:d=20.02",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=20.02",
+            "-shortest",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", raw,
+        ], check=True)
+        self.addCleanup(encoding._forget_duration, raw)
+
+        head_trim, tail_trim = 0.37, 1.13
+        full_dur = encoding._cached_duration(raw)
+        expected_frames = round((full_dur - head_trim - tail_trim) * self.FPS)
+        seg = encoding.encode_song(
+            self.style, raw, rank=77, title="nonint", artist="artist",
+            peak=1, entry_type="", views=1, release_date="2020.01.01",
+            months_on_chart=1, codec=None, head_trim=head_trim, tail_trim=tail_trim,
+            clips_dir=self.work,
+        )
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+                "-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1", seg,
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(int(probe.stdout.strip()), expected_frames)
+
 
 if __name__ == "__main__":
     unittest.main()

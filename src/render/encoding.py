@@ -18,7 +18,8 @@ from pathlib import Path
 
 from render.overlay import (
     badge_geometry, build_overlay_image, build_song_filter_complex,
-    build_transition_filter_complex, extract_beat_envelope, render_badge_animation,
+    build_transition_filter_complex, extract_beat_envelope,
+    render_badge_animation, render_bar_animation,
 )
 from shared import config, ytdlp_throttle
 from shared.youtube_api import extract_video_id
@@ -128,20 +129,26 @@ def _trim_input_args(raw_clip, trim_start=0.0, trim_duration=None):
 
 # Song and transition pieces carry video only (-an); concatenate_clips builds
 # the compilation's single audio track directly from the raw clips.
-def _build_song_video_cmd(codec, raw_clip, overlay_png, cw, ch, fps, trim_start, trim_duration,
-                          overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
-                          out_path, badge_mov=None, badge_pos=None, badge_start=0.0, badge_end=None):
+def _build_song_video_cmd(
+    codec, raw_clip, overlay_png, bar_in_mov, bar_out_mov,
+    cw, ch, fps, trim_start, trim_duration, total_frames, bar_y,
+    in_start_frame, in_end_frame, out_start_frame, out_end_frame,
+    out_path, badge_mov=None, badge_pos=None, badge_start_frame=0, badge_end_frame=None,
+):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
-    badge_inputs = ["-i", badge_mov] if badge_mov else []
+    extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
+    if badge_mov:
+        extra_inputs += ["-i", badge_mov]
     return [
         "ffmpeg",
         *_trim_input_args(raw_clip, trim_start, trim_duration),
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
-        *badge_inputs,
+        *extra_inputs,
         "-filter_complex", build_song_filter_complex(
-            cw, ch, fps, overlay_enter, overlay_exit, overlay_duration,
-            lead_bare, trail_bare, trim_duration,
-            badge_pos=badge_pos, badge_start=badge_start, badge_end=badge_end,
+            cw, ch, fps, total_frames, bar_y,
+            in_start_frame, in_end_frame, out_start_frame, out_end_frame,
+            badge_pos=badge_pos, badge_start_frame=badge_start_frame,
+            badge_end_frame=badge_end_frame,
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -816,19 +823,22 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     """
     Encode one video-only song segment with its overlay timeline:
 
-        [bare (edge clips only)] -> overlay wipes in -> static overlay
-        -> overlay wipes out -> [bare (edge clips only)]
+        [bare (edge clips only)] -> choreographed bar entrance -> static bar hold
+        -> choreographed bar exit -> [bare (edge clips only)]
 
-    One filter graph (see build_song_filter_complex) keeps frame-rate
-    conversion continuous across the overlay wipes. The wipe-in/out windows
-    are `overlay_duration` seconds each; bare bookend windows appear only for
-    edge clips (head_trim/tail_trim == 0), while interior boundaries are
-    rendered by encode_transition. Leaves `raw_clip` in RAW_CACHE_DIR for
-    transition encoding and final audio assembly.
+    One unbroken video stream (see build_song_filter_complex) keeps frame-rate
+    conversion continuous and caps output at exact whole frames. Entrance and
+    exit run for `overlay_duration` and `overlay_exit_duration` seconds; badged
+    songs layer a detached beat-reactive badge animation over the hold window.
+    Bare bookend windows appear only for edge clips (`head_trim`/`tail_trim` == 0),
+    while interior boundaries are rendered by `encode_transition`. Leaves
+    `raw_clip` in `RAW_CACHE_DIR` for transition encoding and final audio assembly.
     """
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
     overlay_png = f"{clips_dir}/overlay_{slug}_rank{rank}.png"
+    bar_in_mov  = f"{clips_dir}/bar_in_{slug}_rank{rank}.mov"
+    bar_out_mov = f"{clips_dir}/bar_out_{slug}_rank{rank}.mov"
     has_badge   = bool(entry_type and entry_type in style.get("badge_types", {}))
     badge_mov   = None
 
@@ -848,9 +858,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     ch  = style.get("canvas", {}).get("height", 1080)
     fps = style.get("canvas", {}).get("fps", 30)
     transition_cfg      = style.get("transition", {})
-    overlay_enter       = transition_cfg.get("overlay_type", "wiperight")
-    overlay_exit        = transition_cfg.get("overlay_exit_type", "wipeleft")
-    overlay_duration    = transition_cfg.get("overlay_duration", 0.5)
+    overlay_duration    = transition_cfg.get("overlay_duration", 0.7)
+    overlay_exit_dur    = transition_cfg.get("overlay_exit_duration", overlay_duration)
     # Bare bookend windows on edge clips match the transition duration so
     # intro/outro pacing aligns with interior crossfades.
     boundary_duration   = transition_cfg.get("duration", 1.0)
@@ -864,28 +873,61 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         window_dur   = window_end - window_start
         lead_bare    = boundary_duration if head_trim == 0 else 0.0
         trail_bare   = boundary_duration if tail_trim == 0 else 0.0
-        static_start = window_start + lead_bare + overlay_duration
-        static_end   = window_end - trail_bare - overlay_duration
-        if static_end <= static_start:
+
+        # Derive every timeline boundary from whole integer frame numbers.
+        total_frames    = max(1, round(window_dur * fps))
+        in_start_frame  = round(lead_bare * fps)
+        in_frames       = max(1, round(overlay_duration * fps))
+        in_end_frame    = in_start_frame + in_frames
+        out_frames      = max(1, round(overlay_exit_dur * fps))
+        out_end_frame   = total_frames - round(trail_bare * fps)
+        out_start_frame = out_end_frame - out_frames
+        if out_start_frame <= in_end_frame:
             raise RuntimeError(
                 f"OVERLAY failed: clip for rank {rank} ({full_dur:.2f}s) is too short "
                 f"to fit a {overlay_duration}s overlay transition on each side."
             )
 
+        _, bar_y = render_bar_animation(
+            style, rank=rank, title=title, artist=artist, peak=peak,
+            release_date=release_date, months_on_chart=months_on_chart,
+            views=views, views_gained=views_gained, rank_change=rank_change,
+            mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
+        )
+        render_bar_animation(
+            style, rank=rank, title=title, artist=artist, peak=peak,
+            release_date=release_date, months_on_chart=months_on_chart,
+            views=views, views_gained=views_gained, rank_change=rank_change,
+            mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
+        )
+
+        badge_pos = None
+        badge_start_frame = 0
+        badge_end_frame = None
+        if has_badge:
+            badge_mov = f"{clips_dir}/badge_{slug}_rank{rank}.mov"
+            badge_start_frame = in_start_frame + round(in_frames * 0.48)
+            badge_end_frame = out_end_frame - max(1, round(0.04 * fps))
+            badge_frames = badge_end_frame - badge_start_frame
+            _, bx, by = badge_geometry(style)
+            badge_pos = (bx, by)
+            beat_env = extract_beat_envelope(
+                raw_clip, window_start + badge_start_frame / fps, badge_frames / fps, fps=fps,
+            )
+            render_badge_animation(
+                style, entry_type, badge_frames / fps, fps, badge_mov, beat_envelope=beat_env,
+            )
+
         video_args = (
-            raw_clip, overlay_png, cw, ch, fps, window_start, window_dur,
-            overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
+            raw_clip, overlay_png, bar_in_mov, bar_out_mov,
+            cw, ch, fps, window_start, window_dur, total_frames, bar_y,
+            in_start_frame, in_end_frame, out_start_frame, out_end_frame,
             final_clip,
         )
         if has_badge:
-            badge_mov = f"{clips_dir}/badge_{slug}_rank{rank}.mov"
-            badge_start = lead_bare + overlay_duration * 0.52
-            badge_end = window_dur - trail_bare - 0.05
-            badge_dur = badge_end - badge_start
-            _, bx, by = badge_geometry(style)
-            beat_env = extract_beat_envelope(raw_clip, window_start + badge_start, badge_dur, fps=fps)
-            render_badge_animation(style, entry_type, badge_dur, fps, badge_mov, beat_envelope=beat_env)
-            video_args = (*video_args, badge_mov, (bx, by), badge_start, badge_end)
+            video_args = (
+                *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
+            )
 
         _run_ffmpeg(
             _build_song_video_cmd, codec,
@@ -893,10 +935,9 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             f"OVERLAY[rank {rank}]",
         )
     finally:
-        if os.path.exists(overlay_png):
-            os.remove(overlay_png)
-        if badge_mov and os.path.exists(badge_mov):
-            os.remove(badge_mov)
+        for tmp_path in (overlay_png, badge_mov, bar_in_mov, bar_out_mov):
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     _log(f"  [rank {rank}] Done -> {final_clip}")
     return final_clip

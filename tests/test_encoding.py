@@ -499,9 +499,13 @@ class EncodeSongSinglePassTest(unittest.TestCase):
     def setUp(self):
         self.style = {
             "canvas": {"width": 1920, "height": 1080, "fps": 30},
+            "bar": {"solid_height": 176, "bottom_margin": 67},
+            "badge": {"diameter": 206, "margin_right": 72, "center_y_offset": 0},
+            "badge_types": {
+                "highest_jump": {"line1": "HIGHEST", "line2": "JUMP", "color": [8, 168, 111]},
+            },
             "transition": {
-                "overlay_type": "wiperight", "overlay_exit_type": "wipeleft",
-                "overlay_duration": 0.5, "duration": 1.0,
+                "overlay_duration": 0.7, "overlay_exit_duration": 0.45, "duration": 1.0,
             },
         }
         p1 = mock.patch.object(encoding, "build_overlay_image", return_value=mock.Mock(save=mock.Mock()))
@@ -513,6 +517,12 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         p4 = mock.patch.object(encoding.os, "remove")
         self.remove_mock = p4.start()
         self.addCleanup(p4.stop)
+        p5 = mock.patch.object(
+            encoding, "render_bar_animation",
+            side_effect=lambda *a, **kw: (kw["out_path"], 813),
+        )
+        self.bar_anim_mock = p5.start()
+        self.addCleanup(p5.stop)
 
     def _encode(self, **overrides):
         kwargs = dict(
@@ -529,24 +539,46 @@ class EncodeSongSinglePassTest(unittest.TestCase):
 
         self.assertEqual(out, "clips/seg_song_rank1.mp4")
         run_ffmpeg.assert_called_once()
+        self.assertEqual(self.bar_anim_mock.call_count, 2)
         video_call = run_ffmpeg.call_args
         self.assertIs(video_call.args[0], encoding._build_song_video_cmd)
         video_args = video_call.args[2]
-        self.assertEqual(video_args[5], 1.0)   # trim_start
-        self.assertEqual(video_args[6], 18.0)  # trim_duration
-        self.assertEqual(video_args[12], "clips/seg_song_rank1.mp4")
+        self.assertEqual(video_args[7], 1.0)   # trim_start
+        self.assertEqual(video_args[8], 18.0)  # trim_duration
+        self.assertEqual(video_args[9], 540)   # total_frames
+        self.assertEqual(video_args[15], "clips/seg_song_rank1.mp4")
         cmd = encoding._build_song_video_cmd(None, *video_args)
         self.assertIn("-an", cmd)
-        self.remove_mock.assert_called_once_with("clips/overlay_song_rank1.png")
+        self.assertIn("clips/bar_in_song_rank1.mov", cmd)
+        self.assertIn("clips/bar_out_song_rank1.mov", cmd)
+        fg = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("trim=end_frame=540,settb=1/30,setpts=PTS-STARTPTS", fg)
+        self.assertIn("settb=1/30,setpts=PTS-STARTPTS+0[barin]", fg)
+        self.assertIn("settb=1/30,setpts=PTS-STARTPTS+526[barout]", fg)
+        self.assertIn("enable='between(n,0,20)'", fg)
+        self.assertIn("enable='between(n,21,525)'", fg)
+        self.assertIn("enable='between(n,526,539)'", fg)
+        self.assertNotIn("xfade", fg)
+        self.assertEqual(
+            [c.args[0] for c in self.remove_mock.call_args_list],
+            [
+                "clips/overlay_song_rank1.png",
+                "clips/bar_in_song_rank1.mov",
+                "clips/bar_out_song_rank1.mov",
+            ],
+        )
 
-    def test_edge_clip_passes_lead_and_trail_bare_into_video_cmd(self):
+    def test_edge_clip_shifts_overlay_frames_by_boundary_duration(self):
         with mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
             self._encode(head_trim=0.0, tail_trim=0.0)
 
-        video_args = run_ffmpeg.call_args_list[0].args[2]
-        # (... overlay_duration, lead_bare, trail_bare, out_path)
-        self.assertEqual(video_args[10], 1.0)  # lead_bare == boundary_duration
-        self.assertEqual(video_args[11], 1.0)  # trail_bare
+        video_args = run_ffmpeg.call_args.args[2]
+        # 20s @ 30fps = 600 frames; 1s bare lead/trail = 30 frames each.
+        self.assertEqual(video_args[9], 600)   # total_frames
+        self.assertEqual(video_args[11], 30)   # in_start_frame
+        self.assertEqual(video_args[12], 51)   # in_end_frame
+        self.assertEqual(video_args[13], 556)  # out_start_frame
+        self.assertEqual(video_args[14], 570)  # out_end_frame
 
     def test_a_failing_video_encode_still_cleans_up_and_raises(self):
         def _fake_run_ffmpeg(build_cmd, codec, args, error_label):
@@ -557,34 +589,41 @@ class EncodeSongSinglePassTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self._encode()
 
-        self.remove_mock.assert_called_once_with("clips/overlay_song_rank1.png")
+        self.assertEqual(
+            [c.args[0] for c in self.remove_mock.call_args_list],
+            [
+                "clips/overlay_song_rank1.png",
+                "clips/bar_in_song_rank1.mov",
+                "clips/bar_out_song_rank1.mov",
+            ],
+        )
 
-    def test_badged_song_builds_detached_badge_overlay_and_cleans_both_temps(self):
-        style = {
-            **self.style,
-            "bar": {"solid_height": 176, "bottom_margin": 67},
-            "badge": {"diameter": 206, "margin_right": 72, "center_y_offset": 0},
-            "badge_types": {"highest_jump": {"line1": "HIGHEST", "line2": "JUMP", "color": [8, 168, 111]}},
-        }
+    def test_badged_song_builds_detached_badge_overlay_and_cleans_all_temps(self):
         with (
             mock.patch.object(encoding, "extract_beat_envelope", return_value=[0.0] * 100) as beat_mock,
             mock.patch.object(encoding, "render_badge_animation") as badge_mock,
             mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg,
         ):
-            self._encode(style=style, entry_type="highest_jump", head_trim=1.0, tail_trim=1.0)
+            self._encode(entry_type="highest_jump", head_trim=1.0, tail_trim=1.0)
 
         beat_mock.assert_called_once()
         badge_mock.assert_called_once()
         video_args = run_ffmpeg.call_args.args[2]
-        self.assertEqual(video_args[13], "clips/badge_song_rank1.mov")
+        self.assertEqual(video_args[16], "clips/badge_song_rank1.mov")
         cmd = encoding._build_song_video_cmd(None, *video_args)
         self.assertIn("clips/badge_song_rank1.mov", cmd)
         fg = cmd[cmd.index("-filter_complex") + 1]
         self.assertIn("[vbar][bdg]overlay=", fg)
-        self.assertIn("enable='between(t,", fg)
+        self.assertIn("settb=1/30,setpts=PTS-STARTPTS+10[bdg]", fg)
+        self.assertIn("enable='between(n,10,538)'", fg)
         self.assertEqual(
             [c.args[0] for c in self.remove_mock.call_args_list],
-            ["clips/overlay_song_rank1.png", "clips/badge_song_rank1.mov"],
+            [
+                "clips/overlay_song_rank1.png",
+                "clips/badge_song_rank1.mov",
+                "clips/bar_in_song_rank1.mov",
+                "clips/bar_out_song_rank1.mov",
+            ],
         )
 
 
