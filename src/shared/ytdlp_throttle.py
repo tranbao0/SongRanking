@@ -2,8 +2,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 
 from enum import Enum, auto
 
@@ -86,7 +84,8 @@ def note_rate_limit() -> None:
     global _backoff_interval
     with _launch_lock:
         base = config.ytdlp_min_request_interval()
-        _backoff_interval = min(_MAX_BACKOFF_INTERVAL, 2 * max(1.0, base, _backoff_interval))
+        max_backoff = max(_MAX_BACKOFF_INTERVAL, base * 8)
+        _backoff_interval = min(max_backoff, 2 * max(1.0, base, _backoff_interval))
 
 
 def note_success() -> None:
@@ -181,38 +180,18 @@ def run_ytdlp(*args: str) -> subprocess.CompletedProcess:
     return result
 
 
-# Android offers a low-resolution fallback after the adaptive clients.
-DOWNLOAD_FALLBACK_CLIENTS = ["mweb", "web_embedded", "android"]
+# Alternate guest client used when the default client rotation fails.
+DOWNLOAD_FALLBACK_CLIENTS = ["web_embedded"]
+
 
 def download_fallback_clients() -> list[str]:
-    """Player-client fallbacks for this moment, with dead tiers dropped.
-
-    `mweb` needs the bgutil POT server for full-res adaptive formats. When
-    that server isn't reachable, trying mweb is a slow guaranteed miss -
-    skip it and go straight to web_embedded / android.
-    """
-    clients = list(DOWNLOAD_FALLBACK_CLIENTS)
-    if "mweb" in clients and not pot_provider_reachable():
-        return [c for c in clients if c != "mweb"]
-    return clients
+    """Player-client fallbacks available after the default client rotation."""
+    return list(DOWNLOAD_FALLBACK_CLIENTS)
 
 
 def quality_upgrade_clients() -> list[str]:
-    """Fallbacks for re-fetching a short/low-res cache entry at higher height.
-
-    Same as download_fallback_clients, minus `android` - that client only
-    exposes progressive format 18 (~360p), so it can never raise a clip
-    that already failed the min-height check.
-    """
-    return [c for c in download_fallback_clients() if c != "android"]
-
-
-# Avoid pinging the POT server on every fallback decision during a chart
-# run - reachability rarely flips mid-pipeline.
-_POT_REACHABLE_TTL = 60.0
-_pot_reachable_lock = threading.Lock()
-_pot_reachable_cache: bool | None = None
-_pot_reachable_checked_at = 0.0
+    """Player-client fallbacks that can upgrade a low-resolution cached clip."""
+    return list(DOWNLOAD_FALLBACK_CLIENTS)
 
 
 def cookie_args() -> list[str]:
@@ -238,30 +217,3 @@ def pot_extractor_args() -> list[str]:
     if base_url.rstrip("/") == config.DEFAULT_POT_BASE_URL:
         return []
     return ["--extractor-args", f"youtubepot-bgutilhttp:base_url={base_url}"]
-
-
-def pot_provider_reachable(timeout: float = 1.0) -> bool:
-    """Whether bgutil's HTTP POT server answers /ping right now.
-
-    Result is memoized briefly so a chart run's fallback walk doesn't pay
-    a fresh HTTP round-trip on every song.
-    """
-    global _pot_reachable_cache, _pot_reachable_checked_at
-    now = time.monotonic()
-    with _pot_reachable_lock:
-        if (
-            _pot_reachable_cache is not None
-            and now - _pot_reachable_checked_at < _POT_REACHABLE_TTL
-        ):
-            return _pot_reachable_cache
-    try:
-        with urllib.request.urlopen(
-            f"{_module.POT_PROVIDER_BASE_URL.rstrip('/')}/ping", timeout=timeout,
-        ) as resp:
-            ok = 200 <= getattr(resp, "status", 200) < 300
-    except (urllib.error.URLError, TimeoutError, OSError):
-        ok = False
-    with _pot_reachable_lock:
-        _pot_reachable_cache = ok
-        _pot_reachable_checked_at = time.monotonic()
-    return ok

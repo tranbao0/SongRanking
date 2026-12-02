@@ -58,9 +58,6 @@ class DownloadProbeInteractionTest(unittest.TestCase):
         self.addCleanup(stack.close)
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", directory))
-        stack.enter_context(mock.patch.object(
-            encoding.ytdlp_throttle, "pot_provider_reachable", return_value=False,
-        ))
         stack.enter_context(mock.patch.object(encoding.ytdlp_throttle, "_backoff_interval", 0))
         encoding._duration_cache.clear()
         self.addCleanup(encoding._duration_cache.clear)
@@ -186,10 +183,29 @@ class DownloadProbeInteractionTest(unittest.TestCase):
                     encoding.download_song(4, "https://youtu.be/ddddddddddd")
                 download.assert_called_once()
 
-    def test_fallback_walks_quality_clients_before_android_then_cookies(self):
+    def test_download_section_prefers_hls_before_resolution_and_container(self):
+        calls = []
+
+        def _capture(argv, **kwargs):
+            calls.append(list(argv))
+            return self._completed(0)()
+
+        with mock.patch.object(encoding.subprocess, "run", side_effect=_capture), \
+             mock.patch.object(encoding, "_probe_duration", return_value=15.0), \
+             mock.patch.object(encoding, "_audio_covers_clip", return_value=True), \
+             mock.patch.object(encoding.ytdlp_throttle, "throttle"), \
+             mock.patch.object(encoding, "_leading_silence_duration", return_value=0.0), \
+             mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0):
+            encoding.download_song(1, "https://example.com/watch?v=aaaaaaaaaaa")
+
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertIn("-S", argv)
+        self.assertEqual(argv[argv.index("-S") + 1], "proto:m3u8,res:2160,ext:mp4:m4a")
+
+    def test_fallback_walks_clients_then_cookies(self):
         """
-        Default → mweb → web_embedded → android → cookies.
-        android stays last among player clients (360p); cookies are last overall.
+        Default -> web_embedded -> cookies.
         """
         from shared.ytdlp_throttle import DOWNLOAD_FALLBACK_CLIENTS
         import sys
@@ -221,34 +237,38 @@ class DownloadProbeInteractionTest(unittest.TestCase):
                     client_args.append(tok.split("=", 1)[1])
                     break
         self.assertEqual(client_args, clients)
+        self.assertEqual(clients, ["web_embedded"])
         self.assertIn("--cookies", calls[-1])
         self.assertEqual(calls[0][:3], [sys.executable, "-m", "yt_dlp"])
         self.assertEqual(calls[0][3:7], ["--js-runtimes", "deno", "--js-runtimes", "node"])
         self.assertNotIn("--remote-components", calls[0])
         self.assertTrue(all(t == encoding.DOWNLOAD_ATTEMPT_TIMEOUT for t in timeouts))
 
-    def test_fallback_skips_mweb_when_pot_provider_is_down(self):
-        calls = []
+    def test_default_download_below_min_height_skips_duplicate_upgrade_pass(self):
+        self._ensure.stop()
+        self._commit.stop()
+        named_1080 = encoding.raw_named_path("1080vid1080", 1080)
+        with mock.patch.object(encoding, "_download_section", return_value=self._completed(0)()) as download, \
+             mock.patch.object(encoding, "_leading_silence_duration", return_value=0.0), \
+             mock.patch.object(encoding, "_cached_duration", return_value=15.0), \
+             mock.patch.object(encoding, "_trailing_silence_duration", return_value=0.0), \
+             mock.patch.object(encoding, "commit_raw_clip", return_value=named_1080), \
+             mock.patch.object(encoding, "ensure_raw_quality") as upgrade:
+            out = encoding.download_song(
+                5, "https://example.com/watch?v=1080vid1080",
+                start="10.00", end="25.00", min_height=1440,
+            )
 
-        def _capture(*args, **kwargs):
-            calls.append(list(args[0]))
-            return self._completed(1)()
-
-        with mock.patch.object(encoding.subprocess, "run", side_effect=_capture), \
-             mock.patch.object(encoding, "_probe_duration", return_value=None), \
-             mock.patch.object(encoding, "cookie_args", return_value=["--cookies", "cookies.txt"]), \
-             mock.patch.object(encoding.ytdlp_throttle, "throttle"):
-            with self.assertRaises(RuntimeError):
-                encoding.download_song(5, "https://example.com/watch?v=eeeeeeeeeee")
-
-        client_args = []
-        for argv in calls[1:-1]:
-            for tok in argv:
-                if tok.startswith("youtube:player_client="):
-                    client_args.append(tok.split("=", 1)[1])
-                    break
-        self.assertEqual(client_args, ["web_embedded", "android"])
-        self.assertNotIn("mweb", client_args)
+        self.assertEqual(out, named_1080)
+        download.assert_called_once()
+        upgrade.assert_not_called()
+        with mock.patch.object(encoding, "probe_height", return_value=1080), \
+             mock.patch.object(encoding, "_download_section") as cached_download:
+            encoding.ensure_raw_quality(
+                5, "https://example.com/watch?v=1080vid1080",
+                "10.00", "25.00", named_1080, min_height=1440,
+            )
+        cached_download.assert_not_called()
 
     def test_attempt_timeout_advances_to_the_next_fallback(self):
         """A hung first attempt must not block the ladder - TimeoutExpired → next client."""
@@ -394,8 +414,8 @@ class EnsureRawQualityTest(unittest.TestCase):
         download.assert_not_called()
         commit.assert_not_called()
 
-    def test_upgrades_via_quality_clients_never_android(self):
-        """360p cache → taller fetch; android must not appear in the ladder."""
+    def test_upgrades_via_quality_upgrade_clients(self):
+        """Low-res cache entry upgrades through quality_upgrade_clients."""
         clients_seen = []
         upgraded = encoding.raw_named_path(self.video_id, 1080)
 
@@ -427,7 +447,6 @@ class EnsureRawQualityTest(unittest.TestCase):
 
         self.assertEqual(out, upgraded)
         self.assertEqual(clients_seen, ["mweb"])
-        self.assertNotIn("android", clients_seen)
         commit.assert_called()
 
     def test_warm_cache_skips_upgrade_at_known_source_height(self):
@@ -470,6 +489,23 @@ class EnsureRawQualityTest(unittest.TestCase):
             download.return_value = low
             encoding.ensure_raw_quality(8, self.url, 10, 30, raw, 1440)
             download.assert_called()
+
+    def test_skips_web_embedded_when_cached_clip_is_already_1080p(self):
+        raw_1080 = encoding.raw_named_path(self.video_id, 1080)
+        clients_seen = []
+
+        def download(url, dest, start, end, extra_args, seed_duration_for=None):
+            clients_seen.append(list(extra_args))
+            return mock.Mock(returncode=0, stderr="")
+
+        with mock.patch.object(encoding, "write_raw_window"), \
+             mock.patch.object(encoding, "probe_height", return_value=1080), \
+             mock.patch.object(encoding, "_download_section", side_effect=download), \
+             mock.patch.object(encoding, "quality_upgrade_clients", return_value=["web_embedded"]), \
+             mock.patch.object(encoding, "cookie_args", return_value=[]):
+            encoding.ensure_raw_quality(8, self.url, "10.00", "30.00", raw_1080, min_height=1440)
+
+        self.assertEqual(clients_seen, [[]])
 
     def test_keeps_original_when_upgrade_attempts_fail(self):
         with mock.patch.object(encoding, "write_raw_window"), \

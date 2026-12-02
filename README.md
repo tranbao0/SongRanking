@@ -110,8 +110,7 @@ exclude   ─┘                                    │
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed as `yt-dlp[default,deno]` through `requirements.txt`)
 - [FFmpeg](https://ffmpeg.org/)
 - Python 3.10+
-- [Node.js](https://nodejs.org/) ≥ 20 for the optional PO Token server.
-  yt-dlp can also use Node.js ≥ 22 if Deno is unavailable.
+- [Node.js](https://nodejs.org/) ≥ 22 (optional; yt-dlp uses Deno first and falls back to Node.js).
 - [Git](https://git-scm.com/) - the registry database itself is git-synced (see below), so `sync`/`pull`/`push` shell out to it directly.
 
 ## Setup
@@ -408,19 +407,18 @@ A budget-stopped `sync` resumes from the least-recently-synced channel on the ne
 ## yt-dlp bot-check fallback
 
 The install includes Deno and the JavaScript scripts yt-dlp needs for YouTube.
-yt-dlp uses Deno first and can fall back to Node.js.
+yt-dlp uses Deno first and falls back to Node.js.
+Clip downloads prefer HLS streams up to 2160p so guest runs fetch high-resolution sections directly.
 
-Metadata, search, and clip downloads share the same retry order when the first client fails:
+Metadata, search, and clip downloads share the same retry order when the default client fails:
 
-`mweb` → `web_embedded` → `android` → cookies
+`web_embedded` -> cookies
 
-`mweb` is available when the PO Token server is reachable.
-`android` usually provides a clip at about 360p.
 Set `YTDLP_COOKIES_FILE` to use an exported cookie file, or set `YTDLP_COOKIES_BROWSER` to choose a browser (default `edge`).
 Set `YTDLP_COOKIES_BROWSER` to an empty value to disable browser cookies.
 
 `YTDLP_DOWNLOAD_ATTEMPT_TIMEOUT` sets the time limit for each attempt (default 60 seconds).
-`YTDLP_MIN_REQUEST_INTERVAL` sets the minimum time between launches (default 1 second).
+`YTDLP_MIN_REQUEST_INTERVAL` sets the minimum time between launches (default 8 seconds) to stay under YouTube's guest rate limit.
 A YouTube rate limit stops retries for that request and increases the interval for later requests.
 A private or removed video, missing media tools, or a stop request also ends retries.
 
@@ -432,25 +430,10 @@ If the clip falls short, it checks for a taller source and keeps the best clip.
 The cache records the highest source it found, so repeat runs can reuse that clip for up to seven days.
 The cache also saves the section window so a quality upgrade uses the same time range.
 
-### PO Token provider (one-time setup)
+### Optional PO Token provider
 
-Needed for the high-res `mweb` tier. Without it that client degrades and the run falls through to android (360p) or cookies sooner.
-
-1. `pip install -U bgutil-ytdlp-pot-provider` (also listed in `requirements.txt`).
-2. Clone and build the HTTP server (Node ≥ 20):
-   ```bash
-   git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git %USERPROFILE%\bgutil-ytdlp-pot-provider
-   cd %USERPROFILE%\bgutil-ytdlp-pot-provider\server
-   npm ci
-   npx tsc
-   ```
-3. Keep the server running while you render (default `http://127.0.0.1:4416`):
-   ```bash
-   node build/main.js
-   ```
-4. Optional: override the URL in `.env` with `YTDLP_POT_BASE_URL=...` if you published it elsewhere.
-
-`python run.py chart` / `csv` / `search` prints whether the provider is reachable at startup for online runs.
+Guest clip downloads use yt-dlp's default HLS clients directly.
+If you run a local `bgutil-ytdlp-pot-provider` HTTP server on a custom URL, set `YTDLP_POT_BASE_URL` in `.env` (default `http://127.0.0.1:4416`).
 The pipeline uses the yt-dlp and PO Token plugin installed in the active Python environment.
 
 ### Cookies fallback (last resort)
@@ -543,23 +526,20 @@ Each request can match songs created by earlier requests.
 
 ### Download and encode
 
-`src/render/pipeline.py` downloads and encodes clips through two independent thread pools: `--download-workers` (default 6), `--encode-workers` (default 3).
+`src/render/pipeline.py` downloads and encodes clips through two independent thread pools: `download_workers` (default 2) and `encode_workers` (default 3).
 
-- **Download workers**: bounded by network bandwidth and YouTube's per-IP rate limiting.
+- **Download workers**: bounded by YouTube's per-IP guest rate limit (`YTDLP_MIN_REQUEST_INTERVAL`, default 8 seconds) and network bandwidth.
 - **Encode workers**: bounded by hardware - GPU encode session capacity (NVENC/QSV/AMF) or CPU core count (`libx264` fallback).
 
-### Rule of thumb by connection speed
+### Rule of thumb by workload
 
-Assuming ~15s clips at 1440p, default frame rate (roughly 10-25 MB per clip):
+For guest runs (no cookies), keep `--download-workers` at 1-2 so launches stay under YouTube's hourly guest limit.
+Raise `--download-workers` or lower `YTDLP_MIN_REQUEST_INTERVAL` only when clips are already cached or you use authenticated cookies.
 
-| Connection speed | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU only) | Bottleneck |
+| Connection / session | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU only) | Bottleneck |
 |---|:---:|:---:|:---:|---|
-| < 25 Mbps | 2-3 | 2 | 1-2 | Network |
-| 25-100 Mbps | 4-6 (default) | 3 (default) | 2-3 | Balanced |
-| 100-300 Mbps | 6-8 | 3-4 | 3-4 | YouTube-side rate limiting |
-| 300+ Mbps / very fast link | 8-10 | 4-6 | ~physical cores / 2 | Encode hardware |
-
-For a 200 Mbps connection: `python run.py csv --download-workers 6 --encode-workers 4` (GPU).
+| Guest (no cookies) | 1-2 (default 2) | 3 (default) | 2-3 | YouTube guest rate limit |
+| Cached clips or cookies | 4-6 | 3-4 | 2-3 | Encode hardware |
 
 ### Estimating manually
 

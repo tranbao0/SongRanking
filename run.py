@@ -115,24 +115,6 @@ def ensure_yt_dlp_up_to_date(offline: bool = False):
               '(run: pip install -U "yt-dlp[default,deno]")')
 
 
-def warn_if_pot_provider_down():
-    """
-    mweb fallbacks need bgutil's HTTP POT server for full-res
-    adaptive formats. Missing it isn't fatal (android still catches at
-    360p, then cookies), but it's worth a one-line heads-up before a
-    chart/csv/search run walks that chain.
-    """
-    from shared.ytdlp_throttle import pot_provider_reachable, POT_PROVIDER_BASE_URL
-    if pot_provider_reachable():
-        print(f"[yt-dlp] PO Token provider reachable at {POT_PROVIDER_BASE_URL}")
-        return
-    print(
-        f"[yt-dlp] PO Token provider not reachable at {POT_PROVIDER_BASE_URL} - "
-        "mweb high-res fallbacks will degrade. Start it with: "
-        f"node %USERPROFILE%\\bgutil-ytdlp-pot-provider\\server\\build\\main.js"
-    )
-
-
 def main():
     config.load_env()
     config.configure_console()
@@ -167,8 +149,8 @@ def main():
                         help="Max songs to process")
     parser.add_argument("--no-filter", dest="no_filter", action="store_true",
                         help="Skip MV duration/title filtering (search mode only)")
-    parser.add_argument("--download-workers", type=int, default=6,
-                        help="Concurrent yt-dlp downloads (default: 6)")
+    parser.add_argument("--download-workers", type=int, default=config.DEFAULT_DOWNLOAD_WORKERS,
+                        help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
     parser.add_argument("--encode-workers", type=int, default=3,
                         help="Concurrent ffmpeg overlay encodes (default: 3)")
     parser.add_argument("--prompt", metavar="TEXT",
@@ -286,8 +268,6 @@ def main():
 
     offline = args.command == "csv" and args.offline
     ensure_yt_dlp_up_to_date(offline=offline)
-    if not offline:
-        warn_if_pot_provider_down()
 
     if args.command == "csv":
         run_pipeline(

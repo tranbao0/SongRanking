@@ -23,6 +23,7 @@ AUDIT_DIR = DATA_DIR / ".grouping-audit"
 BUNDLED_FONT_BOLD = FONTS_DIR / "NanumGothic-Bold.ttf"
 BUNDLED_FONT_REGULAR = FONTS_DIR / "NanumGothic-Regular.ttf"
 DEFAULT_POT_BASE_URL = "http://127.0.0.1:4416"
+DEFAULT_DOWNLOAD_WORKERS = 2
 
 
 @cache
@@ -64,8 +65,9 @@ def gemini_daily_limit() -> int:
     return int(os.environ.get("GEMINI_DAILY_LIMIT", 100))
 
 
+# Pacing between yt-dlp launches keeps guest runs under YouTube's hourly limit.
 def ytdlp_min_request_interval() -> float:
-    return float(os.environ.get("YTDLP_MIN_REQUEST_INTERVAL", 1))
+    return float(os.environ.get("YTDLP_MIN_REQUEST_INTERVAL", 8))
 
 
 # Bound each attempt so a stalled client can fall through to the next one.

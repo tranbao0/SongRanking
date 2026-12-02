@@ -1,15 +1,66 @@
+import inspect
+import os
 import subprocess
 import unittest
 from unittest import mock
 
 from . import context
-from shared import ytdlp_throttle
+import run
+from render import pipeline
+from shared import config, ytdlp_throttle
 
 
 class CommandTest(unittest.TestCase):
     def test_uses_packaged_javascript_runtimes(self):
         args = ytdlp_throttle.ytdlp_cmd("video")
         self.assertEqual(args[3:-1], ["--js-runtimes", "deno", "--js-runtimes", "node"])
+
+
+class GuestPacingDefaultsTest(unittest.TestCase):
+    def test_min_request_interval_defaults_for_guest_and_stays_overridable(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("YTDLP_MIN_REQUEST_INTERVAL", None)
+            self.assertEqual(config.ytdlp_min_request_interval(), 8.0)
+        with mock.patch.dict(os.environ, {"YTDLP_MIN_REQUEST_INTERVAL": "3.5"}):
+            self.assertEqual(config.ytdlp_min_request_interval(), 3.5)
+
+    def test_pipeline_download_workers_defaults_to_guest_pacing(self):
+        default_workers = inspect.signature(pipeline.run_pipeline).parameters["download_workers"].default
+        self.assertEqual(default_workers, config.DEFAULT_DOWNLOAD_WORKERS)
+        self.assertEqual(config.DEFAULT_DOWNLOAD_WORKERS, 2)
+
+    def test_cli_download_workers_uses_config_default_and_honors_override(self):
+        with mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(run, "ensure_yt_dlp_up_to_date"), \
+             mock.patch.object(run, "run_pipeline") as run_pipeline:
+            with mock.patch("sys.argv", ["run.py", "chart", "--name", "kpop_alltime"]):
+                run.main()
+            self.assertEqual(run_pipeline.call_args.kwargs["download_workers"], config.DEFAULT_DOWNLOAD_WORKERS)
+
+            run_pipeline.reset_mock()
+            with mock.patch("sys.argv", ["run.py", "chart", "--name", "kpop_alltime", "--download-workers", "5"]):
+                run.main()
+            self.assertEqual(run_pipeline.call_args.kwargs["download_workers"], 5)
+
+    def test_fallback_clients_use_web_embedded(self):
+        self.assertEqual(ytdlp_throttle.DOWNLOAD_FALLBACK_CLIENTS, ["web_embedded"])
+        self.assertEqual(ytdlp_throttle.download_fallback_clients(), ["web_embedded"])
+        self.assertEqual(ytdlp_throttle.quality_upgrade_clients(), ["web_embedded"])
+
+    def test_backoff_scales_above_guest_interval(self):
+        with mock.patch.object(ytdlp_throttle, "_backoff_interval", 0), \
+             mock.patch.object(ytdlp_throttle.config, "ytdlp_min_request_interval", return_value=8.0):
+            ytdlp_throttle.note_rate_limit()
+            self.assertEqual(ytdlp_throttle._backoff_interval, 16.0)
+            ytdlp_throttle.note_rate_limit()
+            self.assertEqual(ytdlp_throttle._backoff_interval, 32.0)
+            for _ in range(5):
+                ytdlp_throttle.note_rate_limit()
+            self.assertEqual(ytdlp_throttle._backoff_interval, 64.0)
+            for _ in range(15):
+                ytdlp_throttle.note_success()
+            self.assertEqual(ytdlp_throttle._backoff_interval, 0.0)
 
 
 class FallbackTest(unittest.TestCase):
