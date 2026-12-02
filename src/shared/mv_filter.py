@@ -23,11 +23,13 @@ BLOCKLIST = re.compile(
     r"|teaser"        # pre-release promo clip, not the song itself - excluded even when
                        # it clears MIN_DURATION (some run well past a typical teaser length)
 
-    r"|trailer|preview|documentary|recap|interview|spoiler|unboxing|vlog|reaction"
+    r"|trailer|preview|documentary|docuseries|recap|interview|spoiler|unboxing|vlog|reaction|parody|fmv"
     r"|behind[\s-]the[\s-]scenes?"
     r"|making\s+(?:film|of)"
     r"|concept\s+(?:film|photo|clip|trailer)"
     r"|episode"
+    r"|director'?s\s+note"
+    r"|unseen\s+in\s+the\s+(?:m\s*/\s*v|mv)"
 
     # "Behind" and "making" as standalone video-type markers, catching
     # label-channel shapes like "MV Shooting Behind", "Stage Behind",
@@ -42,18 +44,21 @@ BLOCKLIST = re.compile(
     # shapes here rather than loosening the anchor. The filler between
     # anchor and "behind" allows quote marks too (e.g. "'Live Clip' Behind").
     r"|(?:mv|m/v|music\s+video|lyric\s+video|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?)"
-    r"[\s'\"]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
+    r"[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
     r"|behind\s+(?:the\s+)?(?:[\w']+\s+){0,2}?(?:stage|cut)\b"
     r"|mv\s*making|m/v\s*making|making\s+video|making\s+movie"
+    r"|(?:mv|m/v|music\s+video)\s*[\(\[]\s*making\b"
     r"|shooting\s+sketch|shoot\s+sketch|mv\s+sketch"
-    r"|(?:mv|m/v|music\s+video)\s+(?:shoot(?:ing)?|set)\b"
-    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저"
+    r"|(?:mv|m/v|music\s+video)\s*[\(\[]\s*(?:[\w'-]+\s+){0,2}?sketch\b"
+    r"|(?:mv|m/v|music\s+video)\s+(?:shoot(?:ing)?|set|short\s+film|film\s+dialogue)\b"
+    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저|패러디|번외편"
 
     # Phrase-anchored on purpose: "Highlight" is itself a K-pop group, so a
     # bare word match here would reject that artist's entire catalogue.
     # Same reasoning keeps "making" tied to film/of rather than standing
     # alone, which would catch a song like "Making Love".
     r"|highlight\s+(?:clip|medley|video|reel)"
+    r"|(?:mv|m/v|music\s+video)\s+highlight"
     r")\b",
     re.IGNORECASE,
 )
@@ -62,7 +67,8 @@ _PROMOTION_TYPES = re.compile(
     r"\b(?:commentary|코멘터리|리액션|응원법|fanchant"
     r"|release\s+countdown|countdown\s+(?:clock|timer|calendar)"
     r"|poster\s+shooting|md\s*&\s*poster"
-    r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind)\b",
+    r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind"
+    r"|(?:m\s*/\s*v|mv)\s*(?:보기|출연))\b",
     re.IGNORECASE,
 )
 _SINGLE_QUOTED = r"(?<!\w)['‘](?:[^'’\n]|(?<=\w)['’](?=\w))+?['’](?!\w)"
@@ -92,7 +98,9 @@ _COVER_MARKERS = re.compile(
     r"|원곡"
     r"|\b(?:vocal|dance|song|band|piano|acoustic|drum|guitar|live|performance|choreography|stage|mv|m/v)\s+cover\b"
     r"|\bcover(?:ed)?\s+by\b"
+    r"|\bby\s+[^()\[\]|]+\bcover\s+(?:m\s*/\s*v|mv|music\s+video)\b"
     r"|\bcover\s+(?:ver\.?|version|visualizer|project|contest)\b"
+    r"|\bcover\s*\([^)]*(?:m\s*/\s*v|mv|music\s+video)"
     r"|(?:^|[\(\)\[\]\|])\s*cover(?:\s+(?:stage|dance|performance|video|clip|mv|m/v))?(?=\s*[\)\]\|.:+\(@]|$|\s+(?:practice|video|clip|ver\.?|version)\b)"
     r"|\bcover(?=\s*[\)\]\|.:]|$)"
     r")",
@@ -211,14 +219,16 @@ def _prepare_title(title: str) -> tuple[str, str]:
 
 
 def _is_meta_title(norm: str, format_text: str) -> bool:
+    norm_spaced = norm.replace("_", " ")
+    format_spaced = format_text.replace("_", " ")
     return bool(
-        BLOCKLIST.search(norm)
-        or _BTS_BEHIND_RE.search(norm)
-        or _PROMOTION_TYPES.search(format_text)
+        BLOCKLIST.search(norm_spaced)
+        or _BTS_BEHIND_RE.search(norm_spaced)
+        or _PROMOTION_TYPES.search(format_spaced)
     )
 
 
-def _classify_kind(norm: str, format_text: str) -> str:
+def _classify_kind(norm: str, format_text: str, channel_name: str | None = None) -> str:
     if _is_meta_title(norm, format_text):
         return "other"
     text = format_text.replace("_", " ")
@@ -233,9 +243,17 @@ def _classify_kind(norm: str, format_text: str) -> str:
         return "lyric"
     if _LIVE_CLIP_RE.search(text):
         return "stage" if _CONCERT_LIVE_RE.search(text) else "live_clip"
-    if _REHEARSAL_RE.search(text):
+    if _EXPLICIT_STAGE_RE.search(text):
         return "stage"
-    if _EXPLICIT_MV_RE.search(text):
+    mv_text = _MV_VER_MODIFIER_RE.sub(" ", text)
+    if _EXPLICIT_MV_RE.search(mv_text):
+        cover_text = _strip_self_attribution(text, channel_name)
+        if _COVER_MARKERS.search(cover_text) and not _MIRRORED_COVER_CONTEST.search(norm):
+            return "other"
+        if _MV_CAM_FOCUS_RE.search(text):
+            return "performance"
+        if _MV_DERIVED_CLIP_RE.search(text):
+            return "other"
         if _EPISODE_NUMBER_RE.search(norm) and not _OFFICIAL_MV_RE.search(format_text):
             return "other"
         return "mv"
@@ -257,7 +275,7 @@ def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> 
     norm, format_text = _prepare_title(title)
     if _is_meta_title(norm, format_text):
         return True
-    kind = _classify_kind(norm, format_text)
+    kind = _classify_kind(norm, format_text, channel_name=channel_name)
     if kind != "mv" and (_EPISODE_NUMBER_RE.search(norm) or _is_medley_title(norm)):
         return True
     cover_text = _strip_self_attribution(format_text, channel_name)
@@ -302,19 +320,42 @@ _CONCERT_LIVE_RE = re.compile(
 )
 _EXPLICIT_DANCE_RE = re.compile(
     r"(?:\bdance\s+practice\b|\bdance\s+version\b"
-    r"|\bchoreography\s+(?:video|practice|demo|film|m\s*/\s*v|mv|music\s+video)\b)",
+    r"|\bchoreography\s+(?:video|practice|demo|film|m\s*/\s*v|mv|music\s+video)\b"
+    r"|\b(?:m\s*/\s*v|mv|music\s+video)\s+choreography\b(?!\s*(?:ver\.?|version))"
+    r"|안무\s*영상)",
     re.IGNORECASE,
 )
 _EXPLICIT_PERF_RE = re.compile(
     r"(?:\b(?:performance|dance)\s+(?:m\s*/\s*v|mv|music\s+video|video|film)\b"
     r"|\b(?:m\s*/\s*v|mv|music\s+video)\s+performance\s+video\b"
+    r"|\b(?:m\s*/\s*v|mv|music\s+video)\s+performance\b(?!\s*\.?\s*(?:ver\.?|version))"
     r"|\bspecial\s+performance\b|\bperformance\s+practice\b|\bdance\s+performance\b)",
     re.IGNORECASE,
 )
 _VISUALIZER_RE = re.compile(r"\bvisualizer\b", re.IGNORECASE)
-_EXPLICIT_LYRIC_RE = re.compile(r"\blyrics?\s+(?:m\s*/\s*v|mv|music\s+video|video)\b", re.IGNORECASE)
+_EXPLICIT_LYRIC_RE = re.compile(
+    r"(?:\blyrics?\s+(?:m\s*/\s*v|mv|music\s+video|video|ver\.?|version)\b"
+    r"|\b(?:m\s*/\s*v|mv|music\s+video)\s*[\(\[\-\s]*lyrics?\b)",
+    re.IGNORECASE,
+)
 _LIVE_CLIP_RE = re.compile(r"\blive\s+clip\b", re.IGNORECASE)
-_REHEARSAL_RE = re.compile(r"\brehearsal\b", re.IGNORECASE)
+_EXPLICIT_STAGE_RE = re.compile(r"(?:\brehearsal\b|\b(?:encore|showcase)\s+stage\b)", re.IGNORECASE)
+_MV_VER_MODIFIER_RE = re.compile(
+    r"[\(\[]\s*(?:m\s*/\s*v|mv)\s+(?:fix\s+)?ver\.?\s*[\)\]]",
+    re.IGNORECASE,
+)
+_MV_CAM_FOCUS_RE = re.compile(
+    r"(?:\b(?:beat|close[\s-]up|performance)\s+cam\b|\bfocused\b|\(\s*[^)]*\bfocus\s*\)|직캠)",
+    re.IGNORECASE,
+)
+_MV_DERIVED_CLIP_RE = re.compile(
+    r"(?:\b(?:making|photo)\s+music\s+video\b"
+    r"|\b(?:m\s*/\s*v|mv|music\s+video)\s+(?:demo|(?:extra|bonus)\s+cut|solo\s+clip|spin-?off)\b"
+    r"|미공개\s*컷"
+    r"|(?:조회수|만\s*뷰).*?(?:공약|돌파|달성)"
+    r"|(?:m\s*/\s*v|mv)\s*(?:\d[\d,]*\s*)?(?:만\s*(?:조회수|뷰)\s*)?(?:공약|돌파|달성))",
+    re.IGNORECASE,
+)
 _CHOREO_RE = re.compile(r"choreograph", re.IGNORECASE)
 _PERFORMANCE_RE = re.compile(r"\bperformance\s+(?:version|ver\.?)\b", re.IGNORECASE)
 _AUDIO_RE = re.compile(r"(?:\bofficial\s+audio\b|\baudio\b)", re.IGNORECASE)

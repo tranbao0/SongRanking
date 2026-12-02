@@ -292,6 +292,89 @@ class BlockedTitleTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(mv_filter.video_kind(title), expected)
 
+    def test_non_mv_uploads_mentioning_mv_lose_mv_kind_without_blocking_songs(self):
+        song_non_mvs = (
+            ("LEE JIN HYUK (이진혁) '5K' 안무 영상 (MV ver.)", "dance_practice"),
+            ("82MAJOR(82메이저) ‘뭘 봐 (TAKEOVER)’ MV CHOREOGRAPHY", "dance_practice"),
+            ("[Special] ONEUS(원어스) - '태양이 떨어진다 (Twilight)' MV 공약 스페셜 안무 영상", "dance_practice"),
+            ("EVERGLOW - 'SLAY' M/V Performance", "performance"),
+            ("포레스텔라(FORESTELLA) - 'Save our lives' M/V Bae Doohoon BEAT Cam (Moonlight/Fixed ver.)", "performance"),
+            ("[CHEN-LOG] ‘우리 어떻게 할까요’ MV – Close Up Cam", "performance"),
+            ("VERIVERY - 반할 수밖에 (DIY M/V 상영회 직캠 ver.)", "performance"),
+            ("정승환 '언제라도 어디에서라도' M/V Special Video (정승환 Focus) | Jung Seung Hwan 'Whenever Wherever'", "performance"),
+            ("Dreamcatcher(드림캐쳐) 'BONVOYAGE (Farewell Ver.)' MV (Lyrics)", "lyric"),
+            ("[MV] 차은우(CHAEUNWOO)(ASTRO) _ 'Focus on me' Official Music Video (Lyric ver.)", "lyric"),
+            ("신진주 (JIN JU) - 매화꽃, 봄 (Hoa Mai, Xuân) | MV Lyrics", "lyric"),
+            ("BTS (방탄소년단) 'FAKE LOVE' Self MV @Music Bank Encore stage", "stage"),
+            ("JONGHYUN 종현 '데자-부 (Déjà-Boo) (feat. Zion.T)' MV (Showcase Stage @SMTOWN THEATRE)", "stage"),
+            ("N.Flying (엔플라잉) – 봄이 부시게 (Spring Memories) 김재현 Focused (M/V ver.)", "other"),
+            ("UP10TION(업텐션) Destiny (M/V Fix ver.)", "other"),
+            ("IVE 아이브 'ELEVEN' MV EXTRA CUT", "other"),
+            ("ZEROBASEONE (제로베이스원) 'NOW OR NEVER' MV BONUS CUT", "other"),
+            ("Jackson Wang - Cruel (MV Demo)", "other"),
+            ("BIGBANG - 'LOSER' M/V SOLO CLIP : T.O.P", "other"),
+            ('DAY6 "Beautiful Feeling" M/V Spin-off (Studio ver.)', "other"),
+            ("TWICE「STAY BY MY SIDE」Making Music Video", "other"),
+            ("이예준 - 약속 (Photo Music Video)", "other"),
+            ("TRI.BE(트라이비) 둠둠타(DOOM DOOM TA) MV 500만뷰 달성🎉", "other"),
+        )
+        for title, expected in song_non_mvs:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), expected)
+                self.assertFalse(is_blocked_title(title))
+
+    def test_meta_and_cover_uploads_mentioning_mv_are_blocked_and_other(self):
+        meta_or_cover = (
+            "Out of Touch GTA 6 | Hall & Oates Cover | GTA VI Music Video",
+            "YOO BYUNG JAE - '센치해(SENTIMENTAL)' BY WINNER COVER M/V",
+            "Baby One More Time Cover (Cinematic Music Video) Eve Rak",
+            "임재범 (Yim Jae Beum) - 여행자 (Traveler) MV (Behind.Ver)",
+            "BEAST - '아름다운 밤이야' Music Video (Making Ver)",
+            "골든차일드(Golden Child) '나침반' MV(Sketch ver.)",
+            "BOYNEXTDOOR (보이넥스트도어) [WHO!] MV Highlight",
+            '"락 (樂) (LALALALA)" M/V | [Stray Kids : Docuseries]',
+            "JEONGHAN X WONWOO (SEVENTEEN) '어젯밤 (Guitar by 박주원)' Official MV｜Director's Note",
+            "Gain's Sixth Sense(Unseen in the MV)",
+            "선미(SUNMI) 'STRANGER' MV Short Film : Who is STRANGER #1 - Writer's block",
+            "[MV] SOHEE(소희) _ Lady Monster (MV Film Dialogue)",
+            "[황민호] 박진영 (J.Y.Park) 'FEVER' M/V PARODY 뮤비패러디",
+            "[FMV] 산이 LOVESICK M/V by 김종선",
+            "쉬는 시간 소울 형들이랑 'HIGH BEAM' MV 보기 | Xtra",
+            "14년을 함께한 반려견과 MV 출연  (오래있어줘-조정민X아크)",
+            "[OMG MV-번외편] SoYou(소유), Kwon Soonil(권순일), Park Yongin(박용인)(Urban Zakapa) _ The Space Between(틈)",
+        )
+        for title in meta_or_cover:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), "other")
+                self.assertTrue(is_blocked_title(title))
+
+    def test_underscore_joined_meta_titles_are_blocked_and_other(self):
+        for title in (
+            "길구봉구(GB9) - HIGHLIGHT MEDLEY_Lyric ver.",
+            "오마이걸(OH MY GIRL)_비밀정원(Secret Garden)_MV Making",
+            "SHINHWA 13TH - TOUCH_MV TEASER_CLIP#1_MINWOO & ERIC",
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), "other")
+                self.assertTrue(is_blocked_title(title))
+
+    def test_official_mvs_with_trailing_metadata_keep_mv_kind(self):
+        official_mvs = (
+            'ITZY "WANNABE" M/V @ITZY',
+            "RIIZE 라이즈 'Inside My Love' MV | ODYSSEY - The 1st Album",
+            "LE SSERAFIM (르세라핌) 'Perfect Night' OFFICIAL M/V with OVERWATCH 2",
+            "BTS (방탄소년단) 'Life Goes On' Official MV : in the forest",
+            "서태지(SEOTAIJI) - 모아이(MOAI) M/V (4k)",
+            "VERIVERY - '딱 잘라서 말해 (From Now)' DIY M/V (Produced by VERIVERY)",
+            "TEEN TOP - CLAP ENCORE (박수 앙코르) MV",
+            "ILLIT (아일릿) 'bomb' Brand Film (little monster MV)",
+            "A.C.E (에이스) - UNDER COVER M/V",
+        )
+        for title in official_mvs:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), "mv")
+                self.assertFalse(is_blocked_title(title))
+
 
 if __name__ == "__main__":
     unittest.main()
