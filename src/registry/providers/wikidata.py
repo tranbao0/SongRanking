@@ -26,10 +26,19 @@ _BACKOFF_BASE = 2.0
 
 # One YouTube channel ID (P2397) per artist is typical; genre (P136) subclass
 # reasoning (P279*) catches artists tagged with a more specific sub-genre.
+# Require at least one country, language, work-location, group-origin, or
+# genre-language Wikipedia anchor so mistagged foreign acts do not enter.
 _QUERY = """
 SELECT ?artist ?artistLabel ?youtubeChannel WHERE {{
   ?artist wdt:P136/wdt:P279* wd:{genre_qid} .
   ?artist wdt:P2397 ?youtubeChannel .
+  FILTER(
+    EXISTS {{ ?artist (wdt:P495|wdt:P27|wdt:P17) wd:{country_qid} }}
+    || EXISTS {{ ?artist wdt:P1412 wd:{lang_qid} }}
+    || EXISTS {{ ?artist wdt:P937/wdt:P17* wd:{country_qid} }}
+    || EXISTS {{ ?artist wdt:P463/wdt:P495 wd:{country_qid} }}
+    || EXISTS {{ ?sitelink schema:about ?artist ; schema:isPartOf <https://{wiki_prefix}.wikipedia.org/> }}
+  )
   SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,mul". }}
 }}
 """
@@ -44,6 +53,11 @@ _HEADERS = {
 GENRE_QIDS = {
     "kpop": "Q213665",
     "jpop": "Q131578",
+}
+
+_GENRE_ANCHORS = {
+    "kpop": {"country_qid": "Q884", "lang_qid": "Q9176", "wiki_prefix": "ko"},
+    "jpop": {"country_qid": "Q17", "lang_qid": "Q5287", "wiki_prefix": "ja"},
 }
 
 _QID_RE = re.compile(r"Q\d+$")
@@ -87,7 +101,8 @@ def discover_channels(genre: str) -> list[dict]:
     if genre_qid is None:
         return []
 
-    bindings = _query_bindings(_QUERY.format(genre_qid=genre_qid))
+    anchor = _GENRE_ANCHORS[genre]
+    bindings = _query_bindings(_QUERY.format(genre_qid=genre_qid, **anchor))
 
     missing = sorted({
         row.get("artist", {}).get("value", "")

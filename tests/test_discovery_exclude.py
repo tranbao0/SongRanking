@@ -142,6 +142,17 @@ class RealExcludeFileTest(unittest.TestCase):
             with self.subTest(channel_id=channel_id):
                 self.assertTrue(channel_id.startswith("UC"))
 
+    def test_known_non_kpop_wikidata_channels_are_excluded(self):
+        ids = discovery._excluded_channel_ids("kpop")
+        for channel_id in (
+            "UC-6lK20fJE_YVW_nshsDwaA",  # El Bogueto
+            "UCmge8Zf3Pu4pmWdpDDBG1Qw",  # Eve Rak
+            "UCES2WzhPIl9BkvA2nnCRGlw",  # KAJ
+            "UCGZg4ZMd0Xr4Q8W42N9d5Kw",  # Markus VMG
+        ):
+            with self.subTest(channel_id=channel_id):
+                self.assertIn(channel_id, ids)
+
 
 if __name__ == "__main__":
     unittest.main()
