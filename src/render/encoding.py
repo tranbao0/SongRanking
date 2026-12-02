@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from render.overlay import (
-    build_overlay_image, build_song_filter_complex, build_transition_filter_complex,
+    badge_geometry, build_overlay_image, build_song_filter_complex,
+    build_transition_filter_complex, extract_beat_envelope, render_badge_animation,
 )
 from shared import config, ytdlp_throttle
 from shared.youtube_api import extract_video_id
@@ -129,15 +130,18 @@ def _trim_input_args(raw_clip, trim_start=0.0, trim_duration=None):
 # the compilation's single audio track directly from the raw clips.
 def _build_song_video_cmd(codec, raw_clip, overlay_png, cw, ch, fps, trim_start, trim_duration,
                           overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
-                          out_path):
+                          out_path, badge_mov=None, badge_pos=None, badge_start=0.0, badge_end=None):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    badge_inputs = ["-i", badge_mov] if badge_mov else []
     return [
         "ffmpeg",
         *_trim_input_args(raw_clip, trim_start, trim_duration),
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
+        *badge_inputs,
         "-filter_complex", build_song_filter_complex(
             cw, ch, fps, overlay_enter, overlay_exit, overlay_duration,
             lead_bare, trail_bare, trim_duration,
+            badge_pos=badge_pos, badge_start=badge_start, badge_end=badge_end,
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -825,6 +829,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
     overlay_png = f"{clips_dir}/overlay_{slug}_rank{rank}.png"
+    has_badge   = bool(entry_type and entry_type in style.get("badge_types", {}))
+    badge_mov   = None
 
     _log(f"  [rank {rank}] Rendering overlay...")
     img = build_overlay_image(
@@ -834,6 +840,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         views=views, entry_type=entry_type,
         views_gained=views_gained,
         rank_change=rank_change,
+        include_badge=not has_badge,
     )
     img.save(overlay_png)
 
@@ -848,33 +855,48 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     # intro/outro pacing aligns with interior crossfades.
     boundary_duration   = transition_cfg.get("duration", 1.0)
 
-    full_dur = _cached_duration(raw_clip)
-    if full_dur is None:
-        raise RuntimeError(f"OVERLAY failed: rank {rank} raw clip has no readable duration (corrupt/empty download).")
-    window_start = head_trim
-    window_end   = full_dur - tail_trim
-    window_dur   = window_end - window_start
-    lead_bare    = boundary_duration if head_trim == 0 else 0.0
-    trail_bare   = boundary_duration if tail_trim == 0 else 0.0
-    static_start = window_start + lead_bare + overlay_duration
-    static_end   = window_end - trail_bare - overlay_duration
-    if static_end <= static_start:
-        raise RuntimeError(
-            f"OVERLAY failed: clip for rank {rank} ({full_dur:.2f}s) is too short "
-            f"to fit a {overlay_duration}s overlay transition on each side."
-        )
-
     try:
+        full_dur = _cached_duration(raw_clip)
+        if full_dur is None:
+            raise RuntimeError(f"OVERLAY failed: rank {rank} raw clip has no readable duration (corrupt/empty download).")
+        window_start = head_trim
+        window_end   = full_dur - tail_trim
+        window_dur   = window_end - window_start
+        lead_bare    = boundary_duration if head_trim == 0 else 0.0
+        trail_bare   = boundary_duration if tail_trim == 0 else 0.0
+        static_start = window_start + lead_bare + overlay_duration
+        static_end   = window_end - trail_bare - overlay_duration
+        if static_end <= static_start:
+            raise RuntimeError(
+                f"OVERLAY failed: clip for rank {rank} ({full_dur:.2f}s) is too short "
+                f"to fit a {overlay_duration}s overlay transition on each side."
+            )
+
+        video_args = (
+            raw_clip, overlay_png, cw, ch, fps, window_start, window_dur,
+            overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
+            final_clip,
+        )
+        if has_badge:
+            badge_mov = f"{clips_dir}/badge_{slug}_rank{rank}.mov"
+            badge_start = lead_bare + overlay_duration * 0.52
+            badge_end = window_dur - trail_bare - 0.05
+            badge_dur = badge_end - badge_start
+            _, bx, by = badge_geometry(style)
+            beat_env = extract_beat_envelope(raw_clip, window_start + badge_start, badge_dur, fps=fps)
+            render_badge_animation(style, entry_type, badge_dur, fps, badge_mov, beat_envelope=beat_env)
+            video_args = (*video_args, badge_mov, (bx, by), badge_start, badge_end)
+
         _run_ffmpeg(
             _build_song_video_cmd, codec,
-            (raw_clip, overlay_png, cw, ch, fps, window_start, window_dur,
-             overlay_enter, overlay_exit, overlay_duration, lead_bare, trail_bare,
-             final_clip),
+            video_args,
             f"OVERLAY[rank {rank}]",
         )
     finally:
         if os.path.exists(overlay_png):
             os.remove(overlay_png)
+        if badge_mov and os.path.exists(badge_mov):
+            os.remove(badge_mov)
 
     _log(f"  [rank {rank}] Done -> {final_clip}")
     return final_clip

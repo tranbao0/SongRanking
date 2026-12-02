@@ -275,6 +275,91 @@ class BadgeSmoothingTest(unittest.TestCase):
         self.assertEqual(left_sample, (*core_rgb, 255))
         self.assertEqual(right_sample, (*core_rgb, 255))
 
+    def test_include_badge_false_omits_badge_from_bar_image(self):
+        import copy
+
+        style = copy.deepcopy(overlay.load_style())
+        style["bar"]["opacity"] = 0.0
+        img = overlay.build_overlay_image(
+            style,
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="highest_jump", views_gained=1_234_567, rank_change="↑3",
+            include_badge=False,
+        )
+        box, bx, by = overlay.badge_geometry(style)
+        crop = img.crop((bx, by, bx + box, by + box))
+        self.assertIsNone(crop.getbbox())
+
+    def test_bar_left_spine_and_top_rail_render_cleanly(self):
+        style = overlay.load_style()
+        img = overlay.build_overlay_image(
+            style,
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="", views_gained=None, rank_change="↑3",
+        )
+        bar = style["bar"]
+        bar_bottom = style["canvas"]["height"] - bar["bottom_margin"]
+        bar_top = bar_bottom - bar["solid_height"]
+        mid_y = (bar_top + bar_bottom) // 2
+        spine_px = img.getpixel((3, mid_y))
+        # Left spine picks up the gold rank accent cleanly over the dark bar.
+        self.assertGreater(spine_px[0], 220)
+        self.assertGreater(spine_px[1], 170)
+        self.assertLess(spine_px[2], 70)
+        # Top rail starts flush right of the spine and brightens the top edge.
+        rail_px = img.getpixel((bar["spine_width"] + 20, bar_top))
+        below_px = img.getpixel((bar["spine_width"] + 20, bar_top + 10))
+        self.assertGreater(rail_px[0], below_px[0])
+
+    def test_detached_badge_animation_rotates_and_pulses_outer_rings(self):
+        style = overlay.load_style()
+        f_form = overlay.render_badge_frame(style, "highest_jump", 0.12, 5.0, scale=2)
+        f_hold_a = overlay.render_badge_frame(style, "highest_jump", 1.5, 5.0, beat=0.0, scale=2)
+        f_hold_b = overlay.render_badge_frame(style, "highest_jump", 2.5, 5.0, beat=0.0, scale=2)
+        f_beat = overlay.render_badge_frame(style, "highest_jump", 1.5, 5.0, beat=1.0, scale=2)
+        f_exit = overlay.render_badge_frame(style, "highest_jump", 4.92, 5.0, scale=2)
+
+        self.assertNotEqual(f_form.tobytes(), f_hold_a.tobytes())
+        self.assertNotEqual(f_hold_a.tobytes(), f_hold_b.tobytes())
+        self.assertNotEqual(f_hold_a.tobytes(), f_beat.tobytes())
+        self.assertNotEqual(f_hold_a.tobytes(), f_exit.tobytes())
+
+        # Core pixel stays flat and identical under beat pulse (only outer rings expand).
+        cx = f_hold_a.width // 2
+        cy = f_hold_a.height // 2
+        self.assertEqual(f_hold_a.getpixel((cx - 56, cy)), f_beat.getpixel((cx - 56, cy)))
+        # Beat pulse pushes outer ring pixels farther from center.
+        self.assertGreater(f_beat.getbbox()[2], f_hold_a.getbbox()[2])
+
+    def test_extract_beat_envelope_detects_bass_hits(self):
+        import array
+        import math
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "kick.wav"
+            sr = 48000
+            samples = array.array("h")
+            # 2s clip: loud 80 Hz burst at 0.5-0.65s and 1.3-1.45s, silent elsewhere.
+            for i in range(sr * 2):
+                t = i / sr
+                active = (0.5 <= t <= 0.65) or (1.3 <= t <= 1.45)
+                val = int(28000 * math.sin(2 * math.pi * 80 * t)) if active else 0
+                samples.append(val)
+            with wave.open(str(wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(samples.tobytes())
+            env = overlay.extract_beat_envelope(str(wav), 0.0, 2.0, fps=30)
+            self.assertEqual(len(env), 60)
+            self.assertLess(max(env[:12]), 0.1)
+            self.assertGreater(max(env[14:22]), 0.6)
+            self.assertGreater(max(env[38:46]), 0.6)
+
     def test_all_badge_types_render_cleanly(self):
         style = overlay.load_style()
         for entry_type in style["badge_types"]:
