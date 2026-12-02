@@ -545,7 +545,7 @@ class EncodeSongSinglePassTest(unittest.TestCase):
             },
         }
         p1 = mock.patch.object(encoding, "build_overlay_image", return_value=mock.Mock(save=mock.Mock()))
-        p1.start(); self.addCleanup(p1.stop)
+        self.overlay_mock = p1.start(); self.addCleanup(p1.stop)
         p2 = mock.patch.object(encoding, "_cached_duration", return_value=20.0)
         p2.start(); self.addCleanup(p2.stop)
         p3 = mock.patch.object(encoding.os.path, "exists", return_value=True)
@@ -615,6 +615,22 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         self.assertEqual(video_args[12], 51)   # in_end_frame
         self.assertEqual(video_args[13], 556)  # out_start_frame
         self.assertEqual(video_args[14], 570)  # out_end_frame
+
+    def test_unranked_encode_forwards_ranked_false_and_skips_badge(self):
+        with mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg, \
+             mock.patch.object(encoding, "render_badge_animation") as badge_anim, \
+             mock.patch.object(encoding, "extract_beat_envelope") as beat_env:
+            self._encode(entry_type="highest_jump", ranked=False)
+
+        badge_anim.assert_not_called()
+        beat_env.assert_not_called()
+        self.assertIs(self.overlay_mock.call_args.kwargs["ranked"], False)
+        self.assertEqual(
+            [c.kwargs["ranked"] for c in self.bar_anim_mock.call_args_list],
+            [False, False],
+        )
+        # Only 16 base video_args (no badge input arguments appended).
+        self.assertEqual(len(run_ffmpeg.call_args.args[2]), 16)
 
     def test_a_failing_video_encode_still_cleans_up_and_raises(self):
         def _fake_run_ffmpeg(build_cmd, codec, args, error_label):

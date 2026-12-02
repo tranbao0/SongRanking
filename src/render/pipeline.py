@@ -346,7 +346,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             views_gained=song["_views_gained"],
             rank_change=song["_rank_change"],
             codec=codec, head_trim=head_trim, tail_trim=tail_trim,
-            clips_dir=clips_dir,
+            clips_dir=clips_dir, ranked=ranked,
         )
         enc_times[song["rank"]] = time.monotonic() - t0
         return result

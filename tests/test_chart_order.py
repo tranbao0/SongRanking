@@ -165,6 +165,7 @@ class ChartPipelineOrderTest(unittest.TestCase):
         by_title = {e["title"]: e for e in encoded}
         self.assertEqual(by_title["High"]["rank"], "1")
         self.assertEqual(by_title["Low"]["rank"], "2")
+        self.assertIs(by_title["High"]["ranked"], True)
         self.assertEqual(concatenated, ["seg_2_Low.mp4", "seg_1_High.mp4"])
         self.assertEqual([(r["rank"], r["title"]) for r in rows], [("1", "High"), ("2", "Low")])
         badges_spy.assert_called_once()
@@ -196,6 +197,8 @@ class ChartPipelineOrderTest(unittest.TestCase):
         self.assertEqual(by_title["Newer Release"]["entry_type"], "")
         self.assertEqual(by_title["Newer Release"]["rank_change"], "")
         self.assertEqual(by_title["Newer Release"]["peak"], "")
+        self.assertIs(by_title["Newer Release"]["ranked"], False)
+        self.assertIs(by_title["Older Hit"]["ranked"], False)
         self.assertEqual(concatenated, ["seg_2_Older Hit.mp4", "seg_1_Newer Release.mp4"])
         self.assertEqual([r["last_rank"] for r in rows], ["", ""])
         self.assertEqual([r["peak"] for r in rows], ["", ""])
@@ -427,6 +430,7 @@ class ChartPipelineOrderTest(unittest.TestCase):
         by_title = {e["title"]: e for e in encoded}
         self.assertEqual(by_title["High"]["rank"], "1")
         self.assertEqual(by_title["Low"]["rank"], "2")
+        self.assertIs(by_title["High"]["ranked"], True)
         self.assertEqual(concatenated, ["seg_2_Low.mp4", "seg_1_High.mp4"])
         self.assertEqual([(r["rank"], r["last_rank"], r["peak"], r["title"]) for r in rows],
                          [("1", "1", "1", "High"), ("2", "2", "2", "Low")])

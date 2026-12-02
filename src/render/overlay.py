@@ -894,7 +894,7 @@ def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg):
 
 
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
-                      views, views_gained=None, rank_change=""):
+                      views, views_gained=None, rank_change="", ranked=True):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -948,24 +948,32 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     tmp_draw = ImageDraw.Draw(backdrop)
     r = style["rank"]
-    rank_font = _font(fb, r["fontsize"])
-    rank_text = f"{rank}."
-    rank_w, rank_h = _measure(tmp_draw, rank_font, rank_text)[2:]
-
-    next_x = left_x + rank_w
-    rc_img = None
-    if rank_change:
-        rc = style["rank_change"]
-        rc_dir, rc_amount = _parse_rank_change(rank_change)
-        rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
-        next_x += rc["chip_gap"] + rc_img.width
-
     d = style["divider"]
-    div_x = next_x + d["gap"]
-
     t = style["title"]
-    text_x = div_x + d["gap"]
-    max_title_w = right_x - text_x - t["max_width_reserve"]
+
+    rank_font = None
+    rank_text = ""
+    rank_w = rank_h = 0
+    rc_img = None
+    div_x = None
+    if ranked:
+        rank_font = _font(fb, r["fontsize"])
+        rank_text = f"{rank}."
+        rank_w, rank_h = _measure(tmp_draw, rank_font, rank_text)[2:]
+
+        next_x = left_x + rank_w
+        if rank_change:
+            rc = style["rank_change"]
+            rc_dir, rc_amount = _parse_rank_change(rank_change)
+            rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
+            next_x += rc["chip_gap"] + rc_img.width
+
+        div_x = next_x + d["gap"]
+        text_x = div_x + d["gap"]
+        max_title_w = right_x - text_x - t["max_width_reserve"]
+    else:
+        text_x = left_x
+        max_title_w = right_x - text_x
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
@@ -995,8 +1003,9 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     block_bottom = row2_y + value_h
 
     rank_center_y = (row1_y + block_bottom) / 2
-    rank_y = max(content_top, min(rank_center_y - rank_h / 2, content_bottom - rank_h))
-    rank_center_y = rank_y + rank_h / 2
+    if ranked:
+        rank_y = max(content_top, min(rank_center_y - rank_h / 2, content_bottom - rank_h))
+        rank_center_y = rank_y + rank_h / 2
 
     # Composite subtle rank panel and fading top/bottom rails onto backdrop.
     spine_w = bar.get("spine_width", 0)
@@ -1004,7 +1013,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         acc = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         ad = ImageDraw.Draw(acc)
         panel_alpha = bar.get("rank_panel_alpha", 0)
-        if panel_alpha > 0:
+        if ranked and panel_alpha > 0:
             panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
             ad.rectangle([spine_w, bar_top_l, int(div_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
         rail_w = cw - spine_w
@@ -1031,19 +1040,21 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         )
 
     # ── Rank + movement chevron layer ───────────────────────────────────────
-    rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     shadow_off = r["shadow_offset"]
     text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
-    _draw_text(ImageDraw.Draw(sh_layer), left_x + shadow_off[0], rank_y + shadow_off[1],
-               rank_text, rank_font, text_shadow_rgba)
-    rank_layer.alpha_composite(sh_layer, (0, 0))
-    _draw_text(ImageDraw.Draw(rank_layer), left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
-    if rc_img is not None:
-        rc = style["rank_change"]
-        rc_x = int(round(left_x + rank_w + rc["chip_gap"]))
-        rc_y = int(round(rank_center_y - rc_img.height / 2))
-        rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
+    rank_layer = None
+    if ranked:
+        rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        _draw_text(ImageDraw.Draw(sh_layer), left_x + shadow_off[0], rank_y + shadow_off[1],
+                   rank_text, rank_font, text_shadow_rgba)
+        rank_layer.alpha_composite(sh_layer, (0, 0))
+        _draw_text(ImageDraw.Draw(rank_layer), left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
+        if rc_img is not None:
+            rc = style["rank_change"]
+            rc_x = int(round(left_x + rank_w + rc["chip_gap"]))
+            rc_y = int(round(rank_center_y - rc_img.height / 2))
+            rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
     # ── Row 1 layer: title + "by" + artist ──────────────────────────────────
     row1_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
@@ -1073,7 +1084,8 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "views":    f"{int(views):,}",
     }
     cx = text_x
-    for item in st["items"]:
+    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    for item in stat_items:
         key = item["key"]
         value_text = str(values[key])
         lh = _measure(r2_draw, label_font, item["label"])[3]
@@ -1086,7 +1098,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         vw, _ = _draw_text(r2_draw, cx, row2_center_y - vh / 2, value_text, value_font, _rgba(item["value_color"]))
         cx += vw
 
-        if key == "views" and views_gained is not None:
+        if ranked and key == "views" and views_gained is not None:
             sign = "+" if views_gained >= 0 else ""
             delta_text = f" ({sign}{views_gained:,})"
             delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
@@ -1103,8 +1115,9 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     base_plane.alpha_composite(spine_layer, (0, 0))
 
     content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    _draw_divider_on(content_plane, div_x, row1_y, block_bottom, d)
-    content_plane.alpha_composite(rank_layer, (0, 0))
+    if ranked:
+        _draw_divider_on(content_plane, div_x, row1_y, block_bottom, d)
+        content_plane.alpha_composite(rank_layer, (0, 0))
     content_plane.alpha_composite(row1_layer, (0, 0))
     content_plane.alpha_composite(row2_layer, (0, 0))
 
@@ -1223,7 +1236,7 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
-                         mode="enter", duration=0.7, fps=30, out_path):
+                         mode="enter", duration=0.7, fps=30, out_path, ranked=True):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -1233,6 +1246,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         style, rank=rank, title=title, artist=artist, peak=peak,
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
+        ranked=ranked,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -1273,7 +1287,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
 
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, entry_type="", views_gained=None, rank_change="",
-                         include_badge=True):
+                         include_badge=True, ranked=True):
     """
     Render the full bottom-bar overlay as an RGBA PNG-ready image, sized to the
     style's canvas. Uses the shared bar layer builder so the static hold matches
@@ -1283,6 +1297,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         style, rank=rank, title=title, artist=artist, peak=peak,
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
+        ranked=ranked,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]
@@ -1294,7 +1309,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     img.alpha_composite(strip, (0, band_top))
 
     badge_types = style.get("badge_types", {})
-    if include_badge and entry_type and entry_type in badge_types:
+    if ranked and include_badge and entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
         badge_layer = _render_badge(style["font_bold"], bg, bt)

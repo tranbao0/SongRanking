@@ -838,7 +838,7 @@ class SongPiece:
 
 def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
-                codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR):
+                codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -858,7 +858,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     overlay_png = f"{clips_dir}/overlay_{slug}_rank{rank}.png"
     bar_in_mov  = f"{clips_dir}/bar_in_{slug}_rank{rank}.mov"
     bar_out_mov = f"{clips_dir}/bar_out_{slug}_rank{rank}.mov"
-    has_badge   = bool(entry_type and entry_type in style.get("badge_types", {}))
+    has_badge   = bool(ranked and entry_type and entry_type in style.get("badge_types", {}))
     badge_mov   = None
 
     _log(f"  [rank {rank}] Rendering overlay...")
@@ -870,6 +870,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         views_gained=views_gained,
         rank_change=rank_change,
         include_badge=not has_badge,
+        ranked=ranked,
     )
     img.save(overlay_png)
 
@@ -912,12 +913,14 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
+            ranked=ranked,
         )
         render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
+            ranked=ranked,
         )
 
         badge_pos = None
