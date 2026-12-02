@@ -280,6 +280,7 @@ Charts are configuration in `data/charts.yaml`. Each entry:
   genre: kpop                 # must match a genre channels are tracked under
   metric: gained               # cumulative | gained | newest
   window_days: 7                # only used by "gained"; use null otherwise
+  published_within_days: null   # optional; keep only songs released in the last N days
   views_delta_days: null        # overlay "views gained" baseline retention; 30 = monthly
   limit: 50                     # how many songs to include
 ```
