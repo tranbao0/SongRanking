@@ -164,7 +164,6 @@ class BarTypographyAndToneTest(unittest.TestCase):
         neutral_rgba = (*self.NEUTRAL_TONE, 255)
         same_fills = capture_draws("\u2014")
         for text in (
-            "(\u2014)",
             self.style["title"]["separator"],
             "AESPA",
             "RELEASED:",
@@ -175,18 +174,72 @@ class BarTypographyAndToneTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(same_fills[text], neutral_rgba)
+        self.assertNotIn("(\u2014)", same_fills)
 
         up_fills = capture_draws("↑3")
-        self.assertEqual(up_fills["(↑3)"], (*self.style["rank_change"]["color_up"], 255))
+        self.assertEqual(up_fills["3"], (*self.style["rank_change"]["color_up"], 255))
+        self.assertNotIn("(↑3)", up_fills)
 
         down_fills = capture_draws("↓12")
-        self.assertEqual(down_fills["(↓12)"], (*self.style["rank_change"]["color_down"], 255))
+        self.assertEqual(down_fills["12"], (*self.style["rank_change"]["color_down"], 255))
+        self.assertNotIn("(↓12)", down_fills)
+
+
+class RankChangeMarkAndDividerTest(unittest.TestCase):
+    """Verify unboxed chevron marks and alpha-safe divider and shadow compositing."""
+
+    def setUp(self):
+        self.style = overlay.load_style()
+
+    def test_steady_mark_draws_in_neutral_tone_and_empty_draws_nothing(self):
+        import copy
+
+        style = copy.deepcopy(self.style)
+        style["bar"]["opacity"] = 0.0
+        same_img = overlay.build_overlay_image(
+            style,
+            rank=8, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="", views_gained=None, rank_change="\u2014",
+        )
+        empty_img = overlay.build_overlay_image(
+            style,
+            rank=8, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="", views_gained=None, rank_change="",
+        )
+        self.assertNotEqual(same_img.tobytes(), empty_img.tobytes())
+        mark = overlay._render_rank_change_mark(
+            style["font_bold"], style["rank_change"], "same", ""
+        )
+        center_px = mark.getpixel((mark.width // 2, mark.height // 2))
+        for got, want in zip(center_px[:3], style["rank_change"]["color_same"]):
+            self.assertAlmostEqual(got, want, delta=1)
+        self.assertGreater(center_px[3], 200)
+
+    def test_divider_and_rank_shadow_do_not_lower_bar_alpha(self):
+        img = overlay.build_overlay_image(
+            self.style,
+            rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            entry_type="", views_gained=None, rank_change="↑12",
+        )
+        bar = self.style["bar"]
+        ch = self.style["canvas"]["height"]
+        bar_bottom = ch - bar["bottom_margin"]
+        bar_top = bar_bottom - bar["solid_height"]
+        mid_y = (bar_top + bar_bottom) // 2
+
+        # Every pixel across the rank, chevron, and divider zone must stay at
+        # least as opaque as the solid bar itself (no alpha-overwrite slit).
+        alphas = [img.getpixel((x, mid_y))[3] for x in range(bar["margin_left"], 420)]
+        self.assertGreater(min(alphas), 160)
 
 
 class BadgeSmoothingTest(unittest.TestCase):
-    """Verify the badge circle and ring have smooth antialiased edges."""
+    """Verify the flat circular arc badge has smooth edges, flat colors, and renders all types."""
 
-    def test_badge_outer_edge_has_intermediate_alpha_steps(self):
+    def test_badge_outer_edge_has_intermediate_alpha_steps_and_flat_core(self):
         import copy
 
         style = copy.deepcopy(overlay.load_style())
@@ -202,27 +255,37 @@ class BadgeSmoothingTest(unittest.TestCase):
         dia = bg["diameter"]
         cw = style["canvas"]["width"]
         center_x = cw - bg["margin_right"] - dia // 2
-        x0 = center_x - dia // 2 - 4
-        x1 = center_x + dia // 2 + 4
-        ring_alpha = bg["ring_alpha"]
+        x0 = center_x - dia // 2 - 20
+        x1 = center_x + dia // 2 + 20
 
-        # Sample the badge column band; bar opacity is 0 so only badge pixels are non-zero.
         crop = img.crop((x0, style["canvas"]["height"] - 400, x1, style["canvas"]["height"]))
         alphas = set(crop.getchannel("A").tobytes())
-        outer_mid = [a for a in alphas if 0 < a < ring_alpha]
-        inner_mid = [a for a in alphas if ring_alpha < a < 255]
+        mid_alphas = [a for a in alphas if 0 < a < 255]
+        self.assertGreaterEqual(len(mid_alphas), 30)
 
-        self.assertGreaterEqual(len(outer_mid), 20)
-        self.assertGreaterEqual(len(inner_mid), 20)
-        # Interior away from text stays exact badge fill color.
-        bbox = crop.getbbox()
-        self.assertIsNotNone(bbox)
-        interior_x = (bbox[0] + bbox[2]) // 2
-        interior_y = bbox[1] + bg["ring_width"] + 15
-        self.assertEqual(
-            crop.getpixel((interior_x, interior_y)),
-            (*style["badge_types"]["new_entry"]["color"], 255),
-        )
+        # Sample two interior points inside the flat core away from text and bars
+        # to confirm uniform flat signature color (no gradient shading).
+        core_rgb = tuple(style["badge_types"]["new_entry"]["color"])
+        bar = style["bar"]
+        bar_bottom = style["canvas"]["height"] - bar["bottom_margin"]
+        bar_top = bar_bottom - bar["solid_height"]
+        center_y = (bar_top + bar_bottom) // 2
+        left_sample = img.getpixel((center_x - 56, center_y))
+        right_sample = img.getpixel((center_x + 56, center_y))
+        self.assertEqual(left_sample, (*core_rgb, 255))
+        self.assertEqual(right_sample, (*core_rgb, 255))
+
+    def test_all_badge_types_render_cleanly(self):
+        style = overlay.load_style()
+        for entry_type in style["badge_types"]:
+            with self.subTest(entry_type=entry_type):
+                img = overlay.build_overlay_image(
+                    style,
+                    rank=2, title="Kill This Love", artist="BLACKPINK", peak=1,
+                    release_date="2019.04.04", months_on_chart=91, views=2_000_000_000,
+                    entry_type=entry_type, views_gained=5_000_000, rank_change="↓4",
+                )
+                self.assertEqual(img.mode, "RGBA")
 
 
 class ResolveFontPathTest(unittest.TestCase):

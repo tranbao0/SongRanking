@@ -37,8 +37,8 @@
   },
 
   "rank_change": {
-    "chip_gap":   29,
-    "fontsize":   29,
+    "chip_gap":   26,
+    "fontsize":   31,
     "color_up":   [110, 231, 183],
     "color_down": [248, 113, 113],
     "color_same": [220, 223, 235]
@@ -79,16 +79,17 @@
   },
 
   "badge": {
-    "diameter":      200,
-    "margin_right":  72,
-    "center_y_offset": 0,
-    "ring_color":    [255, 255, 255],
-    "ring_alpha":    140,
-    "ring_width":    4,
-    "fontsize":      32,
-    "min_fontsize":  19,
-    "line_gap":      5,
-    "text_color":    [255, 255, 255]
+    "diameter":            206,
+    "margin_right":        72,
+    "center_y_offset":     0,
+    "ring_color":          [255, 255, 255],
+    "ring_alpha":          245,
+    "fontsize":            34,
+    "min_fontsize":        20,
+    "kicker_fontsize":     20,
+    "kicker_min_fontsize": 15,
+    "line_gap":            7,
+    "text_color":          [255, 255, 255]
   },
 
   "badge_types": {
