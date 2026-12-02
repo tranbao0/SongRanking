@@ -284,6 +284,7 @@ Charts are configuration in `data/charts.yaml`. Each entry:
   published_within_days: null   # optional; keep only songs released in the last N days
   views_delta_days: null        # overlay "views gained" baseline retention; 30 = monthly
   ranked: true                  # optional; false treats the chart as an ordered list without badges
+  required_video_kinds: null    # optional; keep only songs with an upload of a listed kind
   limit: 50                     # how many songs to include
 ```
 
@@ -292,6 +293,7 @@ Charts are configuration in `data/charts.yaml`. Each entry:
 A value like `30` keeps one fixed `views_baseline` for that many days so gained accumulates across runs in the period, then resets.
 `ranked` defaults to `true`.
 Set `ranked: false` for an ordered list that skips rank movement, peaks, and badges.
+`required_video_kinds` takes a list of video kinds (`mv`, `live_clip`, `audio`, `performance`, `dance_practice`, `stage`, `lyric`, `visualizer`, `other`) and keeps only songs with at least one matching upload.
 
 Adding a chart = adding an entry, for any combination of an existing genre + metric.
 

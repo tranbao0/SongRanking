@@ -144,6 +144,25 @@ class WikidataLabelTest(unittest.TestCase):
         self.assertEqual(result[0]["display_name"], "Artist")
         self.assertEqual(get.call_count, 1)
 
+    def test_query_requires_genre_country_language_group_or_wiki_anchor(self):
+        from registry.providers import wikidata
+        seen_queries = {}
+        for genre in ("kpop", "jpop"):
+            with mock.patch.object(wikidata.requests, "get", return_value=self._response([])) as get:
+                wikidata.discover_channels(genre)
+            seen_queries[genre] = get.call_args.kwargs["params"]["query"]
+
+        for genre, country, lang, wiki in (
+            ("kpop", "wd:Q884", "wd:Q9176", "https://ko.wikipedia.org/"),
+            ("jpop", "wd:Q17", "wd:Q5287", "https://ja.wikipedia.org/"),
+        ):
+            query = seen_queries[genre]
+            self.assertIn("FILTER(", query)
+            self.assertIn(country, query)
+            self.assertIn(lang, query)
+            self.assertIn("wdt:P463/wdt:P495", query)
+            self.assertIn(wiki, query)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@ from datetime import datetime
 from itertools import groupby
 
 from registry import catalog, db, discovery, song_grouping
-from shared.mv_filter import is_blocked_title
+from shared.mv_filter import is_blocked_title, is_explicitly_blocked_title
 
 
 def _title_updates(conn, table, key, title_column):
@@ -33,27 +33,68 @@ def _legacy_uploads(conn):
         return []
 
     rows = conn.execute("""
-        SELECT v.video_id, v.channel_id, v.title,
+        SELECT v.video_id, v.channel_id, v.title, c.display_name,
                EXISTS(SELECT 1 FROM view_snapshots s WHERE s.video_id = v.video_id) AS has_snapshots
         FROM videos v
+        LEFT JOIN channels c ON c.channel_id = v.channel_id
         WHERE v.song_id IS NULL
         ORDER BY v.video_id
     """)
     uploads = []
     for row in rows:
         title = unicodedata.normalize("NFC", row["title"])
-        if row["has_snapshots"] or is_blocked_title(title):
+        if row["has_snapshots"] or is_blocked_title(title, channel_name=row["display_name"]):
             uploads.append({**dict(row), "title": title})
     return uploads
 
 
+def _blocked_grouped_uploads(conn):
+    rows = conn.execute("""
+        SELECT v.video_id, v.channel_id, v.song_id, v.title, c.display_name
+        FROM videos v
+        JOIN channels c ON c.channel_id = v.channel_id
+        WHERE v.song_id IS NOT NULL AND c.source != 'manual_video'
+        ORDER BY v.video_id
+    """)
+    uploads = []
+    for row in rows:
+        title = unicodedata.normalize("NFC", row["title"])
+        if is_explicitly_blocked_title(title, channel_name=row["display_name"]):
+            uploads.append({**dict(row), "title": title})
+    return uploads
+
+
+def _excise_blocked_grouped(conn, uploads, checked_at):
+    if not uploads:
+        return
+    db.reject_ungrouped_videos(conn, uploads, checked_at)
+    touched = sorted({row["song_id"] for row in uploads})
+    for song_id in touched:
+        shortest = conn.execute(
+            "SELECT title FROM videos WHERE song_id = ? ORDER BY LENGTH(title) ASC, video_id ASC LIMIT 1",
+            (song_id,),
+        ).fetchone()
+        if shortest is None:
+            conn.execute("DELETE FROM songs WHERE song_id = ?", (song_id,))
+        else:
+            conn.execute(
+                "UPDATE songs SET canonical_title = ? WHERE song_id = ?",
+                (unicodedata.normalize("NFC", shortest["title"]), song_id),
+            )
+
+
+def _purge_excluded_channels(conn):
+    genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
+    return sum(discovery._purge_excluded(conn, genre) for genre in genres)
+
+
 def _anchor_updates(conn):
     rows = conn.execute("""
-        SELECT songs.song_id, songs.channel_id, anchor.genre, video.title
+        SELECT songs.song_id, songs.channel_id, anchor.genre, anchor.is_shared, video.title
         FROM songs
         JOIN channels anchor ON anchor.channel_id = songs.channel_id
         JOIN videos video ON video.song_id = songs.song_id
-        WHERE anchor.is_shared = 0 AND NOT EXISTS (
+        WHERE anchor.is_shared = 1 OR NOT EXISTS (
             SELECT 1 FROM videos hosted
             WHERE hosted.song_id = songs.song_id AND hosted.channel_id = songs.channel_id
         )
@@ -66,35 +107,60 @@ def _anchor_updates(conn):
         videos = list(videos)
         genre = videos[0]["genre"]
         current = videos[0]["channel_id"]
+        is_shared_anchor = bool(videos[0]["is_shared"])
         if genre not in indexes:
             indexes[genre] = song_grouping.build_artist_index(patterns.get(genre, ()))
         index = indexes[genre]
-        votes = Counter(index.match(unicodedata.normalize("NFC", video["title"])) for video in videos)
+        votes = Counter(
+            index.match_performer(unicodedata.normalize("NFC", video["title"]))
+            for video in videos
+        )
         votes.pop(None, None)
         if votes:
             artist = min(votes, key=lambda name: (-votes[name], -len(name), name))
             homes = channels_by_genre[genre][artist]
             anchor = current if current in homes else homes[0]
         else:
-            anchor = conn.execute(
+            host = conn.execute(
                 f"SELECT ({discovery._BEST_SONG_HOST}) FROM songs WHERE song_id = ?",
                 (song_id,),
             ).fetchone()[0]
+            if is_shared_anchor:
+                host_shared = conn.execute(
+                    "SELECT is_shared FROM channels WHERE channel_id = ?", (host,),
+                ).fetchone()
+                anchor = host if host_shared and not host_shared["is_shared"] else current
+            else:
+                anchor = host
         if anchor != current:
             updates.append((anchor, song_id))
     return updates
 
 
-def _preview_channel_cleanup(conn):
-    # Preview anchors with refreshed flags and keep the committed registry available for backup.
+def _preview_cleanup(conn):
+    # Preview all cleanup steps inside a savepoint so the committed DB stays intact for backup.
     conn.execute("SAVEPOINT channel_cleanup")
     changed_flags = discovery.apply_manual_shared_flags(conn)
     if all(row[1] != "is_shared" for row in conn.execute("PRAGMA table_info(channels)")):
         conn.execute(db._ADD_SHARED_FLAG)
+    removed_channels = _purge_excluded_channels(conn)
+    blocked_grouped = _blocked_grouped_uploads(conn)
+    _excise_blocked_grouped(conn, blocked_grouped, "preview")
     anchors = _anchor_updates(conn)
+    video_titles = _title_updates(conn, "videos", "video_id", "title")
+    song_titles = _title_updates(conn, "songs", "song_id", "canonical_title")
+    overlaps = conn.execute("""
+        SELECT r.video_id FROM rejected_videos r
+        JOIN videos v ON v.video_id = r.video_id
+        WHERE v.song_id IS NOT NULL
+    """).fetchall()
+    legacy = _legacy_uploads(conn)
     conn.execute("ROLLBACK TO channel_cleanup")
     conn.execute("RELEASE channel_cleanup")
-    return changed_flags, anchors
+    return (
+        changed_flags, removed_channels, blocked_grouped, anchors,
+        video_titles, song_titles, overlaps, legacy,
+    )
 
 
 def clean_db(assume_yes: bool = False) -> bool:
@@ -107,41 +173,45 @@ def clean_db(assume_yes: bool = False) -> bool:
     with closing(sqlite3.connect(f"{uri}?mode=rw", uri=True)) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
-        changed_flags, anchors = _preview_channel_cleanup(conn)
-        video_titles = _title_updates(conn, "videos", "video_id", "title")
-        song_titles = _title_updates(conn, "songs", "song_id", "canonical_title")
-        overlaps = conn.execute("""
-            SELECT r.video_id FROM rejected_videos r
-            JOIN videos v ON v.video_id = r.video_id
-            WHERE v.song_id IS NOT NULL
-        """).fetchall()
-        legacy = _legacy_uploads(conn)
+        (
+            changed_flags, removed_channels, blocked_grouped, anchors,
+            video_titles, song_titles, overlaps, legacy,
+        ) = _preview_cleanup(conn)
 
         if changed_flags:
             print(f"  Update {changed_flags} shared channel flag(s).")
+        if removed_channels:
+            print(f"  Remove {removed_channels} excluded channel(s).")
+        if blocked_grouped:
+            print(f"  Remove {len(blocked_grouped)} blocked grouped upload(s).")
         print(f"  Normalize titles for {len(video_titles)} video(s) and {len(song_titles)} song(s).")
         print(f"  Remove {len(overlaps)} rejected record(s) for grouped videos.")
         print(f"  Move {len(legacy)} legacy upload(s) to rejected videos.")
         print(f"  Re-anchor {len(anchors)} song(s) to the channel of their artist.")
         for row in legacy[:10]:
             print(f"    {row['title']}")
-        if not (changed_flags or video_titles or song_titles or overlaps or legacy or anchors):
+        if not (changed_flags or removed_channels or blocked_grouped or video_titles or song_titles or overlaps or legacy or anchors):
+            conn.rollback()
             return False
         if not assume_yes and input("Apply these changes? [y/N] ").strip().lower() not in {"y", "yes"}:
+            conn.rollback()
             return False
 
+        # Release the preview transaction so the backup reads committed data without holding a journal.
+        conn.rollback()
         now = datetime.now()
         backup = path.with_name(f"registry.{now:%Y%m%d-%H%M%S-%f}.pre-clean-db.db")
-        # A separate reader can back up the committed data while the write lock holds.
-        with closing(sqlite3.connect(f"{uri}?mode=ro", uri=True)) as source:
-            with closing(sqlite3.connect(backup)) as destination:
-                source.backup(destination)
+        with closing(sqlite3.connect(backup)) as destination:
+            conn.backup(destination)
         print(f"  Backup saved to {backup}")
 
+        conn.execute("BEGIN IMMEDIATE")
         discovery.apply_manual_shared_flags(conn)
+        _purge_excluded_channels(conn)
+        _excise_blocked_grouped(conn, blocked_grouped, now.isoformat())
+        conn.executemany("UPDATE songs SET channel_id = ? WHERE song_id = ?", anchors)
         conn.executemany("UPDATE videos SET title = ? WHERE video_id = ?", video_titles)
         conn.executemany("UPDATE songs SET canonical_title = ? WHERE song_id = ?", song_titles)
-        conn.executemany("UPDATE songs SET channel_id = ? WHERE song_id = ?", anchors)
         conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", overlaps)
         db.reject_ungrouped_videos(conn, legacy, now.isoformat())
         return True

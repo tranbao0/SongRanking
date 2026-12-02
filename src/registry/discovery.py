@@ -87,6 +87,26 @@ def _excluded_channel_ids(genre: str) -> set[str]:
     return {e["channel_id"] if isinstance(e, dict) else e for e in entries}
 
 
+def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Return (alias_name, target_artist, match_terms) tuples from `<genre>_aliases.yaml`."""
+    entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_aliases.yaml")
+    aliases: list[tuple[str, str, tuple[str, ...]]] = []
+    for entry in entries:
+        artist = entry["artist"].strip()
+        if not artist:
+            continue
+        for raw in entry.get("aliases") or []:
+            if isinstance(raw, dict):
+                name = str(raw["name"]).strip()
+                terms = tuple(str(t).strip() for t in (raw.get("match") or ()) if str(t).strip())
+            else:
+                name = str(raw).strip()
+                terms = (name,) if name else ()
+            if name and terms:
+                aliases.append((name, artist, terms))
+    return aliases
+
+
 def manual_videos(genre: str) -> list[dict]:
     """
     Individually pinned videos for `genre`, from `<genre>_manual_videos.yaml`.

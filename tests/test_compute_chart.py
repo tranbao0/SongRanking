@@ -365,6 +365,76 @@ class ComputeChartTest(unittest.TestCase):
 
         self.assertEqual(set(captured), {"top1", "top2", "top3", "recent_extra", "unmeasured_extra"})
 
+    def test_required_video_kinds_filters_chart_and_flips_via_config(self):
+        entries = [
+            (1, "mv1", 'NiziU(니쥬) "Jolly Jolly" M/V'),
+            (2, "lc1", "KickFlip(킥플립) “휘청 (Rockin’)” Live Clip"),
+            (3, "au1", "CL - ‘ICONIC’ (Official Audio)"),
+            (4, "dp1", "&TEAM 'Accelerate' Dance Practice (Fix ver.)"),
+            (5, "pv1", "Hi-Fi Un!corn - “Crack” Performance Video"),
+            (6, "st1", "SF9 ‘PRESSURE’ Stage Clip @2026 SF9 LIVE FANTASY #6"),
+            (7, "vz1", "dita 'LOOK!' Lyric Visualizer"),
+            (8, "ly1", "담준(DAMJUN) '인당수로 가는 길' Official Lyrics Video"),
+            (9, "pv2", "[MV] UNIS(유니스) _ Sky Land, Star Land(하늘땅 별땅)(Performance Video)"),
+        ]
+        for sid, vid, title in entries:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+            add_video(self.conn, vid, "UC_a", title=title, published_at=self._published(sid), song_id=sid)
+            self._snapshot(vid, 0, 1000 - sid)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=14, required_video_kinds=["mv", "live_clip"]):
+            mv_and_live = [r["id"] for r in charts.compute_chart("t")]
+        self.assertEqual(mv_and_live, ["mv1", "lc1"])
+
+        # Flipping the setting admits a different set of kinds with no code change.
+        with self._define(metric="newest", published_within_days=14, required_video_kinds=["mv", "audio"]):
+            mv_and_audio = [r["id"] for r in charts.compute_chart("t")]
+        self.assertEqual(mv_and_audio, ["mv1", "au1"])
+
+        # Charts without required_video_kinds keep admitting every song group.
+        with self._define(metric="cumulative"):
+            unfiltered = [r["id"] for r in charts.compute_chart("t")]
+        self.assertEqual(len(unfiltered), len(entries))
+
+    def test_shipped_new_releases_chart_configures_required_video_kinds(self):
+        new_2w = charts.load_definition("kpop_new_2weeks")
+        self.assertEqual(new_2w.get("required_video_kinds"), ["mv", "live_clip"])
+        self.assertIsNone(charts.load_definition("kpop_alltime").get("required_video_kinds"))
+        self.assertIsNone(charts.load_definition("kpop_top_year").get("required_video_kinds"))
+
+    def test_solo_member_releases_display_soloist_name_while_group_releases_stay_group(self):
+        add_channel(self.conn, "UC_twice", "kpop", "Twice", "wikidata")
+        add_channel(self.conn, "UC_itzy", "kpop", "Itzy", "wikidata")
+        add_channel(self.conn, "UC_shinee", "kpop", "SHINee", "wikidata")
+        rows = [
+            (101, "UC_twice", "v_pop", 'NAYEON "POP!" M/V', 5000),
+            (102, "UC_itzy", "v_ice", 'YUNA “Ice Cream” M/V', 4000),
+            (103, "UC_shinee", "v_gas", "KEY 키 '가솔린 (Gasoline)' MV", 3000),
+            (104, "UC_twice", "v_grp", 'TWICE "Strategy" M/V', 2000),
+        ]
+        for sid, cid, vid, title, views in rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, vid, cid, title=title, published_at=self._published(10), song_id=sid)
+            self._snapshot(vid, 0, views)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["id"], r["uploader"]) for r in results],
+            [("v_pop", "NAYEON"), ("v_ice", "YUNA"), ("v_gas", "KEY"), ("v_grp", "Twice")],
+        )
+
 
 class LoadDefinitionRankedTest(unittest.TestCase):
     def test_ranked_defaults_to_true_when_omitted(self):

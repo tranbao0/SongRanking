@@ -119,7 +119,11 @@ class ConfirmedArtistsTest(unittest.TestCase):
         self.conn.commit()
 
         patterns, _ = catalog._confirmed_artists(self.conn)
-        self.assertEqual(_names(patterns), {"kpop": ["BTS"], "jpop": ["Perfume"]})
+        names = _names(patterns)
+        self.assertEqual(set(names), {"kpop", "jpop"})
+        self.assertIn("BTS", names["kpop"])
+        self.assertNotIn("Perfume", names["kpop"])
+        self.assertEqual(names["jpop"], ["Perfume"])
 
     def test_names_with_regex_metacharacters_are_escaped_and_matchable(self):
         """Real display_names include things like (G)I-DLE, f(x) and MAMAMOO+."""
@@ -135,6 +139,74 @@ class ConfirmedArtistsTest(unittest.TestCase):
                 pattern = dict(patterns["kpop"])[name]
                 self.assertTrue(pattern.search(hit))
                 self.assertFalse(pattern.search(miss))
+
+    def test_solo_and_stage_name_aliases_resolve_to_tracked_home_channels(self):
+        add_channel(self.conn, "UC_twice", "kpop", "Twice", "wikidata")
+        add_channel(self.conn, "UC_itzy", "kpop", "Itzy", "wikidata")
+        add_channel(self.conn, "UC_baek", "kpop", "Byun Baek-hyun", "wikidata")
+        self.conn.commit()
+
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+
+        self.assertEqual(index.match('NAYEON "POP!" M/V'), "NAYEON")
+        self.assertEqual(channels["kpop"]["NAYEON"], ["UC_twice"])
+        self.assertEqual(index.match('YUNA “Ice Cream” M/V'), "YUNA")
+        self.assertEqual(channels["kpop"]["YUNA"], ["UC_itzy"])
+        self.assertEqual(index.match("BAEKHYUN 백현 'Bambi' MV"), "BAEKHYUN")
+        self.assertEqual(channels["kpop"]["BAEKHYUN"], ["UC_baek"])
+
+    def test_aliases_do_not_override_standalone_artist_channels(self):
+        add_channel(self.conn, "UC_twice", "kpop", "Twice", "wikidata")
+        add_channel(self.conn, "UC_nayeon", "kpop", "NAYEON", "wikidata")
+        self.conn.commit()
+
+        _, channels = catalog._confirmed_artists(self.conn)
+        self.assertEqual(channels["kpop"]["NAYEON"], ["UC_nayeon"])
+
+    def test_member_aliases_yield_to_group_names_and_skip_common_words(self):
+        for cid, name in (
+            ("UC_nct127", "NCT 127"),
+            ("UC_nct", "NCT"),
+            ("UC_got7", "Got7"),
+            ("UC_enhypen", "Enhypen"),
+            ("UC_shinee", "SHINee"),
+            ("UC_rv", "Red Velvet"),
+            ("UC_twice", "Twice"),
+            ("UC_itzy", "Itzy"),
+        ):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+        self.conn.commit()
+
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+
+        self.assertEqual(index.match("[#TAEYONG Focus] NCT 127 'Regular' Dance Practice"), "NCT 127")
+        self.assertEqual(index.match('[Mark 직캠(Fancam)] GOT7 "딱 좋아(Just right)" Stage'), "Got7")
+        self.assertEqual(index.match("[EN-TER key] 'Drunk-Dazed' Stage CAM - ENHYPEN (엔하이픈)"), "Enhypen")
+        self.assertIsNone(index.match("[Dance Practice] 강다니엘(KANGDANIEL) - Joy Ride (Rehearsal ver.)"))
+        self.assertIsNone(index.match("럭키(LUCK KEY) M/V 뮤직비디오 (조정민-JO JUNG MIN)"))
+        self.assertIsNone(index.match("[MV] CNBLUE (씨엔블루) _ Killer Joy"))
+        self.assertIsNone(index.match("&TEAM 'Mark on Me' Official MV"))
+        self.assertIsNone(index.match("[M/V] 김유나 (KIM YUNA) - 마중"))
+        self.assertEqual(index.match("TAEYONG 태용 '샤랄라 (SHALALA)' MV"), "TAEYONG")
+        self.assertEqual(channels["kpop"]["TAEYONG"], ["UC_nct"])
+        self.assertEqual(index.match("KEY 키 '가솔린 (Gasoline)' MV"), "KEY")
+        self.assertEqual(index.match("KEY キー 'Tongue Tied' MV"), "KEY")
+        self.assertEqual(channels["kpop"]["KEY"], ["UC_shinee"])
+        self.assertEqual(index.match("TEN 텐 'STUNNER' MV"), "TEN")
+        self.assertEqual(index.match("TEN テン 'Silence' MV"), "TEN")
+        self.assertEqual(channels["kpop"]["TEN"], ["UC_nct"])
+        self.assertEqual(index.match("MARK 마크 '1999' MV"), "MARK")
+        self.assertEqual(channels["kpop"]["MARK"], ["UC_nct"])
+        self.assertEqual(index.match("JOY 조이 '안녕 (Hello)' MV"), "JOY")
+        self.assertEqual(channels["kpop"]["JOY"], ["UC_rv"])
+        self.assertEqual(index.match_performer("KEY 키 '가솔린 (Gasoline)' MV"), "KEY")
+        self.assertEqual(index.match_performer("TEN 텐 'STUNNER' MV"), "TEN")
+        self.assertEqual(index.match_performer("MARK 마크 '1999' MV"), "MARK")
+        self.assertEqual(index.match_performer("JOY 조이 '안녕 (Hello)' MV"), "JOY")
+        self.assertEqual(index.match_performer("NCT U 엔시티 유 'BOSS' Dance Practice"), "NCT U")
+        self.assertEqual(channels["kpop"]["NCT U"], ["UC_nct"])
 
 
 if __name__ == "__main__":

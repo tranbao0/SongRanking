@@ -27,7 +27,7 @@ BLOCKLIST = re.compile(
     r"|behind[\s-]the[\s-]scenes?"
     r"|making\s+(?:film|of)"
     r"|concept\s+(?:film|photo|clip|trailer)"
-    r"|episode|ep\.\s*\d"
+    r"|episode"
 
     # "Behind" and "making" as standalone video-type markers, catching
     # label-channel shapes like "MV Shooting Behind", "Stage Behind",
@@ -45,8 +45,9 @@ BLOCKLIST = re.compile(
     r"[\s'\"]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
     r"|behind\s+(?:the\s+)?(?:[\w']+\s+){0,2}?(?:stage|cut)\b"
     r"|mv\s*making|m/v\s*making|making\s+video|making\s+movie"
-    r"|shooting\s+sketch|shoot\s+sketch"
-    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드)|제작\s*현장"
+    r"|shooting\s+sketch|shoot\s+sketch|mv\s+sketch"
+    r"|(?:mv|m/v|music\s+video)\s+(?:shoot(?:ing)?|set)\b"
+    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저"
 
     # Phrase-anchored on purpose: "Highlight" is itself a K-pop group, so a
     # bare word match here would reject that artist's entire catalogue.
@@ -64,9 +65,57 @@ _PROMOTION_TYPES = re.compile(
     r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind)\b",
     re.IGNORECASE,
 )
-_QUOTED_TITLE = re.compile(r"""(?<!\w)'[^\n]+?'(?!\w)|"[^"\n]+"|‘[^’\n]+’|“[^”\n]+”""")
+_SINGLE_QUOTED = r"(?<!\w)['‘](?:[^'’\n]|(?<=\w)['’](?=\w))+?['’](?!\w)"
+_DOUBLE_QUOTED = r'["“][^"”\n]+?["”]'
+_QUOTED_TITLE = re.compile(rf"{_SINGLE_QUOTED}|{_DOUBLE_QUOTED}")
 _CHANT_CHOREOGRAPHY = re.compile(
     r"(\bchoreography\s+video)\s*\(\s*(?:응원법|fanchant)\s+ver\.?\s*\)",
+    re.IGNORECASE,
+)
+_PIPE_SEPARATOR_RE = re.compile(r"[ㅣ｜]")
+_BTS_BEHIND_RE = re.compile(r"\(\s*bts\s*:", re.IGNORECASE)
+_EPISODE_NUMBER_RE = re.compile(r"\bep\.\s*\d+\b", re.IGNORECASE)
+_EXPLICIT_MV_RE = re.compile(
+    r"(?:\bm\s*/\s*v\b|\bmv\b|\bmusic\s+video\b|\bofficial\s+video\b)",
+    re.IGNORECASE,
+)
+_OFFICIAL_MV_RE = re.compile(r"\bofficial\s+(?:m\s*/\s*v|mv|music\s+video)\b", re.IGNORECASE)
+_ORIGINAL_SONG_ATTRIBUTION_RE = re.compile(
+    r"(?:\boriginal\s+song\s+by\b|원곡\s*:?\s*)\s*([^()\[\]|]+)",
+    re.IGNORECASE,
+)
+_NAME_KEY_RE = re.compile(r"[\W_]+")
+_MIRRORED_COVER_CONTEST = re.compile(r"\[mirrored\].*cover\s+contest", re.IGNORECASE)
+_COVER_MARKERS = re.compile(
+    r"(?:"
+    r"\boriginal\s+song\b"
+    r"|원곡"
+    r"|\b(?:vocal|dance|song|band|piano|acoustic|drum|guitar|live|performance|choreography|stage|mv|m/v)\s+cover\b"
+    r"|\bcover(?:ed)?\s+by\b"
+    r"|\bcover\s+(?:ver\.?|version|visualizer|project|contest)\b"
+    r"|(?:^|[\(\)\[\]\|])\s*cover(?:\s+(?:stage|dance|performance|video|clip|mv|m/v))?(?=\s*[\)\]\|.:+\(@]|$|\s+(?:practice|video|clip|ver\.?|version)\b)"
+    r"|\bcover(?=\s*[\)\]\|.:]|$)"
+    r")",
+    re.IGNORECASE,
+)
+_INTRO_PLUS_MEDLEY = re.compile(r"\bintro\s*\+\s*\S", re.IGNORECASE)
+_QUOTED_PAIR_MEDLEY = re.compile(
+    rf"(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})\s*(?:\+|&)\s*(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})"
+)
+_PAREN_RE = re.compile(r"\([^)]*\)")
+_SPACED_PLUS_RE = re.compile(r"\S\s+\+\s+\S")
+_AWARD_SHOW_PRACTICE = re.compile(
+    r"(?:"
+    r"\b20\d\d\s+(?:(?:sbs|kbs|mbc)\s+)?(?:가요대전|가요대축제|가요대제전)\b"
+    r"|\b(?:20\d\d\s+)?(?:mama\s+awards|sbs\s+가요대전|kbs\s+가요대축제|mbc\s+가요대제전)\b"
+    r"|\b20\d\d\s+(?:mama|mma|aaa|gda|sma|kgma|tma)\b"
+    r"|\b(?:mama|mma|aaa|gda|sma|kgma|tma)\s+20\d\d\b"
+    r").*?\b(?:rehearsal|dance\s+practice|performance\s+practice)\b"
+    r"|\b(?:rehearsal|dance\s+practice|performance\s+practice)\b.*?(?:"
+    r"\b20\d\d\s+(?:mama|mma|aaa|gda|sma|kgma|tma)\b"
+    r"|\b(?:mama|mma|aaa|gda|sma|kgma|tma)\s+20\d\d\b"
+    r"|\bmama\s+awards\b"
+    r")",
     re.IGNORECASE,
 )
 
@@ -117,7 +166,109 @@ ALLOWED_TYPES = re.compile(
 )
 
 
-def is_blocked_title(title: str) -> bool:
+def _is_medley_title(title: str) -> bool:
+    if _INTRO_PLUS_MEDLEY.search(title) or _QUOTED_PAIR_MEDLEY.search(title):
+        return True
+    # Strip parenthetical subtitles/event names so titles like 'Sherlock (Clue + Note)' stay intact.
+    unparenthesized = _PAREN_RE.sub(" ", title)
+    for match in _QUOTED_TITLE.finditer(unparenthesized):
+        inner = match.group(0)[1:-1]
+        if "+" not in inner or "=" in inner:
+            continue
+        if _SPACED_PLUS_RE.search(inner):
+            return True
+        parts = [part.strip() for part in inner.split("+")]
+        if len(parts) >= 2 and all(len(part) >= 2 for part in parts) and (
+            len(parts) >= 3 or any(" " in part for part in parts)
+        ):
+            return True
+    return False
+
+
+def _strip_self_attribution(text: str, channel_name: str | None) -> str:
+    if not channel_name:
+        return text
+    channel_key = _NAME_KEY_RE.sub("", channel_name).lower()
+    if not channel_key:
+        return text
+
+    def replace(match):
+        attributed_key = _NAME_KEY_RE.sub("", match.group(1)).lower()
+        return "" if attributed_key == channel_key else match.group(0)
+
+    return _ORIGINAL_SONG_ATTRIBUTION_RE.sub(replace, text)
+
+
+def _prepare_title(title: str) -> tuple[str, str]:
+    norm = _PIPE_SEPARATOR_RE.sub(" | ", title)
+
+    def mask_song_title(match):
+        return " | " if ALLOWED_TYPES.search(norm, match.end()) else match.group()
+
+    format_text = _QUOTED_TITLE.sub(mask_song_title, norm)
+    format_text = _CHANT_CHOREOGRAPHY.sub(r"\1", format_text)
+    return norm, format_text
+
+
+def _is_meta_title(norm: str, format_text: str) -> bool:
+    return bool(
+        BLOCKLIST.search(norm)
+        or _BTS_BEHIND_RE.search(norm)
+        or _PROMOTION_TYPES.search(format_text)
+    )
+
+
+def _classify_kind(norm: str, format_text: str) -> str:
+    if _is_meta_title(norm, format_text):
+        return "other"
+    text = format_text.replace("_", " ")
+    # Explicit non-MV format qualifiers beat a channel-level "[MV]" prefix or "(M/V ver.)" tag.
+    if _EXPLICIT_DANCE_RE.search(text):
+        return "dance_practice"
+    if _EXPLICIT_PERF_RE.search(text):
+        return "performance"
+    if _VISUALIZER_RE.search(text):
+        return "visualizer"
+    if _EXPLICIT_LYRIC_RE.search(text):
+        return "lyric"
+    if _LIVE_CLIP_RE.search(text):
+        return "stage" if _CONCERT_LIVE_RE.search(text) else "live_clip"
+    if _REHEARSAL_RE.search(text):
+        return "stage"
+    if _EXPLICIT_MV_RE.search(text):
+        if _EPISODE_NUMBER_RE.search(norm) and not _OFFICIAL_MV_RE.search(format_text):
+            return "other"
+        return "mv"
+    if _CHOREO_RE.search(text):
+        return "dance_practice"
+    if _PERFORMANCE_RE.search(text):
+        return "performance"
+    if _AUDIO_RE.search(text):
+        return "audio"
+    if _LYRIC_RE.search(text):
+        return "lyric"
+    if _STAGE_RE.search(text):
+        return "stage"
+    return "other"
+
+
+def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> bool:
+    """Return True when the title explicitly names a blocked format, cover, medley, or award-show rehearsal."""
+    norm, format_text = _prepare_title(title)
+    if _is_meta_title(norm, format_text):
+        return True
+    kind = _classify_kind(norm, format_text)
+    if kind != "mv" and (_EPISODE_NUMBER_RE.search(norm) or _is_medley_title(norm)):
+        return True
+    cover_text = _strip_self_attribution(format_text, channel_name)
+    if _COVER_MARKERS.search(cover_text) and not _MIRRORED_COVER_CONTEST.search(norm):
+        return True
+    if not _QUOTED_TITLE.search(norm) and _AWARD_SHOW_PRACTICE.search(norm):
+        return True
+    return False
+
+
+def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
     """
     Title-only check used by is_valid_mv and by callers that pay to learn
     a video's duration. A title rejected here can never pass whatever its
@@ -127,21 +278,51 @@ def is_blocked_title(title: str) -> bool:
     Rejects both promotional formats (BLOCKLIST) and anything that doesn't
     name a type where the song is the focal point (ALLOWED_TYPES).
     """
-    if BLOCKLIST.search(title):
-        return True
-    # Promotional words inside song titles or choreography credits describe the song.
-    def mask_song_title(match):
-        return " | " if ALLOWED_TYPES.search(title, match.end()) else match.group()
-
-    format_text = _QUOTED_TITLE.sub(mask_song_title, title)
-    format_text = _CHANT_CHOREOGRAPHY.sub(r"\1", format_text)
-    return bool(_PROMOTION_TYPES.search(format_text)) or not ALLOWED_TYPES.search(title)
+    return is_explicitly_blocked_title(title, channel_name=channel_name) or not ALLOWED_TYPES.search(title)
 
 
-def is_valid_mv(title: str, duration: int) -> bool:
+def is_valid_mv(title: str, duration: int, channel_name: str | None = None) -> bool:
     """Return True if the video is likely an official single/MV."""
     if duration < MIN_DURATION or duration > MAX_DURATION:
         return False
-    if is_blocked_title(title):
+    if is_blocked_title(title, channel_name=channel_name):
         return False
     return True
+
+
+VIDEO_KINDS = frozenset({
+    "mv", "live_clip", "audio", "performance", "dance_practice",
+    "stage", "lyric", "visualizer", "other",
+})
+
+_CONCERT_LIVE_RE = re.compile(
+    r"(?:@|\b(?:concert|world\s+tour|live\s+tour|asia\s+tour|tour|festival|"
+    r"fan\s*meet(?:-?up|ing)?|fan\s*-?\s*con)\b|콘서트|페스티벌|팬미팅)",
+    re.IGNORECASE,
+)
+_EXPLICIT_DANCE_RE = re.compile(
+    r"(?:\bdance\s+practice\b|\bdance\s+version\b"
+    r"|\bchoreography\s+(?:video|practice|demo|film|m\s*/\s*v|mv|music\s+video)\b)",
+    re.IGNORECASE,
+)
+_EXPLICIT_PERF_RE = re.compile(
+    r"(?:\b(?:performance|dance)\s+(?:m\s*/\s*v|mv|music\s+video|video|film)\b"
+    r"|\b(?:m\s*/\s*v|mv|music\s+video)\s+performance\s+video\b"
+    r"|\bspecial\s+performance\b|\bperformance\s+practice\b|\bdance\s+performance\b)",
+    re.IGNORECASE,
+)
+_VISUALIZER_RE = re.compile(r"\bvisualizer\b", re.IGNORECASE)
+_EXPLICIT_LYRIC_RE = re.compile(r"\blyrics?\s+(?:m\s*/\s*v|mv|music\s+video|video)\b", re.IGNORECASE)
+_LIVE_CLIP_RE = re.compile(r"\blive\s+clip\b", re.IGNORECASE)
+_REHEARSAL_RE = re.compile(r"\brehearsal\b", re.IGNORECASE)
+_CHOREO_RE = re.compile(r"choreograph", re.IGNORECASE)
+_PERFORMANCE_RE = re.compile(r"\bperformance\s+(?:version|ver\.?)\b", re.IGNORECASE)
+_AUDIO_RE = re.compile(r"(?:\bofficial\s+audio\b|\baudio\b)", re.IGNORECASE)
+_LYRIC_RE = re.compile(r"\blyrics?\b", re.IGNORECASE)
+_STAGE_RE = re.compile(r"(?:\bstage\b|\bencore\b|\blive\s+(?:at|from|in)\b|\bperformance\b)", re.IGNORECASE)
+
+
+def video_kind(title: str) -> str:
+    """Classify an upload title into one of VIDEO_KINDS."""
+    norm, format_text = _prepare_title(title)
+    return _classify_kind(norm, format_text)
