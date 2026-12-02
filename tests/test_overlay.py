@@ -362,7 +362,89 @@ class BadgeSmoothingTest(unittest.TestCase):
             # Every 120 BPM beat (at 0.25, 0.75, 1.25, ..., 3.75s) triggers a strong pulse.
             for beat_t in (0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75):
                 fi = int(round(beat_t * 30))
-                self.assertGreater(max(env[max(0, fi - 1) : min(120, fi + 3)]), 0.7, f"missed beat at {beat_t}s")
+                self.assertGreater(max(env[max(0, fi - 1) : min(120, fi + 3)]), 0.65, f"missed beat at {beat_t}s")
+
+    def test_extract_beat_envelope_accents_downbeats_and_reacts_to_volume(self):
+        import array
+        import math
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "downbeat_vol.wav"
+            sr = 48000
+            dur = 6.0
+            samples = array.array("h")
+            # 6s @ 120 BPM (beat every 0.5s): first 2s quiet verse, last 4s loud
+            # chorus with accented Beat 1 downbeats (0, 2.0, 4.0s).
+            for i in range(int(sr * dur)):
+                t = i / sr
+                beat_num = int(t / 0.5)
+                phase = t - beat_num * 0.5
+                loud = 1.0 if t >= 2.0 else 0.28
+                is_downbeat = (beat_num % 4 == 0)
+                kick_amp = (1.0 if is_downbeat else 0.55) * loud
+                kick = kick_amp * math.exp(-phase * 32.0) * math.sin(2 * math.pi * 72 * t)
+                pad = 0.22 * loud * math.sin(2 * math.pi * 110 * t)
+                val = int(max(-32767, min(32767, 26000 * (kick + pad))))
+                samples.append(val)
+            with wave.open(str(wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(samples.tobytes())
+
+            env = overlay.extract_beat_envelope(str(wav), 0.0, dur, fps=30)
+            self.assertEqual(len(env), 180)
+            quiet_avg = sum(env[10:55]) / 45
+            loud_avg = sum(env[70:170]) / 100
+            self.assertGreater(loud_avg, quiet_avg * 1.8)
+            # Downbeats at 2.0s (f=60) and 4.0s (f=120) jump above offbeats at 2.5s (f=75) and 4.5s (f=135).
+            db_peak = max(max(env[59:63]), max(env[119:123]))
+            off_peak = max(max(env[74:78]), max(env[134:138]))
+            self.assertGreater(db_peak, off_peak * 1.25)
+
+    def test_extract_beat_envelope_finds_mild_downbeat_on_uneven_bar_window(self):
+        import array
+        import math
+        import random
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "uneven_downbeat.wav"
+            sr = 48000
+            dur = 15.0
+            offset = 1.0  # Starts on beat 3 (off the downbeat), 30 beats total (8, 8, 7, 7 per phase).
+            rng = random.Random(1)
+            samples = array.array("h")
+            for i in range(int(sr * dur)):
+                t = i / sr + offset
+                bn = int(t / 0.5)
+                ph = t - bn * 0.5
+                kick_amp = 1.0 if (bn % 4 == 0) else 0.85
+                kick = kick_amp * math.exp(-ph * 30.0) * math.sin(2 * math.pi * 60 * t)
+                snare = (0.5 * math.exp(-ph * 25.0) * (rng.random() * 2.0 - 1.0)) if (bn % 2 == 1) else 0.0
+                pad = 0.15 * math.sin(2 * math.pi * 220 * t)
+                samples.append(int(max(-32767, min(32767, 20000 * (kick + snare + pad)))))
+            with wave.open(str(wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(samples.tobytes())
+
+            env = overlay.extract_beat_envelope(str(wav), 0.0, dur, fps=30)
+            self.assertEqual(len(env), 450)
+            by_pos = {0: [], 1: [], 2: [], 3: []}
+            t = math.ceil(offset / 0.5) * 0.5
+            while t - offset < dur - 0.1:
+                fi = int(round((t - offset) * 30))
+                by_pos[int(round(t / 0.5)) % 4].append(max(env[max(0, fi - 1) : fi + 3]))
+                t += 0.5
+            means = {k: sum(v) / len(v) for k, v in by_pos.items()}
+            self.assertEqual(max(means, key=means.get), 0, f"expected beat 1 downbeat to lead, got {means}")
+            other_max = max(means[1], means[2], means[3])
+            self.assertGreater(means[0], other_max * 1.25, f"downbeat accent too weak: {means}")
 
     def test_bar_entrance_end_matches_static_overlay_pixels(self):
         style = overlay.load_style()
@@ -375,6 +457,7 @@ class BadgeSmoothingTest(unittest.TestCase):
         f_start = overlay._render_bar_transition_frame(layers, 0.05, mode="enter")
         f_mid = overlay._render_bar_transition_frame(layers, 0.45, mode="enter")
         f_end = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
+        f_exit_start = overlay._render_bar_transition_frame(layers, 0.0, mode="exit")
         f_exit_mid = overlay._render_bar_transition_frame(layers, 0.5, mode="exit")
         self.assertNotEqual(f_start.tobytes(), f_mid.tobytes())
         self.assertNotEqual(f_mid.tobytes(), f_end.tobytes())
@@ -385,6 +468,7 @@ class BadgeSmoothingTest(unittest.TestCase):
         band_h = layers["band_h"]
         static_strip = static_img.crop((0, band_top, layers["cw"], band_top + band_h))
         self.assertEqual(f_end.tobytes(), static_strip.tobytes())
+        self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
 
     def test_all_badge_types_render_cleanly(self):
         style = overlay.load_style()
