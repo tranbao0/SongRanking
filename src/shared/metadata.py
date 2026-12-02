@@ -87,7 +87,7 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
         return {}
     total = len(urls)
     # Only large batches need a progress trickle - without one, a bulk
-    # fallback (thousands of videos, each throttled to ~1 request/second)
+    # fallback (thousands of videos, paced by the shared yt-dlp throttle)
     # can run silently for a long time and look hung.
     log_interval = max(1, total // 20)
 

@@ -44,10 +44,10 @@ _print_lock = threading.Lock()
 
 
 # Floor for raw-clip video height. Below this, ensure_raw_quality retries
-# with quality-preserving clients (never android - that caps at ~360p) and
-# keeps the taller file if one lands. Override with YTDLP_MIN_RAW_HEIGHT;
-# pipeline also passes the style canvas height so a 1440p canvas raises the
-# floor automatically. Default 1440 matches the 2560x1440 style canvas.
+# with quality-preserving clients and keeps the taller file if one lands.
+# Override with YTDLP_MIN_RAW_HEIGHT; pipeline also passes the style canvas
+# height so a 1440p canvas raises the floor automatically. Default 1440
+# matches the 2560x1440 style canvas.
 def __getattr__(name):
     if name == "DOWNLOAD_ATTEMPT_TIMEOUT":
         return ytdlp_throttle.DOWNLOAD_ATTEMPT_TIMEOUT
@@ -157,20 +157,12 @@ def _build_song_video_cmd(
     ]
 
 
-# Player-client fallbacks live in shared.ytdlp_throttle
-# (mweb → web_embedded → android; mweb skipped when POT is down). See
-# download_fallback_clients() / DOWNLOAD_ATTEMPT_TIMEOUT for the live list
-# and the per-attempt soft ceiling that keeps a hung client from stalling
-# the whole download pool.
+# Player-client fallbacks live in shared.ytdlp_throttle (web_embedded after
+# the default client rotation). See download_fallback_clients() and
+# DOWNLOAD_ATTEMPT_TIMEOUT for the live list and per-attempt ceiling.
 
-# The cookies tier does not pin a player_client the way the android tier
-# does: cookies are only reached after the default rotation and
-# quality-preserving clients fail, and letting yt-dlp pick from its full
-# client list (including tv, which serves adaptive formats to authenticated
-# sessions without a PO token) recovers full resolution. Pinning a single
-# cookie-compatible client such as mweb limits cookies-tier downloads to
-# progressive-only format 18 (640x360) even when another authenticated
-# client can serve adaptive high-resolution streams.
+# The cookies tier leaves player_client unset so yt-dlp picks from its full
+# authenticated client list and recovers full resolution when guest clients fail.
 
 
 def _probe_duration(path):
@@ -452,6 +444,12 @@ def cached_clip(url: str) -> str | None:
     return None
 
 
+# Prefer HLS (m3u8) up to 2160p so ffmpeg section downloads seek cleanly,
+# then prefer MP4/M4A when protocol and resolution tie.
+DOWNLOAD_FORMAT_SORT = "proto:m3u8,res:2160,ext:mp4:m4a"
+_WEB_EMBEDDED_MAX_HEIGHT = 1080
+
+
 def _download_section(url, dest, window_start, window_end, extra_args, *, seed_duration_for=None):
     """
     One yt-dlp --download-sections attempt into `dest`. Returns a
@@ -461,8 +459,7 @@ def _download_section(url, dest, window_start, window_end, extra_args, *, seed_d
     """
     result = run_attempt(
         "--download-sections", f"*{window_start}-{window_end}",
-        # Prefer MP4-compatible formats so high-resolution clips use the MP4 cache path.
-        "-S", "ext:mp4:m4a,res:2160",
+        "-S", DOWNLOAD_FORMAT_SORT,
         *extra_args,
         "--no-playlist",
         "--force-overwrites",
@@ -533,9 +530,9 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
     """
     If `raw_clip` is shorter than `min_height` (default MIN_RAW_HEIGHT),
     re-fetch the same section via quality-preserving clients and replace
-    the cache only when the new file is taller. Never tries `android`
-    (360p). Always writes the window sidecar so a later run can upgrade
-    without re-rolling the heatmap. Returns the canonical height-named path.
+    the cache only when the new file is taller. Always writes the window
+    sidecar so a later run can upgrade without re-rolling the heatmap.
+    Returns the canonical height-named path.
     """
     if min_height is None:
         min_height = _module.MIN_RAW_HEIGHT
@@ -545,7 +542,7 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
     height = probe_height(raw_clip)
     if height is None:
         return raw_clip
-    # Normalize naming even when already tall enough (legacy → `{id}_{h}p`).
+    # Normalize naming even when already tall enough (legacy -> `{id}_{h}p`).
     if height_from_raw_path(raw_clip) != height:
         raw_clip = commit_raw_clip(raw_clip, video_id)
     if height >= min_height:
@@ -562,6 +559,12 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
 
     source_seen = False
 
+    def _upgrade_clients():
+        clients = quality_upgrade_clients()
+        if height >= _WEB_EMBEDDED_MAX_HEIGHT:
+            return [c for c in clients if c != "web_embedded"]
+        return clients
+
     def _try_upgrade(extra_args):
         nonlocal height, raw_clip, source_seen
         result = _download_section(url, str(tmp_path), start, end, extra_args)
@@ -577,7 +580,7 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
         return result
 
     try:
-        _, kind = run_with_fallback(_try_upgrade, clients=quality_upgrade_clients, cookies=cookie_args)
+        _, kind = run_with_fallback(_try_upgrade, clients=_upgrade_clients, cookies=cookie_args)
         # Record a height only when a download reached the source; a pass that hit
         # only bot walls or timeouts says nothing about what the source offers.
         if kind is YtdlpErrorKind.TERMINAL or (
@@ -707,22 +710,26 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
 
     Downloads land on a staging file, then commit_raw_clip renames them to
     `{video_id}_{height}p.mp4`. After silence-shift corrections,
-    ensure_raw_quality may replace a short/low-res file with a taller
+    ensure_raw_quality may replace a low-res fallback clip with a taller
     re-fetch of the same window. `min_height` defaults to MIN_RAW_HEIGHT.
 
-    Runs in the download pool - sized larger than the encode pool since
-    it's network-bound, not CPU/GPU-bound.
+    Runs in the download pool, paced by shared.ytdlp_throttle for guest limits.
     """
     os.makedirs(RAW_CACHE_DIR, exist_ok=True)
     video_id = extract_video_id(url)
     staging = raw_staging_path(video_id)
+    used_args = None
 
     def _attempt(extra_args, window_start=start, window_end=end, out_path=None):
+        nonlocal used_args
         dest = out_path or staging
         seed = staging if dest == staging else None
-        return _download_section(
+        result = _download_section(
             url, dest, window_start, window_end, extra_args, seed_duration_for=seed,
         )
+        if out_path is None and result.returncode == 0:
+            used_args = list(extra_args)
+        return result
 
     shift_error = None
 
@@ -793,12 +800,24 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
             effective_end -= trailing_silence
 
     raw_clip = commit_raw_clip(staging, video_id)
+    window_start_str = f"{effective_start:.2f}"
+    window_end_str = f"{effective_end:.2f}"
     if shift_error not in (None, YtdlpErrorKind.BOT_OR_CLIENT):
-        write_raw_window(raw_clip, f"{effective_start:.2f}", f"{effective_end:.2f}")
+        write_raw_window(raw_clip, window_start_str, window_end_str)
+        return raw_clip
+    # The default client rotation already requests the full HLS ladder up to 2160p,
+    # so a freshly downloaded clip from it does not need an immediate upgrade retry.
+    if used_args == []:
+        write_raw_window(raw_clip, window_start_str, window_end_str)
+        target_height = _module.MIN_RAW_HEIGHT if min_height is None else min_height
+        height = height_from_raw_path(raw_clip)
+        if height is not None and height < target_height:
+            record = Path(RAW_CACHE_DIR) / f"{video_id}.quality.json"
+            _write_quality_record(record, height, target_height)
         return raw_clip
     return ensure_raw_quality(
         rank, url,
-        f"{effective_start:.2f}", f"{effective_end:.2f}",
+        window_start_str, window_end_str,
         raw_clip, min_height=min_height,
     )
 

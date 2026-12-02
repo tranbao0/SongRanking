@@ -70,7 +70,7 @@ def _load_offline(csv_path, limit, label):
 
 
 def run_pipeline(search=None, limit=None, no_filter=False,
-                  download_workers=6, encode_workers=3, clean_titles=False,
+                  download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
