@@ -192,22 +192,32 @@ class BlockedTitleTest(unittest.TestCase):
             "BOBBY - “moon+너가 그러라한다면” MV",
             "GROUP SHINHWA - '세월의 흔적 다 버리고 + 천생연분' Official Music Video",
             "GDM ㅣ우디 (Woody) '두 사람 (Two of us)' OFFICIAL MV : WISH+ EP. 03 [KOR/ENG]",
-            "박서진 '꿀팁' 뮤직비디오 (EP. 03)",
+            "[박서진XSK magic] EP. 03 '꿀팁 (SK 매직 케어 리크루팅 ver)' 뮤직비디오 | Official MV |박서진, MC가 간다",
         )
         for title in allowed:
             with self.subTest(allowed=title):
                 self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
                 self.assertFalse(is_blocked_title(title))
 
-    def test_bts_behind_the_scenes_and_mv_sketch_are_blocked(self):
-        for title in (
+    def test_videos_about_an_mv_are_blocked_and_not_classified_as_mv(self):
+        about_mv = (
             "용준형 (Yong Junhyung) - FLOWER (BTS: Music Video)",
             "BEAST - 'SHOCK' (BTS: Music Video pt.1)",
             "적재 정규 2집 [The LIGHTS] : 'Runaway' & '빛' MV Sketch Film",
-        ):
+            "Hearts2Hearts 하츠투하츠 ‘STYLE’ MV CommentaryㅣCrunchy Hearts EP.4",
+            '[SECRET STUDIO] "SLAM" M/V 자체 제작기 Ep.1 | (ENG SUB)',
+            "[ARCHIVE X] EP.3 X1 'FLASH' MV SHOOTING DAY 1",
+            "[YELLOW DAYS] EP.3 ‘YELLOW’ M/V BEHINDㅣ🎥 주문하신 캠퍼스 로맨스물 말아드립니다",
+            "핫펠트(HA:TFELT) - 'Summertime' EP.3 | Music Video Shoot",
+            "[윤쿠쿠캠] Ep.3 언제 들어도 명곡! 지룽이의 'In the Rain' M/V 촬영기",
+            "1위 팀엔 🍎패드⁉ 좌충우돌 골차의 MV 대항전🎞 | 골든차일드 | CH.GOL-CHA4! Ep.4",
+            "'Yukiakari' 뮤직비디오 촬영장 인터뷰 | &TEAM",
+            "TEEN TOP ON AIR - 사각지대 뮤직비디오 BEHIND STORY",
+        )
+        for title in about_mv:
             with self.subTest(title=title):
-                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
                 self.assertTrue(is_blocked_title(title))
+                self.assertNotEqual(mv_filter.video_kind(title), "mv")
 
     def test_original_song_by_the_uploading_channel_is_not_a_cover(self):
         own = "KandiSilkWayStar | Live Performance | EP01 'Playground' (Original song by Kandis)"
@@ -240,6 +250,47 @@ class BlockedTitleTest(unittest.TestCase):
             with self.subTest(allowed=title):
                 self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
                 self.assertFalse(is_blocked_title(title))
+
+    def test_video_kind_classifies_real_upload_types(self):
+        cases = (
+            ('NiziU(니쥬) "Jolly Jolly" M/V', "mv"),
+            ("케이시 (Kassy) - Still Blue | Official Video", "mv"),
+            ("VIXX 빅스_다이너마이트 (Dynamite)_Music Video", "mv"),
+            ("KickFlip(킥플립) “휘청 (Rockin’)” Live Clip", "live_clip"),
+            ("'JUST FOR FUN' Live Clip | xikers(싸이커스) 민재 & 수민 & 예찬", "live_clip"),
+            ("HYOLYN (효린) ‘My Santa’ Live Clip", "live_clip"),
+            ("LIVE CLIPㅣ바다(BADA) - 소란스런 이별", "live_clip"),
+            ("WOODZ 'Come into my world!' Live Clip (2026 WOODZ WORLD TOUR Archive. 1)", "stage"),
+            ("이승윤 - 웃어주었어 Live Clip @ 2026 부산국제록페스티벌", "stage"),
+            ("CL - ‘ICONIC’ (Official Audio)", "audio"),
+            ("&TEAM 'Accelerate' Dance Practice (Fix ver.)", "dance_practice"),
+            ("Hi-Fi Un!corn - “Crack” Performance Video", "performance"),
+            ("izna 'IWALY (사랑으로 남길)'ㅣSpecial Performance Video", "performance"),
+            ("LIGHTSUM (ライトサム) - 「メリキス (Merry Kiss)」Dance Performance Video", "performance"),
+            ("앰퍼샌드원 (AMPERS&ONE) 'King's Way' Performance MV", "performance"),
+            ("[SPECIAL VIDEO] 황민현 (HWANG MIN HYUN) - ‘Know You Better’ Stage Cam @ 2026 황민현 팬미팅", "stage"),
+            ("SF9 ‘PRESSURE’ Stage Clip @2026 SF9 LIVE FANTASY #6", "stage"),
+            ("dita 'LOOK!' Lyric Visualizer", "visualizer"),
+            ("SLEEQ - I Was In The Visualizer", "visualizer"),
+            ("담준(DAMJUN) '인당수로 가는 길(I ain't Eve)' Official Lyrics Video", "lyric"),
+            ("알레프 (ALEPH) - 피그말리온 & 갈라테이아 (Pygmalion & Galatea lyrics MV)", "lyric"),
+            ("[MV] KISS OF LIFE _ SWEAT (Performance Video)", "performance"),
+            ("[MV] UNIS(유니스) _ Sky Land, Star Land(하늘땅 별땅)(Performance Video)", "performance"),
+            ("[MV] CNBLUE (씨엔블루) _ Still, a Flower (그러나 꽃이었다) (LYRIC VIDEO)", "lyric"),
+            ("[MV] KARD(카드) _ Without You (Alok Remix) (Radio Edit) _ VISUALIZER", "visualizer"),
+            ("[MV] INFINITE(인피니트) _ Be Mine(내꺼하자) (Dance Version)", "dance_practice"),
+            ("[Dance Practice] UP10TION(업텐션) Light (M/V ver.)", "dance_practice"),
+            ("NiziU「COCONUT」Performance Video (M/V ver.)", "performance"),
+            ("[MV] Huh Gak(허각) _ Crazy Love Song(미친 사랑의 노래) (Live Clip)", "live_clip"),
+            ("JENNIE - Mantra MV Rehearsal", "stage"),
+            ("IU '라망(L'amant)' Live Clip (2025 IU FAN MEET-UP [Bye, Summer])", "stage"),
+            ("ILLIT (아일릿) ‘Tick-Tack’ Official MV (Performance ver.)", "mv"),
+            ("aespa 에스파 'Armageddon' MV (Performance Ver.)", "mv"),
+            ("[박서진XSK magic] EP. 03 '꿀팁 (SK 매직 케어 리크루팅 ver)' 뮤직비디오 | Official MV |박서진, MC가 간다", "mv"),
+        )
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), expected)
 
 
 if __name__ == "__main__":

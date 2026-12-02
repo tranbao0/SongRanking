@@ -23,8 +23,8 @@ from datetime import date, datetime, timedelta
 
 import yaml
 
-from registry import db, snapshot
-from shared import config
+from registry import catalog, db, snapshot, song_grouping
+from shared import config, mv_filter
 from shared.dates import months_since
 
 CHARTS_FILE = config.CHARTS_FILE
@@ -48,6 +48,7 @@ def _video_rows(conn, genre: str) -> list:
     return conn.execute(
         """
         SELECT v.video_id, v.title, v.url, v.published_at, v.song_id,
+               s.channel_id AS anchor_channel_id,
                CASE WHEN sc.channel_id IS NOT NULL AND sc.is_shared = 0
                     THEN sc.display_name ELSE c.display_name END AS uploader,
                s.canonical_title
@@ -59,6 +60,25 @@ def _video_rows(conn, genre: str) -> list:
         """,
         (genre,),
     ).fetchall()
+
+
+def _display_uploader(members: list, rep, artist_index, artist_channels: dict) -> str:
+    """Resolve solo-member / subunit releases anchored to a group channel to the soloist name."""
+    uploader = rep["uploader"]
+    anchor = rep["anchor_channel_id"]
+    if not artist_index or not anchor:
+        return uploader
+    titles = [rep["canonical_title"], *(v["title"] for v in members)]
+    for title in titles:
+        if not title:
+            continue
+        performer = artist_index.match_performer(title)
+        if performer is None:
+            continue
+        if performer in artist_index.aliases and anchor in artist_channels.get(performer, ()):
+            return performer
+        return uploader
+    return uploader
 
 
 def _group_videos(videos: list) -> dict[int, list]:
@@ -86,6 +106,24 @@ def _filter_by_published_within(
         sid: members
         for sid, members in groups.items()
         if _group_published_at(members)[:10] >= cutoff
+    }
+
+
+def _filter_by_video_kinds(
+    groups: dict[int, list],
+    required_video_kinds: list[str] | None,
+) -> dict[int, list]:
+    """Keep only song groups that contain at least one video of a required kind."""
+    if not required_video_kinds:
+        return groups
+    required = set(required_video_kinds)
+    unknown = required - mv_filter.VIDEO_KINDS
+    if unknown:
+        raise ValueError(f"Unknown required_video_kinds: {sorted(unknown)!r}")
+    return {
+        sid: members
+        for sid, members in groups.items()
+        if any(mv_filter.video_kind(v["title"]) in required for v in members)
     }
 
 
@@ -161,7 +199,7 @@ _CANDIDATE_RECENT_DAYS = 90  # a viral new release - the "APT." case - is how a 
 _CANDIDATE_BUFFER = 3        # top (limit * buffer) songs by last-known views: the only ones actually close enough to be competitive
 
 _CANDIDATE_ROWS_SQL = """
-    SELECT v.video_id, v.song_id, v.published_at,
+    SELECT v.video_id, v.title, v.song_id, v.published_at,
            (SELECT s.views FROM view_snapshots s
              WHERE s.video_id = v.video_id
              ORDER BY s.snapshot_date DESC LIMIT 1) AS last_views
@@ -176,6 +214,7 @@ def _candidate_video_ids(
     genre: str,
     limit: int,
     published_within_days: int | None = None,
+    required_video_kinds: list[str] | None = None,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -201,7 +240,10 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
-    groups = _filter_by_published_within(_group_videos(rows), published_within_days)
+    groups = _filter_by_video_kinds(
+        _filter_by_published_within(_group_videos(rows), published_within_days),
+        required_video_kinds,
+    )
 
     recent_cutoff = (date.today() - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
@@ -258,6 +300,7 @@ def _build_group_entry(members: list, views_by_id: dict) -> dict | None:
 
     return {
         "representative": representative,
+        "members":        members,
         "published_at":   _group_published_at(members),
         "cumulative":     cumulative_total,
         "gained":         gained_total if has_gained else None,
@@ -276,6 +319,7 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
     limit                 = limit if limit is not None else definition["limit"]
     window_days           = definition.get("window_days")
     published_within_days = definition.get("published_within_days")
+    required_video_kinds  = definition.get("required_video_kinds")
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -288,14 +332,19 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         # current view data instead of zero. Narrowed to a candidate pool
         # rather than every tracked video - see _candidate_video_ids - and a
         # no-op for anything in that pool that already has today's snapshot.
-        candidate_ids = _candidate_video_ids(conn, genre, limit, published_within_days)
+        candidate_ids = _candidate_video_ids(
+            conn, genre, limit, published_within_days, required_video_kinds,
+        )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
         snapshot.take_snapshot(video_ids=candidate_ids)
 
-        groups = _filter_by_published_within(
-            _group_videos(_video_rows(conn, genre)),
-            published_within_days,
+        groups = _filter_by_video_kinds(
+            _filter_by_published_within(
+                _group_videos(_video_rows(conn, genre)),
+                published_within_days,
+            ),
+            required_video_kinds,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the
@@ -314,6 +363,10 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         else:
             raise ValueError(f"Unknown chart metric: {metric!r}")
 
+        patterns_by_genre, channels_by_genre = catalog._confirmed_artists(conn)
+        artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
+        artist_channels = channels_by_genre.get(genre, {})
+
         results = []
         for entry in entries[:limit]:
             rep = entry["representative"]
@@ -321,7 +374,7 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
             results.append({
                 "id":              rep["video_id"],
                 "title":           rep["canonical_title"] or rep["title"],
-                "uploader":        rep["uploader"],
+                "uploader":        _display_uploader(entry["members"], rep, artist_index, artist_channels),
                 "views":           entry["cumulative"],
                 "upload_date":     release_date.strftime("%Y%m%d"),
                 "duration":        0,
