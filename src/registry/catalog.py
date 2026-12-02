@@ -276,8 +276,32 @@ def _confirmed_artists(conn):
         if len(name) >= _MIN_ARTIST_NAME_LENGTH:
             artists = channels_by_genre.setdefault(row["genre"], {})
             artists.setdefault(name, []).append(row["channel_id"])
+    aliases_by_genre = {}
+    match_terms_by_genre = {}
+    for genre, artists in channels_by_genre.items():
+        by_lower = {name.lower(): homes for name, homes in artists.items()}
+        genre_aliases = set()
+        genre_terms = {}
+        for alias, target, terms in discovery.artist_aliases(genre):
+            if len(alias) < _MIN_ARTIST_NAME_LENGTH or alias.lower() in by_lower:
+                continue
+            homes = by_lower.get(target.lower())
+            if homes:
+                artists[alias] = homes
+                by_lower[alias.lower()] = homes
+                genre_aliases.add(alias)
+                genre_terms[alias] = terms
+        aliases_by_genre[genre] = genre_aliases
+        match_terms_by_genre[genre] = genre_terms
     patterns = {
-        genre: [(name, song_grouping.artist_pattern(name)) for name in artists]
+        genre: song_grouping.ArtistPatterns(
+            [
+                (name, song_grouping.artist_pattern(name, match_terms_by_genre.get(genre, {}).get(name)))
+                for name in artists
+            ],
+            aliases=aliases_by_genre.get(genre, ()),
+            match_terms=match_terms_by_genre.get(genre, {}),
+        )
         for genre, artists in channels_by_genre.items()
     }
     return patterns, channels_by_genre
@@ -479,8 +503,9 @@ def _sync_channel(
             # confirmed artist at all, and that check is pure text.
             blocked = []
             candidates = []
+            channel_name = row["display_name"]
             for upload in new_uploads:
-                (blocked if is_blocked_title(upload["title"]) else candidates).append(upload)
+                (blocked if is_blocked_title(upload["title"], channel_name=channel_name) else candidates).append(upload)
 
             if row["is_shared"]:
                 before = len(candidates)
@@ -492,7 +517,10 @@ def _sync_channel(
             details = _fetch_video_details(youtube, [v["video_id"] for v in candidates])
             new_mvs = [
                 v for v in candidates
-                if is_valid_mv(v["title"], details.get(v["video_id"], {}).get("duration", 0))
+                if is_valid_mv(
+                    v["title"], details.get(v["video_id"], {}).get("duration", 0),
+                    channel_name=channel_name,
+                )
             ]
             new_mv_ids = {v["video_id"] for v in new_mvs}
             duration_rejected = [v for v in candidates if v["video_id"] not in new_mv_ids]

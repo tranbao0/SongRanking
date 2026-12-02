@@ -1,0 +1,92 @@
+# Solo members, subunits, and stage-name aliases mapped to a tracked artist's
+# display_name so uploads on shared label channels resolve to that artist's
+# home channel. An alias is ignored if it already has its own tracked channel,
+# and tracked artist names always take precedence over aliases in titles.
+# Stage names that are also common English words specify explicit `match`
+# phrases (such as bilingual glosses) so they never match ordinary words.
+
+- artist: Twice
+  aliases:
+    - NAYEON
+    - JIHYO
+    - TZUYU
+    - CHAEYOUNG
+    - MISAMO
+- artist: Itzy
+  aliases:
+    - YUNA
+    - YEJI
+    - RYUJIN
+    - CHAERYEONG
+- artist: Byun Baek-hyun
+  aliases:
+    - BAEKHYUN
+- artist: Doh Kyung-soo
+  aliases:
+    - D.O.
+- artist: EXO
+  aliases:
+    - CHANYEOL
+    - SEHUN
+    - SUHO
+    - XIUMIN
+- artist: SHINee
+  aliases:
+    - TAEMIN
+    - name: KEY
+      match: ["KEY 키", "KEY キー"]
+    - MINHO
+    - ONEW
+    - JONGHYUN
+- artist: Red Velvet
+  aliases:
+    - SEULGI
+    - name: JOY
+      match: ["JOY 조이"]
+- artist: NCT
+  aliases:
+    - NCT U
+    - NCT 2018
+    - NCT 2020
+    - NCT 2021
+    - NCT 2023
+    - NCT DOJAEJUNG
+    - NCT NEW TEAM
+    - NCT JNJM
+    - TAEYONG
+    - DOYOUNG
+    - JAEHYUN
+    - name: MARK
+      match: ["MARK 마크"]
+    - name: TEN
+      match: ["TEN 텐", "TEN テン"]
+    - HAECHAN
+    - YUTA
+- artist: BTS
+  aliases:
+    - RM
+- artist: SISTAR
+  aliases:
+    - SISTAR19
+- artist: Got7
+  aliases:
+    - Jus2
+    - JJ Project
+- artist: Infinite
+  aliases:
+    - INFINITE H
+    - INFINITE F
+- artist: WJSN
+  aliases:
+    - WJSN THE BLACK
+    - WJSN CHOCOME
+- artist: BtoB
+  aliases:
+    - BTOB 4U
+- artist: TripleS
+  aliases:
+    - tripleS AAA
+    - tripleS Acid Eyes
+- artist: Oh My Girl
+  aliases:
+    - OH MY GIRL BANHANA

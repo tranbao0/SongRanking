@@ -286,15 +286,34 @@ _ARTIST_SUFFIX = (
 )
 
 
-def artist_pattern(name: str) -> re.Pattern:
+def _artist_regex_body(name: str) -> str:
+    # Spaces in an artist name match spaces or hyphens ("LEE MU JIN" matches "Lee Mu-jin").
+    parts = [re.escape(part) for part in re.split(r"[\s-]+", name) if part]
+    if len(parts) > 1 and not name[0].isspace() and not name[-1].isspace() and "-" not in (name[0], name[-1]):
+        return r"[\s-]+".join(parts)
+    return re.escape(name)
+
+
+def artist_pattern(name: str, match_terms: tuple[str, ...] | None = None) -> re.Pattern:
     """
-    Compile a confirmed-artist name into its title-matching regex. The
-    single source of truth for that anchoring - _ArtistIndex builds its
-    combined prefilter from the same anchors, and a prefilter anchored
-    differently from the individual patterns would reject titles those
-    patterns would have matched.
+    Compile a confirmed-artist name (or explicit match phrases) into its
+    title-matching regex. The single source of truth for that anchoring -
+    _ArtistIndex builds its combined prefilter from the same anchors, and a
+    prefilter anchored differently from the individual patterns would reject
+    titles those patterns would have matched.
     """
-    return re.compile(_ARTIST_PREFIX + re.escape(name) + _ARTIST_SUFFIX, re.IGNORECASE)
+    terms = match_terms or (name,)
+    body = "|".join(_artist_regex_body(term) for term in terms)
+    if len(terms) > 1:
+        body = f"(?:{body})"
+    return re.compile(_ARTIST_PREFIX + body + _ARTIST_SUFFIX, re.IGNORECASE)
+
+
+def _pattern_body(name: str, pattern: re.Pattern) -> str:
+    raw = pattern.pattern
+    if raw.startswith(_ARTIST_PREFIX) and raw.endswith(_ARTIST_SUFFIX):
+        return raw[len(_ARTIST_PREFIX):-len(_ARTIST_SUFFIX)]
+    return _artist_regex_body(name)
 
 
 _ROMANIZED_TOKEN = r"[A-Za-z0-9][A-Za-z0-9&*.!'’+\-]*"
@@ -303,6 +322,7 @@ _HANGUL_GLOSS_AFTER = re.compile(
     rf"(?<![A-Za-z0-9&*.!'’+\-])({_ROMANIZED_RUN}) ?\(\s*[가-힣]"
 )
 _HANGUL_GLOSS_BEFORE = re.compile(rf"[가-힣]+ ({_ROMANIZED_RUN})(?![A-Za-z0-9])")
+_HANGUL_GLOSS_BEFORE_PAREN = re.compile(rf"[가-힣]+ ?\(\s*({_ROMANIZED_RUN})\s*\)")
 _INNER_CREDIT = re.compile(r" (?:of|with|feat\.?|ft\.?|x|and) ", re.IGNORECASE)
 _LEADING_CREDIT = re.compile(
     r"^(?:(?:feat|ft|prod|with|by|of|and|x|vs)\.?(?:&feat\.?)?\s+)+",
@@ -310,10 +330,40 @@ _LEADING_CREDIT = re.compile(
 )
 # A quote mark right after a letter or digit is an apostrophe (Let's, N'-56).
 _QUOTED_SONG = re.compile(r"""(?<![A-Za-z0-9])['‘’"“”]([^'‘’"“”]+)['‘’"“”]""")
-_CREDIT_WORD = r"(?:feat|ft|with|prod|of|by|원곡)"
+_CREDIT_WORD = r"(?:feat|ft|with|prod|of|by)"
 _SONG_CREDIT = re.compile(rf"{_CREDIT_WORD}[.:]?\s*[^()]*$", re.IGNORECASE)
 _CREDIT_TOKENS = re.compile(rf"(?<!\w){_CREDIT_WORD}(?!\w)|[()\[\]]", re.IGNORECASE)
 _NAME_PUNCTUATION = re.compile(r"[\W_]")
+_SPACE_KEY_SEP_RE = re.compile(r"[\s\-–\u2014]+")
+_SUBUNIT_SUFFIX_RE = re.compile(_ARTIST_SUFFIX, re.IGNORECASE)
+_LEADING_BRACKET_RE = re.compile(r"^\[([^\]]*)[\]\}]\s*")
+_LEADING_FORMAT_PAREN_RE = re.compile(
+    r"^\(\s*(?:official\s+)?(?:m/?v|music\s+video|live\s+clip|special\s+clip|"
+    r"performance\s+m/?v|golden\s+stage|audio)\s*\)\s*",
+    re.IGNORECASE,
+)
+_PIPE_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*")
+_SPACED_DASH_RE = re.compile(r"\s+[-–\u2014]\s+")
+_SONG_DELIM_RE = re.compile(r"\s+_|_\s+|(?<=[\w\)])_(?=\S)|[♬♪]|(?<![A-Za-z0-9])['‘’\"“”「『]")
+_TRAILING_BRACKET_RE = re.compile(r"(?:\s*\[[^\]]*\])+\s*$")
+_INLINE_FEAT_CUT_RE = re.compile(r"(?<!\w)(?:feat|ft|prod|with)\.?(?!\w).*$", re.IGNORECASE)
+_INLINE_OF_CUT_RE = re.compile(r"(?<!\w)of(?!\w).*$", re.IGNORECASE)
+_RELEASE_SUFFIX_RE = re.compile(
+    r"\s+(?:(?:1st|2nd|3rd|\d+th|debut|digital|special|pre-?release|mini|full|repackage)\s+)*"
+    r"(?:single|album|ep|track|song|unit|video|performance\s+video|special\s+video|"
+    r"dance\s+practice|lyric\s+video|music\s+video|live(?:\s+clip)?|official\s+m/?v|m/?v)\b.*$",
+    re.IGNORECASE,
+)
+_TRAILING_NATIVE_GLOSS_RE = re.compile(
+    r"^([A-Za-z0-9(][A-Za-z0-9()&*.!'’+\-\s]*?)\s+[가-힣一-龥ぁ-んァ-ン].*$"
+)
+_LEADING_NATIVE_GLOSS_RE = re.compile(
+    r"^[가-힣一-龥ぁ-んァ-ン]+\s+([A-Za-z0-9(][A-Za-z0-9()&*.!'’+\-\s]*)$"
+)
+_LATIN_OR_DIGIT_RE = re.compile(r"[A-Za-z0-9]")
+_COLLAB_SPLIT_RE = re.compile(
+    r",|\s+[xX×&]\s+|(?<=\))\s*[xX×&]\s*|(?<=[가-힣])\s*[xX×]\s*(?=[가-힣A-Za-z])"
+)
 
 
 class _Mention(Enum):
@@ -322,7 +372,7 @@ class _Mention(Enum):
     MAIN = auto()
 
 
-def _glossed_name_spans(title: str) -> list[tuple[int, int]]:
+def _glossed_name_spans(title: str, include_paren: bool = False) -> list[tuple[int, int]]:
     spans = []
     for match in _HANGUL_GLOSS_AFTER.finditer(title):
         name = _INNER_CREDIT.split(match[1])[-1]
@@ -334,6 +384,12 @@ def _glossed_name_spans(title: str) -> list[tuple[int, int]]:
         start = match.end(1) - len(name)
         name = _INNER_CREDIT.split(name)[0]
         spans.append((start, start + len(name)))
+    if include_paren:
+        for match in _HANGUL_GLOSS_BEFORE_PAREN.finditer(title):
+            name = _LEADING_CREDIT.sub("", match[1])
+            start = match.end(1) - len(name)
+            name = _INNER_CREDIT.split(name)[0]
+            spans.append((start, start + len(name)))
     return spans
 
 
@@ -390,7 +446,7 @@ def _is_glossed_name_match(
 
 
 def _classify_artist_mention(
-    name: str, title: str, pattern: re.Pattern,
+    name: str, title: str, pattern: re.Pattern, *, is_alias: bool = False,
 ) -> tuple[_Mention, int] | None:
     first_credit = None
     spans = None
@@ -399,7 +455,7 @@ def _classify_artist_mention(
         if song_slot is _Mention.NONE:
             continue
         if spans is None:
-            spans = _glossed_name_spans(title)
+            spans = _glossed_name_spans(title, include_paren=is_alias)
         if not _is_glossed_name_match(name, title, hit, spans):
             continue
         if song_slot is _Mention.MAIN and not _has_open_credit(title, hit.start()):
@@ -411,6 +467,185 @@ def _classify_artist_mention(
 
 def artist_mentioned(name: str, title: str) -> bool:
     return _classify_artist_mention(name, title, artist_pattern(name)) is not None
+
+
+def _space_key(text: str) -> str:
+    cleaned = unicodedata.normalize("NFC", text).replace("’", "'")
+    return _SPACE_KEY_SEP_RE.sub(" ", cleaned).strip().lower()
+
+
+def _compact_key(text: str) -> str:
+    return _NAME_PUNCTUATION.sub("", unicodedata.normalize("NFC", text)).lower()
+
+
+def _strip_balanced_parens(text: str) -> tuple[str, list[str]]:
+    outer: list[str] = []
+    parens: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            if depth == 0:
+                current = []
+            else:
+                current.append(ch)
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                inner = "".join(current).strip()
+                if inner:
+                    parens.append(inner)
+            else:
+                current.append(ch)
+        elif depth == 0:
+            outer.append(ch)
+        else:
+            current.append(ch)
+    return _WHITESPACE_RE.sub(" ", "".join(outer)).strip(), parens
+
+
+def _cut_top_level(text: str, pattern: re.Pattern) -> str:
+    for match in pattern.finditer(text):
+        pos = match.start()
+        if text[:pos].count("(") - text[:pos].count(")") <= 0:
+            return text[:pos].strip()
+    return text
+
+
+def _split_top_level_collab(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+            i += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            i += 1
+        elif depth == 0:
+            match = _COLLAB_SPLIT_RE.match(text, i)
+            if match:
+                segment = text[start:i].strip()
+                if segment:
+                    parts.append(segment)
+                start = match.end()
+                i = match.end()
+                continue
+            i += 1
+        else:
+            i += 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _unit_candidate_forms(unit: str) -> list[str]:
+    cleaned = _TRAILING_BRACKET_RE.sub("", unit).strip(" :-")
+    if not cleaned:
+        return []
+    forms: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        v = _WHITESPACE_RE.sub(" ", value).strip(" :-")
+        if v and v not in seen:
+            seen.add(v)
+            forms.append(v)
+
+    add(cleaned)
+    no_release = _RELEASE_SUFFIX_RE.sub("", cleaned).strip()
+    add(no_release)
+    for base in (cleaned, no_release):
+        for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
+            m = gloss_re.match(base)
+            if m:
+                add(m.group(1))
+    outer, parens = _strip_balanced_parens(no_release)
+    add(outer)
+    for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
+        m_outer = gloss_re.match(outer)
+        if m_outer:
+            add(m_outer.group(1))
+    if not _LATIN_OR_DIGIT_RE.search(outer):
+        for inner in parens:
+            add(inner)
+            inner_outer, _ = _strip_balanced_parens(inner)
+            add(inner_outer)
+            for base_inner in (inner, inner_outer):
+                for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
+                    m_inner = gloss_re.match(base_inner)
+                    if m_inner:
+                        add(m_inner.group(1))
+    return forms
+
+
+def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
+    text = unicodedata.normalize("NFC", title).strip()
+    text = _TRAILING_HANDLE_RE.sub("", text).strip()
+    leading_brackets: list[str] = []
+    while True:
+        m_brkt = _LEADING_BRACKET_RE.match(text)
+        if m_brkt:
+            inner = m_brkt.group(1).strip()
+            if inner:
+                leading_brackets.append(inner)
+            text = text[m_brkt.end():].strip()
+            continue
+        m_paren = _LEADING_FORMAT_PAREN_RE.match(text)
+        if m_paren:
+            text = text[m_paren.end():].strip()
+            continue
+        break
+
+    pipe_parts = [p.strip() for p in _PIPE_SPLIT_RE.split(text) if p.strip()]
+    first_pipe = pipe_parts[0] if pipe_parts else ""
+    primary: list[str] = []
+    secondary: list[str] = []
+    if first_pipe:
+        delim = _SONG_DELIM_RE.search(first_pipe)
+        lead = first_pipe[:delim.start()].strip() if delim else first_pipe
+        if lead:
+            dash_parts = _SPACED_DASH_RE.split(lead)
+            if len(dash_parts) >= 2:
+                primary.append(lead)
+                if dash_parts[0].strip():
+                    primary.append(dash_parts[0].strip())
+            else:
+                primary.append(lead)
+            if ": " in lead:
+                after_colon = lead.split(": ", 1)[1].strip()
+                if after_colon:
+                    secondary.append(after_colon)
+
+    if len(pipe_parts) >= 2:
+        for seg in (pipe_parts[1], *(pipe_parts[-1:] if len(pipe_parts) >= 3 else ())):
+            secondary.append(seg)
+            delim = _SONG_DELIM_RE.search(seg)
+            if delim and seg[:delim.start()].strip():
+                secondary.append(seg[:delim.start()].strip())
+    if first_pipe:
+        dash_parts = _SPACED_DASH_RE.split(first_pipe)
+        if len(dash_parts) >= 2:
+            left_of_last = " - ".join(dash_parts[:-1])
+            if _QUOTED_SONG.search(left_of_last):
+                secondary.append(dash_parts[-1].strip())
+    secondary.extend(leading_brackets)
+    return primary, secondary
+
+
+class ArtistPatterns(list):
+    """List of (name, pattern) pairs carrying member aliases and explicit match phrases."""
+
+    def __init__(self, items, aliases=(), match_terms=None):
+        super().__init__(items)
+        self.aliases = frozenset(aliases)
+        self.match_terms = dict(match_terms or {})
 
 
 class _ArtistIndex:
@@ -428,31 +663,140 @@ class _ArtistIndex:
         cluster, AI prompt label, new-song anchor) and the answer can't
         change mid-run.
 
-    Main mentions take precedence over credits. Within each group the earliest mention wins.
+    Main mentions take precedence over credits, and tracked artist names take
+    precedence over member aliases. Within each tier the earliest mention wins.
     At the same position, longer names win, then alphabetical order breaks ties.
     """
 
-    def __init__(self, patterns):
+    def __init__(self, patterns, aliases=None, match_terms=None):
         self._patterns = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
-        self._memo: dict[str, str | None] = {}
+        resolved_aliases = getattr(patterns, "aliases", ()) if aliases is None else aliases
+        self._aliases = frozenset(resolved_aliases)
+        resolved_terms = getattr(patterns, "match_terms", None) if match_terms is None else match_terms
+        self._match_terms = dict(resolved_terms or {})
+        self._any_memo: dict[str, str | None] = {}
+        self._performer_memo: dict[str, str | None] = {}
+        self._tracked_space: dict[str, str] = {}
+        self._tracked_compact: dict[str, str] = {}
+        self._alias_space: dict[str, str] = {}
+        self._alias_compact: dict[str, str] = {}
+        self._build_performer_tables()
         self._prefilter = (
             re.compile(
-                _ARTIST_PREFIX + "(?:" + "|".join(re.escape(n) for n, _ in self._patterns) + ")" + _ARTIST_SUFFIX,
+                _ARTIST_PREFIX
+                + "(?:"
+                + "|".join(_pattern_body(n, p) for n, p in self._patterns)
+                + ")"
+                + _ARTIST_SUFFIX,
                 re.IGNORECASE,
             )
             if self._patterns else None
         )
 
+    def _build_performer_tables(self) -> None:
+        tracked_compact_hits: dict[str, set[str]] = {}
+        alias_compact_hits: dict[str, set[str]] = {}
+        for name, _ in self._patterns:
+            is_alias = name in self._aliases
+            terms = self._match_terms.get(name) if is_alias else None
+            phrases = terms if terms else (name,)
+            space_map = self._alias_space if is_alias else self._tracked_space
+            compact_hits = alias_compact_hits if is_alias else tracked_compact_hits
+            for phrase in phrases:
+                sk = _space_key(phrase)
+                if sk:
+                    space_map.setdefault(sk, name)
+                ck = _compact_key(phrase)
+                if ck:
+                    compact_hits.setdefault(ck, set()).add(name)
+        for ck, names in tracked_compact_hits.items():
+            if len(names) == 1:
+                self._tracked_compact[ck] = next(iter(names))
+        for ck, names in alias_compact_hits.items():
+            if len(names) == 1:
+                self._alias_compact[ck] = next(iter(names))
+
+    @property
+    def aliases(self) -> frozenset[str]:
+        return self._aliases
+
     def __bool__(self) -> bool:
         """False for the no-confirmed-artists case, so `if artist_patterns:` still reads naturally."""
         return bool(self._patterns)
 
+    def _match_whole_form(self, form: str) -> tuple[bool, str] | None:
+        sk = _space_key(form)
+        if sk in self._tracked_space:
+            return False, self._tracked_space[sk]
+        ck = _compact_key(form)
+        if ck in self._tracked_compact:
+            return False, self._tracked_compact[ck]
+        if "-" in form:
+            head, tail = form.split("-", 1)
+            head = head.strip()
+            if len(head) >= 3 and tail and _SUBUNIT_SUFFIX_RE.match("-" + tail):
+                hsk = _space_key(head)
+                if hsk in self._tracked_space:
+                    return False, self._tracked_space[hsk]
+                hck = _compact_key(head)
+                if hck in self._tracked_compact:
+                    return False, self._tracked_compact[hck]
+        if sk in self._alias_space:
+            return True, self._alias_space[sk]
+        if ck in self._alias_compact:
+            return True, self._alias_compact[ck]
+        return None
+
+    def _match_collab(self, text: str) -> tuple[bool, str] | None:
+        units = _split_top_level_collab(text)
+        if len(units) <= 1:
+            return None
+        best_alias = None
+        for unit in units:
+            for form in _unit_candidate_forms(unit):
+                hit = self._match_whole_form(form)
+                if hit is None:
+                    continue
+                is_alias, name = hit
+                if not is_alias:
+                    return False, name
+                if best_alias is None:
+                    best_alias = (True, name)
+                break
+        return best_alias
+
+    def _match_slot(self, slot: str) -> tuple[bool, str] | None:
+        for candidate in (
+            slot,
+            _cut_top_level(slot, _INLINE_FEAT_CUT_RE),
+            _cut_top_level(_cut_top_level(slot, _INLINE_FEAT_CUT_RE), _INLINE_OF_CUT_RE),
+        ):
+            if not candidate:
+                continue
+            for form in _unit_candidate_forms(candidate):
+                hit = self._match_whole_form(form)
+                if hit is not None:
+                    return hit
+        cleaned = _cut_top_level(_cut_top_level(slot, _INLINE_FEAT_CUT_RE), _INLINE_OF_CUT_RE)
+        if not cleaned:
+            return None
+        hit = self._match_collab(cleaned)
+        if hit is not None:
+            return hit
+        outer, parens = _strip_balanced_parens(cleaned)
+        if not _LATIN_OR_DIGIT_RE.search(outer):
+            for inner in parens:
+                hit = self._match_collab(inner)
+                if hit is not None:
+                    return hit
+        return None
+
     def match(self, title: str) -> str | None:
-        """First confirmed artist mentioned in the title."""
+        """First confirmed artist mentioned in the title (main mentions before credits)."""
         if not self._patterns:
             return None
         try:
-            return self._memo[title]
+            return self._any_memo[title]
         except KeyError:
             pass
         result = None
@@ -460,28 +804,59 @@ class _ArtistIndex:
         if first_hit:
             best = None
             for name, pattern in self._patterns:
-                classified = _classify_artist_mention(name, title, pattern)
+                is_alias = name in self._aliases
+                classified = _classify_artist_mention(name, title, pattern, is_alias=is_alias)
                 if classified is None:
                     continue
                 mention, position = classified
-                rank = (mention is _Mention.CREDIT, position)
+                rank = (mention is _Mention.CREDIT, is_alias, position)
                 if best is None or rank < best:
                     best = rank
                     result = name
-                    # The prefilter bounds the start position, and scan order breaks ties.
-                    if mention is _Mention.MAIN and position == first_hit.start():
-                        break
-        self._memo[title] = result
+                if mention is _Mention.MAIN and not is_alias and position == first_hit.start():
+                    break
+        self._any_memo[title] = result
+        return result
+
+    def match_performer(self, title: str) -> str | None:
+        """Confirmed main performer when the title's performer slot as a whole names that act."""
+        if not self._patterns:
+            return None
+        try:
+            return self._performer_memo[title]
+        except KeyError:
+            pass
+        primary, secondary = _extract_performer_slots(title)
+        result = None
+        best_alias = None
+        for slots in (primary, secondary):
+            for slot in slots:
+                hit = self._match_slot(slot)
+                if hit is None:
+                    continue
+                is_alias, name = hit
+                if not is_alias:
+                    result = name
+                    break
+                if best_alias is None:
+                    best_alias = name
+            if result is not None or best_alias is not None:
+                break
+        if result is None:
+            result = best_alias
+        self._performer_memo[title] = result
         return result
 
 
-def build_artist_index(patterns) -> _ArtistIndex:
+def build_artist_index(patterns, aliases=None) -> _ArtistIndex:
     """
     Wrap (artist_name, regex) pairs for matching. Build one per genre and
     reuse it - compiling the combined prefilter isn't free, and sharing an
     instance also shares its per-title memo across channels.
     """
-    return patterns if isinstance(patterns, _ArtistIndex) else _ArtistIndex(patterns)
+    if isinstance(patterns, _ArtistIndex) and aliases is None:
+        return patterns
+    return _ArtistIndex(patterns, aliases=aliases)
 
 
 def _matched_artist(title: str, artist_patterns) -> str | None:
@@ -844,7 +1219,7 @@ def group_channel_videos(
     def assign(groups):
         for song_id, members in groups:
             if song_id is None:
-                artist = artist_index.match(members[0]["title"])
+                artist = artist_index.match_performer(members[0]["title"])
                 homes = home_channels(artist_home_channels.get(artist))
                 anchor = homes[0] if homes else primary_channel_id
                 title = unicodedata.normalize("NFC", min(members, key=lambda v: len(v["title"]))["title"])

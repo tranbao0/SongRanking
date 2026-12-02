@@ -174,6 +174,121 @@ class ArtistIndexTest(unittest.TestCase):
         index = song_grouping.build_artist_index([])
         self.assertFalse(index)
         self.assertIsNone(index.match("BTS - Dynamite"))
+        self.assertIsNone(index.match_performer("BTS - Dynamite"))
+
+    def test_tracked_artist_beats_earlier_alias_while_alias_beats_credit(self):
+        index = song_grouping.build_artist_index(
+            _compile(["NCT 127", "Stray Kids", "TAEYONG", "NAYEON"]),
+            aliases={"TAEYONG", "NAYEON"},
+        )
+        self.assertEqual(
+            index.match("[#TAEYONG Focus] NCT 127 'Regular' Dance Practice"),
+            "NCT 127",
+        )
+        self.assertEqual(
+            index.match('NAYEON "NO PROBLEM (Feat. Felix of Stray Kids)" Band Live Clip'),
+            "NAYEON",
+        )
+        self.assertEqual(index.match('NAYEON "POP!" M/V'), "NAYEON")
+
+    def test_parenthesized_romanized_gloss_blocks_partial_alias_match(self):
+        index = song_grouping.build_artist_index(
+            _compile(["YUNA", "Kim Sung-kyu", "WJSN"]),
+            aliases={"YUNA"},
+        )
+        self.assertIsNone(index.match("[M/V] 김유나 (KIM YUNA) - 마중"))
+        self.assertEqual(index.match("김성규 (KIM SUNG KYU) '널 떠올리면' MV"), "Kim Sung-kyu")
+        self.assertEqual(index.match("[MV] 우주소녀 더 블랙 (WJSN THE BLACK) - Easy"), "WJSN")
+
+    def test_match_performer_excludes_parenthesized_and_inline_credits(self):
+        index = song_grouping.build_artist_index(
+            _compile(["BAEKHYUN", "EXO", "Jackson Wang", "Rescene", "IU", "Dean", "San E", "Wheesung", "SuperM"]),
+            aliases={"BAEKHYUN"},
+        )
+        credit_only = (
+            ("[MV] BOL4(볼빨간사춘기) _ Leo(나비와 고양이) (feat. BAEKHYUN(백현))", "BAEKHYUN"),
+            ("ZHOUMI 조미 'Rewind (feat. 찬열 of EXO)' MV", "EXO"),
+            ('BOY STORY "Too Busy (Feat. Jackson Wang(王嘉尔))" M/V', "Jackson Wang"),
+            ("[MV] HANHAE(한해), Moon Se Yoon(문세윤) _ Love Again (feat. 제나 of RESCENE)", "Rescene"),
+            ("[MV] 케이윌(K.will) - 가슴이 뛴다 (My heart beating) with 아이유(IU), 이준(Mblaq Joon)", "IU"),
+            ("정기고(Junggigo) Feat. Zion.T, Crush, DEAN _ 일주일(247) Music Video", "Dean"),
+            ('알파벳(Rphabet) Feat. San E "Black Suit" MV', "San E"),
+        )
+        for title, expected_credit in credit_only:
+            with self.subTest(title=title):
+                self.assertEqual(index.match(title), expected_credit)
+                self.assertIsNone(index.match_performer(title))
+
+        self.assertEqual(
+            index.match_performer("[EN-TER key] 'Drunk-Dazed' Stage CAM - SuperM (슈퍼엠)"),
+            "SuperM",
+        )
+        self.assertIsNone(
+            index.match_performer("Come 'Jopping' with us on the day of SuperM's debut stage!"),
+        )
+
+    def test_match_performer_requires_whole_performer_name_not_partial_word_or_song_title(self):
+        index = song_grouping.build_artist_index(
+            _compile([
+                "Min", "JIN", "Solar", "One", "Rain", "Girls Girls", "Yerin", "JIYEON",
+                "Lee Jung", "Leejung", "f(x)", "NCT 127", "WayV", "Super Junior", "TAEMIN",
+                "Kiss of Life", "Taeyeon", "Seventeen", "SeeYa", "WJSN",
+            ]),
+            aliases={"TAEMIN"},
+        )
+        non_matches = (
+            "Min Jiwoon 민지운 'Someone' MV",
+            "[STATION] KIM MIN JONG 김민종 '긴 밤 (Endless Night)' MV",
+            "YOO YOUNG JIN 유영진 '...지애 (之愛) (Agape)' MV",
+            "페퍼톤스(Peppertones) - SOLAR SYSTEM SUPER STARS M/V",
+            "[Nizi Project Season 2] Part 2 - 3rd Stage / All For One ♬Hard Carry",
+            "[Nizi Project Season 2] Part 2 - 2nd Stage / Rain Boys ♬It’s Raining",
+            "[Nizi Project Season 2] Part 2 - 1st Stage / ユウ(YU) ♬Girls Girls Girls",
+            'Yerin Baek "Maybe It\'s Not Our Fault" M/V',
+            "ISAK N JIYEON 이삭 앤 지연 'One' MV",
+            "[MV] KOTA(Ahn Jin A)(코타(안진아)) _ Jackpot(로또가 답이다)",
+            "[MV] Park Hajung(박하정) (Park kunhee, Song Ha Ye Choi Min Jeong) _ I'm glad it rained",
+        )
+        for title in non_matches:
+            with self.subTest(non_match=title):
+                self.assertIsNone(index.match_performer(title))
+
+        self.assertEqual(
+            index.match_performer("TAE MIN 태민 '발걸음 (Steps)' (From KBS Drama) MV"),
+            "TAEMIN",
+        )
+        self.assertEqual(
+            index.match_performer("[MV] HA DONG QN(하동균), 이정(LEE JUNG)_I will be waiting"),
+            "Lee Jung",
+        )
+        self.assertEqual(index.match_performer("f(x) 에프엑스 '4 Walls' MV"), "f(x)")
+        self.assertEqual(index.match_performer("NCT 127 엔시티 127 '소방차 (Fire Truck)' MV"), "NCT 127")
+        self.assertEqual(index.match_performer("WayV 威神V 'Love Talk' MV"), "WayV")
+        self.assertEqual(index.match_performer("SUPER JUNIOR-D&E 슈퍼주니어-D&E 'B.A.D' MV"), "Super Junior")
+        self.assertEqual(
+            index.match_performer("[MV] Solar(솔라) (MAMAMOO(마마무)) _ EXIT"),
+            "Solar",
+        )
+        self.assertEqual(
+            index.match_performer("[MV] KISS OF LIFE _ SWEAT (Performance Video)"),
+            "Kiss of Life",
+        )
+        self.assertEqual(
+            index.match_performer("[MV] 태연 (TAEYEON)_ 만찬가"),
+            "Taeyeon",
+        )
+        self.assertEqual(
+            index.match_performer("SEVENTEEN (세븐틴) ’あいのちから’ Official MV"),
+            "Seventeen",
+        )
+        self.assertEqual(
+            index.match_performer("[MV] 씨야 SEEYA - Stay(The 4th Album title)"),
+            "SeeYa",
+        )
+        self.assertEqual(
+            index.match_performer("[MV] 우주소녀(WJSN (Cosmic Girls)) _ MoMoMo (모모모)"),
+            "WJSN",
+        )
 
     def test_build_artist_index_is_idempotent(self):
         index = song_grouping.build_artist_index(_compile(_ARTIST_NAMES))
@@ -222,6 +337,16 @@ class ArtistIndexTest(unittest.TestCase):
         title = "BTS X TWICE - Collab Stage"
         self.assertEqual(index.match(title), "BTS")
         self.assertEqual(index.match(title), _reference_matched_artist(title, patterns))
+
+    def test_hyphenated_titles_match_spaced_artist_names(self):
+        patterns = _compile(["LEE MU JIN", "Kwon Jin Ah"])
+        index = song_grouping.build_artist_index(patterns)
+        self.assertEqual(
+            index.match("Lee Mu-jin - Night Stage [Open Concert] | KBS"), "LEE MU JIN",
+        )
+        self.assertEqual(
+            index.match("[MV] Kwon Jin-Ah(권진아) _ Behind the page"), "Kwon Jin Ah",
+        )
 
 
 class GroupPromptTest(unittest.TestCase):
@@ -752,6 +877,24 @@ class GroupChannelVideosTest(unittest.TestCase):
             "SELECT channel_id FROM songs WHERE song_id = ?", (result["v1"],)
         ).fetchone()
         self.assertEqual(anchored["channel_id"], "UC_home")
+
+    def test_new_song_does_not_anchor_to_featured_guest(self):
+        add_channel(self.conn, "UC_rescene", display_name="Rescene")
+        self.conn.commit()
+        index = song_grouping.build_artist_index(_compile(["Rescene"]))
+        new = [{
+            "video_id": "v1",
+            "title": "[MV] HANHAE(한해), Moon Se Yoon(문세윤) _ Love Again (feat. 제나 of RESCENE)",
+        }]
+        result = song_grouping.group_channel_videos(
+            self.conn, "UC_a", [], new,
+            artist_patterns=index, artist_home_channels={"Rescene": "UC_rescene"},
+            use_ai=False,
+        )
+        anchored = self.conn.execute(
+            "SELECT channel_id FROM songs WHERE song_id = ?", (result["v1"],)
+        ).fetchone()
+        self.assertEqual(anchored["channel_id"], "UC_a")
 
     def test_accepts_a_raw_pattern_list_as_well_as_an_index(self):
         """group_channel_videos accepts both a raw pattern list and a prebuilt index."""
