@@ -108,11 +108,14 @@ def songs_from_search(results, history):
     return songs
 
 
-def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = None):
+def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = None,
+                  preserve_order: bool = False, ranked: bool = True):
     """
     Fetch view count + release metadata for every song upfront (skipped when
-    search pre-populates _meta), rank by descending view count.
-    Returns the list sorted highest-to-lowest views.
+    search/chart pre-populates _meta). Sorts by descending view count unless
+    preserve_order is True (used for chart runs, where compute_chart already
+    decided the order), assigns 1-based positions, and computes rank movement
+    when ranked is True.
     """
     print("Fetching metadata for all songs...\n")
 
@@ -141,13 +144,19 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
         if views_gained is not None:
             print(f"    +{views_gained:,} views gained")
 
-        enriched.append({**song, "_meta": meta, "_views_gained": views_gained})
+        enriched.append({**song, "_meta": meta, "_views_gained": views_gained, "_entry_type": ""})
 
-    enriched.sort(key=lambda s: s["_meta"]["views"], reverse=True)
+    if not preserve_order:
+        enriched.sort(key=lambda s: s["_meta"]["views"], reverse=True)
 
     for i, song in enumerate(enriched):
         new_rank     = i + 1
         song["rank"] = str(new_rank)
+
+        if not ranked:
+            song["_rank_change"] = ""
+            song["peak"] = ""
+            continue
 
         raw_last_rank = song.get("last_rank", "").strip()
         if raw_last_rank:
@@ -255,15 +264,17 @@ def _update_views_baseline(row: dict, song: dict, current_views: int,
 
 
 def save_run_state(songs, csv_path, views_delta_days: int | None = None,
-                   today: date | None = None):
+                   today: date | None = None, ranked: bool = True):
     """
     Persist current chart state to CSV:
-    - Current chart songs: update rank, last_views, last_rank, peak.
+    - Current chart songs: update rank (list position), last_views, and when
+      ranked is True also last_rank and peak (left blank when ranked is False).
     - When views_delta_days is set, also retain views_baseline until that
       many days have passed since views_baseline_at (see
       _update_views_baseline).
-    - Songs that fell off the chart: keep last_views, clear last_rank
-      so they are detected as re-entries if they return next run.
+    - Songs that fell off the chart: keep last_views, clear rank and last_rank
+      so they are excluded from active chart order and detected as re-entries
+      if they return next run.
     - Songs new to the CSV are added as fresh rows.
     """
     today = today or date.today()
@@ -294,7 +305,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             "title":         song["title"],
             "artist":        song["artist"],
             "url":           url,
-            "peak":          song.get("peak", song["rank"]),
+            "peak":          song.get("peak", song["rank"]) if ranked else "",
             "is_new_entry":  "false",
             "start":         song.get("start", "00:01:00"),
             "end":           song.get("end",   "00:01:15"),
@@ -310,18 +321,19 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["title"]        = song["title"]
         row["artist"]       = song["artist"]
         row["last_views"]   = str(current_views)
-        row["last_rank"]    = str(rank_map[url])
-        row["peak"]         = str(peak_map[url])
+        row["last_rank"]    = str(rank_map[url]) if ranked else ""
+        row["peak"]         = str(peak_map[url]) if ranked else ""
         row["release_date"] = song["_meta"]["release_date"]
         _update_views_baseline(row, song, current_views, views_delta_days, today)
         chart_rows.append(row)
 
     chart_rows.sort(key=lambda r: int(r.get("rank") or 999))
 
-    # Songs from previous runs no longer on chart: keep last_views, clear last_rank
+    # Songs from previous runs no longer on chart: keep last_views, clear rank and last_rank
     offchart_rows = []
     for url, row in existing_rows.items():
         if url not in current_urls:
+            row["rank"] = ""
             row["last_rank"] = ""
             offchart_rows.append(row)
 
