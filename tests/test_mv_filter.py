@@ -120,6 +120,127 @@ class BlockedTitleTest(unittest.TestCase):
         """catalog passes 0 when a duration lookup failed."""
         self.assertFalse(is_valid_mv("BTS - Dynamite (Official MV)", 0))
 
+    def test_multi_digit_episodes_are_blocked(self):
+        for title in (
+            "[몬채널][B] EP.525 THE X : NEXUS ENCORE MD&poster shooting",
+            "Lee Mu-jin - Night Stage [Open Concert : EP.1599] | KBS KOREA 261122",
+            "[THE ORIGIN] EP.04 STAGE | TEAM B 'THRILL RIDE' (THE BOYZ)",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+
+    def test_covers_are_blocked_while_real_songs_and_mirrored_original_choreo_survive(self):
+        blocked = (
+            "cosmosy ‘How You Like That’ Dance Practice (원곡: BLACKPINK) | KCON LA 2026 ver.",
+            "CLOSE YOUR EYES ‘미스터(Mr.)’ (Original Song by KARA) Performance Rehearsal | 2026 FANCON",
+            "CLOSE YOUR EYES ‘반짝반짝’ (Original Song by Girl’s Day) Performance Rehearsal | 2026 FANCON",
+            "OURBIRTHDAY “Love Me Like This” Dance Practice | Original Song by NMIXX",
+            "Out of Touch GTA 6 | Hall & Oates Cover | GTA VI Music Video",
+            "Song of the Ancients | NieR Replicant OST | Vocal Cover & Music Video | Eve Rak",
+            "xikers(싸이커스) - ‘영웅 (英雄; Kick It)’ Cover Dance Practice",
+            "[Cover] ENHYPEN JUNGWON - I’ll Show You (Choreography: Alexander Chung)",
+            "IRENE, SEULGI, KARINA, WINTER 'Chu~♡' (f(x)) Cover Stage @SMTOWN LIVE 2025-26",
+            "[LIVE CLIP] The Weeknd - Out Of Time | Covered by YUJU 유주",
+            "[CHOREO-COVER] 공원소녀 GWSN ‘피카부 (Peek-A-Boo)' Dance Practice",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+
+        allowed = (
+            "[MV] INFINITE(인피니트) _ Cover Girl (Live Ver.)",
+            "A.C.E (에이스) - UNDER COVER M/V",
+            "A.C.E(에이스) - UNDER COVER Dance Practice",
+            "Stray Kids - Cover Me Official Audio",
+            "TAEYEON 태연 'Cover Up' Lyric Video",
+            "SUNGJIN - Covered in Love (Official Audio)",
+            "[Mirrored] VIXX(빅스)_'Shangri-La' Choreography(도원경 거울모드 안무영상)_1theK Dance Cover Contest",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+
+    def test_medleys_and_intro_combos_are_blocked_while_real_plus_songs_survive(self):
+        blocked = (
+            "ONEWE(원위) 'Laputa + Alice + Shoot It Out' LIVE CLIP | ONEWE 6th Live Concert 'O! NEW E!volution Ⅵ'",
+            "ALPHA DRIVE ONE (알파드라이브원) 2026 MAMA Dance Practice ‘Diamond Hour + Raw Flame + BORN DIRE’ (4K)",
+            "ENHYPEN (엔하이픈) 2026 MAMA AWARDS ‘Big Girls Don’t Cry’ & ‘Knife’ Performance Practice",
+            "NCT WISH 엔시티 위시 'Everglow+I SPY (2026 MAMA Ver.)' Performance Practice",
+            "'Michael Jackson - Jam + Dangerous' Choreography by DKB",
+            "Intro+SUN KISS (MAMA ver.) Dance Practice",
+            "CLOSE YOUR EYES ‘Intro + Drop That!’ Dance Practice | 2026 KGMA",
+            "Stray Kids \"특(S-Class)\" + \"락 (樂) (LALALALA)\" Performance | 2023 Billboard Music Awards",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+
+        allowed = (
+            "SHINee 샤이니 'Sherlock•셜록 (Clue + Note)' MV",
+            "SEVENTEEN (세븐틴) 'Darl+ing' Official MV",
+            "TWICE “ME+YOU” M/V",
+            "Weeekly 위클리 'A+' Performance Video",
+            "MARK 마크 '+82 Pressin' (Feat. 해찬)' MV",
+            "tripleS(트리플에스) +(KR)ystal Eyes ‘Touch+’ MV",
+            "TWS (투어스) ‘너+나=7942’ Stage Cam @ 1ST FANMEETING",
+            "[IU] 'Havana' Live Clip (2023 IU Fan Concert 'I+UN1VER5E')",
+            "FLY TO THE SKY 플라이 투 더 스카이 'Intro + Day By Day' MV",
+            "BOBBY - “moon+너가 그러라한다면” MV",
+            "GROUP SHINHWA - '세월의 흔적 다 버리고 + 천생연분' Official Music Video",
+            "GDM ㅣ우디 (Woody) '두 사람 (Two of us)' OFFICIAL MV : WISH+ EP. 03 [KOR/ENG]",
+            "박서진 '꿀팁' 뮤직비디오 (EP. 03)",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+
+    def test_bts_behind_the_scenes_and_mv_sketch_are_blocked(self):
+        for title in (
+            "용준형 (Yong Junhyung) - FLOWER (BTS: Music Video)",
+            "BEAST - 'SHOCK' (BTS: Music Video pt.1)",
+            "적재 정규 2집 [The LIGHTS] : 'Runaway' & '빛' MV Sketch Film",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+
+    def test_original_song_by_the_uploading_channel_is_not_a_cover(self):
+        own = "KandiSilkWayStar | Live Performance | EP01 'Playground' (Original song by Kandis)"
+        other = "KandiSilkWayStar | Live Performance | EP06 'Golden' (Original song by HUNTR/X)"
+        self.assertFalse(mv_filter.is_explicitly_blocked_title(own, channel_name="Kandis"))
+        self.assertFalse(is_blocked_title(own, channel_name="Kandis"))
+        self.assertTrue(mv_filter.is_explicitly_blocked_title(other, channel_name="Kandis"))
+        self.assertTrue(mv_filter.is_explicitly_blocked_title(own))
+
+    def test_award_show_practices_without_a_song_are_blocked(self):
+        blocked = (
+            "JENNIE - 2025 MMA Performance Rehearsal",
+            "IVE 아이브 2026 MAMA PERFORMANCE REHEARSAL",
+            "LE SSERAFIM (르세라핌) 2026 MAMA AWARDS Dance Practice",
+            "ENHYPEN (엔하이픈) 2023 MAMA AWARDS Performance Practice",
+            "ATEEZ(에이티즈) - 2025 SBS 가요대전 Performance Practice",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+
+        allowed = (
+            "니콜(Nicole) - MAMA 안무영상(Dance Practice)",
+            "SF9 – 팡파레(Fanfare) 안무 연습영상(Dance Practice Video) MAMA Performance Ver.",
+            "[CHOREOGRAPHY] BTS (방탄소년단) 2020 MAMA ‘ON’ Dance Practice",
+            "더보이즈 (THE BOYZ) 주연&큐&선우 ‘Like I Love You' Dance Practice｜2025 KBS 가요대축제",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+
 
 if __name__ == "__main__":
     unittest.main()
