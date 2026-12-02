@@ -38,6 +38,9 @@ class ComputeChartTest(unittest.TestCase):
     def _snapshot(self, video_id, days_ago, views):
         add_snapshot(self.conn, video_id, (self.today - timedelta(days=days_ago)).isoformat(), views)
 
+    def _published(self, days_ago):
+        return (self.today - timedelta(days=days_ago)).isoformat() + "T00:00:00Z"
+
     def test_cumulative_sums_views_across_a_songs_uploads(self):
         """
         The whole point of grouping: an MV plus its dance practice is one
@@ -171,6 +174,196 @@ class ComputeChartTest(unittest.TestCase):
         )
         self.assertEqual(entry["release_date"], "2024.05.13")
         self.assertEqual(entry["uploader"], "Artist A")
+
+    def test_published_within_days_boundary(self):
+        """Includes songs released up to N days ago (inclusive) and excludes older ones."""
+        add_video(self.conn, "newer", "UC_a", title="Newer", published_at=self._published(29), song_id=1)
+        add_video(self.conn, "exact", "UC_a", title="Exact", published_at=self._published(30), song_id=2)
+        add_video(self.conn, "older", "UC_a", title="Older", published_at=self._published(31), song_id=3)
+        self._snapshot("newer", 0, 300)
+        self._snapshot("exact", 0, 200)
+        self._snapshot("older", 0, 1000)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", published_within_days=30):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["title"] for r in results], ["Newer", "Exact"])
+
+    def test_published_within_days_filters_before_sort_and_limit(self):
+        for i in range(3):
+            add_video(self.conn, f"old{i}", "UC_a", title=f"Old {i}",
+                      published_at=self._published(400 + i), song_id=i + 1)
+            self._snapshot(f"old{i}", 0, 10_000_000 + i)
+
+        add_video(self.conn, "r_high", "UC_a", title="Recent High", published_at=self._published(200), song_id=10)
+        add_video(self.conn, "r_mid", "UC_a", title="Recent Mid", published_at=self._published(100), song_id=11)
+        add_video(self.conn, "r_low", "UC_a", title="Recent Low", published_at=self._published(50), song_id=12)
+        self._snapshot("r_high", 0, 300)
+        self._snapshot("r_mid", 0, 200)
+        self._snapshot("r_low", 0, 100)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", published_within_days=365, limit=2):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["title"] for r in results], ["Recent High", "Recent Mid"])
+
+    def test_published_within_days_with_newest_and_limit_override(self):
+        for sid, days in ((1, 5), (2, 10), (3, 15), (4, 20), (5, 40), (6, 50)):
+            add_video(self.conn, f"v{sid}", "UC_a", title=f"D{days}",
+                      published_at=self._published(days), song_id=sid)
+            self._snapshot(f"v{sid}", 0, 100)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=30, limit=2):
+            self.assertEqual([r["title"] for r in charts.compute_chart("t")], ["D5", "D10"])
+            self.assertEqual([r["title"] for r in charts.compute_chart("t", limit=3)],
+                             ["D5", "D10", "D15"])
+            self.assertEqual([r["title"] for r in charts.compute_chart("t", limit=10)],
+                             ["D5", "D10", "D15", "D20"])
+
+    def test_published_within_days_uses_earliest_upload_of_song_group(self):
+        """A recent secondary upload does not make an older song count as a new release."""
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Old Hit', '2026-01-01')"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (2, 'UC_a', 'Fresh Song', '2026-01-01')"
+        )
+        add_video(self.conn, "old_mv", "UC_a", published_at=self._published(400), song_id=1)
+        add_video(self.conn, "old_dance", "UC_a", published_at=self._published(5), song_id=1)
+        add_video(self.conn, "new_mv", "UC_a", published_at=self._published(20), song_id=2)
+        add_video(self.conn, "new_dance", "UC_a", published_at=self._published(10), song_id=2)
+        self._snapshot("old_mv", 0, 5000)
+        self._snapshot("old_dance", 0, 100)
+        self._snapshot("new_mv", 0, 400)
+        self._snapshot("new_dance", 0, 200)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", published_within_days=30):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([(r["title"], r["views"]) for r in results], [("Fresh Song", 600)])
+
+    def test_chart_without_published_within_days_is_unchanged(self):
+        add_video(self.conn, "old", "UC_a", title="Old", published_at=self._published(500), song_id=1)
+        add_video(self.conn, "new", "UC_a", title="New", published_at=self._published(10), song_id=2)
+        self._snapshot("old", 0, 900)
+        self._snapshot("new", 0, 100)
+        self.conn.commit()
+
+        with self._define(metric="cumulative"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["title"] for r in results], ["Old", "New"])
+
+    def test_candidate_refresh_scopes_to_published_within_days_pool(self):
+        """
+        Older catalog hits must not crowd out qualifying songs from the
+        candidate view refresh pool.
+        """
+        for i in range(5):
+            add_video(self.conn, f"old{i}", "UC_a", published_at=self._published(500 + i), song_id=i + 1)
+            self._snapshot(f"old{i}", 0, 10_000_000 + i)
+
+        # Older than _CANDIDATE_RECENT_DAYS (90) so they rely on ranked-group
+        # selection inside the 365-day qualifying pool.
+        for i, views in enumerate((400, 300, 200, 100), start=1):
+            add_video(self.conn, f"qual{i}", "UC_a", published_at=self._published(150), song_id=10 + i)
+            self._snapshot(f"qual{i}", 0, views)
+        self.conn.commit()
+
+        captured = []
+        with self._define(metric="cumulative", published_within_days=365, limit=1), \
+             mock.patch.object(charts.snapshot, "take_snapshot",
+                               side_effect=lambda video_ids=None: captured.extend(video_ids or [])):
+            charts.compute_chart("t")
+
+        self.assertEqual(set(captured), {"qual1", "qual2", "qual3"})
+
+    def test_song_release_date_governs_filter_newest_sort_and_display(self):
+        """
+        A song group's release date is its earliest upload; filter, newest
+        sort, and displayed release date/age fields all use that same date.
+        """
+        for sid, title in ((1, "Older With Extra"), (2, "Newer MV"), (3, "Catalog With Extra")):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+        # Song 1: MV 28 days ago, higher-viewed dance practice 1 day ago.
+        add_video(self.conn, "s1_mv", "UC_a", published_at=self._published(28), song_id=1)
+        add_video(self.conn, "s1_dance", "UC_a", published_at=self._published(1), song_id=1)
+        # Song 2: MV 3 days ago.
+        add_video(self.conn, "s2_mv", "UC_a", published_at=self._published(3), song_id=2)
+        # Song 3: MV 400 days ago, extra upload 2 days ago.
+        add_video(self.conn, "s3_mv", "UC_a", published_at=self._published(400), song_id=3)
+        add_video(self.conn, "s3_extra", "UC_a", published_at=self._published(2), song_id=3)
+
+        for vid, views in (("s1_mv", 100), ("s1_dance", 500), ("s2_mv", 200),
+                           ("s3_mv", 1000), ("s3_extra", 100)):
+            self._snapshot(vid, 0, views)
+        self.conn.commit()
+
+        d28 = self.today - timedelta(days=28)
+        d3 = self.today - timedelta(days=3)
+        d400 = self.today - timedelta(days=400)
+
+        with self._define(metric="newest", published_within_days=30):
+            thirty_day = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["title"], r["release_date"]) for r in thirty_day],
+            [("Newer MV", d3.strftime("%Y.%m.%d")),
+             ("Older With Extra", d28.strftime("%Y.%m.%d"))],
+        )
+        self.assertEqual(thirty_day[1]["upload_date"], d28.strftime("%Y%m%d"))
+        self.assertEqual(thirty_day[1]["release_year"], d28.year)
+        # Representative url still comes from the highest-viewed member.
+        self.assertEqual(thirty_day[1]["url"], "https://www.youtube.com/watch?v=s1_dance")
+
+        # Unfiltered newest (e.g. kpop_newest) uses the same release date, so
+        # a recent extra upload does not make a 400-day-old song rank as new.
+        with self._define(metric="newest"):
+            unfiltered_newest = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["title"], r["release_date"]) for r in unfiltered_newest],
+            [("Newer MV", d3.strftime("%Y.%m.%d")),
+             ("Older With Extra", d28.strftime("%Y.%m.%d")),
+             ("Catalog With Extra", d400.strftime("%Y.%m.%d"))],
+        )
+
+    def test_candidate_refresh_without_published_within_days_is_per_video(self):
+        """
+        Without published_within_days, an unmeasured or recent upload on a song
+        outside the top buffer refreshes only that video, not older siblings.
+        """
+        for i in range(1, 4):
+            add_video(self.conn, f"top{i}", "UC_a", published_at=self._published(500), song_id=i)
+            self._snapshot(f"top{i}", 0, 1_000_000 * i)
+
+        add_video(self.conn, "old_mv", "UC_a", published_at=self._published(500), song_id=10)
+        add_video(self.conn, "recent_extra", "UC_a", published_at=self._published(10), song_id=10)
+        self._snapshot("old_mv", 0, 10)
+        self._snapshot("recent_extra", 0, 5)
+
+        add_video(self.conn, "old_mv2", "UC_a", published_at=self._published(500), song_id=11)
+        add_video(self.conn, "unmeasured_extra", "UC_a", published_at=self._published(500), song_id=11)
+        self._snapshot("old_mv2", 0, 10)
+        self.conn.commit()
+
+        captured = []
+        with self._define(metric="cumulative", limit=1), \
+             mock.patch.object(charts.snapshot, "take_snapshot",
+                               side_effect=lambda video_ids=None: captured.extend(video_ids or [])):
+            charts.compute_chart("t")
+
+        self.assertEqual(set(captured), {"top1", "top2", "top3", "recent_extra", "unmeasured_extra"})
 
 
 if __name__ == "__main__":

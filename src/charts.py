@@ -68,6 +68,26 @@ def _group_videos(videos: list) -> dict[int, list]:
     return groups
 
 
+def _group_published_at(members: list) -> str:
+    """Release timestamp of a song group: its earliest upload's published_at."""
+    return min(v["published_at"] for v in members)
+
+
+def _filter_by_published_within(
+    groups: dict[int, list],
+    published_within_days: int | None,
+) -> dict[int, list]:
+    """Keep only song groups released within the last N days."""
+    if published_within_days is None:
+        return groups
+    cutoff = (date.today() - timedelta(days=published_within_days)).isoformat()
+    return {
+        sid: members
+        for sid, members in groups.items()
+        if _group_published_at(members)[:10] >= cutoff
+    }
+
+
 # Both variants resolve each video's snapshots with an index seek against
 # view_snapshots' (video_id, snapshot_date) primary key rather than reading
 # them. The straightforward "select every snapshot for the genre and keep
@@ -150,12 +170,19 @@ _CANDIDATE_ROWS_SQL = """
 """
 
 
-def _candidate_video_ids(conn, genre: str, limit: int) -> list[str]:
+def _candidate_video_ids(
+    conn,
+    genre: str,
+    limit: int,
+    published_within_days: int | None = None,
+) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
     chart, rather than every video tracked in the genre - see the module
-    comment above for why the rest is left to `sync`. A video qualifies
-    if any of these hold:
+    comment above for why the rest is left to `sync`. When
+    `published_within_days` is set, only song groups released within that
+    window are considered, so older catalog entries neither get refreshed
+    nor crowd out qualifying songs. A video qualifies if any of these hold:
 
       - never snapshotted: no baseline to even guess a rank from, so it
         could debut anywhere, including first.
@@ -164,24 +191,24 @@ def _candidate_video_ids(conn, genre: str, limit: int) -> list[str]:
         runs, and that's always a recent release, never a catalog title
         that's been sitting untouched for years.
       - a member of one of the current top (limit * _CANDIDATE_BUFFER)
-        songs by last-known cumulative views (whatever the most recent
-        snapshot on file says, even if stale) - the only songs actually
-        close enough to the cutoff to matter.
+        qualifying songs by last-known cumulative views (whatever the most
+        recent snapshot on file says, even if stale) - the only songs
+        actually close enough to the cutoff to matter.
 
     Every member of a qualifying song is included, not just the one that
     triggered it, so the group's cumulative total is refreshed
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
+    groups = _filter_by_published_within(_group_videos(rows), published_within_days)
 
     recent_cutoff = (date.today() - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
-    groups: dict[int, list] = {}
 
-    for r in rows:
-        if r["last_views"] is None or r["published_at"][:10] >= recent_cutoff:
-            candidates.add(r["video_id"])
-        groups.setdefault(r["song_id"], []).append(r)
+    for members in groups.values():
+        for r in members:
+            if r["last_views"] is None or r["published_at"][:10] >= recent_cutoff:
+                candidates.add(r["video_id"])
 
     ranked_groups = sorted(
         groups.values(),
@@ -199,8 +226,8 @@ def _build_group_entry(members: list, views_by_id: dict) -> dict | None:
     Compute everything a chart might need from one song group: summed
     cumulative views, summed gained views (only from members that have
     both a latest and baseline snapshot - a too-new member is excluded
-    from the sum rather than invalidating the whole group), the most
-    recently published member (for "newest" ranking), and a
+    from the sum rather than invalidating the whole group), the group's
+    release timestamp (earliest upload, via _group_published_at), and a
     representative member (highest individual views - supplies the
     url/title actually used for rendering). Returns None if no member has
     any view data yet.
@@ -230,9 +257,9 @@ def _build_group_entry(members: list, views_by_id: dict) -> dict | None:
 
     return {
         "representative": representative,
-        "newest_member":  max(members, key=lambda v: v["published_at"]),
-        "cumulative":      cumulative_total,
-        "gained":          gained_total if has_gained else None,
+        "published_at":   _group_published_at(members),
+        "cumulative":     cumulative_total,
+        "gained":         gained_total if has_gained else None,
     }
 
 
@@ -243,10 +270,11 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
     entries are returned, without touching data/charts.yaml.
     """
     definition = _load_definition(name)
-    genre       = definition["genre"]
-    metric      = definition["metric"]
-    limit       = limit if limit is not None else definition["limit"]
-    window_days = definition.get("window_days")
+    genre                 = definition["genre"]
+    metric                = definition["metric"]
+    limit                 = limit if limit is not None else definition["limit"]
+    window_days           = definition.get("window_days")
+    published_within_days = definition.get("published_within_days")
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -259,12 +287,15 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         # current view data instead of zero. Narrowed to a candidate pool
         # rather than every tracked video - see _candidate_video_ids - and a
         # no-op for anything in that pool that already has today's snapshot.
-        candidate_ids = _candidate_video_ids(conn, genre, limit)
+        candidate_ids = _candidate_video_ids(conn, genre, limit, published_within_days)
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
         snapshot.take_snapshot(video_ids=candidate_ids)
 
-        groups = _group_videos(_video_rows(conn, genre))
+        groups = _filter_by_published_within(
+            _group_videos(_video_rows(conn, genre)),
+            published_within_days,
+        )
 
         # "gained" is the only metric that needs a baseline snapshot; the
         # others just want each video's latest view count.
@@ -273,7 +304,7 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         entries = [e for e in (_build_group_entry(m, views_by_id) for m in groups.values()) if e is not None]
 
         if metric == "newest":
-            entries.sort(key=lambda e: e["newest_member"]["published_at"], reverse=True)
+            entries.sort(key=lambda e: e["published_at"], reverse=True)
         elif metric == "cumulative":
             entries.sort(key=lambda e: e["cumulative"], reverse=True)
         elif metric == "gained":
@@ -285,8 +316,7 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         results = []
         for entry in entries[:limit]:
             rep = entry["representative"]
-            published_at = rep["published_at"][:10]
-            release_date = datetime.strptime(published_at, "%Y-%m-%d").date()
+            release_date = datetime.strptime(entry["published_at"][:10], "%Y-%m-%d").date()
             results.append({
                 "id":              rep["video_id"],
                 "title":           rep["canonical_title"] or rep["title"],

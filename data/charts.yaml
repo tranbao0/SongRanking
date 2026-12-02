@@ -1,6 +1,7 @@
 # Named chart definitions consumed by charts.compute_chart().
 # metric: cumulative (all-time views) | gained (views gained over window_days) | newest (latest release)
 # window_days: only used by "gained"; null for cumulative/newest.
+# published_within_days: optional; keep only songs released within the last N days before ranking.
 # views_delta_days: how long the CSV keeps a fixed views baseline for the
 #   overlay "views gained" delta. null = rewrite the baseline every chart run
 #   (default). 30 = monthly: gained accumulates against the same baseline
@@ -23,6 +24,20 @@
   metric: newest
   window_days: null
   limit: 50
+
+- name: kpop_new_month
+  genre: kpop
+  metric: newest
+  window_days: null
+  published_within_days: 30
+  limit: 100
+
+- name: kpop_top_year
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  published_within_days: 365
+  limit: 100
 
 - name: jpop_alltime
   genre: jpop
