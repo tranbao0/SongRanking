@@ -11,6 +11,7 @@ from shared.text_norm import normalize_text
 # Titles matching this pattern are almost certainly compilations, playlists,
 # or aggregator videos rather than individual official MVs.
 BLOCKLIST = re.compile(
+    r"(?:"
     r"\b("
     r"compilation|playlist|mixtape|medley"
     r"|top\s*\d+"
@@ -61,7 +62,11 @@ BLOCKLIST = re.compile(
     # alone, which would catch a song like "Making Love".
     r"|highlight\s+(?:clip|medley|video|reel)"
     r"|(?:mv|m/v|music\s+video)\s+highlight"
-    r")\b",
+    r"|(?:m\s*/\s*v|mv)\s+out\s+now"
+    r")\b"
+    r"|#shorts\b"
+    r"|한글\s*(?:자막|가사|번역)|가사\s*(?:번역|해석)"
+    r")",
     re.IGNORECASE,
 )
 

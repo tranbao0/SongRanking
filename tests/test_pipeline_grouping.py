@@ -37,6 +37,7 @@ class PipelineGroupingTest(unittest.TestCase):
                 conn = db.get_connection()
                 self.addCleanup(conn.close)
                 self.assertEqual(conn.execute("SELECT is_shared FROM channels").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT require_confirmed_artist FROM channels").fetchone()[0], 0)
                 conn.close()
 
     def test_shared_channels_are_explicit_and_excluded_rejections_are_removed(self):

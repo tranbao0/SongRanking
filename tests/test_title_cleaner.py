@@ -64,3 +64,15 @@ class CleanTitlesTest(unittest.TestCase):
             title_cleaner.clean_titles(songs)
 
         self.assertEqual(songs, [{"title": "My Santa", "artist": "HYOLYN"}])
+
+    def test_prompt_template_lists_distributor_and_label_uploaders(self):
+        for channel in (
+            "1theK",
+            "Stone Music Entertainment",
+            "GENIE MUSIC",
+            "SUPER SOUND Bugs!",
+            "VLENDING",
+            "THEBLACKLABEL",
+            "Brand New Music",
+        ):
+            self.assertIn(channel, title_cleaner._PROMPT_TEMPLATE)

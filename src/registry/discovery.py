@@ -48,37 +48,51 @@ def _manual_channels(genre: str) -> list[dict]:
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual.yaml")
     return [
         {
-            "channel_id":   e["channel_id"],
-            "genre":        genre,
-            "display_name": e.get("display_name", e["channel_id"]),
-            "source":       "manual",
-            "is_shared":    int(bool(e.get("shared"))),
-            "source_ref":   None,
-            "added_date":   date.today().isoformat(),
+            "channel_id":               e["channel_id"],
+            "genre":                    genre,
+            "display_name":             e.get("display_name", e["channel_id"]),
+            "source":                   "manual",
+            "is_shared":                int(bool(e.get("shared"))),
+            "require_confirmed_artist": int(bool(e.get("require_confirmed_artist"))),
+            "source_ref":               None,
+            "added_date":               date.today().isoformat(),
         }
         for e in entries
     ]
 
 
 def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
-    """Refresh existing channels from local YAML and return the number of changed flags."""
+    """Refresh existing channels from local YAML and return the number of changed rows."""
     if genres is None:
         genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
     flags = {
-        (entry["genre"], entry["channel_id"]): entry["is_shared"]
+        (entry["genre"], entry["channel_id"]): (
+            entry["is_shared"],
+            entry["require_confirmed_artist"],
+        )
         for genre in genres for entry in _manual_channels(genre)
     }
-    has_column = any(row[1] == "is_shared" for row in conn.execute("PRAGMA table_info(channels)"))
-    shared_column = "is_shared" if has_column else "0"
-    updates = [
-        (flags[(genre, channel_id)], channel_id)
-        for genre, channel_id, shared in conn.execute(f"SELECT genre, channel_id, {shared_column} FROM channels")
-        if flags.get((genre, channel_id), shared) != shared
-    ]
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(channels)")}
+    has_shared = "is_shared" in columns
+    has_require = "require_confirmed_artist" in columns
+    shared_column = "is_shared" if has_shared else "0"
+    require_column = "require_confirmed_artist" if has_require else "0"
+    updates = []
+    for genre, channel_id, shared, require in conn.execute(
+        f"SELECT genre, channel_id, {shared_column}, {require_column} FROM channels"
+    ):
+        target = flags.get((genre, channel_id), (shared, require))
+        if target != (shared, require):
+            updates.append((target[0], target[1], channel_id))
     if updates and not preview:
-        if not has_column:
+        if not has_shared:
             conn.execute(db._ADD_SHARED_FLAG)
-        conn.executemany("UPDATE channels SET is_shared = ? WHERE channel_id = ?", updates)
+        if not has_require:
+            conn.execute(db._ADD_REQUIRE_CONFIRMED_ARTIST_FLAG)
+        conn.executemany(
+            "UPDATE channels SET is_shared = ?, require_confirmed_artist = ? WHERE channel_id = ?",
+            updates,
+        )
     return len(updates)
 
 
@@ -138,17 +152,22 @@ def discover_genre(genre: str) -> list[dict]:
     # fuller entry, since its normal walk already reaches the pinned video.
     for video in manual_videos(genre):
         merged.setdefault(video["channel_id"], {
-            "channel_id":   video["channel_id"],
-            "genre":        genre,
-            "display_name": f"{video['display_name']} (pinned video only)",
-            "source":       "manual_video",
-            "is_shared":    0,
-            "source_ref":   None,
-            "added_date":   date.today().isoformat(),
+            "channel_id":               video["channel_id"],
+            "genre":                    genre,
+            "display_name":             f"{video['display_name']} (pinned video only)",
+            "source":                   "manual_video",
+            "is_shared":                0,
+            "require_confirmed_artist": 0,
+            "source_ref":               None,
+            "added_date":               date.today().isoformat(),
         })
 
     for entry in wikidata.discover_channels(genre):
-        merged[entry["channel_id"]] = {**entry, "is_shared": 0}
+        merged[entry["channel_id"]] = {
+            **entry,
+            "is_shared": 0,
+            "require_confirmed_artist": 0,
+        }
     for entry in _manual_channels(genre):
         merged[entry["channel_id"]] = entry  # manual overrides everything
 
@@ -237,18 +256,33 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                 print(f"  [discovery] {genre}: Wikidata query failed ({e}), skipping this genre")
                 continue
 
+            rows = [
+                {
+                    **channel,
+                    "is_shared": int(bool(channel.get("is_shared"))),
+                    "require_confirmed_artist": int(bool(channel.get("require_confirmed_artist"))),
+                }
+                for channel in channels
+            ]
             conn.executemany(
                 """
-                INSERT INTO channels (channel_id, genre, display_name, source, source_ref, added_date, is_shared)
-                VALUES (:channel_id, :genre, :display_name, :source, :source_ref, :added_date, :is_shared)
+                INSERT INTO channels (
+                    channel_id, genre, display_name, source, source_ref, added_date,
+                    is_shared, require_confirmed_artist
+                )
+                VALUES (
+                    :channel_id, :genre, :display_name, :source, :source_ref, :added_date,
+                    :is_shared, :require_confirmed_artist
+                )
                 ON CONFLICT(channel_id) DO UPDATE SET
                     genre=excluded.genre,
                     display_name=excluded.display_name,
                     source=excluded.source,
                     source_ref=excluded.source_ref,
-                    is_shared=excluded.is_shared
+                    is_shared=excluded.is_shared,
+                    require_confirmed_artist=excluded.require_confirmed_artist
                 """,
-                channels,
+                rows,
             )
             conn.commit()
             counts[genre] = len(channels)

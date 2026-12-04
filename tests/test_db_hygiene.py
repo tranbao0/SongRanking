@@ -234,3 +234,17 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertEqual(self.anchors(self.conn), {song: "beta-secondary"})
         self.assertIn("  Re-anchor 0 song(s) to the channel of their artist.", self.clean())
         self.assertEqual(len(self.backups()), 1)
+
+    def test_cleanup_refreshes_require_confirmed_artist_flag_from_yaml(self):
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: show-a\n  shared: true\n  require_confirmed_artist: true\n",
+            encoding="utf-8",
+        )
+        output = self.clean()
+        self.assertIn("  Update 1 shared channel flag(s).", output)
+        row = self.conn.execute(
+            "SELECT is_shared, require_confirmed_artist FROM channels WHERE channel_id = 'show-a'"
+        ).fetchone()
+        self.assertEqual((row["is_shared"], row["require_confirmed_artist"]), (1, 1))
+        self.assertEqual(len(self.backups()), 1)
+        self.assertNotIn("Update", self.clean())

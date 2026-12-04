@@ -164,5 +164,103 @@ class WikidataLabelTest(unittest.TestCase):
             self.assertIn(wiki, query)
 
 
+class ManualChannelFlagsTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+
+    def test_kpop_manual_and_exclude_yaml_sync_expected_flags(self):
+        with mock.patch.object(db, "get_connection", return_value=self.conn), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]):
+            discovery.sync_channels(["kpop"])
+
+        rows = {
+            r["channel_id"]: (r["display_name"], r["is_shared"], r["require_confirmed_artist"])
+            for r in self.conn.execute(
+                "SELECT channel_id, display_name, is_shared, require_confirmed_artist FROM channels"
+            )
+        }
+
+        gated_shared = {
+            "UC3IZKseVpdzPSBaWxBxundA": "HYBE LABELS",
+            "UC5BMQOsAB8hKUyHu9KI6yig": "KBS WORLD TV",
+            "UCesY-UN9tgibpFJ-lw3y_1A": "Music Universe K-909",
+            "UCZECMCJJJE47ei170XCXgdA": "FNCEnt",
+            "UCLvhr40dgoBcV4XBlOhauNw": "Warner Music Korea",
+            "UCpmctTnUfbeoycGhieZQAmw": "DanalEntertainment",
+            "UCnhZuoNcL89qNax7YlWvavQ": "Mirrorball Music",
+            "UCNS7BQ7gEJxTbEDsffsGqkg": "POCLANOS",
+        }
+        for cid, name in gated_shared.items():
+            self.assertEqual(rows.get(cid), (name, 1, 1), cid)
+
+        open_shared = {
+            "UCweOkPb1wVVH0Q0Tlj4a5Pw": "1theK",
+            "UCEf_Bc-KVd7onSeifS3py9g": "SMTOWN",
+            "UCaO6TYtlC8U5ttz62hTrZgg": "JYP Entertainment",
+            "UCYDmx2Sfpnaxg488yBpZIGg": "Starship Entertainment",
+            "UCQdq-lqPEq_yZ_wP_kuVB9Q": "KQ ENTERTAINMENT",
+            "UC3lz95UPhKJW1aS3_za6SuQ": "Cube Entertainment",
+            "UCoQIdt0bWPv3-_xuybJvTjQ": "Woollim Entertainment",
+            "UCwW6D9G9hegNPKYrQ0zivvQ": "Antenna",
+            "UC_pwIXKXNm5KGhdEVzmY60A": "Stone Music Entertainment",
+            "UCd-OrgPLrnQiQBcq19j5oEQ": "GENIE MUSIC",
+            "UC9PVYlrwFSlqG7w8TDsqRvQ": "SUPER SOUND Bugs!",
+            "UCxOZuUWuWhnsJqnlTcLlSYg": "VLENDING",
+            "UCg8ZzloDPTrOiGztK0C9txQ": "THEBLACKLABEL",
+            "UCAkWpyeieFjzS7GzSJMArhQ": "Brand New Music",
+            "UCprCY6XHC6L0kFJb4zeiCwQ": "AMOEBACULTURE",
+            "UCW5gbSGTGIukUDsPt2sdhGw": "AOMG",
+            "UCFAvMvIqZA7sAKOD4Dz1V3A": "Mystic Story",
+            "UC6YMr57knEIYXOOKMmYAFXQ": "BPM Entertainment",
+            "UCBEu7Q6arDR7GdfnwBL2AUw": "HIGH UP Entertainment",
+            "UC4Rt2GpPPCr6IEhm1Jt967A": "RBW",
+            "UCDXkn3VPpnQzWN6Xx3OgVQQ": "DSPmedia",
+            "UCQi67q4kGdmnJaRzX81uK5g": "YG Entertainment",
+        }
+        for cid, name in open_shared.items():
+            self.assertEqual(rows.get(cid), (name, 1, 0), cid)
+
+        self.assertEqual(rows.get("UChXC6ok0LaZIpf-50SIFf0Q"), ("ARTMS", 0, 0))
+        self.assertNotIn("UCkN6oIPrS-ovf5AU9BD7KCg", rows)
+
+        excluded = discovery._excluded_channel_ids("kpop")
+        for cid in ("UCpoVBgMggBOwAe9SDo4S_Og", "UCTv63hdYuhVyORy6r4HdEEw", "UCqq-ovGE01ErlXakPihhKDA"):
+            self.assertIn(cid, excluded)
+
+    def test_apply_manual_shared_flags_updates_require_confirmed_artist_and_migrates_legacy_db(self):
+        import sqlite3
+
+        legacy = sqlite3.connect(":memory:")
+        self.addCleanup(legacy.close)
+        legacy.execute("""
+            CREATE TABLE channels (
+                channel_id TEXT PRIMARY KEY, genre TEXT, display_name TEXT,
+                source TEXT, source_ref TEXT, added_date TEXT,
+                is_shared INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        legacy.execute(
+            "INSERT INTO channels VALUES ('UC3IZKseVpdzPSBaWxBxundA', 'kpop', 'HYBE LABELS', "
+            "'manual', NULL, '2026-01-01', 1)"
+        )
+        legacy.execute(
+            "INSERT INTO channels VALUES ('UC_pwIXKXNm5KGhdEVzmY60A', 'kpop', 'Stone Music Entertainment', "
+            "'manual', NULL, '2026-01-01', 0)"
+        )
+
+        changed = discovery.apply_manual_shared_flags(legacy, ["kpop"])
+        self.assertEqual(changed, 2)
+        flags = {
+            r[0]: (r[1], r[2])
+            for r in legacy.execute("SELECT channel_id, is_shared, require_confirmed_artist FROM channels")
+        }
+        self.assertEqual(flags, {
+            "UC3IZKseVpdzPSBaWxBxundA": (1, 1),
+            "UC_pwIXKXNm5KGhdEVzmY60A": (1, 0),
+        })
+        self.assertEqual(discovery.apply_manual_shared_flags(legacy, ["kpop"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

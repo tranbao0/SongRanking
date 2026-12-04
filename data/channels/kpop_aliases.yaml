@@ -90,3 +90,13 @@
 - artist: Oh My Girl
   aliases:
     - OH MY GIRL BANHANA
+- artist: Tomorrow X Together
+  aliases:
+    - TXT
+- artist: A.C.E
+  aliases:
+    - name: ACE
+      match: ["에이스 (ACE)", "ACE(에이스)", "에이스(ACE)"]
+- artist: Seventeen
+  aliases:
+    - SVT

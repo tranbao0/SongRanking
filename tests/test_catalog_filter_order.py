@@ -27,7 +27,8 @@ class FilterOrderTest(unittest.TestCase):
         add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
         add_channel(self.conn, "UC_broadcast", "kpop", "KBS WORLD TV", "manual")
         self.conn.execute(
-            "UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_broadcast'"
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 "
+            "WHERE channel_id = 'UC_broadcast'"
         )
         self.conn.commit()
 
@@ -134,6 +135,247 @@ class FilterOrderTest(unittest.TestCase):
         self.assertEqual(
             {r["video_id"] for r in catalog._existing_videos(self.conn, "UC_bts")}, {"keep"}
         )
+
+
+class SharedGateAndBoundedSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_dist", "kpop", "Stone Music Entertainment", "manual")
+        add_channel(self.conn, "UC_gated", "kpop", "KBS WORLD TV", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 0 WHERE channel_id = 'UC_dist'"
+        )
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_gated'"
+        )
+        self.conn.commit()
+
+        patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _playlist_client(pages):
+        calls = []
+
+        def _list(part=None, playlistId=None, maxResults=50, pageToken=None):
+            calls.append((playlistId, pageToken))
+            page = pages[(playlistId, pageToken)]
+            return mock.Mock(execute=mock.Mock(return_value=page))
+
+        youtube = mock.Mock()
+        youtube.playlistItems.return_value.list = _list
+        return youtube, calls
+
+    @staticmethod
+    def _item(video_id, title, published_at):
+        return {
+            "snippet": {
+                "resourceId": {"videoId": video_id},
+                "title": title,
+                "publishedAt": published_at,
+            }
+        }
+
+    def test_open_shared_distributor_admits_unmatched_mvs_and_anchors_confirmed_artists(self):
+        uploads = [
+            {"video_id": "known_art", "title": "BTS - Dynamite Official MV", "published_at": "2026-11-25T00:00:00Z"},
+            {"video_id": "new_art", "title": "LATENCY - STUPID Official MV", "published_at": "2026-11-24T00:00:00Z"},
+            {"video_id": "teaser", "title": "LATENCY - STUPID Teaser", "published_at": "2026-11-23T00:00:00Z"},
+        ]
+        fetched = []
+
+        def _fake_details(youtube, video_ids):
+            fetched.extend(video_ids)
+            return {vid: {"duration": 200, "tags": []} for vid in video_ids}
+
+        with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses",
+                               return_value={"UC_dist": ("PL_dist", 10)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_dist"], use_ai=False)
+
+        self.assertEqual(added, 2)
+        self.assertEqual(fetched, ["known_art", "new_art"])
+        anchors = dict(self.conn.execute(
+            "SELECT v.video_id, s.channel_id FROM videos v JOIN songs s ON s.song_id = v.song_id"
+        ))
+        self.assertEqual(anchors, {"known_art": "UC_bts", "new_art": "UC_dist"})
+
+    def test_gated_shared_channel_rejects_partial_name_and_song_title_collisions_pre_duration(self):
+        for cid, name in (
+            ("UC_taeyang", "Taeyang"),
+            ("UC_cl", "CL"),
+            ("UC_rain", "Rain"),
+            ("UC_triples", "TripleS"),
+            ("UC_rescene", "Rescene"),
+            ("UC_lsf", "LE SSERAFIM"),
+            ("UC_stayc", "STAYC"),
+            ("UC_txt", "Tomorrow X Together"),
+        ):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+        self.conn.commit()
+
+        uploads = [
+            {"video_id": "false_taeyang", "title": "MV | 김태양 (TaeYang Kim) - Rather Be Alone", "published_at": "2026-12-01T00:00:00Z"},
+            {"video_id": "false_cl", "title": "[MV] 아륜 (A Ryun) - cl♡ver | Official Music Video", "published_at": "2026-12-01T00:00:00Z"},
+            {"video_id": "false_with", "title": "A Ryun - Dancing With Rain Official MV", "published_at": "2026-12-01T00:00:00Z"},
+            {"video_id": "false_by", "title": "A Ryun - Down by Rain Official MV", "published_at": "2026-12-01T00:00:00Z"},
+            {"video_id": "false_slash", "title": "A Ryun / Rain - Official Music Video", "published_at": "2026-12-01T00:00:00Z"},
+            {"video_id": "real_triples", "title": "MV | 서다현 (tripleS) - Like You | 러브 와이파이 궁 OST Part.1", "published_at": "2026-12-02T00:00:00Z"},
+            {"video_id": "real_credit", "title": "[MV] HANHAE(한해), Moon Se Yoon(문세윤) _ Love Again (feat. 제나 of RESCENE)", "published_at": "2026-12-02T00:00:00Z"},
+            {"video_id": "real_unquoted", "title": "LE SSERAFIM FEARLESS OFFICIAL M/V", "published_at": "2026-12-02T00:00:00Z"},
+            {"video_id": "real_kbs", "title": "[🌈Color Coded Lyric] BEBE - STAYC ステイシー 스테이씨 | KBS WORLD TV", "published_at": "2026-12-02T00:00:00Z"},
+            {"video_id": "real_stage", "title": "'Guilty - YEONJUN' stage @ PRESENT X TOGETHER | T:TIME | TXT", "published_at": "2026-12-02T00:00:00Z"},
+        ]
+        fetched = []
+
+        def _fake_details(youtube, video_ids):
+            fetched.extend(video_ids)
+            return {vid: {"duration": 200, "tags": []} for vid in video_ids}
+
+        with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses",
+                               return_value={"UC_gated": ("PL_gated", 10)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_gated"], use_ai=False)
+
+        expected_ids = ["real_triples", "real_credit", "real_unquoted", "real_kbs", "real_stage"]
+        self.assertEqual(added, 5)
+        self.assertEqual(fetched, expected_ids)
+        video_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertEqual(video_ids, set(expected_ids))
+
+    def test_list_new_uploads_stops_at_published_after_and_validates_date(self):
+        pages = {
+            ("PL_a", None): {
+                "items": [
+                    self._item("v1", "Song 1 Official MV", "2026-11-20T00:00:00Z"),
+                    self._item("v2", "Song 2 Official MV", "2026-11-15T00:00:00Z"),
+                    self._item("v3", "Song 3 Official MV", "2026-11-14T23:59:59Z"),
+                ],
+                "nextPageToken": "p2",
+            },
+        }
+        youtube, calls = self._playlist_client(pages)
+        uploads = catalog._list_new_uploads(youtube, "PL_a", set(), published_after="2026-11-15")
+        self.assertEqual([u["video_id"] for u in uploads], ["v1", "v2"])
+        self.assertEqual(calls, [("PL_a", None)])
+
+        for bad in ("2026/11/15", "2026-02-30", "2026-1-5", "not-a-date"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                catalog._list_new_uploads(youtube, "PL_a", set(), published_after=bad)
+
+        with mock.patch.object(catalog, "get_client", side_effect=AssertionError("must validate upfront")), \
+             self.assertRaises(ValueError):
+            catalog.sync_videos(["UC_dist"], published_after="2026/11/15")
+
+    def test_published_after_backfills_open_shared_channels_past_known_ids_and_count(self):
+        self.conn.execute(
+            "UPDATE channels SET last_known_video_count = 100 WHERE channel_id IN ('UC_bts', 'UC_dist', 'UC_gated')"
+        )
+        self.conn.execute(
+            "INSERT INTO videos (video_id, channel_id, title, url, published_at, discovered_at, song_id) "
+            "VALUES ('already_known', 'UC_dist', 'BTS - Known Official MV', "
+            "'https://www.youtube.com/watch?v=already_known', '2026-11-20T00:00:00Z', '2026-11-20', NULL)"
+        )
+        self.conn.commit()
+
+        pages = {
+            ("PL_dist", None): {
+                "items": [
+                    self._item("already_known", "BTS - Known Official MV", "2026-11-20T00:00:00Z"),
+                    self._item("missed_mv", "New Act - Fresh Official MV", "2026-11-18T00:00:00Z"),
+                ],
+                "nextPageToken": "p2",
+            },
+            ("PL_dist", "p2"): {
+                "items": [
+                    self._item("too_old", "Old Act - Old Official MV", "2026-11-14T00:00:00Z"),
+                ],
+            },
+        }
+        youtube, calls = self._playlist_client(pages)
+        statuses = {
+            "UC_bts": ("PL_bts", 100),
+            "UC_dist": ("PL_dist", 100),
+            "UC_gated": ("PL_gated", 100),
+        }
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value=statuses), \
+             mock.patch.object(catalog, "_fetch_video_details",
+                               side_effect=lambda yt, ids: {vid: {"duration": 200, "tags": []} for vid in ids}), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(published_after="2026-11-15", use_ai=False)
+
+        self.assertEqual(added, 1)
+        self.assertEqual(calls, [("PL_dist", None), ("PL_dist", "p2")])
+        video_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertEqual(video_ids, {"already_known", "missed_mv"})
+
+    def test_published_after_keeps_stop_on_known_for_artist_and_gated_shared_channels(self):
+        self.conn.execute(
+            "INSERT INTO videos (video_id, channel_id, title, url, published_at, discovered_at, song_id) VALUES "
+            "('known_artist', 'UC_bts', 'BTS - Known Official MV', "
+            "'https://www.youtube.com/watch?v=known_artist', '2026-11-20T00:00:00Z', '2026-11-20', NULL), "
+            "('known_gated', 'UC_gated', 'BTS - Gated Official MV', "
+            "'https://www.youtube.com/watch?v=known_gated', '2026-11-20T00:00:00Z', '2026-11-20', NULL)"
+        )
+        self.conn.commit()
+
+        pages = {
+            ("PL_bts", None): {
+                "items": [
+                    self._item("known_artist", "BTS - Known Official MV", "2026-11-20T00:00:00Z"),
+                    self._item("behind_known_artist", "BTS - Older Official MV", "2026-11-18T00:00:00Z"),
+                ],
+            },
+            ("PL_gated", None): {
+                "items": [
+                    self._item("known_gated", "BTS - Gated Official MV", "2026-11-20T00:00:00Z"),
+                    self._item("behind_known_gated", "BTS - Older Gated Official MV", "2026-11-18T00:00:00Z"),
+                ],
+            },
+        }
+        youtube, calls = self._playlist_client(pages)
+        statuses = {"UC_bts": ("PL_bts", 101), "UC_gated": ("PL_gated", 101)}
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value=statuses), \
+             mock.patch.object(catalog, "_fetch_video_details", return_value={}), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_bts", "UC_gated"], published_after="2026-11-15", use_ai=False)
+
+        self.assertEqual(added, 0)
+        self.assertEqual(calls, [("PL_bts", None), ("PL_gated", None)])
+
+    def test_manual_video_sync_respects_use_ai_false(self):
+        add_channel(self.conn, "UC_pin", "kpop", "Studio", "manual_video")
+        self.conn.commit()
+        pinned = [{"video_id": "pin1", "channel_id": "UC_pin", "genre": "kpop", "display_name": "Pinned"}]
+        youtube = mock.Mock()
+        youtube.videos.return_value.list.return_value.execute.return_value = {
+            "items": [{
+                "id": "pin1",
+                "snippet": {"title": "Artist - Pinned Song", "publishedAt": "2026-11-25T00:00:00Z"},
+            }]
+        }
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(catalog.discovery, "manual_videos", return_value=pinned), \
+             mock.patch.object(catalog.api_budget, "record_youtube_units"), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_pin"], use_ai=False)
+
+        self.assertEqual(added, 1)
 
 
 if __name__ == "__main__":
