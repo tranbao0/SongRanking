@@ -1,7 +1,6 @@
 """Clean the local registry and keep a copy of its previous state."""
 
 import sqlite3
-import unicodedata
 from collections import Counter
 from contextlib import closing
 from datetime import datetime
@@ -9,12 +8,13 @@ from itertools import groupby
 
 from registry import catalog, db, discovery, song_grouping
 from shared.mv_filter import is_blocked_title, is_explicitly_blocked_title
+from shared.text_norm import normalize_text
 
 
 def _title_updates(conn, table, key, title_column):
     updates = []
     for row in conn.execute(f"SELECT {key}, {title_column} FROM {table}"):
-        title = unicodedata.normalize("NFC", row[title_column])
+        title = normalize_text(row[title_column])
         if title != row[title_column]:
             updates.append((title, row[key]))
     return updates
@@ -42,7 +42,7 @@ def _legacy_uploads(conn):
     """)
     uploads = []
     for row in rows:
-        title = unicodedata.normalize("NFC", row["title"])
+        title = normalize_text(row["title"])
         if row["has_snapshots"] or is_blocked_title(title, channel_name=row["display_name"]):
             uploads.append({**dict(row), "title": title})
     return uploads
@@ -58,7 +58,7 @@ def _blocked_grouped_uploads(conn):
     """)
     uploads = []
     for row in rows:
-        title = unicodedata.normalize("NFC", row["title"])
+        title = normalize_text(row["title"])
         if is_explicitly_blocked_title(title, channel_name=row["display_name"]):
             uploads.append({**dict(row), "title": title})
     return uploads
@@ -79,7 +79,7 @@ def _excise_blocked_grouped(conn, uploads, checked_at):
         else:
             conn.execute(
                 "UPDATE songs SET canonical_title = ? WHERE song_id = ?",
-                (unicodedata.normalize("NFC", shortest["title"]), song_id),
+                (normalize_text(shortest["title"]), song_id),
             )
 
 
@@ -112,7 +112,7 @@ def _anchor_updates(conn):
             indexes[genre] = song_grouping.build_artist_index(patterns.get(genre, ()))
         index = indexes[genre]
         votes = Counter(
-            index.match_performer(unicodedata.normalize("NFC", video["title"]))
+            index.match_performer(normalize_text(video["title"]))
             for video in videos
         )
         votes.pop(None, None)

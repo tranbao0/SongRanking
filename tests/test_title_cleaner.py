@@ -37,3 +37,30 @@ class CleanTitlesTest(unittest.TestCase):
 
         self.assertEqual(songs, original)
         clean.assert_called_once()
+
+    def test_normalizes_styled_unicode_when_gemini_returns_it_unchanged(self):
+        songs = [{"title": "HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip", "artist": "𝑯𝒀𝑶𝑳𝒀𝑵"}]
+        response = json.dumps([{"title": "𝑴𝒚 𝑺𝒂𝒏𝒕𝒂", "artist": "𝑯𝒚𝒐𝒍𝒚𝒏"}])
+
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(songs)
+
+        self.assertEqual(songs, [{"title": "My Santa", "artist": "Hyolyn"}])
+
+    def test_normalizes_styled_unicode_when_gemini_is_unavailable(self):
+        songs = [{"title": "𝑴𝒚 𝑺𝒂𝒏𝒕𝒂\u200b", "artist": "𝑯𝒀𝑶𝑳𝒀𝑵"}]
+
+        with mock.patch.object(gemini_client, "is_available", return_value=False):
+            title_cleaner.clean_titles(songs)
+
+        self.assertEqual(songs, [{"title": "My Santa", "artist": "HYOLYN"}])
+
+    def test_normalizes_styled_unicode_when_gemini_cuts_off(self):
+        songs = [{"title": "𝑴𝒚 𝑺𝒂𝒏𝒕𝒂", "artist": "𝑯𝒀𝑶𝑳𝒀𝑵"}]
+
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", side_effect=gemini_client.ResponseCutOff):
+            title_cleaner.clean_titles(songs)
+
+        self.assertEqual(songs, [{"title": "My Santa", "artist": "HYOLYN"}])

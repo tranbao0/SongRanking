@@ -4,7 +4,6 @@ import math
 import os
 import subprocess
 import sys
-import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -15,6 +14,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shared import config
+from shared.text_norm import normalize_text
 
 
 def load_style(path=config.STYLE_FILE):
@@ -61,19 +61,16 @@ def _rgba(c, alpha=255):
 
 def _measure(draw, font, text):
     """Ink bounding box offsets/size for `text` as if drawn at (0, 0)."""
-    # NFC first: some sources (e.g. copy-pasted artist names) hand us
-    # decomposed Unicode - a base letter plus a combining accent as two
-    # codepoints. Pillow's default (non-raqm) layout draws those as two
-    # separate glyphs instead of composing them, so a combining accent
-    # with no precomposed glyph in the font renders as a tofu box.
-    text = unicodedata.normalize("NFC", text)
+    # Normalize text before layout so decomposed marks, styled compatibility
+    # letters, and invisible selectors resolve to glyphs supported by the font.
+    text = normalize_text(text)
     l, t, r, b = draw.textbbox((0, 0), text, font=font)
     return l, t, r - l, b - t
 
 
 def _draw_text(draw, x, y, text, font, fill):
     """Draw `text` so its ink top-left lands exactly at (x, y). Returns (w, h)."""
-    text = unicodedata.normalize("NFC", text)
+    text = normalize_text(text)
     l, t, w, h = _measure(draw, font, text)
     draw.text((x - l, y - t), text, font=font, fill=fill)
     return w, h
@@ -92,7 +89,7 @@ def _draw_baseline(draw, x, baseline_y, text, font, fill):
     on the specific string (a bare-caps title has no descender; "by" does),
     so same-sized text ends up sitting at visibly different heights.
     """
-    text = unicodedata.normalize("NFC", text)
+    text = normalize_text(text)
     draw.text((x, baseline_y), text, font=font, fill=fill, anchor="ls")
     return draw.textlength(text, font=font)
 
@@ -126,7 +123,7 @@ def _halpha_ramp(width, height, max_alpha, min_alpha):
 
 
 def _measure_tracked(draw, font, text, tracking=0):
-    text = unicodedata.normalize("NFC", text)
+    text = normalize_text(text)
     _, _, w, h = _measure(draw, font, text)
     if tracking == 0 or len(text) <= 1:
         return w, h
@@ -138,7 +135,7 @@ def _measure_tracked(draw, font, text, tracking=0):
 
 
 def _draw_tracked_centered(draw, cx, y, text, font, fill, tracking=0):
-    text = unicodedata.normalize("NFC", text)
+    text = normalize_text(text)
     if tracking == 0 or len(text) <= 1:
         l, t, w, h = _measure(draw, font, text)
         draw.text((cx - w / 2 - l, y - t), text, font=font, fill=fill)
@@ -229,6 +226,7 @@ def _render_rank_change_mark(font_path, rc_cfg, direction, amount, scale=4):
     l = t = nw = nh = 0
     font = None
     if amount:
+        amount = normalize_text(amount)
         font = _font(font_path, rc_cfg["fontsize"] * scale)
         tmp = Image.new("RGBA", (1, 1))
         l, t, nw, nh = _measure(ImageDraw.Draw(tmp), font, amount)
@@ -977,15 +975,16 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
-    artist_text = artist.upper()
+    artist_text = normalize_text(artist).upper()
     fixed_w = _text_w(tmp_draw, artist_font, t["separator"]) + _text_w(tmp_draw, artist_font, artist_text)
 
-    display_title = title
+    normalized_title = normalize_text(title)
+    display_title = normalized_title
     full_w = _text_w(tmp_draw, title_font, display_title) + fixed_w
     while full_w > max_title_w and len(display_title) > 3:
         display_title = display_title[:-1]
         full_w = _text_w(tmp_draw, title_font, display_title + "…") + fixed_w
-    if display_title != title:
+    if display_title != normalized_title:
         display_title += "…"
 
     st = style["stats"]

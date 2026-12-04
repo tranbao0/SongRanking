@@ -375,6 +375,17 @@ class BlockedTitleTest(unittest.TestCase):
                 self.assertEqual(mv_filter.video_kind(title), "mv")
                 self.assertFalse(is_blocked_title(title))
 
+    def test_styled_unicode_format_markers_and_medleys_are_classified_consistently(self):
+        self.assertFalse(is_blocked_title("HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ 𝑳𝒊𝒗𝒆 𝑪𝒍𝒊𝒑"))
+        self.assertEqual(mv_filter.video_kind("HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ 𝑳𝒊𝒗𝒆 𝑪𝒍𝒊𝒑"), "live_clip")
+        self.assertFalse(is_blocked_title("안예은 (AHN YEEUN) - '𝐃𝐄𝐍𝐘' 𝐎𝐟𝐟𝐢𝐜𝐢𝐚𝐥 𝐌/𝐕"))
+        self.assertEqual(mv_filter.video_kind("안예은 (AHN YEEUN) - '𝐃𝐄𝐍𝐘' 𝐎𝐟𝐟𝐢𝐜𝐢𝐚𝐥 𝐌/𝐕"), "mv")
+        self.assertTrue(is_blocked_title("Artist 'Song' 𝑻𝒆𝒂𝒔𝒆𝒓 Official MV"))
+        self.assertTrue(mv_filter.is_explicitly_blocked_title("Artist 'Song' 𝑻𝒆𝒂𝒔𝒆𝒓 Official MV"))
+        self.assertTrue(mv_filter.is_explicitly_blocked_title(
+            "Stray Kids 『“My Pace-Japanese ver.-”＆“Double Knot -Japanese ver.-”』Dance Practice Video"
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

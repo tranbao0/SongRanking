@@ -35,12 +35,12 @@ see that function's docstring.
 """
 
 import json
-import unicodedata
 from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
 from shared import api_budget, shutdown
 from shared.mv_filter import is_blocked_title, is_valid_mv
+from shared.text_norm import normalize_text
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
 
 # How often (in pages) to print pagination progress for a large channel -
@@ -272,7 +272,7 @@ def _confirmed_artists(conn):
     """)
     channels_by_genre = {}
     for row in rows:
-        name = row["display_name"].strip()
+        name = normalize_text(row["display_name"]).strip()
         if len(name) >= _MIN_ARTIST_NAME_LENGTH:
             artists = channels_by_genre.setdefault(row["genre"], {})
             artists.setdefault(name, []).append(row["channel_id"])
@@ -282,11 +282,14 @@ def _confirmed_artists(conn):
         by_lower = {name.lower(): homes for name, homes in artists.items()}
         genre_aliases = set()
         genre_terms = {}
-        for alias, target, terms in discovery.artist_aliases(genre):
+        for raw_alias, raw_target, raw_terms in discovery.artist_aliases(genre):
+            alias = normalize_text(raw_alias).strip()
+            target = normalize_text(raw_target).strip()
             if len(alias) < _MIN_ARTIST_NAME_LENGTH or alias.lower() in by_lower:
                 continue
             homes = by_lower.get(target.lower())
             if homes:
+                terms = tuple(normalize_text(term) for term in raw_terms) if raw_terms else None
                 artists[alias] = homes
                 by_lower[alias.lower()] = homes
                 genre_aliases.add(alias)
@@ -309,7 +312,7 @@ def _confirmed_artists(conn):
 
 def _grouping_context(conn, row, videos, shared_index, artist_channels, own_videos):
     channel_id = row["channel_id"]
-    home_ids = artist_channels.get(row["display_name"].strip(), []) if not row["is_shared"] else []
+    home_ids = artist_channels.get(normalize_text(row["display_name"]).strip(), []) if not row["is_shared"] else []
     if channel_id not in home_ids:
         home_ids = []
     related = set(home_ids)
@@ -345,7 +348,7 @@ def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rej
         VALUES (?, ?, ?, ?)
         ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, checked_at=excluded.checked_at
         """,
-        [(v["video_id"], channel_id, unicodedata.normalize("NFC", v["title"]), checked_at)
+        [(v["video_id"], channel_id, normalize_text(v["title"]), checked_at)
          for v in rejected_uploads],
     )
     return len(rows), sum(row["song_id"] is None for row in rows), len(rejected_uploads)
@@ -388,7 +391,7 @@ def _sync_manual_video_channel(
     new_video_dicts = [
         {
             "video_id":      vid,
-            "title":         unicodedata.normalize("NFC", details[vid]["title"]),
+            "title":         normalize_text(details[vid]["title"]),
             "url":           f"https://www.youtube.com/watch?v={vid}",
             "published_at":  details[vid]["publishedAt"],
             "discovered_at": date.today().isoformat(),
@@ -486,7 +489,7 @@ def _sync_channel(
 
         new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
         for upload in new_uploads:
-            upload["title"] = unicodedata.normalize("NFC", upload["title"])
+            upload["title"] = normalize_text(upload["title"])
         new_mvs = []
         rejected = []
         if new_uploads:
