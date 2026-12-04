@@ -1,0 +1,81 @@
+import unicodedata
+import unittest
+
+from . import context  # noqa: F401  (puts src/ on sys.path)
+
+from shared.text_norm import normalize_text
+
+
+class NormalizeTextTest(unittest.TestCase):
+    def test_folds_math_alphanumeric_and_letterlike_font_variants(self):
+        cases = (
+            ("𝑴𝒚 𝑺𝒂𝒏𝒕𝒂", "My Santa"),
+            ("HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip", "HYOLYN (효린) ‘My Santa’ Live Clip"),
+            ("𝗝𝗔𝗬 𝗕 - 𝗔𝗿𝗰𝗵𝗶𝘃𝗲 𝟭: [𝗥𝗼𝗮𝗱 𝗥𝘂𝗻𝗻𝗲𝗿]", "JAY B - Archive 1: [Road Runner]"),
+            ("[𝓣𝓱𝓮 𝓒𝓵𝓪𝓼𝓼𝓲𝓬]", "[The Classic]"),
+            ("ℒℴ𝓋ℯ ℳ𝒶ℊ𝒾𝒸 ℎ", "Love Magic h"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_text(raw), expected)
+
+    def test_folds_fullwidth_halfwidth_small_and_enclosed_compatibility_chars(self):
+        cases = (
+            ("［M/V］Rocket Punch 'Bubble Up！'｜Stage（black）＆Live", "[M/V]Rocket Punch 'Bubble Up!'|Stage(black)&Live"),
+            ("WON(￦) & ONLY", "WON(₩) & ONLY"),
+            ("Special Performance Movie (｢ABEMA｣ OA)", "Special Performance Movie (「ABEMA」 OA)"),
+            ("🄰🄱🄲 ⒶⒷⒸ 🄛🄞🄥🄔 ﹙test﹚", "ABC ABC (L)(O)(V)(E) (test)"),
+            ("ｶﾞｰﾙｽﾞ ﾊﾟｰﾃｨｰ", "ガールズ パーティー"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_text(raw), expected)
+
+    def test_normalizes_non_ascii_spaces_and_strips_invisible_format_and_variation_selectors(self):
+        cases = (
+            ("KARA - 「マンマミーア！」Music\u3000Video", "KARA - 「マンマミーア!」Music Video"),
+            ("NCT 127\xa0'Wakey-Wakey'\xa0MV", "NCT 127 'Wakey-Wakey' MV"),
+            ("\u200b[BANGTAN BOMB] \u200b'\u200bFAKE LOVE' @ITZY\u200b", "[BANGTAN BOMB] 'FAKE LOVE' @ITZY"),
+            ("2AM \"Can't Let\ufeff You Go\" MV\u202c", "2AM \"Can't Let You Go\" MV"),
+            ("\u202aWOOYOUNG\u2060\u00ad", "WOOYOUNG"),
+            ("ILLIT 'paw, paw!' | PRESS START♥\ufe0e ENCORE☀️\ufe0f", "ILLIT 'paw, paw!' | PRESS START♥ ENCORE☀"),
+            ("BASKETBALL VER.⛹\ufe0f\u200d♂\ufe0f🏀", "BASKETBALL VER.⛹♂🏀"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_text(raw), expected)
+
+    def test_preserves_hangul_jamo_nfc_composition_and_supported_symbols(self):
+        nfd_hangul = unicodedata.normalize("NFD", "한글 공식 뮤비")
+        nfd_accent = "ROSE\u0301 & Bruno Mars"
+        self.assertEqual(normalize_text(nfd_hangul), "한글 공식 뮤비")
+        self.assertEqual(normalize_text(nfd_accent), "ROSÉ & Bruno Mars")
+
+        preserved = (
+            "CLOSE YOUR EYES ‘ㅠ’ Live Clip",
+            "박재범 'ㅎㄷㄷ Put 'Em Up' ㅋㅋ ㅠㅠ",
+            "[Thank you for L.O.ㅅ.E] NU'EST",
+            "오마이걸 'CLOSER' Stage Videoㅣ2025 CONCERT",
+            "j-hope 'What if…' Visualizer",
+            "Brand™ 2² H₂O 360º 11˚ LV Ⅱ Ⅲ Ⅳ Ⅴ ♡ ☆ ♪ ♥",
+            "RAIN STAR *:・ﾟ(별비그대 *:・ﾟ)",
+        )
+        for text in preserved:
+            with self.subTest(text=text):
+                self.assertEqual(normalize_text(text), text)
+
+    def test_is_idempotent(self):
+        samples = (
+            "",
+            "Plain ASCII Title",
+            "HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip\u200b",
+            "［M/V］\xa0‘첫눈처럼’｜규현 [𝓣𝓱𝓮 𝓒𝓵𝓪𝓼𝓼𝓲𝓬] ｢OA｣",
+            "박재범 'ㅎㄷㄷ' ㅋㅋ ㅠㅠ … ™ ² ˚",
+        )
+        for sample in samples:
+            once = normalize_text(sample)
+            self.assertEqual(normalize_text(once), once)
+
+
+if __name__ == "__main__":
+    unittest.main()

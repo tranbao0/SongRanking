@@ -15,6 +15,7 @@ import json
 
 from shared import gemini_client
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
+from shared.text_norm import normalize_text
 
 # Chunks are independent - each cleans a disjoint slice of `songs` in place -
 # so running them concurrently only hides each call's network latency.
@@ -96,9 +97,9 @@ def _clean_chunk(songs: list[dict]) -> None:
 
     for song, item in zip(songs, cleaned):
         if item.get("title"):
-            song["title"] = item["title"].strip()
+            song["title"] = normalize_text(item["title"].strip())
         if item.get("artist"):
-            song["artist"] = item["artist"].strip()
+            song["artist"] = normalize_text(item["artist"].strip())
 
 
 def clean_titles(songs: list[dict]) -> list[dict]:
@@ -111,6 +112,12 @@ def clean_titles(songs: list[dict]) -> list[dict]:
     Modifies the 'title' and 'artist' keys in-place on each song dict.
     Returns the same list (modified).
     """
+    for song in songs:
+        if song.get("title"):
+            song["title"] = normalize_text(song["title"])
+        if song.get("artist"):
+            song["artist"] = normalize_text(song["artist"])
+
     if not gemini_client.is_available():
         return songs
 

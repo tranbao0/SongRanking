@@ -102,6 +102,26 @@ class BuildOverlayImageTest(unittest.TestCase):
             self._render(title="B" * 200).tobytes(),
         )
 
+    def test_styled_unicode_and_invisible_chars_render_pixel_identically_to_plain_text(self):
+        plain = self._render(title="My Santa", artist="Hyolyn")
+        styled = self._render(title="𝑴𝒚 𝑺𝒂𝒏𝒕𝒂\ufe0f\u200b", artist="𝑯𝒚𝒐𝒍𝒚𝒏")
+        self.assertEqual(styled.tobytes(), plain.tobytes())
+
+    def test_basic_layout_renders_styled_and_variation_selector_text_without_tofu(self):
+        from PIL import ImageDraw, ImageFont
+
+        font_path = overlay._resolve_font_path(self.style["font_bold"])
+        font = ImageFont.truetype(font_path, 40, layout_engine=ImageFont.Layout.BASIC)
+
+        def draw_text(text):
+            img = Image.new("RGBA", (420, 90), (0, 0, 0, 0))
+            overlay._draw_text(ImageDraw.Draw(img), 10, 10, text, font, (255, 255, 255, 255))
+            return img.tobytes()
+
+        self.assertEqual(draw_text("𝑴𝒚 𝑺𝒂𝒏𝒕𝒂"), draw_text("My Santa"))
+        self.assertEqual(draw_text("PRESS START♥\ufe0e\u200b\ufeff"), draw_text("PRESS START♥"))
+        self.assertEqual(draw_text("Music\u3000Video\xa0"), draw_text("Music Video "))
+
 
 class BarTypographyAndToneTest(unittest.TestCase):
     """Verify every bar text uses font_bold, unified neutral tone, and rank-change accent colors."""

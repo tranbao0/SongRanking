@@ -359,3 +359,111 @@ class PipelineGroupingTest(unittest.TestCase):
                 self.assertEqual(len(list(path.parent.glob("*.pre-clean-db.db"))), 2)
                 prompt.assert_not_called()
                 conn.close()
+
+    def test_styled_unicode_titles_normalize_in_hygiene_grouping_and_artist_matching(self):
+        hygiene = importlib.import_module("registry.db_hygiene")
+        add_channel(self.conn, "jayb", display_name="𝗝𝗔𝗬 𝗕")
+        styled_pattern = song_grouping.artist_pattern("𝗝𝗔𝗬 𝗕")
+        self.assertIsNotNone(styled_pattern.search("JAY B - Archive 1: [Road Runner] 'CLOUD NINE' MV"))
+        self.assertTrue(song_grouping.artist_mentioned("𝗝𝗔𝗬 𝗕", "JAY B(제이비) 'CLOUD NINE' MV"))
+
+        direct_index = song_grouping.build_artist_index(
+            song_grouping.ArtistPatterns(
+                [("𝗝𝗔𝗬 𝗕", styled_pattern), ("𝗔𝗹𝗶𝗮𝘀", song_grouping.artist_pattern("𝗔𝗹𝗶𝗮𝘀", ("𝗝𝗕",)))],
+                aliases=("𝗔𝗹𝗶𝗮𝘀",),
+                match_terms={"𝗔𝗹𝗶𝗮𝘀": ("𝗝𝗕",)},
+            )
+        )
+        styled_title = "𝗝𝗔𝗬 𝗕 - 𝗔𝗿𝗰𝗵𝗶𝘃𝗲 𝟭: [𝗥𝗼𝗮𝗱 𝗥𝘂𝗻𝗻𝗲𝗿] 'CLOUD NINE' MV"
+        plain_title = "JAY B - Archive 1: [Road Runner] 'CLOUD NINE' Official MV"
+        self.assertEqual(direct_index.match(styled_title), "𝗝𝗔𝗬 𝗕")
+        self.assertEqual(direct_index.match(plain_title), "𝗝𝗔𝗬 𝗕")
+        self.assertEqual(direct_index.match("JB 'CLOUD NINE' Live Clip"), "𝗔𝗹𝗶𝗮𝘀")
+
+        with mock.patch.object(discovery, "artist_aliases", return_value=[("𝗝𝗕", "𝗝𝗔𝗬 𝗕", ("𝗝𝗕",))]):
+            patterns, homes = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        self.assertEqual(index.match(styled_title), "JAY B")
+        self.assertEqual(index.match(plain_title), "JAY B")
+        self.assertEqual(index.match_performer(styled_title), "JAY B")
+        self.assertEqual(index.match("JB 'CLOUD NINE' Live Clip"), "JB")
+        self.assertEqual(homes["kpop"]["JAY B"], ["jayb"])
+        self.assertEqual(homes["kpop"]["JB"], ["jayb"])
+
+        self.assertEqual(
+            song_grouping.normalize_title("HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip"),
+            song_grouping.normalize_title("HYOLYN (효린) ‘My Santa’ Official MV"),
+        )
+        self.assertEqual(
+            song_grouping.normalize_title("ｶﾞｰﾙｽﾞ Official MV"),
+            song_grouping.normalize_title("ガールズ Official MV"),
+        )
+
+        # Styled and plain uploads resolve to one song_id through group_channel_videos.
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'label'")
+        existing_song_id = self.conn.execute(
+            "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES ('jayb', ?, 'today')",
+            ("JAY B 'CLOUD NINE' Official MV",),
+        ).lastrowid
+        existing = [{
+            "video_id": "cloud-plain",
+            "title": "JAY B 'CLOUD NINE' Official MV",
+            "song_id": existing_song_id,
+            "song_channel_id": "jayb",
+        }]
+        song_map = song_grouping.group_channel_videos(
+            self.conn,
+            "label",
+            existing,
+            [
+                {"video_id": "cloud-styled", "title": "𝗝𝗔𝗬 𝗕 '𝑪𝑳𝑶𝑼𝑫 𝑵𝑰𝑵𝑬' Live Clip"},
+                {"video_id": "santa-styled", "title": "HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip"},
+                {"video_id": "santa-plain", "title": "HYOLYN (효린) ‘My Santa’ Official MV"},
+            ],
+            artist_patterns=index,
+            artist_home_channels=homes["kpop"],
+            use_ai=False,
+        )
+        self.assertEqual(song_map["cloud-styled"], existing_song_id)
+        self.assertEqual(song_map["santa-styled"], song_map["santa-plain"])
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "registry.db"
+            with mock.patch.object(db, "LOCAL_WORKING_DB_PATH", path):
+                conn = db.get_connection()
+                self.addCleanup(conn.close)
+                add_channel(conn, "hyolyn", display_name="HYOLYN")
+                conn.execute(
+                    "INSERT INTO songs VALUES (1, 'hyolyn', ?, 'today')",
+                    ("HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip\u200b",),
+                )
+                add_video(conn, "santa", "hyolyn", "HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip\u200b", song_id=1)
+                conn.execute(
+                    "INSERT INTO songs VALUES (2, 'hyolyn', ?, 'today')",
+                    ("Stray Kids 『“My Pace-Japanese ver.-”＆“Double Knot -Japanese ver.-”』Dance Practice Video",),
+                )
+                add_video(
+                    conn,
+                    "medley",
+                    "hyolyn",
+                    "Stray Kids 『“My Pace-Japanese ver.-”＆“Double Knot -Japanese ver.-”』Dance Practice Video",
+                    song_id=2,
+                )
+                conn.commit()
+                self.assertTrue(hygiene.clean_db(assume_yes=True))
+                self.assertEqual(
+                    conn.execute("SELECT title FROM videos WHERE video_id = 'santa'").fetchone()[0],
+                    "HYOLYN (효린) ‘My Santa’ Live Clip",
+                )
+                self.assertEqual(
+                    conn.execute("SELECT canonical_title FROM songs WHERE song_id = 1").fetchone()[0],
+                    "HYOLYN (효린) ‘My Santa’ Live Clip",
+                )
+                self.assertIsNone(conn.execute("SELECT 1 FROM videos WHERE video_id = 'medley'").fetchone())
+                self.assertIsNone(conn.execute("SELECT 1 FROM songs WHERE song_id = 2").fetchone())
+                self.assertEqual(
+                    conn.execute("SELECT video_id FROM rejected_videos WHERE video_id = 'medley'").fetchone()[0],
+                    "medley",
+                )
+                self.assertFalse(hygiene.clean_db(assume_yes=True))
+                conn.close()

@@ -6,6 +6,8 @@ compilation/duration heuristics live in exactly one place.
 
 import re
 
+from shared.text_norm import normalize_text
+
 # Titles matching this pattern are almost certainly compilations, playlists,
 # or aggregator videos rather than individual official MVs.
 BLOCKLIST = re.compile(
@@ -196,7 +198,7 @@ def _is_medley_title(title: str) -> bool:
 def _strip_self_attribution(text: str, channel_name: str | None) -> str:
     if not channel_name:
         return text
-    channel_key = _NAME_KEY_RE.sub("", channel_name).lower()
+    channel_key = _NAME_KEY_RE.sub("", normalize_text(channel_name)).lower()
     if not channel_key:
         return text
 
@@ -208,7 +210,7 @@ def _strip_self_attribution(text: str, channel_name: str | None) -> str:
 
 
 def _prepare_title(title: str) -> tuple[str, str]:
-    norm = _PIPE_SEPARATOR_RE.sub(" | ", title)
+    norm = _PIPE_SEPARATOR_RE.sub(" | ", normalize_text(title))
 
     def mask_song_title(match):
         return " | " if ALLOWED_TYPES.search(norm, match.end()) else match.group()
@@ -296,7 +298,8 @@ def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
     Rejects both promotional formats (BLOCKLIST) and anything that doesn't
     name a type where the song is the focal point (ALLOWED_TYPES).
     """
-    return is_explicitly_blocked_title(title, channel_name=channel_name) or not ALLOWED_TYPES.search(title)
+    normalized = normalize_text(title)
+    return is_explicitly_blocked_title(normalized, channel_name=channel_name) or not ALLOWED_TYPES.search(normalized)
 
 
 def is_valid_mv(title: str, duration: int, channel_name: str | None = None) -> bool:

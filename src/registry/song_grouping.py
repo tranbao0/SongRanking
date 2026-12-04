@@ -56,13 +56,13 @@ Each Gemini chunk sees the songs created by earlier chunks on the same channel.
 
 import json
 import re
-import unicodedata
 from collections import deque
 from datetime import datetime
 from enum import Enum, auto
 
 from shared import gemini_client
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
+from shared.text_norm import normalize_text
 
 _VIDEO_TYPE_KEYWORDS = (
     "official", "mv", "m/v", "lyric", "performance", "practice",
@@ -264,7 +264,7 @@ _GROUP_RESPONSE_SCHEMA = {
 
 def normalize_title(title: str) -> str:
     """
-    Build a matching key from NFC text, ignoring upload types and punctuation.
+    Build a matching key from normalized text, ignoring upload types and punctuation.
     Preserve a key for titles made entirely of format markers.
     """
     def _strip_bracket(match):
@@ -279,7 +279,7 @@ def normalize_title(title: str) -> str:
         )
         return "" if is_marker else match.group(0)
 
-    text = unicodedata.normalize("NFC", title)
+    text = normalize_text(title)
     text = _TRAILING_HANDLE_RE.sub("", text)
     text = _INLINE_VER_RE.sub(" ", text)
     text = _BRACKET_RE.sub(_strip_bracket, text)
@@ -318,7 +318,7 @@ def artist_pattern(name: str, match_terms: tuple[str, ...] | None = None) -> re.
     prefilter anchored differently from the individual patterns would reject
     titles those patterns would have matched.
     """
-    terms = match_terms or (name,)
+    terms = tuple(normalize_text(term) for term in (match_terms or (name,)))
     body = "|".join(_artist_regex_body(term) for term in terms)
     if len(terms) > 1:
         body = f"(?:{body})"
@@ -329,7 +329,7 @@ def _pattern_body(name: str, pattern: re.Pattern) -> str:
     raw = pattern.pattern
     if raw.startswith(_ARTIST_PREFIX) and raw.endswith(_ARTIST_SUFFIX):
         return raw[len(_ARTIST_PREFIX):-len(_ARTIST_SUFFIX)]
-    return _artist_regex_body(name)
+    return _artist_regex_body(normalize_text(name))
 
 
 _ROMANIZED_TOKEN = r"[A-Za-z0-9][A-Za-z0-9&*.!'’+\-]*"
@@ -451,8 +451,9 @@ def _is_glossed_name_match(
     ]
     if not covering_names:
         return True
-    name_key = _NAME_PUNCTUATION.sub("", name).lower()
-    subunit_prefix = name.lower() + "-"
+    norm_name = normalize_text(name)
+    name_key = _NAME_PUNCTUATION.sub("", norm_name).lower()
+    subunit_prefix = norm_name.lower() + "-"
     for unit in covering_names:
         if _NAME_PUNCTUATION.sub("", unit).lower() == name_key:
             return True
@@ -482,16 +483,16 @@ def _classify_artist_mention(
 
 
 def artist_mentioned(name: str, title: str) -> bool:
-    return _classify_artist_mention(name, title, artist_pattern(name)) is not None
+    return _classify_artist_mention(name, normalize_text(title), artist_pattern(name)) is not None
 
 
 def _space_key(text: str) -> str:
-    cleaned = unicodedata.normalize("NFC", text).replace("’", "'")
+    cleaned = normalize_text(text).replace("’", "'")
     return _SPACE_KEY_SEP_RE.sub(" ", cleaned).strip().lower()
 
 
 def _compact_key(text: str) -> str:
-    return _NAME_PUNCTUATION.sub("", unicodedata.normalize("NFC", text)).lower()
+    return _NAME_PUNCTUATION.sub("", normalize_text(text)).lower()
 
 
 def _strip_balanced_parens(text: str) -> tuple[str, list[str]]:
@@ -602,7 +603,7 @@ def _unit_candidate_forms(unit: str) -> list[str]:
 
 
 def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
-    text = unicodedata.normalize("NFC", title).strip()
+    text = normalize_text(title).strip()
     text = _TRAILING_HANDLE_RE.sub("", text).strip()
     leading_brackets: list[str] = []
     while True:
@@ -811,6 +812,7 @@ class _ArtistIndex:
         """First confirmed artist mentioned in the title (main mentions before credits)."""
         if not self._patterns:
             return None
+        title = normalize_text(title)
         try:
             return self._any_memo[title]
         except KeyError:
@@ -1240,7 +1242,7 @@ def group_channel_videos(
                 artist = artist_index.match_performer(members[0]["title"])
                 homes = home_channels(artist_home_channels.get(artist))
                 anchor = homes[0] if homes else primary_channel_id
-                title = unicodedata.normalize("NFC", min(members, key=lambda v: len(v["title"]))["title"])
+                title = normalize_text(min(members, key=lambda v: len(v["title"]))["title"])
                 song_id = conn.execute(
                     "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, ?, ?)",
                     (anchor, title, now),
