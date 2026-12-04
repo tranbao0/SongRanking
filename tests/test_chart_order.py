@@ -55,6 +55,11 @@ class ChartPipelineOrderTest(unittest.TestCase):
             mock.patch.object(charts, "_load_definition", return_value=definition),
             mock.patch.object(charts, "load_definition", return_value=definition),
             mock.patch.object(charts.snapshot, "take_snapshot"),
+            mock.patch.object(
+                charts.youtube_api,
+                "batch_fetch_metadata",
+                side_effect=lambda urls: {u: {"views": 0} for u in urls},
+            ),
             mock.patch.object(config, "CHARTS_DIR", self.charts_dir),
             mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)),
             mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])),

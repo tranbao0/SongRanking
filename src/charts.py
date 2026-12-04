@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta
 import yaml
 
 from registry import catalog, db, snapshot, song_grouping
-from shared import config, mv_filter
+from shared import config, mv_filter, shutdown, youtube_api
 from shared.dates import months_since
 
 CHARTS_FILE = config.CHARTS_FILE
@@ -278,6 +278,42 @@ def _candidate_video_ids(
     return list(candidates)
 
 
+def _ordered_representatives(
+    members: list,
+    views_by_id: dict,
+    required: frozenset[str] | None,
+) -> list:
+    """
+    Return snapshotted eligible members ordered by representative priority.
+
+    When `required` is non-empty, only members whose video kind is in
+    `required` qualify, ordered by latest views descending. Otherwise,
+    visual members (kinds outside `_STATIC_VIDEO_KINDS`) come first ordered
+    by latest views descending, followed by static members ordered by latest
+    views descending. Equal-view ties preserve member iteration order.
+    """
+    primary = []
+    fallback = []
+    for v in members:
+        data = views_by_id.get(v["video_id"])
+        if data is None or data["latest"] is None:
+            continue
+        kind = mv_filter.video_kind(v["title"])
+        if required is not None:
+            if kind in required:
+                primary.append(v)
+        elif kind not in _STATIC_VIDEO_KINDS:
+            primary.append(v)
+        else:
+            fallback.append(v)
+
+    primary.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
+    if required is not None:
+        return primary
+    fallback.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
+    return primary + fallback
+
+
 def _build_group_entry(
     members: list,
     views_by_id: dict,
@@ -290,57 +326,28 @@ def _build_group_entry(
     (earliest upload, via _group_published_at), and a representative
     member that supplies the url/title used for rendering.
 
-    When required_video_kinds is non-empty, the representative is the
-    highest-viewed snapshotted member whose video kind is in
-    required_video_kinds, or None when no required-kind member has a
-    snapshot. Otherwise, the representative is the highest-viewed
-    snapshotted visual member (any kind outside _STATIC_VIDEO_KINDS),
-    falling back to the highest-viewed snapshotted static upload when no
-    visual member has a snapshot. Returns None if no member has view
-    data yet.
+    Representative priority follows _ordered_representatives. Returns
+    None if no eligible member has view data yet.
     """
     required = _validate_required_video_kinds(required_video_kinds)
+    candidates = _ordered_representatives(members, views_by_id, required)
+    if not candidates:
+        return None
 
-    representative = None
-    best_latest = -1
-    fallback_representative = None
-    best_fallback_latest = -1
     cumulative_total = 0
     gained_total = 0
-    has_latest = False
     has_gained = False
-
     for v in members:
         data = views_by_id.get(v["video_id"])
         if data is None or data["latest"] is None:
             continue
-        has_latest = True
         cumulative_total += data["latest"]
         if data["baseline"] is not None:
             has_gained = True
             gained_total += data["latest"] - data["baseline"]
 
-        kind = mv_filter.video_kind(v["title"])
-        if required is not None:
-            if kind in required and data["latest"] > best_latest:
-                best_latest = data["latest"]
-                representative = v
-        elif kind not in _STATIC_VIDEO_KINDS:
-            if data["latest"] > best_latest:
-                best_latest = data["latest"]
-                representative = v
-        elif data["latest"] > best_fallback_latest:
-            best_fallback_latest = data["latest"]
-            fallback_representative = v
-
-    if representative is None and required is None:
-        representative = fallback_representative
-
-    if not has_latest or representative is None:
-        return None
-
     return {
-        "representative": representative,
+        "representative": candidates[0],
         "members":        members,
         "published_at":   _group_published_at(members),
         "cumulative":     cumulative_total,
@@ -348,11 +355,85 @@ def _build_group_entry(
     }
 
 
-def compute_chart(name: str, limit: int | None = None) -> list[dict]:
+def _verify_live_entries(
+    entries: list[dict],
+    limit: int,
+    views_by_id: dict,
+    required_video_kinds: list[str] | set[str] | frozenset[str] | None,
+) -> list[dict]:
+    """
+    Verify candidate representatives against YouTube in packed batches.
+
+    When a group's primary representative is unavailable, check its
+    remaining eligible siblings from `_ordered_representatives` in one
+    packed batch and switch to the highest-priority live sibling while
+    preserving group-level views, members, and release timestamp. Groups
+    with no live eligible upload are omitted and backfilled from later
+    entries until `limit` live entries are collected or `entries` ends.
+    """
+    if not entries or limit <= 0:
+        return []
+
+    required = _validate_required_video_kinds(required_video_kinds)
+    live_by_url: dict[str, bool] = {}
+
+    def _check_urls(urls: list[str]) -> None:
+        pending = list(dict.fromkeys(u for u in urls if u not in live_by_url))
+        if not pending:
+            return
+        if shutdown.requested():
+            raise RuntimeError("stopped by user (Ctrl+C)")
+        fetched = youtube_api.batch_fetch_metadata(pending)
+        if shutdown.requested():
+            raise RuntimeError("stopped by user (Ctrl+C)")
+        for url in pending:
+            live_by_url[url] = url in fetched
+
+    verified: list[dict] = []
+    cursor = 0
+    while len(verified) < limit and cursor < len(entries):
+        needed = limit - len(verified)
+        slice_entries = entries[cursor : cursor + needed]
+        cursor += len(slice_entries)
+
+        _check_urls([entry["representative"]["url"] for entry in slice_entries])
+
+        fallbacks_by_entry: dict[int, list] = {}
+        sibling_urls: list[str] = []
+        for entry in slice_entries:
+            rep_url = entry["representative"]["url"]
+            if live_by_url.get(rep_url):
+                continue
+            candidates = _ordered_representatives(entry["members"], views_by_id, required)
+            fallbacks = [c for c in candidates if c["url"] != rep_url]
+            fallbacks_by_entry[id(entry)] = fallbacks
+            sibling_urls.extend(c["url"] for c in fallbacks)
+
+        if sibling_urls:
+            _check_urls(sibling_urls)
+
+        for entry in slice_entries:
+            rep_url = entry["representative"]["url"]
+            if live_by_url.get(rep_url):
+                verified.append(entry)
+                continue
+            live_fallback = next(
+                (c for c in fallbacks_by_entry.get(id(entry), ()) if live_by_url.get(c["url"])),
+                None,
+            )
+            if live_fallback is not None:
+                verified.append({**entry, "representative": live_fallback})
+
+    return verified
+
+
+def compute_chart(name: str, limit: int | None = None, verify_live: bool = False) -> list[dict]:
     """
     `limit`, when given, overrides the chart definition's own limit (e.g.
     the CLI's --limit) - narrows the candidate-refresh pool and how many
-    entries are returned, without touching data/charts.yaml.
+    entries are returned, without touching data/charts.yaml. When
+    `verify_live` is True, selected representatives are checked live via
+    `youtube_api.batch_fetch_metadata` with sibling failover and backfill.
     """
     definition = _load_definition(name)
     genre                 = definition["genre"]
@@ -415,8 +496,14 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
         artist_channels = channels_by_genre.get(genre, {})
 
+        selected = (
+            _verify_live_entries(entries, limit, views_by_id, required_video_kinds)
+            if verify_live
+            else (entries[:limit] if limit > 0 else [])
+        )
+
         results = []
-        for entry in entries[:limit]:
+        for entry in selected:
             rep = entry["representative"]
             release_date = datetime.strptime(entry["published_at"][:10], "%Y-%m-%d").date()
             results.append({

@@ -619,5 +619,513 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
         dl_mock.assert_not_called()
 
 
+class PipelineSurvivorAssemblyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.clips_dir = self.root / "clips"
+        self.clips_dir.mkdir()
+        self.csv_path = self.root / "songs.csv"
+
+    def _write_csv(self, count):
+        fieldnames = [
+            "rank", "title", "artist", "url", "peak", "is_new_entry",
+            "start", "end", "years_on_chart", "release_date",
+            "last_views", "last_rank", "views_baseline", "views_baseline_at",
+        ]
+        with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for rank in range(1, count + 1):
+                writer.writerow({
+                    "rank": str(rank),
+                    "title": f"Song {rank}",
+                    "artist": f"Artist {rank}",
+                    "url": f"https://www.youtube.com/watch?v=vid{rank:08d}",
+                    "peak": str(rank),
+                    "is_new_entry": "false",
+                    "start": "60.00",
+                    "end": "75.00",
+                    "years_on_chart": "1",
+                    "release_date": "2026.12.01",
+                    "last_views": str((count - rank + 1) * 100000),
+                    "last_rank": "",
+                    "views_baseline": "",
+                    "views_baseline_at": "",
+                })
+
+    def _run_assembly(
+        self,
+        count,
+        *,
+        transition_duration=0.6,
+        fail_download_ranks=(),
+        fail_encode_ranks=(),
+        fail_boundary_encode_ranks=(),
+        fail_transition_pairs=(),
+        stop_on_boundary_rank=None,
+        stop_on_transition_pair=None,
+        stop_after_encode_rank=None,
+        stop_on_assembly=False,
+        concat_hook=None,
+    ):
+        self._write_csv(count)
+        encode_calls = []
+        transition_pairs = []
+        concat_calls = []
+        save_calls = []
+        encode_counts = {}
+        stop_state = {"requested": False}
+        fail_trans_set = {(str(a), str(b)) for a, b in fail_transition_pairs}
+        stop_trans_pair = (
+            (str(stop_on_transition_pair[0]), str(stop_on_transition_pair[1]))
+            if stop_on_transition_pair is not None
+            else None
+        )
+
+        def fake_download(rank, url, start, end, min_height=None):
+            if str(rank) in {str(r) for r in fail_download_ranks}:
+                raise RuntimeError("Private video")
+            return f"raw_{rank}.mp4"
+
+        def fake_encode(style, raw_clip, **kwargs):
+            rank = str(kwargs["rank"])
+            encode_counts[rank] = encode_counts.get(rank, 0) + 1
+            call_num = encode_counts[rank]
+            encode_calls.append((rank, kwargs["head_trim"], kwargs["tail_trim"], call_num))
+            if call_num == 1 and rank in {str(r) for r in fail_encode_ranks}:
+                raise RuntimeError("initial encode failed")
+            if call_num > 1 and rank in {str(r) for r in fail_boundary_encode_ranks}:
+                if stop_on_boundary_rank is not None and rank == str(stop_on_boundary_rank):
+                    stop_state["requested"] = True
+                    raise RuntimeError("stopped by user (Ctrl+C)")
+                raise RuntimeError("boundary encode failed")
+            if call_num == 1 and stop_after_encode_rank is not None and rank == str(stop_after_encode_rank):
+                stop_state["requested"] = True
+            return f"seg_{rank}_v{call_num}.mp4"
+
+        def fake_transition(raw_a, raw_b, *args, **kwargs):
+            rank_a = raw_a.removeprefix("raw_").removesuffix(".mp4")
+            rank_b = raw_b.removeprefix("raw_").removesuffix(".mp4")
+            pair = (rank_a, rank_b)
+            transition_pairs.append(pair)
+            if stop_trans_pair is not None and pair == stop_trans_pair:
+                stop_state["requested"] = True
+                raise RuntimeError("stopped by user (Ctrl+C)")
+            if pair in fail_trans_set:
+                raise RuntimeError(f"transition {rank_a}->{rank_b} failed")
+            return f"trans_{rank_a}_{rank_b}.mp4"
+
+        def fake_concat(pieces, **kwargs):
+            concat_calls.append(list(pieces))
+            if concat_hook is not None:
+                concat_hook(kwargs["output_path"], stop_state)
+
+        def fake_save(songs, *args, **kwargs):
+            save_calls.append(list(songs))
+
+        orig_song_piece = pipeline.SongPiece
+
+        def spy_song_piece(*args, **kwargs):
+            if stop_on_assembly:
+                stop_state["requested"] = True
+            return orig_song_piece(*args, **kwargs)
+
+        stdout_buf = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": transition_duration},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
+            stack.enter_context(mock.patch.object(pipeline, "SongPiece", side_effect=spy_song_piece))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state", side_effect=fake_save))
+            stack.enter_context(mock.patch.object(pipeline.shutdown, "requested", side_effect=lambda: stop_state["requested"]))
+            with contextlib.redirect_stdout(stdout_buf):
+                try:
+                    pipeline.run_pipeline(
+                        csv_file=str(self.csv_path),
+                        offline=True,
+                        download_workers=1,
+                        encode_workers=1,
+                    )
+                finally:
+                    self.last_save_calls = save_calls
+
+        return encode_calls, transition_pairs, concat_calls, stdout_buf.getvalue()
+
+    def _effective_duration(self, pieces, transition_duration):
+        total = 0.0
+        for piece in pieces:
+            total += heatmap.CLIP_DURATION - piece.head_trim - piece.tail_trim
+            if piece.transition_after is not None:
+                total += transition_duration
+        return total
+
+    def test_chart_run_passes_verify_live_true_before_title_cleaning_and_prefetch(self):
+        charts_dir = self.root / "charts"
+        definition = {
+            "name": "test_live",
+            "genre": "kpop",
+            "metric": "newest",
+            "window_days": None,
+            "limit": 5,
+            "ranked": False,
+        }
+        live_result = [{
+            "id": "live1234567",
+            "title": "Live Song",
+            "uploader": "Artist A",
+            "views": 1000,
+            "upload_date": "20261201",
+            "duration": 0,
+            "release_year": 2026,
+            "release_date": "2026.12.01",
+            "years_on_chart": 1,
+            "months_on_chart": 1,
+            "url": "https://www.youtube.com/watch?v=live1234567",
+        }]
+        cleaned_urls = []
+        prefetched_urls = []
+
+        def fake_clean(songs):
+            cleaned_urls.extend(s["url"] for s in songs)
+            return songs
+
+        orig_prefetch = pipeline.pre_fetch_all
+
+        def spy_prefetch(songs, *args, **kwargs):
+            prefetched_urls.extend(s["url"] for s in songs)
+            return orig_prefetch(songs, *args, **kwargs)
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", charts_dir))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 0.6},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch("charts.load_definition", return_value=definition))
+            compute_mock = stack.enter_context(mock.patch("charts.compute_chart", return_value=live_result))
+            stack.enter_context(mock.patch("shared.title_cleaner.clean_titles", side_effect=fake_clean))
+            stack.enter_context(mock.patch.object(pipeline, "pre_fetch_all", side_effect=spy_prefetch))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    chart_name="test_live",
+                    limit=5,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+
+        compute_mock.assert_called_once_with("test_live", limit=5, verify_live=True)
+        self.assertEqual(cleaned_urls, ["https://www.youtube.com/watch?v=live1234567"])
+        self.assertEqual(prefetched_urls, ["https://www.youtube.com/watch?v=live1234567"])
+
+    def test_interior_single_failure_bridges_adjacent_survivors_without_boundary_reencode(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            5, transition_duration=t, fail_download_ranks=("3",),
+        )
+
+        self.assertEqual(len(encode_calls), 4)
+        self.assertEqual(transition_pairs, [("5", "4"), ("4", "2"), ("2", "1")])
+        self.assertEqual(len(concat_calls), 1)
+        pieces = concat_calls[0]
+        self.assertEqual(
+            [(p.video_path, p.head_trim, p.tail_trim, p.transition_after) for p in pieces],
+            [
+                ("seg_5_v1.mp4", 0.0, t, "trans_5_4.mp4"),
+                ("seg_4_v1.mp4", t, t, "trans_4_2.mp4"),
+                ("seg_2_v1.mp4", t, t, "trans_2_1.mp4"),
+                ("seg_1_v1.mp4", t, 0.0, None),
+            ],
+        )
+        self.assertAlmostEqual(self._effective_duration(pieces, t), 4 * heatmap.CLIP_DURATION - 3 * t)
+
+    def test_consecutive_interior_failures_bridge_surviving_neighbors(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            5, transition_duration=t, fail_download_ranks=("4", "3"),
+        )
+
+        self.assertEqual(len(encode_calls), 3)
+        self.assertEqual(transition_pairs, [("5", "2"), ("2", "1")])
+        pieces = concat_calls[0]
+        self.assertEqual(
+            [(p.video_path, p.head_trim, p.tail_trim, p.transition_after) for p in pieces],
+            [
+                ("seg_5_v1.mp4", 0.0, t, "trans_5_2.mp4"),
+                ("seg_2_v1.mp4", t, t, "trans_2_1.mp4"),
+                ("seg_1_v1.mp4", t, 0.0, None),
+            ],
+        )
+        self.assertAlmostEqual(self._effective_duration(pieces, t), 3 * heatmap.CLIP_DURATION - 2 * t)
+
+    def test_first_countdown_failure_reencodes_new_first_survivor_once(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            5, transition_duration=t, fail_download_ranks=("5",),
+        )
+
+        rank4_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == "4"]
+        self.assertEqual(rank4_calls, [(t, t, 1), (0.0, t, 2)])
+        self.assertEqual(transition_pairs, [("4", "3"), ("3", "2"), ("2", "1")])
+        pieces = concat_calls[0]
+        self.assertEqual(
+            [(p.video_path, p.head_trim, p.tail_trim, p.transition_after) for p in pieces],
+            [
+                ("seg_4_v2.mp4", 0.0, t, "trans_4_3.mp4"),
+                ("seg_3_v1.mp4", t, t, "trans_3_2.mp4"),
+                ("seg_2_v1.mp4", t, t, "trans_2_1.mp4"),
+                ("seg_1_v1.mp4", t, 0.0, None),
+            ],
+        )
+        self.assertAlmostEqual(self._effective_duration(pieces, t), 4 * heatmap.CLIP_DURATION - 3 * t)
+
+    def test_last_countdown_failure_reencodes_new_last_survivor_once(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            5, transition_duration=t, fail_download_ranks=("1",),
+        )
+
+        rank2_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == "2"]
+        self.assertEqual(rank2_calls, [(t, t, 1), (t, 0.0, 2)])
+        self.assertEqual(transition_pairs, [("5", "4"), ("4", "3"), ("3", "2")])
+        pieces = concat_calls[0]
+        self.assertEqual(
+            [(p.video_path, p.head_trim, p.tail_trim, p.transition_after) for p in pieces],
+            [
+                ("seg_5_v1.mp4", 0.0, t, "trans_5_4.mp4"),
+                ("seg_4_v1.mp4", t, t, "trans_4_3.mp4"),
+                ("seg_3_v1.mp4", t, t, "trans_3_2.mp4"),
+                ("seg_2_v2.mp4", t, 0.0, None),
+            ],
+        )
+        self.assertAlmostEqual(self._effective_duration(pieces, t), 4 * heatmap.CLIP_DURATION - 3 * t)
+
+    def test_both_endpoint_failures_reencode_both_new_endpoints(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            5, transition_duration=t, fail_download_ranks=("5", "1"),
+        )
+
+        self.assertEqual([(h, tail, n) for r, h, tail, n in encode_calls if r == "4"], [(t, t, 1), (0.0, t, 2)])
+        self.assertEqual([(h, tail, n) for r, h, tail, n in encode_calls if r == "2"], [(t, t, 1), (t, 0.0, 2)])
+        self.assertEqual(transition_pairs, [("4", "3"), ("3", "2")])
+        pieces = concat_calls[0]
+        self.assertEqual(
+            [(p.video_path, p.head_trim, p.tail_trim, p.transition_after) for p in pieces],
+            [
+                ("seg_4_v2.mp4", 0.0, t, "trans_4_3.mp4"),
+                ("seg_3_v1.mp4", t, t, "trans_3_2.mp4"),
+                ("seg_2_v2.mp4", t, 0.0, None),
+            ],
+        )
+        self.assertAlmostEqual(self._effective_duration(pieces, t), 3 * heatmap.CLIP_DURATION - 2 * t)
+
+    def test_single_survivor_reencodes_once_to_zero_trims_and_zero_transitions(self):
+        t = 0.6
+        cases = [
+            ("originally_first", ("2", "1"), "3"),
+            ("originally_middle", ("3", "1"), "2"),
+            ("originally_last", ("3", "2"), "1"),
+        ]
+        for label, failed_ranks, survivor_rank in cases:
+            with self.subTest(label=label):
+                encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+                    3, transition_duration=t, fail_download_ranks=failed_ranks,
+                )
+                survivor_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == survivor_rank]
+                self.assertEqual(len(survivor_calls), 2)
+                self.assertEqual(survivor_calls[1], (0.0, 0.0, 2))
+                self.assertEqual(transition_pairs, [])
+                self.assertEqual(len(concat_calls), 1)
+                pieces = concat_calls[0]
+                self.assertEqual(len(pieces), 1)
+                self.assertEqual(pieces[0].video_path, f"seg_{survivor_rank}_v2.mp4")
+                self.assertEqual((pieces[0].head_trim, pieces[0].tail_trim), (0.0, 0.0))
+                self.assertIsNone(pieces[0].transition_after)
+                self.assertAlmostEqual(self._effective_duration(pieces, t), heatmap.CLIP_DURATION)
+
+    def test_cascading_boundary_reencode_failures_down_to_single_survivor(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, output = self._run_assembly(
+            4,
+            transition_duration=t,
+            fail_download_ranks=("4",),
+            fail_boundary_encode_ranks=("3", "2"),
+        )
+
+        self.assertEqual([(h, tail, n) for r, h, tail, n in encode_calls if r == "1"], [(t, 0.0, 1), (0.0, 0.0, 2)])
+        self.assertEqual(transition_pairs, [])
+        self.assertEqual(len(concat_calls), 1)
+        pieces = concat_calls[0]
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0].video_path, "seg_1_v2.mp4")
+        self.assertEqual((pieces[0].head_trim, pieces[0].tail_trim), (0.0, 0.0))
+        self.assertIsNone(pieces[0].transition_after)
+        self.assertIn("Rank 4: Song 4", output)
+        self.assertIn("Rank 3: Song 3", output)
+        self.assertIn("Rank 2: Song 2", output)
+
+    def test_cascading_boundary_reencode_failures_down_to_zero_survivors_skips_concat(self):
+        t = 0.6
+        _, transition_pairs, concat_calls, output = self._run_assembly(
+            3,
+            transition_duration=t,
+            fail_download_ranks=("3",),
+            fail_boundary_encode_ranks=("2", "1"),
+        )
+
+        self.assertEqual(transition_pairs, [])
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+        self.assertIn("Run summary", output)
+        self.assertIn("Rank 3: Song 3", output)
+        self.assertIn("Rank 2: Song 2", output)
+        self.assertIn("Rank 1: Song 1", output)
+
+    def test_boundary_reencode_breaks_immediately_when_shutdown_requested(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            4,
+            transition_duration=t,
+            fail_download_ranks=("4",),
+            fail_boundary_encode_ranks=("3", "2", "1"),
+            stop_on_boundary_rank="3",
+        )
+
+        # Rank 3 was attempted for boundary repair, then shutdown aborted before transitions, concat, or save.
+        self.assertEqual([n for r, _, _, n in encode_calls if r == "3"], [1, 2])
+        self.assertEqual([n for r, _, _, n in encode_calls if r == "2"], [1])
+        self.assertEqual([n for r, _, _, n in encode_calls if r == "1"], [1])
+        self.assertEqual(transition_pairs, [])
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+
+    def test_failed_transition_encode_skips_concat_and_save_run_state(self):
+        t = 0.6
+        _, transition_pairs, concat_calls, output = self._run_assembly(
+            5,
+            transition_duration=t,
+            fail_download_ranks=("3",),
+            fail_transition_pairs=(("4", "2"),),
+        )
+
+        self.assertEqual(transition_pairs, [("5", "4"), ("4", "2"), ("2", "1")])
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+        self.assertIn("ERROR:", output)
+        self.assertIn("skipping compilation", output.lower())
+        self.assertIn("Run summary", output)
+        self.assertIn("Rank 3: Song 3", output)
+
+    def test_shutdown_during_transition_encode_aborts_before_concat_and_save(self):
+        t = 0.6
+        _, transition_pairs, concat_calls, _ = self._run_assembly(
+            4,
+            transition_duration=t,
+            stop_on_transition_pair=("4", "3"),
+        )
+
+        self.assertIn(("4", "3"), transition_pairs)
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+
+    def test_shutdown_after_download_and_encode_aborts_before_repair_transitions_and_save(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
+            4,
+            transition_duration=t,
+            fail_download_ranks=("4",),
+            stop_after_encode_rank="1",
+        )
+
+        # Rank 3 needs boundary repair after rank 4 fails, but shutdown aborts before repair starts.
+        self.assertEqual([n for r, _, _, n in encode_calls if r == "3"], [1])
+        self.assertEqual(transition_pairs, [])
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+
+    def test_shutdown_during_final_assembly_skips_concat_and_save_run_state(self):
+        t = 0.6
+        _, transition_pairs, concat_calls, output = self._run_assembly(
+            3,
+            transition_duration=t,
+            stop_on_assembly=True,
+        )
+
+        self.assertEqual(transition_pairs, [("3", "2"), ("2", "1")])
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(self.last_save_calls, [])
+        self.assertNotIn("Compilation saved", output)
+        self.assertIn("Stopped by user (Ctrl+C)", output)
+
+    def test_shutdown_during_concat_cleans_up_output_and_skips_save_run_state(self):
+        t = 0.6
+
+        # Case 1: concatenate_clips writes output and returns after shutdown is requested.
+        written_paths = []
+
+        def stop_and_return(output_path, stop_state):
+            Path(output_path).write_bytes(b"partial-return")
+            written_paths.append(Path(output_path))
+            stop_state["requested"] = True
+
+        _, _, concat_calls, output = self._run_assembly(
+            2, transition_duration=t, concat_hook=stop_and_return,
+        )
+        self.assertEqual(len(concat_calls), 1)
+        self.assertFalse(written_paths[0].exists())
+        self.assertNotIn("Compilation saved", output)
+        self.assertEqual(self.last_save_calls, [])
+        self.assertIn("Stopped by user (Ctrl+C)", output)
+
+        # Case 2: concatenate_clips writes a partial file and raises RuntimeError during shutdown.
+        written_paths.clear()
+
+        def stop_and_raise(output_path, stop_state):
+            Path(output_path).write_bytes(b"partial-error")
+            written_paths.append(Path(output_path))
+            stop_state["requested"] = True
+            raise RuntimeError("ffmpeg interrupted")
+
+        _, _, concat_calls, output = self._run_assembly(
+            2, transition_duration=t, concat_hook=stop_and_raise,
+        )
+        self.assertEqual(len(concat_calls), 1)
+        self.assertFalse(written_paths[0].exists())
+        self.assertNotIn("Compilation saved", output)
+        self.assertEqual(self.last_save_calls, [])
+        self.assertIn("Stopped by user (Ctrl+C)", output)
+
+        # Case 3: non-shutdown RuntimeError from concatenate_clips still propagates.
+        def non_shutdown_error(output_path, stop_state):
+            raise RuntimeError("disk full")
+
+        with self.assertRaisesRegex(RuntimeError, "disk full"):
+            self._run_assembly(
+                2, transition_duration=t, concat_hook=non_shutdown_error,
+            )
+        self.assertEqual(self.last_save_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

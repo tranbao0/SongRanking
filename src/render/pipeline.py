@@ -184,8 +184,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         else:
             print(f'Computing chart "{chart_name}"...\n')
             try:
-                results = compute_chart(chart_name, limit=limit)
+                results = compute_chart(chart_name, limit=limit, verify_live=True)
             except Exception as e:
+                if shutdown.requested():
+                    raise
                 # compute_chart's registry/view-refresh step is the one thing
                 # in this branch that depends on the outside world (YouTube
                 # API quota/key, network) - anything else going wrong here is
@@ -465,13 +467,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     # Two independently-sized pools connected by a pipeline: as each download
     # finishes it's immediately handed to the encode pool, so encoding for
-    # earlier songs overlaps with downloading of later ones instead of the
-    # two stages being coupled to one shared worker count. Every clip except
-    # the very first/last is trimmed on the side(s) touching a neighbor -
-    # that sliver is instead rendered by the transition stage below, which
-    # blends it into the adjacent clip. Trim amounts are decided from each
-    # song's fixed position in `countdown`, before any downloads finish, so
-    # this pipelining isn't held up waiting to learn the final success list.
+    # earlier songs overlaps with downloading of later ones. Initial clip
+    # trims use each song's position in `countdown` so encoding starts
+    # immediately; any boundary clip whose neighbor fails is repaired after
+    # encoding completes.
     completed_by_rank, raw_by_rank, trims_by_rank, failed = {}, {}, {}, []
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
@@ -514,17 +513,62 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 continue
             enc_done += 1
             _log(f"  [rank {song['rank']}] Encoded in {enc_times[song['rank']]:.1f}s ({enc_done}/{len(encode_futures)})")
+    if shutdown.requested():
+        print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
+        return
+
+    # Repair outer boundary trims to match the surviving sequence when either
+    # endpoint of `countdown` failed download or encode.
+    while True:
+        if shutdown.requested():
+            print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
+            return
+        surviving = [s for s in countdown if s["rank"] in completed_by_rank]
+        if not surviving:
+            break
+        if len(surviving) == 1:
+            boundary_targets = [(surviving[0], (0.0, 0.0))]
+        else:
+            boundary_targets = [
+                (surviving[0], (0.0, transition_duration)),
+                (surviving[-1], (transition_duration, 0.0)),
+            ]
+        changed = False
+        for song, expected_trims in boundary_targets:
+            rank = song["rank"]
+            if trims_by_rank[rank] == expected_trims:
+                continue
+            head_trim, tail_trim = expected_trims
+            try:
+                completed_by_rank[rank] = _encode(song, raw_by_rank[rank], head_trim, tail_trim)
+                trims_by_rank[rank] = expected_trims
+                _log(f"  [rank {rank}] Re-encoded boundary clip ({head_trim:.1f}s/{tail_trim:.1f}s)")
+            except RuntimeError as e:
+                _log(f"  ERROR: Rank {rank} ({song['title']}) - {e}\n")
+                completed_by_rank.pop(rank, None)
+                failed.append((rank, song["title"]))
+                if shutdown.requested():
+                    print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
+                    return
+                changed = True
+                break
+            if shutdown.requested():
+                print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
+                return
+            changed = True
+        if not changed:
+            break
+    if shutdown.requested():
+        print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
+        return
+    surviving = [s for s in countdown if s["rank"] in completed_by_rank]
     enc_stage_end = time.monotonic()
 
-    # Build the small boundary segment between every pair of adjacent songs
-    # that both survived download/encode - skipped where a neighbor failed,
-    # which just leaves a slightly earlier hard cut at that one boundary
-    # instead of a crossfade. These are cheap (~1s of output each) and run
-    # in their own parallel batch rather than one costly full-length re-encode.
+    # Build the boundary transition clip between every adjacent pair of
+    # surviving songs in parallel.
     transition_jobs = [
-        (countdown[i]["rank"], countdown[i + 1]["rank"])
-        for i in range(n - 1)
-        if countdown[i]["rank"] in completed_by_rank and countdown[i + 1]["rank"] in completed_by_rank
+        (surviving[i]["rank"], surviving[i + 1]["rank"])
+        for i in range(len(surviving) - 1)
     ]
 
     def _build_transition(rank_a, rank_b):
@@ -555,40 +599,90 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     _log(f"  ERROR: Transition rank {pair[0]}->{pair[1]} - {e}\n")
         trans_stage_end = time.monotonic()
 
+    if shutdown.requested():
+        print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
+        return
+
     # Raw clips are deliberately NOT cleaned up here: they live in
     # encoding.RAW_CACHE_DIR, keyed by video ID, so a song still on the
     # chart next run reuses the same file instead of re-downloading it.
 
-    # Reassemble in countdown order, pairing each completed song with its
-    # raw clip, trims, and the transition into its successor (when built).
-    assembly_songs = []
-    for i, song in enumerate(countdown):
+    trim_mismatches = []
+    for i, song in enumerate(surviving):
         rank = song["rank"]
-        if rank not in completed_by_rank:
-            continue
-        head_trim, tail_trim = trims_by_rank[rank]
-        transition_after = None
-        if i < n - 1:
-            pair = (rank, countdown[i + 1]["rank"])
-            transition_after = transition_by_pair.get(pair)
-        assembly_songs.append(SongPiece(
-            video_path=completed_by_rank[rank],
-            raw_clip=raw_by_rank[rank],
-            head_trim=head_trim,
-            tail_trim=tail_trim,
-            transition_after=transition_after,
-        ))
+        if len(surviving) == 1:
+            expected_trims = (0.0, 0.0)
+        else:
+            expected_trims = (
+                0.0 if i == 0 else transition_duration,
+                0.0 if i == len(surviving) - 1 else transition_duration,
+            )
+        actual_trims = trims_by_rank.get(rank)
+        if actual_trims != expected_trims:
+            trim_mismatches.append((rank, actual_trims, expected_trims))
+
+    missing_transitions = [
+        pair for pair in transition_jobs if not transition_by_pair.get(pair)
+    ]
 
     concat_time = 0.0
-    if assembly_songs:
+    if surviving and not trim_mismatches and not missing_transitions:
+        # Reassemble surviving songs in countdown order, pairing each clip with its
+        # raw source, trims, and the transition into its surviving successor.
+        assembly_songs = []
+        for i, song in enumerate(surviving):
+            rank = song["rank"]
+            head_trim, tail_trim = trims_by_rank[rank]
+            transition_after = None
+            if i < len(surviving) - 1:
+                pair = (rank, surviving[i + 1]["rank"])
+                transition_after = transition_by_pair[pair]
+            assembly_songs.append(SongPiece(
+                video_path=completed_by_rank[rank],
+                raw_clip=raw_by_rank[rank],
+                head_trim=head_trim,
+                tail_trim=tail_trim,
+                transition_after=transition_after,
+            ))
+
+        if shutdown.requested():
+            print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
+            return
+
         t0 = time.monotonic()
         compilation_path = f"{clips_dir}/final_compilation.mp4"
-        concatenate_clips(assembly_songs, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
+        try:
+            concatenate_clips(assembly_songs, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
+        except RuntimeError:
+            if shutdown.requested():
+                try:
+                    os.remove(compilation_path)
+                except OSError:
+                    pass
+                print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
+                return
+            raise
+        if shutdown.requested():
+            try:
+                os.remove(compilation_path)
+            except OSError:
+                pass
+            print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
+            return
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
-    save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked)
-    print(f"Updated {csv_path} for next run.\n")
+        save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked)
+        print(f"Updated {csv_path} for next run.\n")
+    elif surviving:
+        reasons = []
+        if trim_mismatches:
+            details = ", ".join(f"rank {r} ({a} != {e})" for r, a, e in trim_mismatches)
+            reasons.append(f"mismatched trims: {details}")
+        if missing_transitions:
+            details = ", ".join(f"{a}->{b}" for a, b in missing_transitions)
+            reasons.append(f"missing transitions: {details}")
+        _log(f"  ERROR: Assembly check failed ({'; '.join(reasons)}) - skipping compilation and state save.\n")
 
     total_time = time.monotonic() - t_pipeline_start
     dl_span    = dl_stage_end - dl_stage_start
