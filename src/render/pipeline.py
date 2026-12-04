@@ -1,13 +1,15 @@
+import inspect
 import os
 import time
 import concurrent.futures
 from pathlib import Path
 
-from render import encoding
+from render import encoding, song_section
+from render.heatmap import CLIP_DURATION
 from render.overlay import load_style
 from render.encoding import (
     SongPiece, detect_hw_encoder, download_song, encode_song, encode_transition, concatenate_clips, _log,
-    cached_clip, ensure_raw_quality, read_raw_window, probe_height,
+    cached_clip, ensure_raw_quality, read_raw_window, write_raw_window, probe_height,
 )
 from render.chart_state import (
     DATA_FILE, load_history, songs_from_search, pre_fetch_all,
@@ -53,6 +55,61 @@ def _fmt_secs(s):
 
 def _avg(times):
     return sum(times) / len(times) if times else 0.0
+
+
+def _cap_window(start, end, max_duration=CLIP_DURATION):
+    """Clamp `(start, end)` so its span never exceeds `max_duration` seconds."""
+    try:
+        start_s = encoding._parse_time_to_seconds(str(start))
+        end_s = encoding._parse_time_to_seconds(str(end))
+    except ValueError:
+        return start, end, False
+    if end_s - start_s > max_duration + 0.05:
+        return f"{start_s:.2f}", f"{start_s + max_duration:.2f}", True
+    return start, end, False
+
+
+def _parse_window_range(start, end):
+    """Parse `(start, end)` into a positive float interval, or None if invalid."""
+    try:
+        start_s = encoding._parse_time_to_seconds(str(start))
+        end_s = encoding._parse_time_to_seconds(str(end))
+    except ValueError:
+        return None
+    if end_s > start_s:
+        return (start_s, end_s)
+    return None
+
+
+def _supports_extra_excluded(fn):
+    target = getattr(fn, "side_effect", None)
+    check_fn = target if callable(target) else fn
+    try:
+        sig = inspect.signature(check_fn)
+    except (TypeError, ValueError):
+        return False
+    return (
+        "extra_excluded" in sig.parameters
+        or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    )
+
+
+def _call_pick_clip(url, extra_excluded=()):
+    if extra_excluded and _supports_extra_excluded(pick_clip):
+        return pick_clip(url, extra_excluded=list(extra_excluded))
+    return pick_clip(url)
+
+
+def _clip_failure_reason(path):
+    """Return a short reason string when an existing file fails song-section checks, else None."""
+    if not path or not os.path.isfile(path):
+        return None
+    if song_section.is_valid_song_clip(path, duration=CLIP_DURATION):
+        return None
+    ev = song_section.evaluate_song_clip(path, duration=CLIP_DURATION)
+    if ev and ev.reasons:
+        return ", ".join(ev.reasons)
+    return "non-song audio"
 
 
 def _chart_name_for_csv(csv_file) -> str | None:
@@ -268,65 +325,119 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         t0 = time.monotonic()
         start = song.get("start") or _DEFAULT_START
         end   = song.get("end")   or _DEFAULT_END
-        # Auto window (CSV still at the placeholder defaults): reuse the
-        # raw-cache file if one exists, else heatmap-pick a hot section.
-        # Skipping pick_clip on a cache hit isn't just an optimization:
-        # pick_clip rolls a random hot section on every call, so re-running
-        # it each time would silently pick a different window run to run.
-        # Once we pick, write start/end back onto the song dict so
-        # save_run_state persists them to the CSV - next run then loads
-        # those times as the sticky window instead of re-rolling.
-        if start == _DEFAULT_START and end == _DEFAULT_END:
-            cached = cached_clip(song["url"])
-            if cached:
-                window = read_raw_window(cached)
-                if window:
-                    start, end = window
-                    song["start"] = start
-                    song["end"] = end
+        is_default_window = (start == _DEFAULT_START and end == _DEFAULT_END)
+
+        cached = cached_clip(song["url"])
+        if cached:
+            failure_reason = _clip_failure_reason(cached)
+            if failure_reason is None:
+                if is_default_window:
+                    window = read_raw_window(cached)
+                    if window:
+                        start, end = window
+                        start, end, capped = _cap_window(start, end, CLIP_DURATION)
+                        song["start"] = start
+                        song["end"] = end
+                        if capped:
+                            write_raw_window(cached, start, end)
+                        _log(f"  [rank {song['rank']}] Using cached clip ({start}-{end})")
+                        raw_clip = ensure_raw_quality(
+                            song["rank"], song["url"], start, end, cached,
+                            min_height=min_raw_height,
+                        )
+                    else:
+                        height = probe_height(cached)
+                        if height is not None and height < min_raw_height:
+                            _log(
+                                f"  [rank {song['rank']}] Using cached clip "
+                                f"({height}p < {min_raw_height}p, no saved window - "
+                                "delete raw to re-pick / upgrade)"
+                            )
+                        else:
+                            _log(f"  [rank {song['rank']}] Using cached clip")
+                        raw_clip = cached
+                else:
+                    start, end, capped = _cap_window(start, end, CLIP_DURATION)
+                    if capped:
+                        song["start"] = start
+                        song["end"] = end
+                        write_raw_window(cached, start, end)
                     _log(f"  [rank {song['rank']}] Using cached clip ({start}-{end})")
                     raw_clip = ensure_raw_quality(
                         song["rank"], song["url"], start, end, cached,
                         min_height=min_raw_height,
                     )
-                else:
-                    height = probe_height(cached)
-                    if height is not None and height < min_raw_height:
-                        _log(
-                            f"  [rank {song['rank']}] Using cached clip "
-                            f"({height}p < {min_raw_height}p, no saved window - "
-                            "delete raw to re-pick / upgrade)"
-                        )
-                    else:
-                        _log(f"  [rank {song['rank']}] Using cached clip")
-                    raw_clip = cached
-                dl_times[song["rank"]] = time.monotonic() - t0
-                return raw_clip
-            picked_start, picked_end = pick_clip(song["url"])
+                post_reason = _clip_failure_reason(raw_clip)
+                if post_reason is None:
+                    dl_times[song["rank"]] = time.monotonic() - t0
+                    return raw_clip
+                failure_reason = post_reason
+                cached = raw_clip
+
+            _log(
+                f"  [rank {song['rank']}] Cached clip failed song-section check "
+                f"({failure_reason}) - re-picking..."
+            )
+            if os.path.isfile(cached):
+                encoding._remove_raw_variant(cached)
+            picked_start, picked_end = _call_pick_clip(song["url"])
             start = f"{picked_start:.2f}"
             end = f"{picked_end:.2f}"
             song["start"] = start
             song["end"] = end
-            _log(f"  [rank {song['rank']}] Heatmap picked clip at {picked_start:.1f}s-{picked_end:.1f}s")
+            _log(f"  [rank {song['rank']}] Picked clip at {picked_start:.1f}s-{picked_end:.1f}s")
+        elif is_default_window:
+            picked_start, picked_end = _call_pick_clip(song["url"])
+            start = f"{picked_start:.2f}"
+            end = f"{picked_end:.2f}"
+            song["start"] = start
+            song["end"] = end
+            _log(f"  [rank {song['rank']}] Picked clip at {picked_start:.1f}s-{picked_end:.1f}s")
         else:
-            # Persisted heatmap window (or a manual CSV override). Reuse the
-            # cache when present so re-running a chart doesn't re-hit YouTube
-            # for the same section. To force a new download of a different
-            # window, change start/end in the CSV *and* delete the raw clip
-            # under assets/clips/raw/<video_id>_<height>p.mp4.
-            cached = cached_clip(song["url"])
-            if cached:
-                _log(f"  [rank {song['rank']}] Using cached clip ({start}-{end})")
-                raw_clip = ensure_raw_quality(
-                    song["rank"], song["url"], start, end, cached,
-                    min_height=min_raw_height,
-                )
-                dl_times[song["rank"]] = time.monotonic() - t0
-                return raw_clip
-        raw_clip = download_song(
-            song["rank"], song["url"], start=start, end=end,
-            min_height=min_raw_height,
-        )
+            start, end, capped = _cap_window(start, end, CLIP_DURATION)
+            if capped:
+                song["start"] = start
+                song["end"] = end
+
+        download_error = None
+        raw_clip = None
+        try:
+            raw_clip = download_song(
+                song["rank"], song["url"], start=start, end=end,
+                min_height=min_raw_height,
+            )
+        except RuntimeError as error:
+            if shutdown.requested():
+                raise
+            download_error = error
+
+        failure_reason = None if download_error is not None else _clip_failure_reason(raw_clip)
+        if download_error is not None or failure_reason is not None:
+            reason_text = str(download_error) if download_error is not None else failure_reason
+            if raw_clip is not None:
+                encoding._remove_raw_variant(raw_clip)
+            failed_window = _parse_window_range(start, end)
+            extra_excluded = (failed_window,) if failed_window else ()
+            picked_start, picked_end = _call_pick_clip(song["url"], extra_excluded=extra_excluded)
+            new_start = f"{picked_start:.2f}"
+            new_end = f"{picked_end:.2f}"
+            if download_error is not None and _parse_window_range(new_start, new_end) == failed_window:
+                raise download_error
+            _log(
+                f"  [rank {song['rank']}] Downloaded clip failed ({reason_text}) - "
+                f"retrying at {picked_start:.1f}s-{picked_end:.1f}s..."
+            )
+            start, end = new_start, new_end
+            song["start"] = start
+            song["end"] = end
+            raw_clip = download_song(
+                song["rank"], song["url"], start=start, end=end,
+                min_height=min_raw_height,
+            )
+            final_reason = _clip_failure_reason(raw_clip)
+            if final_reason is not None:
+                encoding._remove_raw_variant(raw_clip)
+                raise RuntimeError(f"clip failed song-section check ({final_reason})")
         dl_times[song["rank"]] = time.monotonic() - t0
         return raw_clip
 
@@ -347,6 +458,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             rank_change=song["_rank_change"],
             codec=codec, head_trim=head_trim, tail_trim=tail_trim,
             clips_dir=clips_dir, ranked=ranked,
+            max_duration=CLIP_DURATION,
         )
         enc_times[song["rank"]] = time.monotonic() - t0
         return result
@@ -423,6 +535,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         result = encode_transition(
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
+            max_duration=CLIP_DURATION,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
         return result

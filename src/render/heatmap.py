@@ -1,44 +1,41 @@
 """
-YouTube "most replayed" heatmap detection, used to pick where a song's
-clip starts instead of a fixed 00:01:00.
+Clip window selection combining YouTube "most replayed" heatmap data, chapter
+boundaries, and audio verification of the chosen 15-second song window.
 
-YouTube's own web player shows a heat graph under the scrubber built from
-per-segment replay intensity ("heat markers") baked into the same watch-page
-player response yt-dlp already parses for every other metadata field. yt-dlp
-exposes it natively as info_dict["heatmap"] -- no separate/deprecated API
-involved, and nothing to fall back to there.
-
-The YouTube Data API v3 has no equivalent: it exposes no heatmap, retention,
-or "most replayed" data at all (that's YouTube Analytics API territory, and
-even that doesn't expose this specific signal for arbitrary third-party
-videos). So there's no alternate official backend to wire up here regardless
-of whether YOUTUBE_API_KEY is set -- this module always goes through yt-dlp.
-
-yt-dlp's heatmap field is also always the raw per-segment marker list
-(start_time/end_time/value, value normalized 0-1), never a pre-labeled list
-of "most replayed" ranges -- YouTube doesn't publish it that way, so there's
-no richer variant to prefer. Sections are derived here by grouping
-consecutive markers whose value clears HEAT_THRESHOLD.
+YouTube's web player exposes per-segment replay intensity ("heat markers")
+and chapter metadata in the watch-page player response that yt-dlp parses
+as `info_dict["heatmap"]` and `info_dict["chapters"]`.
 """
 
-import random
+import os
+import re
+import tempfile
 
 import yt_dlp
 
+from render import song_section
 from shared import config, shutdown, ytdlp_throttle
 
 
-CLIP_DURATION  = 20.0
+CLIP_DURATION  = 15.0
 HEAT_THRESHOLD = 0.8
 DEFAULT_START  = 60.0
 
-# A heat marker in these opening seconds is usually the logo/intro bump or
-# an autoplay scrub-back artifact, not a real "most replayed" moment - and
-# picking it verbatim (start_time - 1.0) can land the clip right on 00:00,
-# which looks like a broken/empty cold open. Excluded from candidates
-# entirely so a picked clip never opens that early, no matter how hot the
-# marker is.
+# Exclude opening seconds so a logo bump or autoplay scrub-back marker never
+# opens a clip on 00:00.
 MIN_SECTION_START = 3.0
+
+_TAIL_BUFFER_MIN_S = 15.0
+_TAIL_BUFFER_RATIO = 0.10
+_HEAT_ALIGNMENT_OFFSETS = (-1.0, 0.0, 1.0, 2.0)
+
+_PROBE_AUDIO_FORMAT = "ba[abr<=96]/wa/ba"
+_PROBE_AUDIO_SORT = "proto:m3u8,abr:64"
+
+_NON_SONG_CHAPTER_RE = re.compile(
+    r"\b(intro|prologue|story|drama|skit|interlude|outro|credits|ending|epilogue|behind|preview|teaser)\b",
+    re.IGNORECASE,
+)
 
 
 class _ExtractionLog:
@@ -89,9 +86,10 @@ def _extract_info(url, cookie_options):
     return info, "\n".join(log.messages)
 
 
-def _fetch_heatmap(url):
-    """Return the watch page's replay data and the video duration."""
+def _fetch_watch_metadata(url):
+    """Return `(heatmap, duration, chapters)` from the watch page."""
     cookie_options = {}
+    info = {}
     for attempt in range(2):
         info, message = _extract_info(url, cookie_options)
         kind = ytdlp_throttle.classify_ytdlp_error(message, shutdown_requested=shutdown.requested())
@@ -110,7 +108,90 @@ def _fetch_heatmap(url):
                 cookie_options = {"cookiesfrombrowser": (browser,)}
             else:
                 break
-    return info.get("heatmap"), info.get("duration")
+    return info.get("heatmap"), info.get("duration"), info.get("chapters")
+
+
+def _fetch_heatmap(url):
+    """Return the watch page's replay data and the video duration."""
+    heatmap, duration, _ = _fetch_watch_metadata(url)
+    return heatmap, duration
+
+
+_ORIG_FETCH_HEATMAP = _fetch_heatmap
+
+
+def _fetch_probe_audio(url, temp_dir):
+    """Download a compact audio-only probe stream into `temp_dir` via yt-dlp."""
+    out_template = os.path.join(temp_dir, "probe.%(ext)s")
+
+    def _attempt(extra_args):
+        return ytdlp_throttle.run_attempt(
+            "-f", _PROBE_AUDIO_FORMAT,
+            "-S", _PROBE_AUDIO_SORT,
+            *extra_args,
+            "--no-playlist",
+            "--force-overwrites",
+            "-o", out_template,
+            url,
+        )
+
+    result, _ = ytdlp_throttle.run_with_fallback(
+        _attempt,
+        clients=ytdlp_throttle.download_fallback_clients,
+        cookies=ytdlp_throttle.cookie_args,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        entries = sorted(os.listdir(temp_dir))
+    except OSError:
+        return None
+    for name in entries:
+        if name.endswith((".part", ".ytdl")):
+            continue
+        candidate = os.path.join(temp_dir, name)
+        if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+            return candidate
+    return None
+
+
+def _excluded_chapter_ranges(chapters, duration):
+    """Extract `(start, end)` intervals for chapters labeled as non-song sections."""
+    if not chapters:
+        return []
+    excluded = []
+    for ch in chapters:
+        title = (ch.get("title") or "").strip()
+        if not title or not _NON_SONG_CHAPTER_RE.search(title):
+            continue
+        start = ch.get("start_time")
+        end = ch.get("end_time")
+        if start is None:
+            continue
+        if end is None:
+            end = duration
+        if end is not None and float(end) > float(start):
+            excluded.append((float(start), float(end)))
+    excluded.sort()
+    return excluded
+
+
+def _overlaps_excluded(start, end, excluded):
+    return any(start < ex_end - 1e-6 and end > ex_start + 1e-6 for ex_start, ex_end in excluded)
+
+
+def _usable_bounds(duration, clip_duration):
+    """Compute `(min_start, usable_end)` keeping a tail guard off the video end."""
+    if not duration or duration <= 0:
+        return MIN_SECTION_START, None
+    duration = float(duration)
+    if duration <= clip_duration:
+        return 0.0, duration
+    min_start = MIN_SECTION_START if duration >= MIN_SECTION_START + clip_duration else 0.0
+    tail_buffer = max(_TAIL_BUFFER_MIN_S, duration * _TAIL_BUFFER_RATIO)
+    guarded_end = duration - tail_buffer
+    usable_end = max(guarded_end, min(duration, min_start + clip_duration))
+    return min_start, usable_end
 
 
 def _hot_sections(heatmap):
@@ -118,54 +199,231 @@ def _hot_sections(heatmap):
     sections = []
     current = None
     for point in sorted(heatmap, key=lambda p: p["start_time"]):
-        if point["value"] >= HEAT_THRESHOLD:
+        val = float(point["value"])
+        if val >= HEAT_THRESHOLD:
             if current is None:
-                current = {"start_time": point["start_time"], "end_time": point["end_time"]}
+                current = {
+                    "start_time": float(point["start_time"]),
+                    "end_time": float(point["end_time"]),
+                    "peak_value": val,
+                    "_sum": val,
+                    "_count": 1,
+                }
             else:
-                current["end_time"] = point["end_time"]
+                current["end_time"] = float(point["end_time"])
+                current["peak_value"] = max(current["peak_value"], val)
+                current["_sum"] += val
+                current["_count"] += 1
         elif current is not None:
+            current["mean_value"] = current.pop("_sum") / current.pop("_count")
             sections.append(current)
             current = None
     if current is not None:
+        current["mean_value"] = current.pop("_sum") / current.pop("_count")
         sections.append(current)
     return sections
 
 
-def pick_clip(url, clip_duration=CLIP_DURATION, default_start=DEFAULT_START):
-    """
-    Pick a `clip_duration`-second (start, end) window in seconds to download
-    for `url`.
+def _window_in_bounds(start, clip_duration, min_start, usable_end):
+    end = start + clip_duration
+    if start < min_start - 1e-6:
+        return False
+    if usable_end is not None and end > usable_end + 1e-6:
+        return False
+    return True
 
-    When a heatmap is available: prefers markers at or after
-    MIN_SECTION_START (see its comment), collapsing them into hot sections
-    (>= HEAT_THRESHOLD intensity) and rolling a dice among them if there's
-    more than one, then starting the clip 1 second before that section
-    begins rather than exactly on top of it. Falls back to the single
-    hottest marker at or after MIN_SECTION_START if no section clears the
-    threshold there. Only if the video's heat data is entirely confined to
-    its opening seconds does it fall back further, to the hottest marker
-    overall - still floored to MIN_SECTION_START so the clip never opens on
-    00:00. `default_start` is reserved for when the video has no heatmap at
-    all, or extraction fails outright - never as a substitute for real heat
-    data just because it happened to cluster near the start.
+
+def _pick_passing_hot_section(profile, sections, clip_duration, min_start, max_end, excluded):
+    for section in sections:
+        best_for_section = None
+        for offset in _HEAT_ALIGNMENT_OFFSETS:
+            start = section["start_time"] + offset
+            end = start + clip_duration
+            if not _window_in_bounds(start, clip_duration, min_start, max_end):
+                continue
+            if _overlaps_excluded(start, end, excluded):
+                continue
+            ev = song_section.score_song_window(profile, start, clip_duration=clip_duration)
+            if ev.passed and (best_for_section is None or ev.score > best_for_section[0]):
+                best_for_section = (ev.score, start, end)
+        if best_for_section is not None:
+            return best_for_section[1], best_for_section[2]
+    return None
+
+
+def _pick_from_audio(profile, heatmap, clip_duration, min_start, usable_end, full_end, excluded):
+    sections = []
+    if heatmap:
+        candidates = [p for p in heatmap if p["start_time"] >= min_start]
+        sections = _hot_sections(candidates or heatmap)
+        sections.sort(key=lambda s: (s["peak_value"], s["mean_value"]), reverse=True)
+
+    has_wider_end = full_end is not None and (usable_end is None or full_end > usable_end + 1e-6)
+    end_bounds = [usable_end]
+    if has_wider_end:
+        end_bounds.append(full_end)
+    start_bounds = [min_start]
+    if min_start > 0.0:
+        start_bounds.append(0.0)
+    search_pairs = [(lo, hi) for lo in start_bounds for hi in end_bounds]
+
+    # Prefer passing windows inside the tail-guarded span, then widen start/end
+    # bounds while keeping excluded ranges in force.
+    for lo, hi in search_pairs:
+        if sections:
+            picked = _pick_passing_hot_section(profile, sections, clip_duration, lo, hi, excluded)
+            if picked is not None:
+                return picked
+        picked = song_section.pick_best_song_window(
+            profile,
+            clip_duration=clip_duration,
+            min_start=lo,
+            max_end=hi,
+            excluded_ranges=excluded,
+            step=1.0,
+            require_pass=True,
+        )
+        if picked is not None:
+            return picked
+
+    # Relax audio score gates before ever considering excluded ranges.
+    for lo, hi in search_pairs:
+        picked = song_section.pick_best_song_window(
+            profile,
+            clip_duration=clip_duration,
+            min_start=lo,
+            max_end=hi,
+            excluded_ranges=excluded,
+            step=1.0,
+            require_pass=False,
+        )
+        if picked is not None:
+            return picked
+
+    # Fall back to excluded ranges only when zero non-excluded windows fit.
+    if excluded:
+        for require_pass in (True, False):
+            picked = song_section.pick_best_song_window(
+                profile,
+                clip_duration=clip_duration,
+                min_start=0.0,
+                max_end=full_end,
+                excluded_ranges=(),
+                step=1.0,
+                require_pass=require_pass,
+            )
+            if picked is not None:
+                return picked
+    return None
+
+
+def _clamp_window(start, clip_duration, min_start, usable_end):
+    start = max(float(start), min_start)
+    end = start + clip_duration
+    if usable_end is not None and end > usable_end:
+        end = usable_end
+        start = max(end - clip_duration, min_start)
+    return start, end
+
+
+def _pick_fallback(heatmap, clip_duration, default_start, min_start, usable_end, full_end, excluded):
+    has_wider_end = full_end is not None and (usable_end is None or full_end > usable_end + 1e-6)
+    end_bounds = [usable_end]
+    if has_wider_end:
+        end_bounds.append(full_end)
+
+    for bound in end_bounds:
+        if heatmap:
+            candidates = [
+                p for p in heatmap
+                if p["start_time"] >= min_start
+                and not _overlaps_excluded(p["start_time"], p["start_time"] + clip_duration, excluded)
+            ]
+            sections = _hot_sections(candidates)
+            sections.sort(key=lambda s: (s["peak_value"], s["mean_value"]), reverse=True)
+            for section in sections:
+                start = max(section["start_time"] - 1.0, min_start)
+                end = start + clip_duration
+                if _window_in_bounds(start, clip_duration, min_start, bound) and not _overlaps_excluded(start, end, excluded):
+                    return start, end
+
+            for point in sorted(candidates or heatmap, key=lambda p: p["value"], reverse=True):
+                start, end = _clamp_window(point["start_time"] - 1.0, clip_duration, min_start, bound)
+                if not _overlaps_excluded(start, end, excluded):
+                    return start, end
+
+        start, end = _clamp_window(default_start, clip_duration, min_start, bound)
+        if not excluded or not _overlaps_excluded(start, end, excluded):
+            return start, end
+
+        if bound is not None:
+            for lo in ([min_start, 0.0] if min_start > 0.0 else [min_start]):
+                for t in song_section.candidate_window_starts(
+                    lo, bound - clip_duration, clip_duration, excluded, step=1.0,
+                ):
+                    if not _overlaps_excluded(t, t + clip_duration, excluded):
+                        return t, t + clip_duration
+        else:
+            cand = max(float(default_start), float(min_start))
+            for ex_start, ex_end in sorted(excluded):
+                if cand < ex_end - 1e-6 and cand + clip_duration > ex_start + 1e-6:
+                    cand = max(cand, float(ex_end))
+            return cand, cand + clip_duration
+
+    return _clamp_window(default_start, clip_duration, min_start, usable_end)
+
+
+def pick_clip(url, clip_duration=CLIP_DURATION, default_start=DEFAULT_START, extra_excluded=()):
+    """
+    Pick a `clip_duration`-second `(start, end)` song window in seconds for `url`.
+
+    Fetches watch metadata (heatmap, duration, chapters) and downloads a small
+    audio probe stream to verify that the selected window contains continuous
+    music outside non-song chapters and end-of-video tails. Falls back cleanly
+    to tail-guarded, chapter-filtered heatmap or clamped default selection when
+    probe audio is unavailable.
     """
     try:
-        heatmap, duration = _fetch_heatmap(url)
+        if _fetch_heatmap is not _ORIG_FETCH_HEATMAP:
+            heatmap, duration = _fetch_heatmap(url)
+            chapters = None
+        else:
+            heatmap, duration, chapters = _fetch_watch_metadata(url)
     except Exception:
-        heatmap, duration = None, None
+        heatmap, duration, chapters = None, None, None
 
-    if not heatmap:
-        return default_start, default_start + clip_duration
+    excluded = _excluded_chapter_ranges(chapters, duration)
+    for item in extra_excluded or ():
+        start_ex, end_ex = float(item[0]), float(item[1])
+        if end_ex > start_ex:
+            excluded.append((start_ex, end_ex))
+    if excluded:
+        excluded.sort()
 
-    candidates = [p for p in heatmap if p["start_time"] >= MIN_SECTION_START]
-    pool = candidates or heatmap
+    profile = None
+    with tempfile.TemporaryDirectory(prefix="sr_probe_") as temp_dir:
+        try:
+            probe_path = _fetch_probe_audio(url, temp_dir)
+        except Exception:
+            probe_path = None
+        if probe_path:
+            profile = song_section.analyze_audio(probe_path)
 
-    sections = _hot_sections(pool)
-    section = random.choice(sections) if sections else max(pool, key=lambda p: p["value"])
+    effective_duration = duration
+    if profile is not None:
+        effective_duration = (
+            min(float(duration), profile.duration) if duration else profile.duration
+        )
 
-    start = max(section["start_time"] - 1.0, MIN_SECTION_START)
-    end   = start + clip_duration
-    if duration and end > duration:
-        end   = duration
-        start = max(end - clip_duration, MIN_SECTION_START)
-    return start, end
+    min_start, usable_end = _usable_bounds(effective_duration, clip_duration)
+
+    if profile is not None:
+        picked = _pick_from_audio(
+            profile, heatmap, clip_duration, min_start, usable_end, effective_duration, excluded,
+        )
+        if picked is not None:
+            return picked
+
+    return _pick_fallback(
+        heatmap, clip_duration, default_start, min_start, usable_end, effective_duration, excluded,
+    )

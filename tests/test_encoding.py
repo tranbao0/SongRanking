@@ -353,6 +353,63 @@ class RawClipCacheTest(unittest.TestCase):
              mock.patch.object(encoding, "_cached_duration", return_value=None):
             self.assertIsNone(encoding.cached_clip(url))
 
+    def test_cached_clip_accepts_20s_file_whose_audio_covers_15s_window(self):
+        url = "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+        named = encoding.raw_named_path("bbbbbbbbbbb", 1080)
+        with mock.patch.object(encoding, "list_raw_candidates", return_value=[named]), \
+             mock.patch.object(encoding, "_cached_duration", return_value=20.0), \
+             mock.patch.object(encoding, "_probe_audio_duration", return_value=17.0), \
+             mock.patch.object(encoding, "probe_height", return_value=1080):
+            self.assertEqual(encoding.cached_clip(url), named)
+
+    def test_download_song_removes_staging_file_on_failure(self):
+        import os
+
+        url = "https://www.youtube.com/watch?v=stg12345678"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", tmpdir):
+                staging = encoding.raw_staging_path("stg12345678")
+
+                def fail_after_writing(u, dest, ws, we, extra_args, *, seed_duration_for=None):
+                    with open(dest, "wb") as f:
+                        f.write(b"broken")
+                    return subprocess.CompletedProcess([], 1, "", "(postcheck) audio mismatch")
+
+                with mock.patch.object(encoding, "_download_section", side_effect=fail_after_writing), \
+                     mock.patch.object(encoding, "download_fallback_clients", return_value=[]), \
+                     mock.patch.object(encoding, "cookie_args", return_value=[]):
+                    with self.assertRaises(RuntimeError):
+                        encoding.download_song(1, url, start="60.00", end="75.00")
+
+                self.assertFalse(os.path.exists(staging))
+
+    def test_remove_raw_variant_cleans_up_partial_and_fragment_sidecars(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", tmpdir):
+                vid = "prt12345678"
+                staging = encoding.raw_staging_path(vid)
+                sidecars = [
+                    staging,
+                    f"{staging}.window",
+                    f"{staging}.part",
+                    f"{staging}.ytdl",
+                    f"{staging}.part-Frag1",
+                ]
+                keep_window = encoding.raw_window_path_for_id(vid)
+                keep_quality = os.path.join(tmpdir, f"{vid}.quality.json")
+                for p in (*sidecars, keep_window, keep_quality):
+                    with open(p, "wb") as f:
+                        f.write(b"x")
+
+                encoding._remove_raw_variant(staging)
+
+                for p in sidecars:
+                    self.assertFalse(os.path.exists(p), f"leftover file not removed: {p}")
+                self.assertTrue(os.path.exists(keep_window))
+                self.assertTrue(os.path.exists(keep_quality))
+
 
 class RawWindowSidecarTest(unittest.TestCase):
     def test_write_and_read_round_trip(self):
@@ -524,6 +581,71 @@ class EnsureRawQualityTest(unittest.TestCase):
         self.assertEqual(out, self.raw)
         self.assertEqual(download.call_count, 3)
         commit.assert_not_called()
+
+    def test_keeps_valid_cached_clip_when_taller_upgrade_fails_song_section(self):
+        import os
+        import shutil
+        from tests.test_song_section import _tone_segment, _write_mp4_from_samples
+
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg is required")
+
+        vid = "upg12345678"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            good_180 = _write_mp4_from_samples(
+                _tone_segment(15.0, -10.0),
+                os.path.join(tmpdir, f"{vid}_180p.mp4"),
+            )
+            self.addCleanup(encoding._forget_duration, good_180)
+
+            def fake_dl(u, dest, ws, we, extra_args, *, seed_duration_for=None):
+                _write_mp4_from_samples(_tone_segment(15.0, -25.0), dest)
+                return subprocess.CompletedProcess([], 0, "", "")
+
+            def fake_height(path):
+                return 360 if "upgrade.tmp" in path else 180
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", tmpdir), \
+                 mock.patch.object(encoding, "_download_section", side_effect=fake_dl), \
+                 mock.patch.object(encoding, "probe_height", side_effect=fake_height), \
+                 mock.patch.object(encoding, "quality_upgrade_clients", return_value=[]), \
+                 mock.patch.object(encoding, "cookie_args", return_value=[]):
+                result = encoding.ensure_raw_quality(1, url, "60.00", "75.00", good_180, min_height=360)
+
+            self.assertEqual(result, good_180)
+            self.assertTrue(os.path.exists(good_180))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, f"{vid}_360p.mp4")))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, f"{vid}.upgrade.tmp.mp4")))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, f"{vid}.quality.json")))
+
+    def test_ensure_raw_quality_finally_cleans_up_upgrade_part_sidecars(self):
+        import os
+
+        vid = "upf12345678"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_360 = os.path.join(tmpdir, f"{vid}_360p.mp4")
+            with open(raw_360, "wb") as f:
+                f.write(b"orig")
+
+            def fail_leaving_part(u, dest, ws, we, extra_args, *, seed_duration_for=None):
+                for suffix in ("", ".part", ".ytdl", ".part-Frag2"):
+                    with open(f"{dest}{suffix}", "wb") as f:
+                        f.write(b"partial")
+                return subprocess.CompletedProcess([], 1, "", "interrupted")
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", tmpdir), \
+                 mock.patch.object(encoding, "_download_section", side_effect=fail_leaving_part), \
+                 mock.patch.object(encoding, "probe_height", return_value=360), \
+                 mock.patch.object(encoding, "quality_upgrade_clients", return_value=[]), \
+                 mock.patch.object(encoding, "cookie_args", return_value=[]):
+                out = encoding.ensure_raw_quality(1, url, "60.00", "75.00", raw_360, min_height=1080)
+
+            self.assertEqual(out, raw_360)
+            tmp_base = os.path.join(tmpdir, f"{vid}.upgrade.tmp.mp4")
+            for suffix in ("", ".part", ".ytdl", ".part-Frag2"):
+                self.assertFalse(os.path.exists(f"{tmp_base}{suffix}"), f"leftover: {tmp_base}{suffix}")
 
 
 class EncodeSongSinglePassTest(unittest.TestCase):
@@ -762,6 +884,103 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     encoding.concatenate_clips(songs, output_path=out, cw=320, ch=180, fps=30)
             self.assertFalse(encoding.os.path.exists(script))
+
+    def test_encode_song_and_transition_cap_20s_raw_clip_to_max_duration(self):
+        style = {
+            "canvas": {"width": 1920, "height": 1080, "fps": 30},
+            "bar": {"solid_height": 176, "bottom_margin": 67},
+            "badge": {"diameter": 206, "margin_right": 72, "center_y_offset": 0},
+            "badge_types": {},
+            "transition": {"overlay_duration": 0.7, "overlay_exit_duration": 0.45, "duration": 1.0},
+        }
+        with mock.patch.object(encoding, "build_overlay_image", return_value=mock.Mock(save=mock.Mock())), \
+             mock.patch.object(encoding, "_cached_duration", return_value=20.02), \
+             mock.patch.object(encoding.os.path, "exists", return_value=True), \
+             mock.patch.object(encoding.os, "remove"), \
+             mock.patch.object(encoding, "render_bar_animation", side_effect=lambda *a, **kw: (kw["out_path"], 813)), \
+             mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
+            encoding.encode_song(
+                style, "raw_20s.mp4", rank=1, title="Song", artist="Artist",
+                peak=1, entry_type="", views=100, release_date="2026.01.01",
+                months_on_chart=1, head_trim=1.0, tail_trim=1.0, clips_dir="clips",
+                max_duration=15.0,
+            )
+        video_args = run_ffmpeg.call_args.args[2]
+        self.assertEqual(video_args[7], 1.0)
+        self.assertEqual(video_args[8], 13.0)
+        self.assertEqual(video_args[9], 390)
+
+        with mock.patch.object(encoding, "_cached_duration", return_value=20.02):
+            cmd = encoding._build_transition_cmd(
+                None, "raw_a.mp4", "raw_b.mp4", 1920, 1080, 30, "fade", 1.0, "trans.mp4",
+                max_duration=15.0,
+            )
+        self.assertEqual(cmd[cmd.index("-ss") + 1], "14.0")
+
+    def test_real_ffmpeg_20s_clips_capped_to_15s_stay_frame_and_sample_aligned(self):
+        import copy
+        import os
+        import shutil
+        from render.overlay import load_style
+        from tests.test_audio_seams import _count_video_frames, _decode_mono_pcm, _find_level_dips
+
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            self.skipTest("ffmpeg and ffprobe are required")
+
+        cw, ch, fps = 320, 180, 30
+        style = copy.deepcopy(load_style())
+        style["canvas"] = {"width": cw, "height": ch, "fps": fps}
+        trans_dur = style["transition"]["duration"]
+
+        with tempfile.TemporaryDirectory() as work:
+            raws = []
+            for idx, seed in enumerate((101, 202)):
+                raw_path = os.path.join(work, f"raw20_{idx}.mp4")
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"testsrc2=size={cw}x{ch}:rate=30:duration=20",
+                    "-f", "lavfi", "-i", f"anoisesrc=color=white:amplitude=0.3:seed={seed}:sample_rate=44100:duration=20",
+                    "-af", "aformat=channel_layouts=stereo",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", "-shortest", raw_path,
+                ], check=True)
+                self.addCleanup(encoding._forget_duration, raw_path)
+                raws.append(raw_path)
+
+            seg0 = encoding.encode_song(
+                style, raws[0], rank=2, title="s0", artist="a",
+                peak=1, entry_type="", views=1, release_date="2026.01.01",
+                months_on_chart=1, codec=None, head_trim=0.0, tail_trim=trans_dur,
+                clips_dir=work, max_duration=15.0,
+            )
+            seg1 = encoding.encode_song(
+                style, raws[1], rank=1, title="s1", artist="b",
+                peak=1, entry_type="", views=1, release_date="2026.01.01",
+                months_on_chart=1, codec=None, head_trim=trans_dur, tail_trim=0.0,
+                clips_dir=work, max_duration=15.0,
+            )
+            trans = os.path.join(work, "t01.mp4")
+            encoding.encode_transition(
+                raws[0], raws[1], cw, ch, fps, trans,
+                codec=None, video_transition="fade", duration=trans_dur, max_duration=15.0,
+            )
+            final = os.path.join(work, "final_15s.mp4")
+            encoding.concatenate_clips(
+                [
+                    encoding.SongPiece(seg0, raws[0], 0.0, trans_dur, transition_after=trans),
+                    encoding.SongPiece(seg1, raws[1], trans_dur, 0.0, transition_after=None),
+                ],
+                output_path=final, codec=None, cw=cw, ch=ch, fps=fps,
+            )
+
+            expected_frames = round((30.0 - trans_dur) * fps)
+            frames = _count_video_frames(final)
+            self.assertEqual(frames, expected_frames)
+            sr, samples = _decode_mono_pcm(final, os.path.join(work, "final.wav"))
+            expected_samples = frames * (sr // fps)
+            self.assertGreaterEqual(len(samples), expected_samples)
+            self.assertLessEqual(len(samples), expected_samples + 2048)
+            self.assertEqual(_find_level_dips(samples, sr), [])
 
 
 class SafeFilenameTest(unittest.TestCase):
