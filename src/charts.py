@@ -8,8 +8,10 @@ branch here.
 Ranks by song, not by individual video: a song can have multiple YouTube
 uploads (official MV, performance video, dance practice, etc.) that
 song_grouping.py has already clustered via videos.song_id. Views are
-summed across a group's members; one representative member (the
-highest-individual-views one) supplies the url/title used for rendering.
+summed across a group's members; one representative member supplies the
+url/title used for rendering (the highest-viewed snapshotted member
+matching required_video_kinds when configured, or the highest-viewed
+snapshotted visual member with static uploads as a fallback otherwise).
 
 Videos with song_id NULL are excluded entirely, not charted as their own
 singleton: song_grouping always assigns a real MV a song_id, matching an
@@ -109,17 +111,29 @@ def _filter_by_published_within(
     }
 
 
-def _filter_by_video_kinds(
-    groups: dict[int, list],
-    required_video_kinds: list[str] | None,
-) -> dict[int, list]:
-    """Keep only song groups that contain at least one video of a required kind."""
+_STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
+
+
+def _validate_required_video_kinds(
+    required_video_kinds: list[str] | set[str] | frozenset[str] | None,
+) -> frozenset[str] | None:
     if not required_video_kinds:
-        return groups
-    required = set(required_video_kinds)
+        return None
+    required = frozenset(required_video_kinds)
     unknown = required - mv_filter.VIDEO_KINDS
     if unknown:
         raise ValueError(f"Unknown required_video_kinds: {sorted(unknown)!r}")
+    return required
+
+
+def _filter_by_video_kinds(
+    groups: dict[int, list],
+    required_video_kinds: list[str] | set[str] | frozenset[str] | None,
+) -> dict[int, list]:
+    """Keep only song groups that contain at least one video of a required kind."""
+    required = _validate_required_video_kinds(required_video_kinds)
+    if required is None:
+        return groups
     return {
         sid: members
         for sid, members in groups.items()
@@ -264,19 +278,33 @@ def _candidate_video_ids(
     return list(candidates)
 
 
-def _build_group_entry(members: list, views_by_id: dict) -> dict | None:
+def _build_group_entry(
+    members: list,
+    views_by_id: dict,
+    required_video_kinds: list[str] | set[str] | frozenset[str] | None = None,
+) -> dict | None:
     """
-    Compute everything a chart might need from one song group: summed
-    cumulative views, summed gained views (only from members that have
-    both a latest and baseline snapshot - a too-new member is excluded
-    from the sum rather than invalidating the whole group), the group's
-    release timestamp (earliest upload, via _group_published_at), and a
-    representative member (highest individual views - supplies the
-    url/title actually used for rendering). Returns None if no member has
-    any view data yet.
+    Compute everything a chart needs from one song group: summed
+    cumulative views, summed gained views across members that have both
+    a latest and baseline snapshot, the group's release timestamp
+    (earliest upload, via _group_published_at), and a representative
+    member that supplies the url/title used for rendering.
+
+    When required_video_kinds is non-empty, the representative is the
+    highest-viewed snapshotted member whose video kind is in
+    required_video_kinds, or None when no required-kind member has a
+    snapshot. Otherwise, the representative is the highest-viewed
+    snapshotted visual member (any kind outside _STATIC_VIDEO_KINDS),
+    falling back to the highest-viewed snapshotted static upload when no
+    visual member has a snapshot. Returns None if no member has view
+    data yet.
     """
+    required = _validate_required_video_kinds(required_video_kinds)
+
     representative = None
     best_latest = -1
+    fallback_representative = None
+    best_fallback_latest = -1
     cumulative_total = 0
     gained_total = 0
     has_latest = False
@@ -288,12 +316,25 @@ def _build_group_entry(members: list, views_by_id: dict) -> dict | None:
             continue
         has_latest = True
         cumulative_total += data["latest"]
-        if data["latest"] > best_latest:
-            best_latest = data["latest"]
-            representative = v
         if data["baseline"] is not None:
             has_gained = True
             gained_total += data["latest"] - data["baseline"]
+
+        kind = mv_filter.video_kind(v["title"])
+        if required is not None:
+            if kind in required and data["latest"] > best_latest:
+                best_latest = data["latest"]
+                representative = v
+        elif kind not in _STATIC_VIDEO_KINDS:
+            if data["latest"] > best_latest:
+                best_latest = data["latest"]
+                representative = v
+        elif data["latest"] > best_fallback_latest:
+            best_fallback_latest = data["latest"]
+            fallback_representative = v
+
+    if representative is None and required is None:
+        representative = fallback_representative
 
     if not has_latest or representative is None:
         return None
@@ -351,7 +392,14 @@ def compute_chart(name: str, limit: int | None = None) -> list[dict]:
         # others just want each video's latest view count.
         views_by_id = _latest_and_baseline_views(conn, genre, window_days if metric == "gained" else None)
 
-        entries = [e for e in (_build_group_entry(m, views_by_id) for m in groups.values()) if e is not None]
+        entries = [
+            e
+            for e in (
+                _build_group_entry(m, views_by_id, required_video_kinds)
+                for m in groups.values()
+            )
+            if e is not None
+        ]
 
         if metric == "newest":
             entries.sort(key=lambda e: e["published_at"], reverse=True)

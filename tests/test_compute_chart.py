@@ -440,6 +440,261 @@ class ComputeChartTest(unittest.TestCase):
             [("v_pop", "NAYEON"), ("v_ice", "YUNA"), ("v_gas", "KEY"), ("v_grp", "Twice")],
         )
 
+    def test_required_video_kinds_picks_admitted_representative_and_sums_all_views(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Like You', '2026-01-01')"
+        )
+        add_video(self.conn, "au1", "UC_a", title="Artist A - Like You [Official Audio]",
+                  published_at=self._published(2), song_id=1)
+        add_video(self.conn, "mv1", "UC_a", title="Artist A - Like You MV",
+                  published_at=self._published(2), song_id=1)
+        add_video(self.conn, "ly1", "UC_a", title="Artist A - Like You Lyrics Video",
+                  published_at=self._published(2), song_id=1)
+        self._snapshot("au1", 0, 2478)
+        self._snapshot("mv1", 0, 1721)
+        self._snapshot("ly1", 0, 801)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=7, required_video_kinds=["mv", "live_clip"]):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "mv1")
+        self.assertEqual(results[0]["url"], "https://www.youtube.com/watch?v=mv1")
+        self.assertEqual(results[0]["views"], 5000)
+
+    def test_required_video_kinds_omits_group_when_no_admitted_member_has_snapshot(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Pending Song', '2026-01-01')"
+        )
+        add_video(self.conn, "mv_unmeasured", "UC_a", title="Pending Song (Official MV)",
+                  published_at=self._published(1), song_id=1)
+        add_video(self.conn, "au1", "UC_a", title="Pending Song (Official Audio)",
+                  published_at=self._published(1), song_id=1)
+        add_video(self.conn, "pv1", "UC_a", title="Pending Song Performance Video",
+                  published_at=self._published(1), song_id=1)
+        self._snapshot("au1", 0, 4000)
+        self._snapshot("pv1", 0, 3000)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=7, required_video_kinds=["mv", "live_clip"]), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            self.assertEqual(charts.compute_chart("t"), [])
+
+        members = [
+            {"video_id": "mv_unmeasured", "title": "Pending Song (Official MV)", "published_at": self._published(1)},
+            {"video_id": "au1", "title": "Pending Song (Official Audio)", "published_at": self._published(1)},
+        ]
+        views_by_id = {"au1": {"latest": 4000, "baseline": None}}
+        self.assertIsNone(
+            charts._build_group_entry(members, views_by_id, required_video_kinds=["mv", "live_clip"])
+        )
+
+    def test_required_video_kinds_picks_highest_viewed_among_multiple_admitted_members(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Multi Admitted', '2026-01-01')"
+        )
+        add_video(self.conn, "au1", "UC_a", title="Multi Admitted (Official Audio)",
+                  published_at=self._published(2), song_id=1)
+        add_video(self.conn, "mv_low", "UC_a", title="Multi Admitted (Official MV)",
+                  published_at=self._published(2), song_id=1)
+        add_video(self.conn, "lc_high", "UC_a", title="Multi Admitted Live Clip",
+                  published_at=self._published(1), song_id=1)
+        add_video(self.conn, "mv_mid", "UC_a", title="Multi Admitted M/V",
+                  published_at=self._published(1), song_id=1)
+        self._snapshot("au1", 0, 9000)
+        self._snapshot("mv_low", 0, 1000)
+        self._snapshot("lc_high", 0, 3500)
+        self._snapshot("mv_mid", 0, 2500)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=7, required_video_kinds=["mv", "live_clip"]):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "lc_high")
+        self.assertEqual(results[0]["views"], 16000)
+
+        # When a static kind is explicitly listed in required_video_kinds, all listed kinds compete by views.
+        with self._define(metric="newest", published_within_days=7, required_video_kinds=["mv", "audio"]):
+            explicit_audio = charts.compute_chart("t")
+
+        self.assertEqual(len(explicit_audio), 1)
+        self.assertEqual(explicit_audio[0]["id"], "au1")
+        self.assertEqual(explicit_audio[0]["views"], 16000)
+
+    def test_unknown_required_video_kinds_raises_value_error(self):
+        members = [
+            {"video_id": "v1", "title": "Song (Official MV)", "published_at": self._published(1)},
+        ]
+        views_by_id = {"v1": {"latest": 100, "baseline": None}}
+
+        with self.assertRaises(ValueError):
+            charts._filter_by_video_kinds({1: members}, ["mv", "not_a_kind"])
+
+        with self.assertRaises(ValueError):
+            charts._build_group_entry(members, views_by_id, required_video_kinds=["mv", "not_a_kind"])
+
+    def test_unfiltered_chart_prefers_visual_over_static_and_sums_cumulative_and_gained(self):
+        cases = [
+            (1, "mv", "Song 1 (Official MV)", "Song 1 (Official Audio)"),
+            (2, "lc", "Song 2 Live Clip", "Song 2 Official Lyrics Video"),
+            (3, "pv", "Song 3 Performance Video", "Song 3 Visualizer"),
+            (4, "dp", "Song 4 Dance Practice", "Song 4 (Official Audio)"),
+            (5, "st", "Song 5 Encore Stage", "Song 5 Visualizer"),
+            (6, "ot", "Song 6", "Song 6 Lyrics Video"),
+        ]
+        for sid, prefix, visual_title, static_title in cases:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, f"Song {sid}"),
+            )
+            visual_id = f"{prefix}_vis"
+            static_id = f"{prefix}_stat"
+            add_video(self.conn, static_id, "UC_a", title=static_title,
+                      published_at=self._published(20), song_id=sid)
+            add_video(self.conn, visual_id, "UC_a", title=visual_title,
+                      published_at=self._published(15), song_id=sid)
+            self._snapshot(static_id, 10, 1000 * sid)
+            self._snapshot(static_id, 0, 5000 * sid)
+            self._snapshot(visual_id, 10, 100 * sid)
+            self._snapshot(visual_id, 0, 500 * sid)
+
+        # Visual-only reference song: higher visual gain (1000) than Song 1's visual alone (400),
+        # lower than Song 1's combined visual + static gain (4400).
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (7, 'UC_a', 'Visual Only', '2026-01-01')"
+        )
+        add_video(self.conn, "ref_mv", "UC_a", title="Visual Only (Official MV)",
+                  published_at=self._published(15), song_id=7)
+        self._snapshot("ref_mv", 10, 100)
+        self._snapshot("ref_mv", 0, 1100)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10):
+            cumulative = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["id"], r["views"]) for r in cumulative],
+            [
+                ("ot_vis", 33000),
+                ("st_vis", 27500),
+                ("dp_vis", 22000),
+                ("pv_vis", 16500),
+                ("lc_vis", 11000),
+                ("mv_vis", 5500),
+                ("ref_mv", 1100),
+            ],
+        )
+
+        # Gained views also sum across static and visual members while keeping the visual representative.
+        with self._define(metric="gained", window_days=7, limit=10):
+            gained = charts.compute_chart("t")
+
+        self.assertEqual(
+            [r["id"] for r in gained],
+            ["ot_vis", "st_vis", "dp_vis", "pv_vis", "lc_vis", "mv_vis", "ref_mv"],
+        )
+
+        # Empty required_video_kinds follows the same unfiltered visual-preference rule.
+        with self._define(metric="cumulative", limit=10, required_video_kinds=[]):
+            empty_kinds = charts.compute_chart("t")
+
+        self.assertEqual([r["id"] for r in empty_kinds], [r["id"] for r in cumulative])
+
+    def test_unfiltered_chart_falls_back_to_highest_viewed_static_when_no_visual_snapshot(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Static Only', '2026-01-01')"
+        )
+        add_video(self.conn, "au1", "UC_a", title="Static Only (Official Audio)", song_id=1)
+        add_video(self.conn, "vz1", "UC_a", title="Static Only Visualizer", song_id=1)
+        add_video(self.conn, "ly1", "UC_a", title="Static Only Lyrics Video", song_id=1)
+        self._snapshot("au1", 0, 1200)
+        self._snapshot("vz1", 0, 3400)
+        self._snapshot("ly1", 0, 900)
+
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (2, 'UC_a', 'Unmeasured Song', '2026-01-01')"
+        )
+        add_video(self.conn, "mv_none", "UC_a", title="Unmeasured Song (Official MV)", song_id=2)
+        add_video(self.conn, "au2", "UC_a", title="Unmeasured Song (Official Audio)", song_id=2)
+        add_video(self.conn, "ly2", "UC_a", title="Unmeasured Song Lyrics Video", song_id=2)
+        self._snapshot("au2", 0, 2000)
+        self._snapshot("ly2", 0, 500)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["id"], r["views"]) for r in results],
+            [("vz1", 5500), ("au2", 2500)],
+        )
+
+    def test_representative_tie_breaking_and_zero_view_snapshots(self):
+        pub = self._published(1)
+
+        # Equal-view eligible members preserve iteration order.
+        tied_visual = [
+            {"video_id": "mv_first", "title": "Tie (Official MV)", "published_at": pub},
+            {"video_id": "mv_second", "title": "Tie M/V", "published_at": pub},
+        ]
+        tied_views = {
+            "mv_first": {"latest": 500, "baseline": None},
+            "mv_second": {"latest": 500, "baseline": None},
+        }
+        self.assertEqual(
+            charts._build_group_entry(tied_visual, tied_views)["representative"]["video_id"],
+            "mv_first",
+        )
+        self.assertEqual(
+            charts._build_group_entry(
+                tied_visual, tied_views, required_video_kinds=["mv", "live_clip"],
+            )["representative"]["video_id"],
+            "mv_first",
+        )
+
+        # Equal-view static fallback members also preserve iteration order.
+        tied_static = [
+            {"video_id": "au_first", "title": "Tie (Official Audio)", "published_at": pub},
+            {"video_id": "ly_second", "title": "Tie Lyrics Video", "published_at": pub},
+        ]
+        tied_static_views = {
+            "au_first": {"latest": 0, "baseline": None},
+            "ly_second": {"latest": 0, "baseline": None},
+        }
+        static_entry = charts._build_group_entry(tied_static, tied_static_views)
+        self.assertIsNotNone(static_entry)
+        self.assertEqual(static_entry["representative"]["video_id"], "au_first")
+        self.assertEqual(static_entry["cumulative"], 0)
+
+        # A zero-view visual or admitted member still wins over a higher-viewed static sibling.
+        zero_visual_group = [
+            {"video_id": "au_high", "title": "Zero Visual (Official Audio)", "published_at": pub},
+            {"video_id": "mv_zero", "title": "Zero Visual (Official MV)", "published_at": pub},
+        ]
+        zero_visual_views = {
+            "au_high": {"latest": 900, "baseline": None},
+            "mv_zero": {"latest": 0, "baseline": None},
+        }
+        unfiltered_entry = charts._build_group_entry(zero_visual_group, zero_visual_views)
+        self.assertEqual(unfiltered_entry["representative"]["video_id"], "mv_zero")
+        self.assertEqual(unfiltered_entry["cumulative"], 900)
+
+        required_entry = charts._build_group_entry(
+            zero_visual_group, zero_visual_views, required_video_kinds=["mv", "live_clip"],
+        )
+        self.assertEqual(required_entry["representative"]["video_id"], "mv_zero")
+        self.assertEqual(required_entry["cumulative"], 900)
+
 
 class LoadDefinitionRankedTest(unittest.TestCase):
     def test_ranked_defaults_to_true_when_omitted(self):
