@@ -166,5 +166,168 @@ class PreserveOrderAndUnrankedTest(unittest.TestCase):
             self.assertEqual(by_url["u_dropped"]["last_views"], "500")
 
 
+class SaveRunStateClipWindowTest(unittest.TestCase):
+    def _read_by_url(self, csv_path):
+        with open(csv_path, newline="", encoding="utf-8") as f:
+            return {r["url"]: r for r in csv.DictReader(f)}
+
+    def test_updates_clip_window_on_existing_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            initial_repick = _song("u_repick", 500, title="Repick")
+            initial_capped = _song("u_capped", 400, title="Capped")
+            initial_capped["start"] = "45.00"
+            initial_capped["end"] = "65.00"
+            with contextlib.redirect_stdout(io.StringIO()):
+                first = determine_badges(
+                    pre_fetch_all([initial_repick, initial_capped], lambda urls: {}, preserve_order=True)
+                )
+            save_run_state(first, csv_path)
+
+            updated_repick = _song("u_repick", 550, title="Repick")
+            updated_repick["start"] = "74.50"
+            updated_repick["end"] = "89.50"
+            updated_capped = _song("u_capped", 450, title="Capped")
+            updated_capped["start"] = "45.00"
+            updated_capped["end"] = "60.00"
+            with contextlib.redirect_stdout(io.StringIO()):
+                second = determine_badges(
+                    pre_fetch_all([updated_repick, updated_capped], lambda urls: {}, preserve_order=True)
+                )
+            save_run_state(second, csv_path)
+
+            by_url = self._read_by_url(csv_path)
+            self.assertEqual(by_url["u_repick"]["start"], "74.50")
+            self.assertEqual(by_url["u_repick"]["end"], "89.50")
+            self.assertEqual(by_url["u_capped"]["start"], "45.00")
+            self.assertEqual(by_url["u_capped"]["end"], "60.00")
+
+    def test_preserves_existing_clip_window_when_omitted_or_blank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            s1 = _song("u_omitted", 500, title="Omitted")
+            s1["start"], s1["end"] = "74.50", "89.50"
+            s2 = _song("u_blank", 400, title="Blank")
+            s2["start"], s2["end"] = "30.00", "45.00"
+            s3 = _song("u_partial", 300, title="Partial")
+            s3["start"], s3["end"] = "50.00", "65.00"
+            with contextlib.redirect_stdout(io.StringIO()):
+                first = determine_badges(pre_fetch_all([s1, s2, s3], lambda urls: {}, preserve_order=True))
+            save_run_state(first, csv_path)
+
+            u1 = _song("u_omitted", 550, title="Omitted")
+            del u1["start"]
+            del u1["end"]
+            u2 = _song("u_blank", 450, title="Blank")
+            u2["start"] = ""
+            u2["end"] = "   "
+            u3 = _song("u_partial", 350, title="Partial")
+            u3["start"] = "80.00"
+            u3["end"] = ""
+            with contextlib.redirect_stdout(io.StringIO()):
+                second = determine_badges(pre_fetch_all([u1, u2, u3], lambda urls: {}, preserve_order=True))
+            save_run_state(second, csv_path)
+
+            by_url = self._read_by_url(csv_path)
+            self.assertEqual(by_url["u_omitted"]["start"], "74.50")
+            self.assertEqual(by_url["u_omitted"]["end"], "89.50")
+            self.assertEqual(by_url["u_blank"]["start"], "30.00")
+            self.assertEqual(by_url["u_blank"]["end"], "45.00")
+            self.assertEqual(by_url["u_partial"]["start"], "50.00")
+            self.assertEqual(by_url["u_partial"]["end"], "65.00")
+
+    def test_new_row_uses_default_clip_window_when_omitted_or_blank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            s1 = _song("u_new_omitted", 500, title="NewOmitted")
+            del s1["start"]
+            del s1["end"]
+            s2 = _song("u_new_blank", 400, title="NewBlank")
+            s2["start"] = ""
+            s2["end"] = "   "
+            with contextlib.redirect_stdout(io.StringIO()):
+                ranked = determine_badges(pre_fetch_all([s1, s2], lambda urls: {}, preserve_order=True))
+            save_run_state(ranked, csv_path)
+
+            by_url = self._read_by_url(csv_path)
+            self.assertEqual(by_url["u_new_omitted"]["start"], "00:01:00")
+            self.assertEqual(by_url["u_new_omitted"]["end"], "00:01:15")
+            self.assertEqual(by_url["u_new_blank"]["start"], "00:01:00")
+            self.assertEqual(by_url["u_new_blank"]["end"], "00:01:15")
+
+    def test_adds_missing_start_and_end_headers_to_existing_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "minimal.csv"
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=["title", "artist", "url"])
+                writer.writeheader()
+                writer.writerow({"title": "Active", "artist": "Artist A", "url": "u_active"})
+                writer.writerow({"title": "Omitted", "artist": "Artist B", "url": "u_omitted"})
+                writer.writerow({"title": "Offchart", "artist": "Artist C", "url": "u_off"})
+
+            active = _song("u_active", 500, title="Active", artist="Artist A")
+            active["start"] = "74.50"
+            active["end"] = "89.50"
+            omitted = _song("u_omitted", 400, title="Omitted", artist="Artist B")
+            del omitted["start"]
+            del omitted["end"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                ranked = determine_badges(
+                    pre_fetch_all([active, omitted], lambda urls: {}, preserve_order=True)
+                )
+            save_run_state(ranked, csv_path)
+
+            with open(csv_path, newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                fieldnames = reader.fieldnames
+                by_url = {r["url"]: r for r in reader}
+
+            self.assertIn("start", fieldnames)
+            self.assertIn("end", fieldnames)
+            self.assertEqual(by_url["u_active"]["start"], "74.50")
+            self.assertEqual(by_url["u_active"]["end"], "89.50")
+            self.assertEqual(by_url["u_omitted"]["start"], "")
+            self.assertEqual(by_url["u_omitted"]["end"], "")
+            self.assertEqual(by_url["u_off"]["start"], "")
+            self.assertEqual(by_url["u_off"]["end"], "")
+
+    def test_adds_single_missing_clip_header_to_existing_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "partial_headers.csv"
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=["title", "artist", "url", "start"])
+                writer.writeheader()
+                writer.writerow({
+                    "title": "Updated", "artist": "Artist A", "url": "u_upd", "start": "00:01:00",
+                })
+                writer.writerow({
+                    "title": "Kept", "artist": "Artist B", "url": "u_kept", "start": "32.00",
+                })
+
+            upd = _song("u_upd", 500, title="Updated", artist="Artist A")
+            upd["start"] = "60.00"
+            upd["end"] = "75.00"
+            kept = _song("u_kept", 400, title="Kept", artist="Artist B")
+            del kept["start"]
+            del kept["end"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                ranked = determine_badges(
+                    pre_fetch_all([upd, kept], lambda urls: {}, preserve_order=True)
+                )
+            save_run_state(ranked, csv_path)
+
+            with open(csv_path, newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                fieldnames = reader.fieldnames
+                by_url = {r["url"]: r for r in reader}
+
+            self.assertIn("start", fieldnames)
+            self.assertIn("end", fieldnames)
+            self.assertEqual(by_url["u_upd"]["start"], "60.00")
+            self.assertEqual(by_url["u_upd"]["end"], "75.00")
+            self.assertEqual(by_url["u_kept"]["start"], "32.00")
+            self.assertEqual(by_url["u_kept"]["end"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

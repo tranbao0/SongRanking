@@ -267,8 +267,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
                    today: date | None = None, ranked: bool = True):
     """
     Persist current chart state to CSV:
-    - Current chart songs: update rank (list position), last_views, and when
-      ranked is True also last_rank and peak (left blank when ranked is False).
+    - Current chart songs: update rank (list position), last_views, clip
+      start/end when supplied, and when ranked is True also last_rank and peak
+      (left blank when ranked is False).
     - When views_delta_days is set, also retain views_baseline until that
       many days have passed since views_baseline_at (see
       _update_views_baseline).
@@ -292,7 +293,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             fieldnames = list(reader.fieldnames or fieldnames)
         existing_rows = {r["url"]: r for r in rows}
 
-    for col in ("last_views", "last_rank", "release_date",
+    for col in ("start", "end", "last_views", "last_rank", "release_date",
                 "views_baseline", "views_baseline_at"):
         if col not in fieldnames:
             fieldnames.append(col)
@@ -300,6 +301,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     chart_rows = []
     for song in songs:
         url = song["url"]
+        start = song.get("start").strip() if isinstance(song.get("start"), str) else ""
+        end   = song.get("end").strip()   if isinstance(song.get("end"), str)   else ""
         row = existing_rows.get(url) or {
             "rank":          song["rank"],
             "title":         song["title"],
@@ -307,8 +310,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             "url":           url,
             "peak":          song.get("peak", song["rank"]) if ranked else "",
             "is_new_entry":  "false",
-            "start":         song.get("start", "00:01:00"),
-            "end":           song.get("end",   "00:01:15"),
+            "start":         start or "00:01:00",
+            "end":           end   or "00:01:15",
             "years_on_chart": str(song["_meta"]["years_on_chart"]),
             "release_date":  song["_meta"]["release_date"],
             "last_views":    "",
@@ -320,6 +323,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["rank"]         = str(rank_map[url])
         row["title"]        = song["title"]
         row["artist"]       = song["artist"]
+        if start and end:
+            row["start"]    = start
+            row["end"]      = end
         row["last_views"]   = str(current_views)
         row["last_rank"]    = str(rank_map[url]) if ranked else ""
         row["peak"]         = str(peak_map[url]) if ranked else ""
