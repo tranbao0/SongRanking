@@ -5,6 +5,7 @@ pipeline.py so orchestration logic stays decoupled from subprocess and
 ffmpeg plumbing.
 """
 
+import glob
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from render import song_section
 from render.overlay import (
     badge_geometry, build_overlay_image, build_song_filter_complex,
     build_transition_filter_complex, extract_beat_envelope,
@@ -379,18 +381,21 @@ def _forget_duration(path: str) -> None:
 
 def _remove_raw_variant(path: str) -> None:
     _forget_duration(path)
+    targets = [path, f"{path}.window"]
     try:
-        if os.path.exists(path):
-            os.remove(path)
+        targets.extend(glob.glob(f"{glob.escape(path)}.*"))
     except OSError:
         pass
-    # Legacy beside-file window only - id-keyed window is shared.
-    beside = f"{path}.window"
-    try:
-        if os.path.exists(beside):
-            os.remove(beside)
-    except OSError:
-        pass
+    seen: set[str] = set()
+    for target in targets:
+        if target in seen:
+            continue
+        seen.add(target)
+        try:
+            if os.path.isfile(target) or os.path.islink(target):
+                os.remove(target)
+        except OSError:
+            pass
 
 
 def commit_raw_clip(src_path: str, video_id: str) -> str:
@@ -425,7 +430,7 @@ def commit_raw_clip(src_path: str, video_id: str) -> str:
     return dest
 
 
-def cached_clip(url: str) -> str | None:
+def cached_clip(url: str, max_duration: float | None = 15.0) -> str | None:
     """
     The best cached raw clip for `url` if one exists and still probes as a
     real clip, else None. Prefers the tallest `{id}_{height}p.mp4`; migrates
@@ -434,7 +439,10 @@ def cached_clip(url: str) -> str | None:
     video_id = extract_video_id(url)
     for path in list_raw_candidates(video_id):
         duration = _cached_duration(path)
-        if duration is None or not _audio_covers_clip(path, duration):
+        if duration is None:
+            continue
+        check_duration = min(duration, max_duration) if max_duration is not None else duration
+        if not _audio_covers_clip(path, check_duration):
             continue
         named_h = height_from_raw_path(path)
         probed_h = probe_height(path)
@@ -570,6 +578,8 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
         result = _download_section(url, str(tmp_path), start, end, extra_args)
         if result.returncode != 0:
             return result
+        if os.path.isfile(str(tmp_path)) and not song_section.is_valid_song_clip(str(tmp_path), duration=15.0):
+            return subprocess.CompletedProcess([], 1, "", "upgraded clip failed song-section check")
         source_seen = True
         new_height = probe_height(str(tmp_path))
         if new_height is not None and new_height > height:
@@ -590,10 +600,7 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
         if height > original_height:
             _log(f"  [rank {rank}] Upgraded raw clip {original_height}p -> {height}p")
     finally:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _remove_raw_variant(str(tmp_path))
 
     return raw_clip
 
@@ -752,15 +759,12 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
                     _duration_cache[staging] = duration
             return True
         finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+            _remove_raw_variant(tmp_path)
 
     _log(f"  [rank {rank}] Downloading clip...")
     result, _ = run_with_fallback(_attempt, clients=download_fallback_clients, cookies=cookie_args)
     if result.returncode != 0:
+        _remove_raw_variant(staging)
         raise RuntimeError(f"DOWNLOAD failed (yt-dlp exit {result.returncode}): {result.stderr[-500:]}")
 
     # Two corrective passes, leading then trailing (see _leading_silence_
@@ -836,9 +840,19 @@ class SongPiece:
     transition_after: str | None = None
 
 
+def _effective_clip_duration(path, max_duration=None):
+    full_dur = _cached_duration(path)
+    if full_dur is None:
+        return None
+    if max_duration is not None:
+        return min(full_dur, max_duration)
+    return full_dur
+
+
 def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
-                codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True):
+                codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True,
+                max_duration=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -885,7 +899,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     boundary_duration   = transition_cfg.get("duration", 1.0)
 
     try:
-        full_dur = _cached_duration(raw_clip)
+        full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
         if full_dur is None:
             raise RuntimeError(f"OVERLAY failed: rank {rank} raw clip has no readable duration (corrupt/empty download).")
         window_start = head_trim
@@ -965,9 +979,13 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     return final_clip
 
 
-def _build_transition_cmd(codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path):
+def _build_transition_cmd(
+    codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration=None,
+):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
-    dur_a = _cached_duration(clip_a)
+    dur_a = _effective_clip_duration(clip_a, max_duration=max_duration)
+    if dur_a is None:
+        raise RuntimeError(f"TRANSITION failed: {clip_a} has no readable duration.")
     return [
         "ffmpeg",
         "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
@@ -981,13 +999,19 @@ def _build_transition_cmd(codec, clip_a, clip_b, cw, ch, fps, video_transition, 
     ]
 
 
-def encode_transition(clip_a, clip_b, cw, ch, fps, out_path, codec=None, video_transition="fade", duration=1.0):
+def encode_transition(
+    clip_a, clip_b, cw, ch, fps, out_path, codec=None,
+    video_transition="fade", duration=1.0, max_duration=None,
+):
     """
     Encode the short video-only transition piece between two adjacent clips'
     bare footage (see build_transition_filter_complex).
     """
-    _run_ffmpeg(_build_transition_cmd, codec, (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path),
-                f"TRANSITION[{os.path.basename(out_path)}]")
+    _run_ffmpeg(
+        _build_transition_cmd, codec,
+        (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration),
+        f"TRANSITION[{os.path.basename(out_path)}]",
+    )
     return out_path
 
 
