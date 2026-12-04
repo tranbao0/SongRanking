@@ -73,8 +73,9 @@ CREATE TABLE IF NOT EXISTS channels (
     display_name TEXT NOT NULL,
     source       TEXT NOT NULL,
     source_ref   TEXT,
-    added_date   TEXT NOT NULL,
-    is_shared    INTEGER NOT NULL DEFAULT 0
+    added_date               TEXT NOT NULL,
+    is_shared                INTEGER NOT NULL DEFAULT 0,
+    require_confirmed_artist INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS songs (
@@ -121,6 +122,9 @@ DROP INDEX IF EXISTS idx_snapshots_video;
 """
 
 _ADD_SHARED_FLAG = "ALTER TABLE channels ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0"
+_ADD_REQUIRE_CONFIRMED_ARTIST_FLAG = (
+    "ALTER TABLE channels ADD COLUMN require_confirmed_artist INTEGER NOT NULL DEFAULT 0"
+)
 
 # Schema migrations for columns added to existing databases. SQLite's
 # ALTER TABLE ADD COLUMN has no IF NOT EXISTS form, so each runs
@@ -134,6 +138,7 @@ _MIGRATIONS = [
     # prompt, never in a deterministic tier's matching key.
     "ALTER TABLE videos ADD COLUMN tags TEXT",
     _ADD_SHARED_FLAG,
+    _ADD_REQUIRE_CONFIRMED_ARTIST_FLAG,
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every

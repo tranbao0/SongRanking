@@ -386,6 +386,38 @@ class BlockedTitleTest(unittest.TestCase):
             "Stray Kids 『“My Pace-Japanese ver.-”＆“Double Knot -Japanese ver.-”』Dance Practice Video"
         ))
 
+    def test_korean_subtitled_foreign_uploads_and_shorts_promos_are_blocked(self):
+        blocked = (
+            "[MV] 칼리 레이 젭슨 (Carly Rae Jepsen) - Run Away With Meㅣ한글자막 뮤직비디오",
+            "[한글가사 MV] 자라 라슨 (Zara Larsson) - Blue Moon",
+            "[한글 가사 MV] 리사 (LISA) - Tarantino",
+            "Artist - Song Official MV 한글 번역",
+            "테디 스윔스 (Teddy Swims) - Perfect Man (Live from Green Room Sessions) 가사 번역 라이브",
+            "Artist - Song Official MV 가사 해석",
+            "범진 (BUMJIN) - 너의 눈을 바라보면 MV #Shorts",
+            "Artist - Song Official MV #shorts",
+            "CL - 'ICONIC' M/V OUT NOW!",
+            "CL - 'ICONIC' MV OUT NOW",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+                self.assertEqual(mv_filter.video_kind(title), "other")
+
+        allowed = (
+            "[MV] LATENCY(레이턴시) _ STUPID",
+            "범진 (BUMJIN) - 너의 눈을 바라보면 (In Your Eyes) MV",
+            "CL - ‘ICONIC’ M/V",
+            "Artist - Song Official MV #shortstory",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+                self.assertTrue(is_valid_mv(title, 200))
+
 
 if __name__ == "__main__":
     unittest.main()

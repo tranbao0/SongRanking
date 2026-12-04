@@ -290,6 +290,104 @@ class ArtistIndexTest(unittest.TestCase):
             "WJSN",
         )
 
+    def test_match_blocks_song_slot_and_glossed_false_positives_while_admitting_all_title_styles(self):
+        index = song_grouping.build_artist_index(
+            _compile([
+                "Taeyang", "CL", "Rain", "SKYE", "Joo", "TripleS", "EXO", "Rescene",
+                "BAEKHYUN", "IU", "Jackson Wang", "Dean", "San E", "MAMAMOO", "DAY6", "WJSN",
+                "LE SSERAFIM", "STAYC", "TXT", "SuperM", "BTS", "IVE", "Xikers",
+            ]),
+            aliases={"BAEKHYUN", "TXT"},
+        )
+        rejected = (
+            "MV | 김태양 (TaeYang Kim) - Rather Be Alone",
+            "[MV] 아륜 (A Ryun) - cl♡ver | Official Music Video",
+            "[MV] 아륜 (A Ryun) - cl♡ver / Official Music Video",
+            "[Official Audio] 일라잇(ilight) - Rain’s Lullaby",
+            "[Official Audio] Sign of Elma - Melting Rain",
+            "[MV] 프레야 스카이 (Freya Skye) - Winter Dream",
+            "[Official Audio] 주태중(JOO TAE JOONG) - 그대로 있고 싶어라",
+            "Some Artist - Song (Feat. 김태양 (TaeYang Kim)) Official MV",
+            "A Ryun - Dancing With Rain",
+            "A Ryun - Down by Rain",
+            "A Ryun / Rain - Official Music Video",
+        )
+        for title in rejected:
+            with self.subTest(rejected=title):
+                self.assertIsNone(index.match(title))
+
+        admitted = (
+            ("LE SSERAFIM FEARLESS OFFICIAL M/V", "LE SSERAFIM"),
+            ("[🌈Color Coded Lyric] BEBE - STAYC ステイシー 스테이씨 | KBS WORLD TV", "STAYC"),
+            ("'Guilty - YEONJUN (Original Song: 태민(TAEMIN))' stage @ PRESENT X TOGETHER | T:TIME | TXT", "TXT"),
+            ("MV / 서다현 (tripleS) - Like You / 러브 와이파이 궁 OST Part.1", "TripleS"),
+            ("MV | 서다현 (tripleS) - Like You | 러브 와이파이 궁 OST Part.1", "TripleS"),
+            ("ZHOUMI 조미 'Rewind (feat. 찬열 of EXO)' MV", "EXO"),
+            ("[MV] HANHAE(한해), Moon Se Yoon(문세윤) _ Love Again (feat. 제나 of RESCENE)", "Rescene"),
+            ("[MV] 우주소녀 더 블랙 (WJSN THE BLACK) - Easy", "WJSN"),
+            ("[MV] Solar(솔라) (MAMAMOO(마마무)) _ EXIT", "MAMAMOO"),
+            ("[MV] Singer(가수) _ Song(노래) (Feat. WONPIL(원필)(DAY6))", "DAY6"),
+            ("[MV] BOL4(볼빨간사춘기) _ Leo(나비와 고양이) (feat. BAEKHYUN(백현))", "BAEKHYUN"),
+            ("[MV] 케이윌(K.will) - 가슴이 뛴다 (My heart beating) with 아이유(IU), 이준(Mblaq Joon)", "IU"),
+            ('BOY STORY "Too Busy (Feat. Jackson Wang(王嘉尔))" M/V', "Jackson Wang"),
+            ("정기고(Junggigo) Feat. Zion.T, Crush, DEAN _ 일주일(247) Music Video", "Dean"),
+            ('알파벳(Rphabet) Feat. San E "Black Suit" MV', "San E"),
+            ("Artist - Song (Prod. by IU) Official MV", "IU"),
+            ("[EN-TER key] 'Drunk-Dazed' Stage CAM - SuperM (슈퍼엠)", "SuperM"),
+            ("Official MV - BTS", "BTS"),
+            ("THE SQUAD / IVE - Renegade MV", "IVE"),
+            ("'JUST FOR FUN' Live Clip / xikers(싸이커스) 민재 & 수민 & 예찬", "Xikers"),
+        )
+        for title, expected in admitted:
+            with self.subTest(admitted=title):
+                self.assertEqual(index.match(title), expected)
+
+        self.assertIsNone(index.match_performer("A Ryun / Rain - Official Music Video"))
+        self.assertEqual(index.match_performer("THE SQUAD / IVE - Renegade MV"), "IVE")
+        self.assertEqual(
+            index.match_performer("MV / 서다현 (tripleS) - Like You / 러브 와이파이 궁 OST Part.1"),
+            "TripleS",
+        )
+        self.assertEqual(
+            index.match_performer("MV | 서다현 (tripleS) - Like You | 러브 와이파이 궁 OST Part.1"),
+            "TripleS",
+        )
+
+    def test_match_slot_prefers_tracked_artist_over_earlier_alias_form(self):
+        patterns = song_grouping.ArtistPatterns(
+            [
+                ("A.C.E", song_grouping.artist_pattern("A.C.E")),
+                ("Forestella", song_grouping.artist_pattern("Forestella")),
+                ("Tomorrow X Together", song_grouping.artist_pattern("Tomorrow X Together")),
+                ("ACE", song_grouping.artist_pattern("ACE", ("에이스 (ACE)", "ACE(에이스)", "에이스(ACE)"))),
+                ("TXT", song_grouping.artist_pattern("TXT")),
+            ],
+            aliases={"ACE", "TXT"},
+            match_terms={"ACE": ("에이스 (ACE)", "ACE(에이스)", "에이스(ACE)")},
+        )
+        index = song_grouping.build_artist_index(patterns)
+
+        self.assertEqual(
+            index.match_performer("[MV] A.C.E(에이스) _ Favorite Boys(도깨비)"),
+            "A.C.E",
+        )
+        self.assertEqual(
+            index.match_performer("A.C.E(에이스) / Forestella - Song MV"),
+            "A.C.E",
+        )
+        self.assertEqual(
+            index.match("에이스 (ACE) - MALA BACHATA Official M/V"),
+            "ACE",
+        )
+        self.assertEqual(
+            index.match_performer("에이스 (ACE) - MALA BACHATA Official M/V"),
+            "A.C.E",
+        )
+        self.assertEqual(
+            index.match_performer("TXT (투모로우바이투게더) 'Sweet Dreams' Official MV"),
+            "TXT",
+        )
+
     def test_build_artist_index_is_idempotent(self):
         index = song_grouping.build_artist_index(_compile(_ARTIST_NAMES))
         self.assertIs(song_grouping.build_artist_index(index), index)

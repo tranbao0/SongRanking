@@ -358,12 +358,33 @@ _LEADING_FORMAT_PAREN_RE = re.compile(
     r"performance\s+m/?v|golden\s+stage|audio)\s*\)\s*",
     re.IGNORECASE,
 )
+_PIPE_CHAR_RE = re.compile(r"[|｜ㅣ]")
 _PIPE_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*")
+_SPACED_SLASH_RE = re.compile(r"\s+/\s+")
+_STANDALONE_M_END_RE = re.compile(r"(?<![A-Za-z0-9])[Mm]$")
+_STANDALONE_V_START_RE = re.compile(r"^[Vv](?![A-Za-z0-9])")
 _SPACED_DASH_RE = re.compile(r"\s+[-–\u2014]\s+")
 _SONG_DELIM_RE = re.compile(r"\s+_|_\s+|(?<=[\w\)])_(?=\S)|[♬♪]|(?<![A-Za-z0-9])['‘’\"“”「『]")
 _TRAILING_BRACKET_RE = re.compile(r"(?:\s*\[[^\]]*\])+\s*$")
 _INLINE_FEAT_CUT_RE = re.compile(r"(?<!\w)(?:feat|ft|prod|with)\.?(?!\w).*$", re.IGNORECASE)
 _INLINE_OF_CUT_RE = re.compile(r"(?<!\w)of(?!\w).*$", re.IGNORECASE)
+_FORMAT_HEADER_RE = re.compile(
+    r"^(?:(?:official|special|full|4k|hd)\s+)*"
+    r"(?:m\s*/\s*v|mv|music\s+video|official\s+video|live(?:\s+clip)?|"
+    r"official\s+audio|audio|performance(?:\s+video)?|dance\s+practice|"
+    r"lyric(?:\s+video)?|visualizer|stage(?:\s+clip)?|clip)$",
+    re.IGNORECASE,
+)
+_RHS_FORMAT_SUFFIX_RE = re.compile(
+    r"\s+(?:official\s+)?(?:m\s*/\s*v|mv|music\s+video|video|audio|"
+    r"lyric(?:s)?\s+video|live\s+clip|dance\s+practice|"
+    r"performance(?:\s+video)?|stage(?:\s+(?:clip|cam|video))?|visualizer)\b.*$",
+    re.IGNORECASE,
+)
+_DASH_INLINE_CREDIT_RE = re.compile(
+    r"(?:(?<!\w)(?:feat|ft|prod)\.?(?:\s*&\s*feat\.?)?\s+|(?<=[)'’”\"\u3131-\uD7A3])\s+with\b)",
+    re.IGNORECASE,
+)
 _RELEASE_SUFFIX_RE = re.compile(
     r"\s+(?:(?:1st|2nd|3rd|\d+th|debut|digital|special|pre-?release|mini|full|repackage)\s+)*"
     r"(?:single|album|ep|track|song|unit|video|performance\s+video|special\s+video|"
@@ -409,20 +430,163 @@ def _glossed_name_spans(title: str, include_paren: bool = False) -> list[tuple[i
     return spans
 
 
-def _song_slot_mention(title: str, hit: re.Match) -> _Mention:
+def _top_level_matches(text: str, pattern: re.Pattern, *, exclude_mv_slash: bool = False) -> list[re.Match]:
+    quote_spans = [(m.start(1), m.end(1)) for m in _QUOTED_SONG.finditer(text)]
+    matches: list[re.Match] = []
+    paren_depth = 0
+    bracket_depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            i += 1
+        elif ch == "[":
+            bracket_depth += 1
+            i += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+            i += 1
+        elif paren_depth == 0 and bracket_depth == 0:
+            match = pattern.match(text, i)
+            if match and not any(qs <= i < qe for qs, qe in quote_spans):
+                if exclude_mv_slash:
+                    left = text[:match.start()]
+                    right = text[match.end():]
+                    if _STANDALONE_M_END_RE.search(left) and _STANDALONE_V_START_RE.match(right):
+                        i += 1
+                        continue
+                matches.append(match)
+                i = match.end()
+                continue
+            i += 1
+        else:
+            i += 1
+    return matches
+
+
+def _is_format_header(text: str) -> bool:
+    remainder = text.strip()
+    while True:
+        m_brkt = _LEADING_BRACKET_RE.match(remainder)
+        if m_brkt:
+            remainder = remainder[m_brkt.end():].strip()
+            continue
+        m_paren = _LEADING_FORMAT_PAREN_RE.match(remainder)
+        if m_paren:
+            remainder = remainder[m_paren.end():].strip()
+            continue
+        break
+    return not remainder or bool(_FORMAT_HEADER_RE.fullmatch(remainder))
+
+
+def _rhs_matches_artist(rhs: str, name: str) -> bool:
+    slot = _TRAILING_BRACKET_RE.sub("", rhs).strip()
+    slot = _RHS_FORMAT_SUFFIX_RE.sub("", slot).strip()
+    slot = _RELEASE_SUFFIX_RE.sub("", slot).strip()
+    if not slot:
+        return False
+    norm_name = normalize_text(name)
+    name_sk = _space_key(norm_name)
+    name_ck = _compact_key(norm_name)
+    name_lower = norm_name.lower()
+    subunit_prefix = name_lower + "-"
+    the_subunit_prefix = name_lower + " the "
+    units = _split_top_level_collab(slot) or [slot]
+    for unit in units:
+        for form in _unit_candidate_forms(unit):
+            if _space_key(form) == name_sk or (name_ck and _compact_key(form) == name_ck):
+                return True
+            form_lower = form.lower()
+            if len(form) > len(subunit_prefix) and form_lower.startswith(subunit_prefix):
+                return True
+            if len(form) > len(the_subunit_prefix) and form_lower.startswith(the_subunit_prefix):
+                return True
+    return False
+
+
+def _song_slot_mention(title: str, hit: re.Match, name: str | None = None) -> _Mention:
     for quote in _QUOTED_SONG.finditer(title):
         if quote.start(1) <= hit.start() and hit.end() <= quote.end(1):
             prefix = title[quote.start(1):hit.start()]
             return _Mention.CREDIT if _is_credited(title, prefix, hit) else _Mention.NONE
 
-    separator = title.find(" _ ")
-    if separator == -1 or hit.start() <= separator:
-        return _Mention.MAIN
-    prefix = title[separator + 3:hit.start()]
-    open_group = prefix.count("(") > prefix.count(")")
-    if open_group and _is_credited(title, prefix, hit):
-        return _Mention.CREDIT
-    return _Mention.NONE
+    seg_start = 0
+    seg_end = len(title)
+    for sep in _PIPE_CHAR_RE.finditer(title):
+        if sep.end() <= hit.start():
+            seg_start = sep.end()
+        elif sep.start() >= hit.end():
+            seg_end = sep.start()
+            break
+    seg = title[seg_start:seg_end]
+    rel_start = hit.start() - seg_start
+    rel_end = hit.end() - seg_start
+
+    separator = seg.find(" _ ")
+    if separator != -1 and rel_start > separator:
+        prefix = seg[separator + 3:rel_start]
+        open_group = prefix.count("(") > prefix.count(")")
+        if open_group and _is_credited(title, prefix, hit):
+            return _Mention.CREDIT
+        return _Mention.NONE
+
+    slashes = _top_level_matches(seg, _SPACED_SLASH_RE, exclude_mv_slash=True)
+    dashes = _top_level_matches(seg, _SPACED_DASH_RE)
+    after_hit = seg[rel_end:]
+    has_following_song_delim = bool(" _ " in after_hit or _QUOTED_SONG.search(after_hit))
+    if not has_following_song_delim:
+        for dash in dashes:
+            if dash.start() >= rel_end:
+                rhs_end = len(seg)
+                for s in slashes:
+                    if dash.end() <= s.start() < rhs_end:
+                        rhs_end = s.start()
+                        break
+                if not _is_format_header(seg[dash.end():rhs_end]):
+                    has_following_song_delim = True
+                break
+
+    for slash in slashes:
+        if slash.end() <= rel_start:
+            left = seg[:slash.start()]
+            if _is_format_header(left) or _QUOTED_SONG.search(left) or has_following_song_delim:
+                continue
+            prefix = seg[slash.end():rel_start]
+            open_group = prefix.count("(") > prefix.count(")") or prefix.count("[") > prefix.count("]")
+            if open_group and _is_credited(title, prefix, hit):
+                return _Mention.CREDIT
+            return _Mention.NONE
+
+    prev_dash = None
+    next_dash = None
+    for dash in dashes:
+        if dash.end() <= rel_start:
+            prev_dash = dash
+        elif dash.start() >= rel_end:
+            next_dash = dash
+            break
+
+    if prev_dash is not None:
+        rhs_end = next_dash.start() if next_dash is not None else len(seg)
+        for slash in slashes:
+            if rel_end <= slash.start() < rhs_end:
+                rhs_end = slash.start()
+                break
+        rhs = seg[prev_dash.end():rhs_end]
+        if name is not None and _rhs_matches_artist(rhs, name):
+            return _Mention.MAIN
+        prefix = seg[prev_dash.end():rel_start]
+        open_group = prefix.count("(") > prefix.count(")") or prefix.count("[") > prefix.count("]")
+        if (open_group and _is_credited(title, prefix, hit)) or _DASH_INLINE_CREDIT_RE.search(prefix):
+            return _Mention.CREDIT
+        return _Mention.NONE
+
+    return _Mention.MAIN
 
 
 def _is_credited(title: str, prefix: str, hit: re.Match) -> bool:
@@ -452,12 +616,17 @@ def _is_glossed_name_match(
     if not covering_names:
         return True
     norm_name = normalize_text(name)
+    name_lower = norm_name.lower()
     name_key = _NAME_PUNCTUATION.sub("", norm_name).lower()
-    subunit_prefix = norm_name.lower() + "-"
+    subunit_prefix = name_lower + "-"
+    the_subunit_prefix = name_lower + " the "
     for unit in covering_names:
         if _NAME_PUNCTUATION.sub("", unit).lower() == name_key:
             return True
-        if len(unit) > len(subunit_prefix) and unit.lower().startswith(subunit_prefix):
+        unit_lower = unit.lower()
+        if len(unit) > len(subunit_prefix) and unit_lower.startswith(subunit_prefix):
+            return True
+        if len(unit) > len(the_subunit_prefix) and unit_lower.startswith(the_subunit_prefix):
             return True
     return False
 
@@ -468,11 +637,11 @@ def _classify_artist_mention(
     first_credit = None
     spans = None
     for hit in pattern.finditer(title):
-        song_slot = _song_slot_mention(title, hit)
+        song_slot = _song_slot_mention(title, hit, name=name)
         if song_slot is _Mention.NONE:
             continue
         if spans is None:
-            spans = _glossed_name_spans(title, include_paren=is_alias)
+            spans = _glossed_name_spans(title, include_paren=True)
         if not _is_glossed_name_match(name, title, hit, spans):
             continue
         if song_slot is _Mention.MAIN and not _has_open_credit(title, hit.start()):
@@ -602,6 +771,20 @@ def _unit_candidate_forms(unit: str) -> list[str]:
     return forms
 
 
+def _split_at_matches(text: str, matches: list[re.Match]) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    for match in matches:
+        segment = text[start:match.start()].strip()
+        if segment:
+            parts.append(segment)
+        start = match.end()
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
     text = normalize_text(title).strip()
     text = _TRAILING_HANDLE_RE.sub("", text).strip()
@@ -620,21 +803,42 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
             continue
         break
 
+    slashes = _top_level_matches(text, _SPACED_SLASH_RE, exclude_mv_slash=True)
+    if slashes and _is_format_header(text[:slashes[0].start()]):
+        text = text[slashes[0].end():].strip()
+
     pipe_parts = [p.strip() for p in _PIPE_SPLIT_RE.split(text) if p.strip()]
     first_pipe = pipe_parts[0] if pipe_parts else ""
     primary: list[str] = []
     secondary: list[str] = []
     if first_pipe:
-        delim = _SONG_DELIM_RE.search(first_pipe)
-        lead = first_pipe[:delim.start()].strip() if delim else first_pipe
+        trimmed_first = first_pipe
+        first_dashes = _top_level_matches(trimmed_first, _SPACED_DASH_RE)
+        if first_dashes and _is_format_header(trimmed_first[first_dashes[-1].end():]):
+            trimmed_first = trimmed_first[:first_dashes[-1].start()].strip()
+
+        delim = _SONG_DELIM_RE.search(trimmed_first)
+        lead = trimmed_first[:delim.start()].strip() if delim else trimmed_first
         if lead:
-            dash_parts = _SPACED_DASH_RE.split(lead)
-            if len(dash_parts) >= 2:
+            lead_dashes = _top_level_matches(lead, _SPACED_DASH_RE)
+            if lead_dashes:
                 primary.append(lead)
-                if dash_parts[0].strip():
-                    primary.append(dash_parts[0].strip())
+                artist_lead = lead[:lead_dashes[0].start()].strip()
+                if artist_lead:
+                    primary.append(artist_lead)
+                    lead_slashes = _top_level_matches(artist_lead, _SPACED_SLASH_RE, exclude_mv_slash=True)
+                    if lead_slashes:
+                        primary.extend(_split_at_matches(artist_lead, lead_slashes))
             else:
-                primary.append(lead)
+                lead_slashes = _top_level_matches(lead, _SPACED_SLASH_RE, exclude_mv_slash=True)
+                if lead_slashes and not delim:
+                    before_slash = lead[:lead_slashes[0].start()].strip()
+                    if before_slash:
+                        primary.append(before_slash)
+                else:
+                    primary.append(lead)
+                    if lead_slashes:
+                        primary.extend(_split_at_matches(lead, lead_slashes))
             if ": " in lead:
                 after_colon = lead.split(": ", 1)[1].strip()
                 if after_colon:
@@ -644,14 +848,25 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
         for seg in (pipe_parts[1], *(pipe_parts[-1:] if len(pipe_parts) >= 3 else ())):
             secondary.append(seg)
             delim = _SONG_DELIM_RE.search(seg)
-            if delim and seg[:delim.start()].strip():
-                secondary.append(seg[:delim.start()].strip())
+            seg_lead = seg[:delim.start()].strip() if delim else seg
+            if seg_lead and seg_lead != seg:
+                secondary.append(seg_lead)
+            if seg_lead:
+                seg_dash = _SPACED_DASH_RE.split(seg_lead)
+                if len(seg_dash) >= 2 and seg_dash[0].strip():
+                    secondary.append(seg_dash[0].strip())
     if first_pipe:
         dash_parts = _SPACED_DASH_RE.split(first_pipe)
         if len(dash_parts) >= 2:
             left_of_last = " - ".join(dash_parts[:-1])
             if _QUOTED_SONG.search(left_of_last):
                 secondary.append(dash_parts[-1].strip())
+        first_slashes = _top_level_matches(first_pipe, _SPACED_SLASH_RE, exclude_mv_slash=True)
+        for slash in first_slashes:
+            if _QUOTED_SONG.search(first_pipe[:slash.start()]):
+                right = first_pipe[slash.end():].strip()
+                if right:
+                    secondary.append(right)
     secondary.extend(leading_brackets)
     return primary, secondary
 
@@ -779,10 +994,10 @@ class _ArtistIndex:
                     return False, name
                 if best_alias is None:
                     best_alias = (True, name)
-                break
         return best_alias
 
     def _match_slot(self, slot: str) -> tuple[bool, str] | None:
+        best_alias = None
         for candidate in (
             slot,
             _cut_top_level(slot, _INLINE_FEAT_CUT_RE),
@@ -792,21 +1007,34 @@ class _ArtistIndex:
                 continue
             for form in _unit_candidate_forms(candidate):
                 hit = self._match_whole_form(form)
-                if hit is not None:
-                    return hit
+                if hit is None:
+                    continue
+                is_alias, name = hit
+                if not is_alias:
+                    return False, name
+                if best_alias is None:
+                    best_alias = (True, name)
         cleaned = _cut_top_level(_cut_top_level(slot, _INLINE_FEAT_CUT_RE), _INLINE_OF_CUT_RE)
         if not cleaned:
-            return None
+            return best_alias
         hit = self._match_collab(cleaned)
         if hit is not None:
-            return hit
+            is_alias, name = hit
+            if not is_alias:
+                return False, name
+            if best_alias is None:
+                best_alias = (True, name)
         outer, parens = _strip_balanced_parens(cleaned)
         if not _LATIN_OR_DIGIT_RE.search(outer):
             for inner in parens:
                 hit = self._match_collab(inner)
                 if hit is not None:
-                    return hit
-        return None
+                    is_alias, name = hit
+                    if not is_alias:
+                        return False, name
+                    if best_alias is None:
+                        best_alias = (True, name)
+        return best_alias
 
     def match(self, title: str) -> str | None:
         """First confirmed artist mentioned in the title (main mentions before credits)."""
@@ -840,6 +1068,7 @@ class _ArtistIndex:
         """Confirmed main performer when the title's performer slot as a whole names that act."""
         if not self._patterns:
             return None
+        title = normalize_text(title)
         try:
             return self._performer_memo[title]
         except KeyError:

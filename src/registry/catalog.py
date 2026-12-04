@@ -35,6 +35,7 @@ see that function's docstring.
 """
 
 import json
+import re
 from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
@@ -55,6 +56,16 @@ _PAGE_LOG_INTERVAL = 10
 # artists' own uploads are lost from shared channels as a result, which is
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _validate_published_after(published_after: str | None) -> str | None:
+    if published_after is None:
+        return None
+    if not isinstance(published_after, str) or not _ISO_DATE_RE.fullmatch(published_after):
+        raise ValueError(f"published_after must use YYYY-MM-DD format, got {published_after!r}")
+    date.fromisoformat(published_after)
+    return published_after
 
 
 def _channel_status(youtube, channel_id: str) -> tuple[str | None, int | None]:
@@ -123,12 +134,20 @@ def _prefetch_channel_statuses(youtube, channel_ids: list[str]) -> dict[str, tup
     return statuses
 
 
-def _list_new_uploads(youtube, playlist_id: str, known_video_ids: set[str]) -> list[dict]:
+def _list_new_uploads(
+    youtube,
+    playlist_id: str,
+    known_video_ids: set[str],
+    *,
+    published_after: str | None = None,
+    stop_on_known: bool = True,
+) -> list[dict]:
     """
     Paginate playlistItems.list, returning [{video_id, title, published_at}]
-    for videos not already in `known_video_ids`. Stops as soon as a known
-    video is reached rather than walking the channel's full history.
+    for videos not already in `known_video_ids`. Stops when an upload predates
+    `published_after` or, when `stop_on_known` is true, on the first known video.
     """
+    published_after = _validate_published_after(published_after)
     videos, page_token, page_num = [], None, 0
     while True:
         response = youtube.playlistItems().list(
@@ -139,21 +158,27 @@ def _list_new_uploads(youtube, playlist_id: str, known_video_ids: set[str]) -> l
         if page_num % _PAGE_LOG_INTERVAL == 0:
             print(f"    ...page {page_num} ({len(videos)} new video(s) so far, still paginating)")
 
-        hit_known = False
+        stop = False
         for item in response.get("items", []):
-            snippet  = item["snippet"]
+            snippet = item["snippet"]
+            published_at = snippet["publishedAt"]
+            if published_after is not None and published_at[:10] < published_after:
+                stop = True
+                break
             video_id = snippet["resourceId"]["videoId"]
             if video_id in known_video_ids:
-                hit_known = True
-                break
+                if stop_on_known:
+                    stop = True
+                    break
+                continue
             videos.append({
                 "video_id":     video_id,
                 "title":        snippet["title"],
-                "published_at": snippet["publishedAt"],
+                "published_at": published_at,
             })
 
         page_token = response.get("nextPageToken")
-        if hit_known or not page_token:
+        if stop or not page_token:
             break
     return videos
 
@@ -356,6 +381,7 @@ def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rej
 
 def _sync_manual_video_channel(
     conn, youtube, channel_id: str, genre: str, sibling_channel_ids: list[str],
+    *, use_ai: bool = True,
 ) -> int:
     """
     Fetch only this channel's individually pinned videos (discovery.py's
@@ -409,7 +435,8 @@ def _sync_manual_video_channel(
 
     ai_rejected: set[str] = set()
     song_map = song_grouping.group_channel_videos(
-        conn, channel_id, existing + sibling_existing, new_video_dicts, rejected_out=ai_rejected,
+        conn, channel_id, existing + sibling_existing, new_video_dicts,
+        rejected_out=ai_rejected, use_ai=use_ai,
     )
     upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
     conn.commit()
@@ -421,6 +448,7 @@ def _sync_channel(
     manual_video_siblings: dict[str, list[str]],
     channel_statuses: dict[str, tuple[str | None, int | None]],
     artist_index_by_genre, no_artist_index, channels_by_genre,
+    *, published_after: str | None = None, use_ai: bool = True,
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
@@ -439,6 +467,7 @@ def _sync_channel(
         if row["source"] == "manual_video":
             added = _sync_manual_video_channel(
                 conn, youtube, channel_id, row["genre"], manual_video_siblings[row["genre"]],
+                use_ai=use_ai,
             )
             _mark_synced(conn, channel_id, None)
             print(f"  {progress} {channel_id}: pinned video(s) checked, {added} new upserted")
@@ -466,7 +495,10 @@ def _sync_channel(
             _mark_synced(conn, channel_id, video_count)
             return 0
 
-        if video_count is not None and video_count == row["last_known_video_count"]:
+        backfill_shared = bool(
+            published_after and row["is_shared"] and not row["require_confirmed_artist"]
+        )
+        if not backfill_shared and video_count is not None and video_count == row["last_known_video_count"]:
             print(f"  {progress} {channel_id}: unchanged ({video_count} videos), skipped")
             conn.execute(
                 "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
@@ -475,8 +507,11 @@ def _sync_channel(
             conn.commit()
             return 0
 
-        print(f"  {progress} {channel_id}: video count changed "
-              f"({row['last_known_video_count']} -> {video_count}), walking new uploads...")
+        if backfill_shared and video_count == row["last_known_video_count"]:
+            print(f"  {progress} {channel_id}: backfilling shared uploads since {published_after}...")
+        else:
+            print(f"  {progress} {channel_id}: video count changed "
+                  f"({row['last_known_video_count']} -> {video_count}), walking new uploads...")
 
         existing = _existing_videos(conn, channel_id)
         known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
@@ -487,7 +522,14 @@ def _sync_channel(
         )
         artist_channels = channels_by_genre.get(row["genre"], {})
 
-        new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
+        stop_on_known = not backfill_shared
+        if published_after is not None or not stop_on_known:
+            new_uploads = _list_new_uploads(
+                youtube, playlist_id, known_ids,
+                published_after=published_after, stop_on_known=stop_on_known,
+            )
+        else:
+            new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
         for upload in new_uploads:
             upload["title"] = normalize_text(upload["title"])
         new_mvs = []
@@ -510,7 +552,7 @@ def _sync_channel(
             for upload in new_uploads:
                 (blocked if is_blocked_title(upload["title"], channel_name=channel_name) else candidates).append(upload)
 
-            if row["is_shared"]:
+            if row["is_shared"] and row["require_confirmed_artist"]:
                 before = len(candidates)
                 candidates = [v for v in candidates if shared_index.match(v["title"]) is not None]
                 if len(candidates) != before:
@@ -553,7 +595,7 @@ def _sync_channel(
         song_map = song_grouping.group_channel_videos(
             conn, channel_id, existing, new_video_dicts,
             artist_patterns=shared_index, artist_home_channels=artist_channels,
-            rejected_out=ai_rejected, primary_channel_id=primary,
+            rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
         )
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
@@ -589,7 +631,13 @@ def _sync_channel(
         return None
 
 
-def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None = None) -> int:
+def sync_videos(
+    channel_ids: list[str] | None = None,
+    genres: list[str] | None = None,
+    *,
+    published_after: str | None = None,
+    use_ai: bool = True,
+) -> int:
     """
     Discover new uploads for the given channels (all tracked channels,
     oldest-synced-first, if neither scope is given), filter to official
@@ -613,9 +661,13 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
     every tracked channel.
     Returns the number of new videos upserted.
     """
+    published_after = _validate_published_after(published_after)
     conn = db.get_connection()
     try:
-        query = "SELECT channel_id, genre, display_name, source, is_shared, last_known_video_count FROM channels"
+        query = (
+            "SELECT channel_id, genre, display_name, source, is_shared, "
+            "require_confirmed_artist, last_known_video_count FROM channels"
+        )
         clauses: list = []
         params: list = []
         if channel_ids is not None:
@@ -679,6 +731,7 @@ def sync_videos(channel_ids: list[str] | None = None, genres: list[str] | None =
                 added = _sync_channel(
                     conn, youtube, row, progress, manual_video_siblings, channel_statuses,
                     artist_index_by_genre, no_artist_index, channels_by_genre,
+                    published_after=published_after, use_ai=use_ai,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")

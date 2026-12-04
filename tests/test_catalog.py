@@ -1,10 +1,11 @@
 """Checks artist lookup and existing uploads across channels."""
 
 import unittest
+from unittest import mock
 
 from .context import make_db, add_channel, add_video
 
-from registry import catalog, song_grouping
+from registry import catalog, db, song_grouping
 
 
 def _names(patterns_by_genre):
@@ -207,6 +208,128 @@ class ConfirmedArtistsTest(unittest.TestCase):
         self.assertEqual(index.match_performer("JOY 조이 '안녕 (Hello)' MV"), "JOY")
         self.assertEqual(index.match_performer("NCT U 엔시티 유 'BOSS' Dance Practice"), "NCT U")
         self.assertEqual(channels["kpop"]["NCT U"], ["UC_nct"])
+
+    def test_txt_ace_and_svt_aliases_resolve_to_tracked_artists(self):
+        add_channel(self.conn, "UC_txt", "kpop", "Tomorrow X Together", "wikidata")
+        add_channel(self.conn, "UC_ace", "kpop", "A.C.E", "wikidata")
+        add_channel(self.conn, "UC_svt", "kpop", "Seventeen", "wikidata")
+        self.conn.commit()
+
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+
+        self.assertEqual(index.match("TXT (투모로우바이투게더) 'Sweet Dreams' Official MV"), "TXT")
+        self.assertEqual(channels["kpop"]["TXT"], ["UC_txt"])
+        self.assertEqual(index.match("에이스 (ACE) - MALA BACHATA Official M/V"), "ACE")
+        self.assertEqual(index.match("ACE(에이스) - MALA BACHATA Official M/V"), "ACE")
+        self.assertIsNone(index.match("Other Artist - Ace of Spades Official MV"))
+        self.assertEqual(channels["kpop"]["ACE"], ["UC_ace"])
+        self.assertEqual(index.match("SVT (세븐틴) 'Super' Official MV"), "SVT")
+        self.assertEqual(channels["kpop"]["SVT"], ["UC_svt"])
+
+    def test_shared_match_and_ace_collab_anchor_via_confirmed_artists(self):
+        for cid, name in (
+            ("UC_taeyang", "Taeyang"),
+            ("UC_cl", "CL"),
+            ("UC_rain", "Rain"),
+            ("UC_triples", "TripleS"),
+            ("UC_wjsn", "WJSN"),
+            ("UC_exo", "EXO"),
+            ("UC_rescene", "Rescene"),
+            ("UC_ace", "A.C.E"),
+            ("UC_forestella", "Forestella"),
+            ("UC_lsf", "LE SSERAFIM"),
+            ("UC_stayc", "STAYC"),
+            ("UC_txt", "Tomorrow X Together"),
+        ):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+        self.conn.commit()
+
+        patterns, channels = catalog._confirmed_artists(self.conn)
+        index = song_grouping.build_artist_index(patterns["kpop"])
+
+        for rejected in (
+            "MV | 김태양 (TaeYang Kim) - Rather Be Alone",
+            "[MV] 아륜 (A Ryun) - cl♡ver | Official Music Video",
+            "A Ryun - Dancing With Rain",
+            "A Ryun - Down by Rain",
+            "A Ryun / Rain - Official Music Video",
+        ):
+            with self.subTest(rejected=rejected):
+                self.assertIsNone(index.match(rejected))
+
+        self.assertEqual(
+            index.match("MV / 서다현 (tripleS) - Like You / 러브 와이파이 궁 OST Part.1"),
+            "TripleS",
+        )
+        self.assertEqual(
+            index.match("MV | 서다현 (tripleS) - Like You | 러브 와이파이 궁 OST Part.1"),
+            "TripleS",
+        )
+        self.assertEqual(index.match("[MV] 우주소녀 더 블랙 (WJSN THE BLACK) - Easy"), "WJSN")
+        self.assertEqual(index.match("ZHOUMI 조미 'Rewind (feat. 찬열 of EXO)' MV"), "EXO")
+        self.assertEqual(
+            index.match("[MV] HANHAE(한해), Moon Se Yoon(문세윤) _ Love Again (feat. 제나 of RESCENE)"),
+            "Rescene",
+        )
+        self.assertEqual(index.match("LE SSERAFIM FEARLESS OFFICIAL M/V"), "LE SSERAFIM")
+        self.assertEqual(
+            index.match("[🌈Color Coded Lyric] BEBE - STAYC ステイシー 스테이씨 | KBS WORLD TV"),
+            "STAYC",
+        )
+        self.assertEqual(
+            index.match("'Guilty - YEONJUN (Original Song: 태민(TAEMIN))' stage @ PRESENT X TOGETHER | T:TIME | TXT"),
+            "TXT",
+        )
+
+        collab = "[MV] A.C.E(에이스),SHY(손호영),Forestella(포레스텔라) _ Christmas Time"
+        self.assertEqual(index.match(collab), "A.C.E")
+        self.assertEqual(index.match_performer(collab), "A.C.E")
+        self.assertEqual(index.match("에이스 (ACE) - MALA BACHATA Official M/V"), "ACE")
+        self.assertEqual(channels["kpop"]["ACE"], ["UC_ace"])
+
+    def test_starship_slash_collab_upload_merges_into_seeded_ive_song(self):
+        conn = make_db(keep_open=True)
+        self.addCleanup(conn.really_close)
+        add_channel(conn, "UC_ive", "kpop", "IVE", "wikidata")
+        add_channel(conn, "UC_starship", "kpop", "Starship Entertainment", "manual")
+        conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 0 "
+            "WHERE channel_id = 'UC_starship'"
+        )
+        conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_ive', 'THE SQUAD / IVE - Renegade (Official Audio)', '2026-12-01')"
+        )
+        add_video(
+            conn, "ive_audio", "UC_ive",
+            title="THE SQUAD / IVE - Renegade (Official Audio)",
+            published_at="2026-12-01T00:00:00Z",
+            song_id=1,
+        )
+        conn.commit()
+
+        uploads = [{
+            "video_id": "Zsxo-9dW_2Y",
+            "title": "THE SQUAD / IVE - Renegade MV",
+            "published_at": "2026-12-02T00:00:00Z",
+        }]
+
+        with mock.patch.object(db, "get_connection", return_value=conn), \
+             mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses",
+                               return_value={"UC_starship": ("PL_starship", 2403)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details",
+                               return_value={"Zsxo-9dW_2Y": {"duration": 200, "tags": []}}), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_starship"], use_ai=False)
+
+        self.assertEqual(added, 1)
+        songs = conn.execute("SELECT song_id, channel_id FROM songs").fetchall()
+        self.assertEqual([(r["song_id"], r["channel_id"]) for r in songs], [(1, "UC_ive")])
+        row = conn.execute("SELECT song_id FROM videos WHERE video_id = 'Zsxo-9dW_2Y'").fetchone()
+        self.assertEqual(row["song_id"], 1)
 
 
 if __name__ == "__main__":

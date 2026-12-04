@@ -42,6 +42,13 @@ Rules:
 - Artist name: keep only the group or artist name. Remove label prefixes/suffixes \
 like "HYBE LABELS", "HYBE LABELS and", "JYP Entertainment", "SM Entertainment", \
 "YG Entertainment", "Big Hit Music", and similar. Remove "Official" or "and X more".
+- Distributor and label uploader channels: when the artist field is a distributor or \
+label channel name (such as "1theK", "Stone Music Entertainment", "GENIE MUSIC", \
+"SUPER SOUND Bugs!", "VLENDING", "THEBLACKLABEL", "Brand New Music", "SMTOWN", \
+"Starship Entertainment", "AMOEBACULTURE", "AOMG", "Mystic Story", "BPM Entertainment", \
+"HIGH UP Entertainment", "RBW", "DSPmedia", "FNCEnt", "Warner Music Korea", \
+"DanalEntertainment", "Mirrorball Music", or "POCLANOS"), extract the performing \
+artist from the video title so the artist field names the performer.
 - Keep Korean characters exactly as-is.
 - If you cannot determine a clean title, return the original unchanged.
 - Be particularly careful with upload channel name versus artist name; if the artist is fictional, KEEP THE ARTIST NAME

@@ -18,12 +18,14 @@
 - channel_id: UC3IZKseVpdzPSBaWxBxundA
   display_name: HYBE LABELS
   shared: true
+  require_confirmed_artist: true
 - channel_id: UCQdq-lqPEq_yZ_wP_kuVB9Q
   display_name: KQ ENTERTAINMENT
   shared: true
 - channel_id: UC5BMQOsAB8hKUyHu9KI6yig
   display_name: KBS WORLD TV
   shared: true
+  require_confirmed_artist: true
 - channel_id: UCy3LUnp2XlCR4DSZm7gA75w
   display_name: BBGIRLS
 - channel_id: UCowiwt93gqGlNG4k5VDxO-w
@@ -51,6 +53,69 @@
 - channel_id: UCesY-UN9tgibpFJ-lw3y_1A
   display_name: Music Universe K-909
   shared: true
+  require_confirmed_artist: true
+- channel_id: UC_pwIXKXNm5KGhdEVzmY60A
+  display_name: Stone Music Entertainment
+  shared: true
+- channel_id: UCd-OrgPLrnQiQBcq19j5oEQ
+  display_name: GENIE MUSIC
+  shared: true
+- channel_id: UC9PVYlrwFSlqG7w8TDsqRvQ
+  display_name: SUPER SOUND Bugs!
+  shared: true
+- channel_id: UCxOZuUWuWhnsJqnlTcLlSYg
+  display_name: VLENDING
+  shared: true
+- channel_id: UCg8ZzloDPTrOiGztK0C9txQ
+  display_name: THEBLACKLABEL
+  shared: true
+- channel_id: UCAkWpyeieFjzS7GzSJMArhQ
+  display_name: Brand New Music
+  shared: true
+- channel_id: UCprCY6XHC6L0kFJb4zeiCwQ
+  display_name: AMOEBACULTURE
+  shared: true
+- channel_id: UCW5gbSGTGIukUDsPt2sdhGw
+  display_name: AOMG
+  shared: true
+- channel_id: UCFAvMvIqZA7sAKOD4Dz1V3A
+  display_name: Mystic Story
+  shared: true
+- channel_id: UC6YMr57knEIYXOOKMmYAFXQ
+  display_name: BPM Entertainment
+  shared: true
+- channel_id: UCBEu7Q6arDR7GdfnwBL2AUw
+  display_name: HIGH UP Entertainment
+  shared: true
+- channel_id: UC4Rt2GpPPCr6IEhm1Jt967A
+  display_name: RBW
+  shared: true
+- channel_id: UCDXkn3VPpnQzWN6Xx3OgVQQ
+  display_name: DSPmedia
+  shared: true
+- channel_id: UCQi67q4kGdmnJaRzX81uK5g
+  display_name: YG Entertainment
+  shared: true
+- channel_id: UCZECMCJJJE47ei170XCXgdA
+  display_name: FNCEnt
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCLvhr40dgoBcV4XBlOhauNw
+  display_name: Warner Music Korea
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCpmctTnUfbeoycGhieZQAmw
+  display_name: DanalEntertainment
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCnhZuoNcL89qNax7YlWvavQ
+  display_name: Mirrorball Music
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCNS7BQ7gEJxTbEDsffsGqkg
+  display_name: POCLANOS
+  shared: true
+  require_confirmed_artist: true
 - channel_id: UC7VgaZyvs5a-6-HuvT-1s7A
   display_name: 2F
 - channel_id: UCV8LP6-H0jouKE8a1AHwm-w
@@ -63,6 +128,8 @@
   display_name: ALPHA DRIVE ONE
 - channel_id: UCD4YllkBOyPwxgZCYEOV41g
   display_name: An Sol Hee
+- channel_id: UChXC6ok0LaZIpf-50SIFf0Q
+  display_name: ARTMS
 - channel_id: UCn1guX8C5ApB_7i2QyEpKCw
   display_name: BAE JIN RYEOL
 - channel_id: UCYofk1TxHnC9Ip45n9252sw

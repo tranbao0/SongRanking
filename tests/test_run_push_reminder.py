@@ -8,7 +8,7 @@ import io
 import tempfile
 import unittest
 import unicodedata
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -197,6 +197,51 @@ class PushReminderTest(unittest.TestCase):
             output = self._run_cli("audit")
         self.assertNotIn(AUDIT_PUSH_REMINDER, output)
         self.assertNotIn(PUSH_REMINDER, output)
+
+
+class SyncCliFlagsTest(unittest.TestCase):
+    def test_sync_wires_published_after_no_ai_and_skip_audit(self):
+        with mock.patch("sys.argv", [
+            "run.py", "sync", "--genre", "kpop",
+            "--published-after", "2026-11-15", "--no-ai", "--skip-audit",
+        ]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(db, "pull_to_local"), \
+             mock.patch.object(db, "push_from_local"), \
+             mock.patch.object(discovery, "sync_channels", return_value={"kpop": 1}), \
+             mock.patch("registry.catalog.sync_videos", return_value=2) as sync_videos, \
+             mock.patch("registry.snapshot.take_snapshot", return_value=2), \
+             mock.patch("registry.grouping_audit.snapshot_before_sync") as snap_audit, \
+             mock.patch("registry.grouping_audit.audit_after_sync") as run_audit, \
+             redirect_stdout(io.StringIO()) as out:
+            run.main()
+
+        sync_videos.assert_called_once_with(
+            genres=["kpop"],
+            published_after="2026-11-15",
+            use_ai=False,
+        )
+        snap_audit.assert_not_called()
+        run_audit.assert_not_called()
+        self.assertIn("disabled via --no-ai", out.getvalue())
+
+    def test_sync_rejects_malformed_published_after_before_pull(self):
+        stderr = io.StringIO()
+        with mock.patch("sys.argv", ["run.py", "sync", "--published-after", "2026/11/15"]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(db, "pull_to_local") as pull, \
+             redirect_stdout(io.StringIO()), \
+             redirect_stderr(stderr), \
+             self.assertRaises(SystemExit):
+            run.main()
+
+        pull.assert_not_called()
+        error_lines = [line for line in stderr.getvalue().splitlines() if "error:" in line.lower()]
+        self.assertTrue(error_lines)
+        self.assertNotIn("unrecognized arguments", error_lines[-1])
+        self.assertIn("YYYY-MM-DD", error_lines[-1])
 
 
 if __name__ == "__main__":

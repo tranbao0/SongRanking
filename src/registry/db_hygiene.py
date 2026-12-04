@@ -141,8 +141,11 @@ def _preview_cleanup(conn):
     # Preview all cleanup steps inside a savepoint so the committed DB stays intact for backup.
     conn.execute("SAVEPOINT channel_cleanup")
     changed_flags = discovery.apply_manual_shared_flags(conn)
-    if all(row[1] != "is_shared" for row in conn.execute("PRAGMA table_info(channels)")):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(channels)")}
+    if "is_shared" not in columns:
         conn.execute(db._ADD_SHARED_FLAG)
+    if "require_confirmed_artist" not in columns:
+        conn.execute(db._ADD_REQUIRE_CONFIRMED_ARTIST_FLAG)
     removed_channels = _purge_excluded_channels(conn)
     blocked_grouped = _blocked_grouped_uploads(conn)
     _excise_blocked_grouped(conn, blocked_grouped, "preview")

@@ -402,8 +402,13 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(len(unfiltered), len(entries))
 
     def test_shipped_new_releases_chart_configures_required_video_kinds(self):
-        new_2w = charts.load_definition("kpop_new_2weeks")
-        self.assertEqual(new_2w.get("required_video_kinds"), ["mv", "live_clip"])
+        new_week = charts.load_definition("kpop_new_week")
+        self.assertEqual(new_week.get("genre"), "kpop")
+        self.assertEqual(new_week.get("metric"), "newest")
+        self.assertIsNone(new_week.get("window_days"))
+        self.assertEqual(new_week.get("published_within_days"), 7)
+        self.assertEqual(new_week.get("required_video_kinds"), ["mv", "live_clip"])
+        self.assertEqual(new_week.get("limit"), 100)
         self.assertIsNone(charts.load_definition("kpop_alltime").get("required_video_kinds"))
         self.assertIsNone(charts.load_definition("kpop_top_year").get("required_video_kinds"))
 
@@ -441,8 +446,8 @@ class LoadDefinitionRankedTest(unittest.TestCase):
         self.assertIs(charts.load_definition("kpop_alltime")["ranked"], True)
         self.assertIs(charts.load_definition("kpop_newest")["ranked"], True)
 
-    def test_kpop_new_2weeks_loads_ranked_false(self):
-        self.assertIs(charts.load_definition("kpop_new_2weeks")["ranked"], False)
+    def test_kpop_new_week_loads_ranked_false(self):
+        self.assertIs(charts.load_definition("kpop_new_week")["ranked"], False)
 
 
 if __name__ == "__main__":

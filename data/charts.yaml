@@ -30,11 +30,11 @@
   window_days: null
   limit: 50
 
-- name: kpop_new_2weeks
+- name: kpop_new_week
   genre: kpop
   metric: newest
   window_days: null
-  published_within_days: 14
+  published_within_days: 7
   ranked: false
   required_video_kinds: [mv, live_clip]
   limit: 100
