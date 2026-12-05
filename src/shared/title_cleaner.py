@@ -103,10 +103,16 @@ def _clean_chunk(songs: list[dict]) -> None:
         return
 
     for song, item in zip(songs, cleaned):
+        title_cleaned = False
+        artist_cleaned = False
         if item.get("title"):
             song["title"] = normalize_text(item["title"].strip())
+            title_cleaned = bool(song["title"])
         if item.get("artist"):
             song["artist"] = normalize_text(item["artist"].strip())
+            artist_cleaned = bool(song["artist"])
+        if title_cleaned and artist_cleaned:
+            song["title_cleaned"] = "true"
 
 
 def clean_titles(songs: list[dict]) -> list[dict]:
@@ -116,7 +122,7 @@ def clean_titles(songs: list[dict]) -> list[dict]:
     focused, and one bad/failed chunk doesn't affect the rest). Chunks
     run concurrently since they're independent - see _CHUNK_WORKERS.
 
-    Modifies the 'title' and 'artist' keys in-place on each song dict.
+    Updates titles and artists in place and marks complete pairs as cleaned.
     Returns the same list (modified).
     """
     for song in songs:
@@ -138,5 +144,5 @@ def clean_titles(songs: list[dict]) -> list[dict]:
         ) as pool:
             list(pool.map(_clean_chunk, chunks))
 
-    print(f"  [title_cleaner] Cleaned {len(songs)} title(s) via Gemini.\n")
+    print(f"  [title_cleaner] Finished cleanup requests for {len(songs)} song(s).\n")
     return songs

@@ -209,29 +209,29 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 history = load_history(csv_path)
                 songs   = songs_from_search(results, history)
 
-                # A song already on this chart's CSV keeps its previously-cleaned
-                # title/artist rather than being re-sent to Gemini from its raw
-                # source title every run - compute_chart always returns the full
-                # chart (unlike search's small fresh-results set), so without this
-                # every run would re-clean the same ~200 songs it cleaned last time.
                 cleaned = {
                     row["url"]: (row["title"], row["artist"])
                     for row in load_songs(csv_path)
+                    if row["title_cleaned"] == "true"
                 } if os.path.exists(csv_path) else {}
 
-                new_songs = []
+                pending_cleanup = []
                 for song in songs:
                     cached = cleaned.get(song["url"])
                     if cached:
                         song["title"], song["artist"] = cached
+                        song["title_cleaned"] = "true"
                     else:
-                        new_songs.append(song)
+                        pending_cleanup.append(song)
 
-                if new_songs:
-                    print(f"Cleaning up titles via AI for {len(new_songs)} new song(s)...")
-                    clean_titles_fn(new_songs)
+                if pending_cleanup:
+                    print(f"Cleaning up titles via Gemini for {len(pending_cleanup)} song(s)...")
+                    clean_titles_fn(pending_cleanup)
                 else:
-                    print("No new songs on this chart - reusing already-cleaned titles.\n")
+                    print("Reusing cleaned titles for all songs on this chart.\n")
+        raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
+        if raw_title_count:
+            print(f"WARNING - Title cleanup left raw titles for {raw_title_count} song(s).")
     elif search:
         csv_path = DATA_FILE
         from shared.title_cleaner import clean_titles as clean_titles_fn
@@ -755,7 +755,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
-        save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked)
+        save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
+                       track_title_cleanup=bool(chart_name))
         print(f"Updated {csv_path} for next run.\n")
     elif surviving:
         reasons = []
