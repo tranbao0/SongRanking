@@ -210,22 +210,25 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 history = load_history(csv_path)
                 songs   = songs_from_search(results, history)
 
-                cleaned = {
-                    row["url"]: (row["title"], row["artist"])
-                    for row in load_songs(csv_path)
-                    if row["title_cleaned"] == "true"
-                    and not needs_latin_name(row["title"])
-                    and not needs_latin_name(row["artist"])
+                cached_rows = {
+                    row["url"]: row for row in load_songs(csv_path)
                 } if os.path.exists(csv_path) else {}
 
                 pending_cleanup = []
                 for song in songs:
-                    cached = cleaned.get(song["url"])
+                    cached = cached_rows.get(song["url"])
                     if cached:
-                        song["title"], song["artist"] = cached
-                        song["title_cleaned"] = "true"
-                    else:
-                        pending_cleanup.append(song)
+                        missing_name = (
+                            needs_latin_name(cached["title"])
+                            or needs_latin_name(cached["artist"], is_title=False)
+                        )
+                        was_cleaned = cached["title_cleaned"] == "true"
+                        if was_cleaned or missing_name:
+                            song["title"], song["artist"] = cached["title"], cached["artist"]
+                        if was_cleaned and not missing_name:
+                            song["title_cleaned"] = "true"
+                            continue
+                    pending_cleanup.append(song)
 
                 if pending_cleanup:
                     print(f"Cleaning up titles via Gemini for {len(pending_cleanup)} song(s)...")

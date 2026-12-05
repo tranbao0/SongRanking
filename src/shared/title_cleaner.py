@@ -12,6 +12,7 @@ doesn't lose the whole batch.
 
 import concurrent.futures
 import json
+import re
 import unicodedata
 
 from shared import gemini_client
@@ -36,7 +37,8 @@ _THINKING_LEVEL = "medium"
 _PROMPT_TEMPLATE = """\
 You clean up YouTube video metadata for a K-pop song ranking overlay.
 Rules:
-- Song title: keep only the actual song name. Remove suffixes like "Official MV", \
+- Song title: keep the song name and its featuring, producer, and version tags. \
+Remove suffixes like "Official MV", \
 "M/V", "Official Music Video", "Official Video", "Official Lyric Video", \
 "Lyric Video", "Performance Video", "Dance Practice", "Stage Clip", "Live Clip", \
 "Special Performance", "Visualizer", "Official Audio", and anything after a "|" pipe.
@@ -51,11 +53,16 @@ label channel name (such as "1theK", "Stone Music Entertainment", "GENIE MUSIC",
 "DanalEntertainment", "Mirrorball Music", or "POCLANOS"), extract the performing \
 artist from the video title so the artist field names the performer.
 - If you cannot determine a clean title, use the original title for the next step.
-- Keep the cleaned title and artist in their original script. For each field that contains letters \
-but no Latin letters, append a space and the official English name in parentheses. \
-Use a standard romanization in parentheses if there is no official English name. \
-Keep fields with any Latin letter or with no letters unchanged at this step. \
-Examples: 널 becomes 널 (Neol), 아이유 becomes 아이유 (IU), and 널 (Neol) stays 널 (Neol).
+- Keep the cleaned title and artist in their original script. Add the official English name \
+in parentheses when the song name or artist name has letters but no Latin letters. \
+Use a standard romanization if there is no official English name. For a title, put the \
+Latin name immediately after the song name, before any tags such as (feat. X), (ft. X), \
+(with X), (Prod. X), (Orchestra Ver.), (Acoustic Version), or (Dance Remix). \
+Ignore any letters in those tags when deciding if the song name needs a Latin name. \
+Keep an existing Latin name in parentheses in place. Keep names with Latin letters or \
+with no letters unchanged at this step. \
+Examples: 널 becomes 널 (Neol), 아이유 becomes 아이유 (IU), and \
+딴소리 (feat. 안신애) becomes 딴소리 (Ttansori) (feat. 안신애).
 - Be particularly careful with upload channel name versus artist name; if the artist is fictional, KEEP THE ARTIST NAME
 Return one object per input row, in the same order, with cleaned title and artist.
 
@@ -74,8 +81,31 @@ _CLEAN_RESPONSE_SCHEMA = {
 }
 
 
-def needs_latin_name(text: str) -> bool:
-    """Return whether text contains letters and none are Latin."""
+_TITLE_TAG = re.compile(
+    r"^(?:feat|ft|with|prod)(?:\.|\s)|(?:^|\s)(?:ver\.?|version|remix)$",
+    re.IGNORECASE,
+)
+
+
+def _title_before_tags(title: str) -> str:
+    depth = 0
+    start = 0
+    for index, char in enumerate(title):
+        if char == "(":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0 and _TITLE_TAG.search(title[start + 1:index].strip()):
+                return title[:start]
+    return title
+
+
+def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
+    """Return whether the name contains letters and none are Latin."""
+    if is_title:
+        text = _title_before_tags(text)
     has_letters = False
     for char in text:
         if not char.isalpha():
@@ -128,11 +158,9 @@ def _clean_chunk(songs: list[dict]) -> None:
             title_cleaned = bool(song["title"]) and not needs_latin_name(song["title"])
         if item.get("artist"):
             song["artist"] = normalize_text(item["artist"].strip())
-            artist_cleaned = bool(song["artist"]) and not needs_latin_name(song["artist"])
+            artist_cleaned = bool(song["artist"]) and not needs_latin_name(song["artist"], is_title=False)
         if title_cleaned and artist_cleaned:
             song["title_cleaned"] = "true"
-        elif song.get("title_cleaned") == "true":
-            song["title_cleaned"] = "false"
 
 
 def clean_titles(songs: list[dict]) -> list[dict]:
