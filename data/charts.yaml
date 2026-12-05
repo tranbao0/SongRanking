@@ -18,6 +18,7 @@
 # clip_duration: optional per-song clip length in seconds; defaults to 15.0.
 # header_title: optional static broadcast header label for layouts that display one.
 # playback_order: optional; reverse (default, countdown N -> 1) | forward (1 -> N).
+# description_links: optional; true adds song video links to the upload description.
 - name: kpop_alltime
   genre: kpop
   metric: cumulative
@@ -35,6 +36,7 @@
   genre: kpop
   metric: newest
   window_days: null
+  description_links: true
   limit: 50
 
 - name: kpop_new_week
@@ -43,6 +45,7 @@
   window_days: null
   published_within_days: 7
   ranked: false
+  description_links: true
   required_video_kinds: [mv, live_clip]
   limit: 100
 
@@ -52,6 +55,7 @@
   window_days: null
   latest_release_date_only: true
   ranked: false
+  description_links: true
   required_video_kinds: [mv, live_clip]
   limit: 6
   style: style_shorts.json
@@ -76,4 +80,5 @@
   genre: jpop
   metric: newest
   window_days: null
+  description_links: true
   limit: 50

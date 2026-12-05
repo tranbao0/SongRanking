@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import stat
 import sys
@@ -17,6 +18,7 @@ import time
 import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
@@ -396,12 +398,14 @@ def infer_chart_settings(
                 resolved_name = csv_p.stem
 
     ranked = True
+    description_links = False
     clip_duration = DEFAULT_CLIP_DURATION
     chosen_style = default_style_file
     resolved_playback_order = DEFAULT_PLAYBACK_ORDER
 
     if entry is not None:
         ranked = True if entry.get("ranked") is None else bool(entry["ranked"])
+        description_links = entry.get("description_links") is True
         raw_clip = entry.get("clip_duration")
         if raw_clip is not None and not isinstance(raw_clip, bool):
             try:
@@ -434,6 +438,7 @@ def infer_chart_settings(
     return {
         "chart_name": resolved_name,
         "ranked": ranked,
+        "description_links": description_links,
         "clip_duration": clip_duration,
         "overlap": overlap,
         "playback_order": resolved_playback_order,
@@ -486,6 +491,26 @@ def _sanitize_tracklist_field(text: str | None) -> str:
     return cleaned.replace("<", "(").replace(">", ")")
 
 
+def _tracklist_video_link(url: str | None) -> str | None:
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https"):
+        return None
+
+    if parts.hostname == "youtu.be":
+        video_id = parts.path.removeprefix("/")
+    elif parts.hostname in ("youtube.com", "www.youtube.com", "m.youtube.com") and parts.path == "/watch":
+        video_id = parse_qs(parts.query).get("v", [""])[0]
+    else:
+        return None
+
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return f"https://youtu.be/{video_id}"
+    return None
+
+
 def build_tracklist_lines(
     csv_path: str | Path,
     *,
@@ -519,23 +544,15 @@ def build_tracklist_lines(
     if not active_rows:
         raise ValueError(f"Tracklist CSV contains no active ranked rows: {path}")
 
-    inferred = None
-    if (
-        chart_name is not None
-        or ranked is None
-        or clip_duration is None
-        or overlap is None
-        or playback_order is None
-    ):
-        inferred = infer_chart_settings(
-            path,
-            chart_name=chart_name,
-            playback_order=playback_order,
-            charts_file=charts_file,
-            templates_dir=templates_dir,
-            style_file=style_file,
-            charts_dir=charts_dir,
-        )
+    inferred = infer_chart_settings(
+        path,
+        chart_name=chart_name,
+        playback_order=playback_order,
+        charts_file=charts_file,
+        templates_dir=templates_dir,
+        style_file=style_file,
+        charts_dir=charts_dir,
+    )
 
     effective_ranked = inferred["ranked"] if ranked is None else bool(ranked)
     effective_clip_duration = (
@@ -575,6 +592,10 @@ def build_tracklist_lines(
             line = f"{ts} #{rank_num} {label}" if label else f"{ts} #{rank_num}"
         else:
             line = f"{ts} {label}" if label else ts
+        if inferred["description_links"]:
+            link = _tracklist_video_link(row.get("url"))
+            if link is not None:
+                line = f"{line}\n{link}"
         lines.append(line)
         cursor += max(0.0, clip_len - effective_overlap)
 
@@ -587,6 +608,7 @@ def compose_description(
     *,
     max_bytes: int = MAX_DESCRIPTION_BYTES,
 ) -> tuple[str, int, int]:
+    """Fit complete tracklist entries, including any link lines, within the byte limit."""
     base_desc = validate_manual_description(base_description)
     if len(base_desc.encode("utf-8")) > max_bytes:
         raise ValueError(f"Description exceeds {max_bytes} UTF-8 bytes")
@@ -594,11 +616,11 @@ def compose_description(
         return base_desc, 0, 0
 
     kept: list[str] = []
-    for line in tracklist_lines:
-        candidate_tracklist = "\n".join([*kept, line])
+    for entry in tracklist_lines:
+        candidate_tracklist = "\n".join([*kept, entry])
         candidate = f"{base_desc}\n\n{candidate_tracklist}" if base_desc else candidate_tracklist
         if len(candidate.encode("utf-8")) <= max_bytes:
-            kept.append(line)
+            kept.append(entry)
         else:
             break
 
