@@ -126,3 +126,74 @@ class ChartTitleCleanupTest(unittest.TestCase):
         rows, _ = self.run_chart()
         self.gemini.assert_not_called()
         self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
+
+    def test_cached_rows_with_non_latin_names_are_sent_for_cleanup(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                    writer = csv.writer(state)
+                    headers = ("rank", "title", "artist", "url", "peak")
+                    cleaned = () if legacy else ("true",)
+                    writer.writerow(headers if legacy else (*headers, "title_cleaned"))
+                    writer.writerow(("1", "널", "이소라", self.results[0]["url"], "1", *cleaned))
+                    writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", *cleaned))
+                self.gemini.reset_mock(side_effect=True)
+                self.gemini.return_value = json.dumps([{"title": "널 (Neol)", "artist": "이소라 (Lee Sora)"}])
+
+                rows, _ = self.run_chart()
+
+                self.gemini.assert_called_once()
+                prompt = self.gemini.call_args.args[0]
+                self.assertIn("title: 널 | artist: 이소라", prompt)
+                self.assertNotIn("title: [MV] Second |", prompt)
+                self.assertEqual(rows, [("널 (Neol)", "이소라 (Lee Sora)", "true"),
+                                        ("Shadows", "WENDY", "true")])
+
+    def test_cached_title_with_tags_survives_failed_cleanup_and_is_retried(self):
+        title = "딴소리 (feat. 안신애)"
+        artist = "김동률 (Kim Dong Ryul)"
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", title, artist, self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", "true"))
+
+        failures = (
+            ("empty reply", True, None, None),
+            ("no key", False, None, None),
+            ("cutoff", True, None, gemini_client.ResponseCutOff),
+            ("wrong row count", True, "[]", None),
+        )
+        for failure, available, reply, error in failures:
+            with self.subTest(failure=failure):
+                self.available.return_value = available
+                self.gemini.reset_mock()
+                self.gemini.side_effect = error
+                self.gemini.return_value = reply
+
+                rows, output = self.run_chart()
+
+                if available:
+                    self.gemini.assert_called_once()
+                    self.assertIn(f"title: {title} | artist: {artist}", self.gemini.call_args.args[0])
+                else:
+                    self.gemini.assert_not_called()
+                self.assertEqual(rows, [(title, artist, "false"), ("Shadows", "WENDY", "true")])
+                self.assert_raw_title_warning(output, 1)
+
+    def test_cleanup_without_a_latin_name_warns_and_retries(self):
+        self.gemini.side_effect = None
+        self.gemini.return_value = json.dumps([
+            {"title": "널 (Neol)", "artist": "이소라"},
+            {"title": "Shadows", "artist": "WENDY"},
+        ])
+
+        rows, output = self.run_chart()
+        self.assertEqual(rows, [("널 (Neol)", "이소라", "false"), ("Shadows", "WENDY", "true")])
+        self.assert_raw_title_warning(output, 1)
+
+        self.gemini.reset_mock()
+        self.gemini.return_value = json.dumps([{"title": "널 (Neol)", "artist": "이소라 (Lee Sora)"}])
+        rows, _ = self.run_chart()
+        self.gemini.assert_called_once()
+        self.assertEqual(rows, [("널 (Neol)", "이소라 (Lee Sora)", "true"), ("Shadows", "WENDY", "true")])
