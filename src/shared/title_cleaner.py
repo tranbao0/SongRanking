@@ -12,6 +12,7 @@ doesn't lose the whole batch.
 
 import concurrent.futures
 import json
+import unicodedata
 
 from shared import gemini_client
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
@@ -49,8 +50,12 @@ label channel name (such as "1theK", "Stone Music Entertainment", "GENIE MUSIC",
 "HIGH UP Entertainment", "RBW", "DSPmedia", "FNCEnt", "Warner Music Korea", \
 "DanalEntertainment", "Mirrorball Music", or "POCLANOS"), extract the performing \
 artist from the video title so the artist field names the performer.
-- Keep Korean characters exactly as-is.
-- If you cannot determine a clean title, return the original unchanged.
+- If you cannot determine a clean title, use the original title for the next step.
+- Keep the cleaned title and artist in their original script. For each field that contains letters \
+but no Latin letters, append a space and the official English name in parentheses. \
+Use a standard romanization in parentheses if there is no official English name. \
+Keep fields with any Latin letter or with no letters unchanged at this step. \
+Examples: 널 becomes 널 (Neol), 아이유 becomes 아이유 (IU), and 널 (Neol) stays 널 (Neol).
 - Be particularly careful with upload channel name versus artist name; if the artist is fictional, KEEP THE ARTIST NAME
 Return one object per input row, in the same order, with cleaned title and artist.
 
@@ -67,6 +72,19 @@ _CLEAN_RESPONSE_SCHEMA = {
         "required": ["title", "artist"],
     },
 }
+
+
+def needs_latin_name(text: str) -> bool:
+    """Return whether text contains letters and none are Latin."""
+    has_letters = False
+    for char in text:
+        if not char.isalpha():
+            continue
+        has_letters = True
+        for letter in unicodedata.normalize("NFKC", char):
+            if "LATIN" in unicodedata.name(letter, "").split():
+                return False
+    return has_letters
 
 
 def _clean_chunk(songs: list[dict]) -> None:
@@ -107,12 +125,14 @@ def _clean_chunk(songs: list[dict]) -> None:
         artist_cleaned = False
         if item.get("title"):
             song["title"] = normalize_text(item["title"].strip())
-            title_cleaned = bool(song["title"])
+            title_cleaned = bool(song["title"]) and not needs_latin_name(song["title"])
         if item.get("artist"):
             song["artist"] = normalize_text(item["artist"].strip())
-            artist_cleaned = bool(song["artist"])
+            artist_cleaned = bool(song["artist"]) and not needs_latin_name(song["artist"])
         if title_cleaned and artist_cleaned:
             song["title_cleaned"] = "true"
+        elif song.get("title_cleaned") == "true":
+            song["title_cleaned"] = "false"
 
 
 def clean_titles(songs: list[dict]) -> list[dict]:

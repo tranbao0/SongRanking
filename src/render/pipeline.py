@@ -175,6 +175,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     if chart_name:
         from charts import compute_chart, load_definition
         from shared.title_cleaner import clean_titles as clean_titles_fn
+        from shared.title_cleaner import needs_latin_name
         csv_path = config.CHARTS_DIR / f"{chart_name}.csv"
         os.makedirs(os.path.dirname(csv_path), exist_ok=True)
         definition = load_definition(chart_name)
@@ -213,6 +214,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     row["url"]: (row["title"], row["artist"])
                     for row in load_songs(csv_path)
                     if row["title_cleaned"] == "true"
+                    and not needs_latin_name(row["title"])
+                    and not needs_latin_name(row["artist"])
                 } if os.path.exists(csv_path) else {}
 
                 pending_cleanup = []

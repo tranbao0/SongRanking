@@ -9,6 +9,42 @@ from shared import gemini_client, title_cleaner
 
 
 class CleanTitlesTest(unittest.TestCase):
+    def test_needs_latin_name(self):
+        for name, expected in (
+            ("널", True),
+            ("이소라", True),
+            ("あいみょん", True),
+            ("널 (Neol)", False),
+            ("WENDY", False),
+            ("BLACKPINK 블랙핑크", False),
+            ("あい (Aï)", False),
+            ("é", False),
+            ("2002", False),
+            ("...!", False),
+            ("", False),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(title_cleaner.needs_latin_name(name), expected)
+
+    def test_cleanup_requires_latin_names_for_title_and_artist(self):
+        for title, artist, complete in (
+            ("널", "이소라 (Lee Sora)", False),
+            ("널 (Neol)", "이소라", False),
+            ("널 (Neol)", "이소라 (Lee Sora)", True),
+            ("2002", "이소라 (Lee Sora)", True),
+        ):
+            with self.subTest(title=title, artist=artist):
+                songs = [{"title": "널", "artist": "이소라"}]
+                response = json.dumps([{"title": title, "artist": artist}])
+
+                with mock.patch.object(gemini_client, "is_available", return_value=True), \
+                     mock.patch.object(title_cleaner, "call_gemini", return_value=response) as clean:
+                    title_cleaner.clean_titles(songs)
+
+                self.assertEqual((songs[0]["title"], songs[0]["artist"]), (title, artist))
+                self.assertEqual(songs[0].get("title_cleaned") == "true", complete)
+                self.assertIn("standard romanization", clean.call_args.args[0])
+
     def test_cut_off_chunk_is_cleaned_in_two_halves(self):
         songs = [{"title": f"Song {i} Official MV", "artist": "Artist Official"} for i in range(120)]
         sizes = []
