@@ -25,7 +25,9 @@ class CleanTitlesTest(unittest.TestCase):
             self.assertIs(title_cleaner.clean_titles(songs), songs)
 
         self.assertEqual(sizes, [120, 60, 60])
-        self.assertEqual(songs, [{"title": f"Song {i}", "artist": "Artist"} for i in range(120)])
+        self.assertEqual(songs, [
+            {"title": f"Song {i}", "artist": "Artist", "title_cleaned": "true"} for i in range(120)
+        ])
 
     def test_cut_off_at_split_limit_preserves_original_titles(self):
         songs = [{"title": f"Song {i} Official MV", "artist": "Artist Official"} for i in range(10)]
@@ -46,7 +48,7 @@ class CleanTitlesTest(unittest.TestCase):
              mock.patch.object(title_cleaner, "call_gemini", return_value=response):
             title_cleaner.clean_titles(songs)
 
-        self.assertEqual(songs, [{"title": "My Santa", "artist": "Hyolyn"}])
+        self.assertEqual(songs, [{"title": "My Santa", "artist": "Hyolyn", "title_cleaned": "true"}])
 
     def test_normalizes_styled_unicode_when_gemini_is_unavailable(self):
         songs = [{"title": "𝑴𝒚 𝑺𝒂𝒏𝒕𝒂\u200b", "artist": "𝑯𝒀𝑶𝑳𝒀𝑵"}]

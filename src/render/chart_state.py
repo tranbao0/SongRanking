@@ -21,22 +21,21 @@ FIELDNAMES = [
 
 _HISTORY_KEYS = (
     "last_views", "last_rank", "peak", "start", "end",
-    "views_baseline", "views_baseline_at",
+    "views_baseline", "views_baseline_at", "title_cleaned",
 )
 
 
 def load_history(csv_path):
     """
     Return a dict keyed by URL containing last_views, last_rank, peak,
-    start, end, and views-baseline fields from the previous run's CSV.
+    start, end, views baseline, and title cleanup status from the previous run's CSV.
     """
     if not os.path.exists(csv_path):
         return {}
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        return {
-            row["url"]: {k: row.get(k, "") for k in _HISTORY_KEYS}
-            for row in csv.DictReader(f)
-        }
+    return {
+        row["url"]: {k: row.get(k, "") for k in _HISTORY_KEYS}
+        for row in load_songs(csv_path)
+    }
 
 
 def _baseline_is_active(baseline_at: str, views_delta_days: int | None, today: date) -> bool:
@@ -264,7 +263,8 @@ def _update_views_baseline(row: dict, song: dict, current_views: int,
 
 
 def save_run_state(songs, csv_path, views_delta_days: int | None = None,
-                   today: date | None = None, ranked: bool = True):
+                   today: date | None = None, ranked: bool = True,
+                   *, track_title_cleanup: bool = True):
     """
     Persist current chart state to CSV:
     - Current chart songs: update rank (list position), last_views, clip
@@ -277,6 +277,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
       so they are excluded from active chart order and detected as re-entries
       if they return next run.
     - Songs new to the CSV are added as fresh rows.
+    - Chart CSVs record whether title cleanup completed for each song.
     """
     today = today or date.today()
     current_urls = {s["url"] for s in songs}
@@ -291,12 +292,16 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             reader = csv.DictReader(f)
             rows   = list(reader)
             fieldnames = list(reader.fieldnames or fieldnames)
-        existing_rows = {r["url"]: r for r in rows}
+        for row in rows:
+            row.setdefault("title_cleaned", "true")
+            existing_rows[row["url"]] = row
 
     for col in ("start", "end", "last_views", "last_rank", "release_date",
                 "views_baseline", "views_baseline_at"):
         if col not in fieldnames:
             fieldnames.append(col)
+    if track_title_cleanup and "title_cleaned" not in fieldnames:
+        fieldnames.append("title_cleaned")
 
     chart_rows = []
     for song in songs:
@@ -323,6 +328,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["rank"]         = str(rank_map[url])
         row["title"]        = song["title"]
         row["artist"]       = song["artist"]
+        row["title_cleaned"] = song.get("title_cleaned", "false")
         if start and end:
             row["start"]    = start
             row["end"]      = end
@@ -351,7 +357,10 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
 
 def load_songs(csv_path):
     with open(csv_path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        row.setdefault("title_cleaned", "true")
+    return rows
 
 
 def songs_from_csv(csv_path):
@@ -403,7 +412,7 @@ def clean_csv_titles(csv_path):
     clean_titles(rows)
 
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
