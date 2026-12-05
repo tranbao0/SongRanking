@@ -1,0 +1,814 @@
+"""
+Reusable YouTube Data API v3 resumable uploader with OAuth 2.0 Desktop App
+authentication, metadata and scheduled-publish validation, and chart-aware
+chapter tracklist generation.
+"""
+
+import csv
+import http.client
+import json
+import logging
+import math
+import os
+import secrets
+import stat
+import sys
+import time
+import webbrowser
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+from shared import config, shutdown
+
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+CHUNK_SIZE = 16 * 1024 * 1024
+RETRIABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
+MAX_CHUNK_RETRIES = 5
+MAX_TITLE_CHARS = 100
+MAX_DESCRIPTION_BYTES = 5000
+MAX_TAGS_CHARS = 500
+PRIVACY_CHOICES = ("unlisted", "private", "public")
+PLAYBACK_ORDER_CHOICES = ("reverse", "forward")
+DEFAULT_CATEGORY_ID = "10"
+DEFAULT_PRIVACY = "unlisted"
+DEFAULT_CLIP_DURATION = 15.0
+DEFAULT_OVERLAP_SECONDS = 0.6
+DEFAULT_PLAYBACK_ORDER = "reverse"
+
+_OAUTH_TIMEOUT_SECONDS = 300
+_OAUTH_SUCCESS_MESSAGE = "YouTube authorization complete. You may close this window."
+
+
+class AuthorizationTimeoutError(TimeoutError):
+    """The browser sign-in did not reach the local callback before the deadline."""
+
+
+def _assert_outside_repo(path: Path) -> Path:
+    expanded = Path(path).expanduser()
+    resolved = expanded.resolve()
+    lexical = Path(os.path.abspath(str(expanded)))
+    repo_root = config.REPO_ROOT.resolve()
+    repo_lexical = Path(os.path.abspath(str(config.REPO_ROOT)))
+    if (
+        resolved.is_relative_to(repo_root)
+        or lexical.is_relative_to(repo_root)
+        or lexical.is_relative_to(repo_lexical)
+    ):
+        raise ValueError(
+            "YouTube OAuth credential and token paths must stay outside the repository root"
+        )
+    return resolved
+
+
+def _is_posix() -> bool:
+    return os.name == "posix"
+
+
+def _ensure_owner_only_dir(directory: Path) -> Path:
+    resolved = _assert_outside_repo(directory)
+    resolved.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_posix() and stat.S_IMODE(resolved.stat().st_mode) != 0o700:
+        os.chmod(resolved, 0o700)
+    return resolved
+
+
+def _tighten_file_permissions(path: Path) -> None:
+    if _is_posix() and path.is_file() and stat.S_IMODE(path.stat().st_mode) != 0o600:
+        os.chmod(path, 0o600)
+
+
+def _save_token_atomic(token_path: Path, token_json: str) -> None:
+    resolved = _assert_outside_repo(token_path)
+    config_dir = _assert_outside_repo(config.user_config_dir())
+    if resolved.parent == config_dir:
+        _ensure_owner_only_dir(config_dir)
+    else:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = resolved.parent / f".{resolved.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    replaced = False
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            if _is_posix():
+                os.chmod(tmp_path, 0o600)
+            handle.write(token_json.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, resolved)
+        replaced = True
+    finally:
+        if fd != -1:
+            os.close(fd)
+        if not replaced:
+            tmp_path.unlink(missing_ok=True)
+
+
+def get_authenticated_service(
+    client_secret_path: Path | None = None,
+    token_path: Path | None = None,
+):
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError
+    from googleapiclient.discovery import build
+
+    resolved_secret = _assert_outside_repo(
+        Path(client_secret_path) if client_secret_path is not None else config.youtube_client_secret_path()
+    )
+    resolved_token = _assert_outside_repo(
+        Path(token_path) if token_path is not None else config.youtube_token_path()
+    )
+
+    config_dir = _assert_outside_repo(config.user_config_dir())
+    if config_dir.is_dir():
+        _ensure_owner_only_dir(config_dir)
+    credential_paths = (
+        config.youtube_client_secret_path(),
+        config.youtube_token_path(),
+        resolved_secret,
+        resolved_token,
+    )
+    for path in credential_paths:
+        resolved = path.resolve()
+        if resolved.parent == config_dir:
+            _tighten_file_permissions(resolved)
+
+    creds = None
+    if resolved_token.is_file():
+        try:
+            raw_token = json.loads(resolved_token.read_text(encoding="utf-8"))
+            if not isinstance(raw_token, dict):
+                raise ValueError("Token file must contain a JSON object")
+            creds = Credentials.from_authorized_user_info(raw_token, SCOPES)
+        except (ValueError, OSError, TypeError, AttributeError, KeyError):
+            resolved_token.unlink(missing_ok=True)
+            creds = None
+
+    if creds is not None and not creds.valid:
+        if creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+                _save_token_atomic(resolved_token, creds.to_json())
+            except RefreshError:
+                resolved_token.unlink(missing_ok=True)
+                creds = None
+        else:
+            creds = None
+
+    if creds is None or not creds.valid:
+        if not resolved_secret.is_file():
+            raise FileNotFoundError(
+                f"YouTube OAuth client secret not found at {resolved_secret}. "
+                "Download a Google Cloud OAuth 2.0 Desktop App client_secret.json and save it there "
+                "(default location: ~/.config/SongRanking/client_secret.json)."
+            )
+        # The loopback URL is assigned just before the flow builds the sign-in link.
+        class BrowserFlow(InstalledAppFlow):
+            def authorization_url(self, **kwargs):
+                url, state = super().authorization_url(**kwargs)
+                print(
+                    "Open this link to sign in to YouTube. In WSL, use your Windows browser.",
+                    url,
+                    sep="\n",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                try:
+                    webbrowser.get().open(url, new=1, autoraise=True)
+                except (webbrowser.Error, OSError):
+                    pass
+                return url, state
+
+        flow = BrowserFlow.from_client_secrets_file(str(resolved_secret), SCOPES)
+        # The callback request log includes the authorization code.
+        flow_logger = logging.getLogger("google_auth_oauthlib.flow")
+        previous_level = flow_logger.level
+        flow_logger.setLevel(max(previous_level, logging.WARNING))
+        try:
+            creds = flow.run_local_server(
+                host="127.0.0.1",
+                port=0,
+                open_browser=False,
+                authorization_prompt_message=None,
+                timeout_seconds=_OAUTH_TIMEOUT_SECONDS,
+                success_message=_OAUTH_SUCCESS_MESSAGE,
+            )
+        except WSGITimeoutError:
+            raise AuthorizationTimeoutError("YouTube sign-in timed out. Run the upload again to retry.") from None
+        finally:
+            flow_logger.setLevel(previous_level)
+        _save_token_atomic(resolved_token, creds.to_json())
+
+    return build("youtube", "v3", credentials=creds)
+
+
+def validate_video_file(video_path: str | Path) -> Path:
+    path = Path(video_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"Video file not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Video path is not a regular file: {path}")
+    if path.stat().st_size <= 0:
+        raise ValueError(f"Video file is empty (0 bytes): {path}")
+    return path
+
+
+def validate_title(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        raise ValueError("Video title must not be empty")
+    if len(cleaned) > MAX_TITLE_CHARS:
+        raise ValueError(f"Video title exceeds {MAX_TITLE_CHARS} characters ({len(cleaned)})")
+    if "<" in cleaned or ">" in cleaned:
+        raise ValueError("Video title must not contain '<' or '>'")
+    return cleaned
+
+
+def validate_manual_description(description: str) -> str:
+    text = description.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+    if "<" in text or ">" in text:
+        raise ValueError("Description must not contain '<' or '>'")
+    byte_len = len(text.encode("utf-8"))
+    if byte_len > MAX_DESCRIPTION_BYTES:
+        raise ValueError(
+            f"Description exceeds {MAX_DESCRIPTION_BYTES} UTF-8 bytes ({byte_len})"
+        )
+    return text
+
+
+def parse_tags(raw_tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    if raw_tags is None:
+        return []
+    chunks = [raw_tags] if isinstance(raw_tags, str) else list(raw_tags)
+    tags: list[str] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        for part in str(chunk).split(","):
+            cleaned = part.strip()
+            if not cleaned:
+                continue
+            if "<" in cleaned or ">" in cleaned:
+                raise ValueError("Tags must not contain '<' or '>'")
+            key = cleaned.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            tags.append(cleaned)
+
+    # YouTube quotes multi-word tags and counts comma separators toward the 500-char limit.
+    total_chars = (
+        sum(len(t) + (2 if any(c.isspace() for c in t) else 0) for t in tags)
+        + max(0, len(tags) - 1)
+    )
+    if total_chars > MAX_TAGS_CHARS:
+        raise ValueError(
+            f"Combined tag length exceeds {MAX_TAGS_CHARS} characters ({total_chars})"
+        )
+    return tags
+
+
+def validate_category_id(category_id: str) -> str:
+    cleaned = str(category_id).strip()
+    if not cleaned or not (cleaned.isascii() and cleaned.isdigit()):
+        raise ValueError(f"Category ID must be numeric: {category_id!r}")
+    return cleaned
+
+
+def normalize_publish_at(publish_at: str, *, now: datetime | None = None) -> str:
+    text = publish_at.strip()
+    if not text:
+        raise ValueError("publish_at must be a timezone-aware ISO-8601 timestamp")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError as err:
+        raise ValueError(f"Invalid ISO-8601 publish_at timestamp: {publish_at!r}") from err
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(
+            "publish_at must include a timezone offset or 'Z' (naive datetimes are not allowed)"
+        )
+    utc_dt = dt.astimezone(timezone.utc)
+    current = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    if utc_dt <= current:
+        raise ValueError("publish_at must be in the future")
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_privacy_and_schedule(
+    privacy: str,
+    publish_at: str | None = None,
+    *,
+    now: datetime | None = None,
+) -> tuple[str, str | None, list[str]]:
+    if privacy not in PRIVACY_CHOICES:
+        raise ValueError(
+            f"Invalid privacy status: {privacy!r} (expected one of {', '.join(PRIVACY_CHOICES)})"
+        )
+    notices: list[str] = []
+    if publish_at is None:
+        return privacy, None, notices
+
+    normalized = normalize_publish_at(publish_at, now=now)
+    effective_privacy = "private"
+    if privacy != "private":
+        notices.append(
+            f"Notice: --publish-at requires privacyStatus='private' in YouTube Data API v3; "
+            f"overriding requested privacy '{privacy}' to 'private'."
+        )
+    return effective_privacy, normalized, notices
+
+
+def _load_charts_map(charts_file: Path) -> dict[str, dict]:
+    if not charts_file.is_file():
+        return {}
+    raw = yaml.safe_load(charts_file.read_text(encoding="utf-8")) or []
+    if not isinstance(raw, list):
+        return {}
+    return {
+        item["name"]: item
+        for item in raw
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
+    }
+
+
+def _read_style_overlap(style_path: Path) -> float:
+    try:
+        data = json.loads(style_path.read_text(encoding="utf-8"))
+        transition = data.get("transition") if isinstance(data, dict) else None
+        raw_duration = transition.get("duration") if isinstance(transition, dict) else None
+        if raw_duration is not None and not isinstance(raw_duration, bool):
+            val = float(raw_duration)
+            if math.isfinite(val) and val >= 0.0:
+                return val
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return DEFAULT_OVERLAP_SECONDS
+
+
+def _validate_playback_order(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(
+            f"Invalid playback_order: {value!r} (expected one of {', '.join(PLAYBACK_ORDER_CHOICES)})"
+        )
+    cleaned = value.strip().lower()
+    if cleaned not in PLAYBACK_ORDER_CHOICES:
+        raise ValueError(
+            f"Invalid playback_order: {value!r} (expected one of {', '.join(PLAYBACK_ORDER_CHOICES)})"
+        )
+    return cleaned
+
+
+def infer_chart_settings(
+    csv_path: str | Path,
+    chart_name: str | None = None,
+    *,
+    playback_order: str | None = None,
+    charts_file: Path | None = None,
+    templates_dir: Path | None = None,
+    style_file: Path | None = None,
+    charts_dir: Path | None = None,
+) -> dict:
+    resolved_charts_file = charts_file if charts_file is not None else config.CHARTS_FILE
+    resolved_templates_dir = templates_dir if templates_dir is not None else config.TEMPLATES_DIR
+    default_style_file = style_file if style_file is not None else config.STYLE_FILE
+    resolved_charts_dir = charts_dir if charts_dir is not None else config.CHARTS_DIR
+
+    entry = None
+    resolved_name = None
+    if chart_name is not None:
+        charts_map = _load_charts_map(resolved_charts_file)
+        if chart_name not in charts_map:
+            raise ValueError(f"Unknown chart name in {resolved_charts_file.name}: {chart_name!r}")
+        entry = charts_map[chart_name]
+        resolved_name = chart_name
+    else:
+        csv_p = Path(csv_path).expanduser()
+        if (
+            csv_p.resolve().parent == resolved_charts_dir.resolve()
+            and csv_p.suffix.lower() == ".csv"
+        ):
+            charts_map = _load_charts_map(resolved_charts_file)
+            if csv_p.stem in charts_map:
+                entry = charts_map[csv_p.stem]
+                resolved_name = csv_p.stem
+
+    ranked = True
+    clip_duration = DEFAULT_CLIP_DURATION
+    chosen_style = default_style_file
+    resolved_playback_order = DEFAULT_PLAYBACK_ORDER
+
+    if entry is not None:
+        ranked = True if entry.get("ranked") is None else bool(entry["ranked"])
+        raw_clip = entry.get("clip_duration")
+        if raw_clip is not None and not isinstance(raw_clip, bool):
+            try:
+                val = float(raw_clip)
+                if math.isfinite(val) and val > 0.0:
+                    clip_duration = val
+            except (ValueError, TypeError):
+                pass
+
+        raw_order = entry.get("playback_order")
+        if raw_order is not None:
+            resolved_playback_order = _validate_playback_order(raw_order)
+
+        style_ref = entry.get("style")
+        if isinstance(style_ref, str) and style_ref.strip():
+            ref = style_ref.strip()
+            candidates = [resolved_templates_dir / ref]
+            if Path(ref).suffix == "":
+                candidates.append(resolved_templates_dir / f"{ref}.json")
+            candidates.append(config.REPO_ROOT / ref)
+            for candidate in candidates:
+                if candidate.is_file():
+                    chosen_style = candidate
+                    break
+
+    if playback_order is not None:
+        resolved_playback_order = _validate_playback_order(playback_order)
+
+    overlap = _read_style_overlap(chosen_style)
+    return {
+        "chart_name": resolved_name,
+        "ranked": ranked,
+        "clip_duration": clip_duration,
+        "overlap": overlap,
+        "playback_order": resolved_playback_order,
+    }
+
+
+def _parse_secs(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if ":" in text:
+        parts = text.split(":")
+        try:
+            if len(parts) == 2:
+                minutes = int(parts[0])
+                seconds = float(parts[1])
+                if minutes >= 0 and math.isfinite(seconds) and seconds >= 0.0:
+                    return minutes * 60.0 + seconds
+            elif len(parts) == 3:
+                hours = int(parts[0])
+                minutes = int(parts[1])
+                seconds = float(parts[2])
+                if hours >= 0 and minutes >= 0 and math.isfinite(seconds) and seconds >= 0.0:
+                    return hours * 3600.0 + minutes * 60.0 + seconds
+        except ValueError:
+            return None
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) and val >= 0.0 else None
+
+
+def format_chapter_timestamp(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _sanitize_tracklist_field(text: str | None) -> str:
+    if text is None:
+        return ""
+    cleaned = " ".join(str(text).replace("\r", " ").replace("\n", " ").split())
+    return cleaned.replace("<", "(").replace(">", ")")
+
+
+def build_tracklist_lines(
+    csv_path: str | Path,
+    *,
+    chart_name: str | None = None,
+    ranked: bool | None = None,
+    clip_duration: float | None = None,
+    overlap: float | None = None,
+    playback_order: str | None = None,
+    charts_file: Path | None = None,
+    templates_dir: Path | None = None,
+    style_file: Path | None = None,
+    charts_dir: Path | None = None,
+) -> list[str]:
+    if playback_order is not None:
+        _validate_playback_order(playback_order)
+
+    path = Path(csv_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"Tracklist CSV not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Tracklist CSV path is not a regular file: {path}")
+
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        active_rows = []
+        for row in reader:
+            rank_str = (row.get("rank") or "").strip()
+            if rank_str.isascii() and rank_str.isdigit():
+                active_rows.append((int(rank_str), row))
+
+    if not active_rows:
+        raise ValueError(f"Tracklist CSV contains no active ranked rows: {path}")
+
+    inferred = None
+    if (
+        chart_name is not None
+        or ranked is None
+        or clip_duration is None
+        or overlap is None
+        or playback_order is None
+    ):
+        inferred = infer_chart_settings(
+            path,
+            chart_name=chart_name,
+            playback_order=playback_order,
+            charts_file=charts_file,
+            templates_dir=templates_dir,
+            style_file=style_file,
+            charts_dir=charts_dir,
+        )
+
+    effective_ranked = inferred["ranked"] if ranked is None else bool(ranked)
+    effective_clip_duration = (
+        inferred["clip_duration"] if clip_duration is None else float(clip_duration)
+    )
+    effective_overlap = inferred["overlap"] if overlap is None else float(overlap)
+    effective_playback_order = (
+        inferred["playback_order"]
+        if playback_order is None
+        else _validate_playback_order(playback_order)
+    )
+
+    active_rows.sort(
+        key=lambda item: item[0],
+        reverse=(effective_playback_order != "forward"),
+    )
+
+    cursor = 0.0
+    lines: list[str] = []
+    for rank_num, row in active_rows:
+        start_s = _parse_secs(row.get("start"))
+        end_s = _parse_secs(row.get("end"))
+        if start_s is not None and end_s is not None and end_s > start_s:
+            clip_len = min(end_s - start_s, effective_clip_duration)
+        else:
+            clip_len = effective_clip_duration
+
+        ts = format_chapter_timestamp(cursor)
+        artist = _sanitize_tracklist_field(row.get("artist"))
+        song_title = _sanitize_tracklist_field(row.get("title"))
+        if artist and song_title:
+            label = f"{artist} - {song_title}"
+        else:
+            label = artist or song_title
+
+        if effective_ranked:
+            line = f"{ts} #{rank_num} {label}" if label else f"{ts} #{rank_num}"
+        else:
+            line = f"{ts} {label}" if label else ts
+        lines.append(line)
+        cursor += max(0.0, clip_len - effective_overlap)
+
+    return lines
+
+
+def compose_description(
+    base_description: str = "",
+    tracklist_lines: list[str] | None = None,
+    *,
+    max_bytes: int = MAX_DESCRIPTION_BYTES,
+) -> tuple[str, int, int]:
+    base_desc = validate_manual_description(base_description)
+    if len(base_desc.encode("utf-8")) > max_bytes:
+        raise ValueError(f"Description exceeds {max_bytes} UTF-8 bytes")
+    if not tracklist_lines:
+        return base_desc, 0, 0
+
+    kept: list[str] = []
+    for line in tracklist_lines:
+        candidate_tracklist = "\n".join([*kept, line])
+        candidate = f"{base_desc}\n\n{candidate_tracklist}" if base_desc else candidate_tracklist
+        if len(candidate.encode("utf-8")) <= max_bytes:
+            kept.append(line)
+        else:
+            break
+
+    if base_desc and kept:
+        final_desc = f"{base_desc}\n\n" + "\n".join(kept)
+    elif kept:
+        final_desc = "\n".join(kept)
+    else:
+        final_desc = base_desc
+
+    truncated = len(tracklist_lines) - len(kept)
+    return final_desc, len(kept), truncated
+
+
+def build_video_body(
+    *,
+    title: str,
+    description: str = "",
+    tags: str | list[str] | None = None,
+    category_id: str = DEFAULT_CATEGORY_ID,
+    privacy: str = DEFAULT_PRIVACY,
+    publish_at: str | None = None,
+    tracklist_csv: str | Path | None = None,
+    chart_name: str | None = None,
+    now: datetime | None = None,
+) -> tuple[dict, dict]:
+    clean_title = validate_title(title)
+    clean_tags = parse_tags(tags)
+    clean_category = validate_category_id(category_id)
+    effective_privacy, normalized_publish_at, notices = resolve_privacy_and_schedule(
+        privacy, publish_at, now=now,
+    )
+
+    tracklist_lines = (
+        build_tracklist_lines(tracklist_csv, chart_name=chart_name)
+        if tracklist_csv is not None
+        else None
+    )
+    final_description, chapter_count, truncated_chapters = compose_description(
+        description, tracklist_lines,
+    )
+    if truncated_chapters > 0:
+        notices.append(
+            f"Notice: truncated {truncated_chapters} tracklist chapter(s) to stay within "
+            f"{MAX_DESCRIPTION_BYTES} UTF-8 bytes."
+        )
+
+    snippet: dict = {
+        "title": clean_title,
+        "description": final_description,
+        "categoryId": clean_category,
+    }
+    if clean_tags:
+        snippet["tags"] = clean_tags
+
+    status: dict = {
+        "privacyStatus": effective_privacy,
+        "selfDeclaredMadeForKids": False,
+    }
+    if normalized_publish_at is not None:
+        status["publishAt"] = normalized_publish_at
+
+    body = {"snippet": snippet, "status": status}
+    info = {
+        "description_bytes": len(final_description.encode("utf-8")),
+        "chapter_count": chapter_count,
+        "truncated_chapters": truncated_chapters,
+        "notices": notices,
+    }
+    return body, info
+
+
+def upload_video(
+    video_path: str | Path,
+    *,
+    title: str,
+    description: str | None = None,
+    description_file: str | Path | None = None,
+    tracklist_csv: str | Path | None = None,
+    chart_name: str | None = None,
+    tags: str | list[str] | None = None,
+    category_id: str = DEFAULT_CATEGORY_ID,
+    privacy: str = DEFAULT_PRIVACY,
+    publish_at: str | None = None,
+    dry_run: bool = False,
+    client_secret_path: Path | None = None,
+    token_path: Path | None = None,
+    youtube_service=None,
+    sleep_fn=time.sleep,
+    now: datetime | None = None,
+) -> dict:
+    if description is not None and description_file is not None:
+        raise ValueError("Specify either description or description_file, not both")
+
+    if description_file is not None:
+        desc_path = Path(description_file).expanduser()
+        if not desc_path.exists():
+            raise FileNotFoundError(f"Description file not found: {desc_path}")
+        if not desc_path.is_file():
+            raise ValueError(f"Description path is not a regular file: {desc_path}")
+        base_description = desc_path.read_text(encoding="utf-8-sig")
+    else:
+        base_description = "" if description is None else description
+
+    resolved_video = validate_video_file(video_path)
+    video_bytes = resolved_video.stat().st_size
+
+    body, info = build_video_body(
+        title=title,
+        description=base_description,
+        tags=tags,
+        category_id=category_id,
+        privacy=privacy,
+        publish_at=publish_at,
+        tracklist_csv=tracklist_csv,
+        chart_name=chart_name,
+        now=now,
+    )
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "video_path": str(resolved_video),
+            "video_bytes": video_bytes,
+            "description_bytes": info["description_bytes"],
+            "chapter_count": info["chapter_count"],
+            "truncated_chapters": info["truncated_chapters"],
+            "notices": info["notices"],
+            "body": body,
+        }
+
+    for notice in info["notices"]:
+        print(notice)
+
+    if shutdown.requested():
+        raise KeyboardInterrupt("Upload cancelled by user")
+
+    service = (
+        youtube_service
+        if youtube_service is not None
+        else get_authenticated_service(
+            client_secret_path=client_secret_path,
+            token_path=token_path,
+        )
+    )
+
+    from googleapiclient.errors import HttpError
+    from googleapiclient.http import MediaFileUpload
+    from httplib2 import ServerNotFoundError
+
+    media = MediaFileUpload(
+        str(resolved_video),
+        mimetype="video/mp4",
+        chunksize=CHUNK_SIZE,
+        resumable=True,
+    )
+    response = None
+    try:
+        insert_request = service.videos().insert(
+            part="snippet,status",
+            body=body,
+            media_body=media,
+        )
+        retries = 0
+        while response is None:
+            if shutdown.requested():
+                raise KeyboardInterrupt("Upload cancelled by user")
+            try:
+                status, response = insert_request.next_chunk()
+                retries = 0
+                if status is not None:
+                    print(f"  [upload] {int(status.progress() * 100)}%")
+            except HttpError as err:
+                status_code = getattr(getattr(err, "resp", None), "status", None)
+                if status_code not in RETRIABLE_STATUS_CODES:
+                    raise
+                retries += 1
+                if retries > MAX_CHUNK_RETRIES:
+                    raise
+                if shutdown.requested():
+                    raise KeyboardInterrupt("Upload cancelled by user")
+                sleep_fn(min(2 ** retries, 32))
+            except (OSError, http.client.HTTPException, ServerNotFoundError):
+                retries += 1
+                if retries > MAX_CHUNK_RETRIES:
+                    raise
+                if shutdown.requested():
+                    raise KeyboardInterrupt("Upload cancelled by user")
+                sleep_fn(min(2 ** retries, 32))
+    finally:
+        stream = media.stream() if hasattr(media, "stream") else None
+        if stream is not None and not getattr(stream, "closed", False):
+            stream.close()
+
+    video_id = response.get("id") if isinstance(response, dict) else None
+    if not isinstance(video_id, str) or not video_id.strip():
+        raise RuntimeError("YouTube upload response did not include a video id")
+    video_id = video_id.strip()
+    url = f"https://youtu.be/{video_id}"
+    print(f"Uploaded: {video_id} -> {url}")
+
+    return {
+        "dry_run": False,
+        "video_id": video_id,
+        "url": url,
+        "video_path": str(resolved_video),
+        "video_bytes": video_bytes,
+        "description_bytes": info["description_bytes"],
+        "chapter_count": info["chapter_count"],
+        "truncated_chapters": info["truncated_chapters"],
+        "notices": info["notices"],
+        "body": body,
+    }

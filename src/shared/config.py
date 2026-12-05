@@ -108,3 +108,18 @@ def grouping_audit_volume_threshold() -> int:
 
 def grouping_agent_timeout() -> int:
     return int(os.environ.get("GROUPING_AGENT_TIMEOUT", 3600 * 5))
+
+
+def user_config_dir() -> Path:
+    raw = os.environ.get("SONGRANKING_CONFIG_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".config" / "SongRanking"
+
+
+def youtube_client_secret_path() -> Path:
+    return user_config_dir() / "client_secret.json"
+
+
+def youtube_token_path() -> Path:
+    return user_config_dir() / "youtube_token.json"

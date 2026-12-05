@@ -33,6 +33,9 @@ Usage:
   python run.py pull                      # rebuild the local working copy from the data repo's current state
   python run.py push                      # publish the local working copy's current state to the data repo
 
+  python run.py upload video.mp4 --title "..."                        # upload an MP4 to YouTube
+  python run.py upload video.mp4 --title "..." --tracklist-csv ... --dry-run  # preview validated metadata and chapters
+
 Only `sync`, `pull`, and `push` reach the data repo; every other command
 that uses the registry works on the local working copy only.
 
@@ -123,47 +126,103 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "command",
-        choices=["csv", "search", "clean", "sync", "chart", "decouple", "regroup", "merge-versions",
-                 "clean-db", "audit", "pull", "push"],
-        help="Command to run",
-    )
-    parser.add_argument("--yes", action="store_true",
-                        help="Skip confirmation for decouple, merge-versions, or clean-db")
-    parser.add_argument("--ai", action="store_true", help="Use Gemini for regroup")
-    parser.add_argument("--q", metavar="QUERY", default="kpop songs",
-                        help='Search query (search mode only, default: "kpop songs")')
-    parser.add_argument("--genre", action="append", metavar="GENRE",
-                        help="Genre to scope to (sync/decouple/regroup/merge-versions modes; "
-                             "repeatable for sync, which defaults to active genres)")
-    parser.add_argument("--name", metavar="CHART_NAME",
-                        help="Chart to compute, from data/charts.yaml (chart mode only)")
-    parser.add_argument("--file", metavar="CSV_PATH",
-                        help="CSV to build from (csv mode only; default: data/songs.csv). "
-                             "A chart state file under data/charts/ keeps that chart's saved order and rules.")
-    parser.add_argument("--offline", action="store_true",
-                        help="csv mode only: skip the live metadata fetch and build straight "
-                             "from the CSV's own last-saved values (rank/views won't be refreshed). "
-                             "chart mode does this automatically if it can't reach the registry/YouTube.")
-    parser.add_argument("--limit", type=int, default=None,
-                        help="Max songs to process")
-    parser.add_argument("--no-filter", dest="no_filter", action="store_true",
-                        help="Skip MV duration/title filtering (search mode only)")
-    parser.add_argument("--download-workers", type=int, default=config.DEFAULT_DOWNLOAD_WORKERS,
-                        help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
-    parser.add_argument("--encode-workers", type=int, default=3,
-                        help="Concurrent ffmpeg overlay encodes (default: 3)")
-    parser.add_argument("--prompt", metavar="TEXT",
-                        help="Extra instructions to append to this run's audit prompt "
-                             "(audit mode only, e.g. --prompt \"only look at channel X\")")
-    parser.add_argument("--published-after", metavar="YYYY-MM-DD", default=None,
-                        help="Only walk uploads published on or after YYYY-MM-DD (sync mode only)")
-    parser.add_argument("--no-ai", action="store_true",
-                        help="Disable Gemini grouping during sync (sync mode only)")
-    parser.add_argument("--skip-audit", action="store_true",
-                        help="Skip the post-sync grouping audit (sync mode only)")
+    commands = parser.add_subparsers(dest="command", required=True, help="Command to run")
+
+    csv = commands.add_parser("csv")
+    csv.add_argument("--file", metavar="CSV_PATH",
+                     help="Build from a saved CSV (default: data/songs.csv).")
+    csv.add_argument("--offline", action="store_true",
+                     help="Use the saved CSV values and skip live metadata requests.")
+
+    search = commands.add_parser("search")
+    search.add_argument("--q", metavar="QUERY", default="kpop songs", help="Search query")
+    search.add_argument("--no-filter", action="store_true", help="Skip music video duration and title filters")
+
+    commands.add_parser("clean")
+
+    sync = commands.add_parser("sync")
+    sync.add_argument("--genre", action="append", metavar="GENRE",
+                      help="Genre to sync. Repeat to sync several genres. Defaults to all active genres.")
+    sync.add_argument("--published-after", metavar="YYYY-MM-DD",
+                      help="Only check uploads published on or after this date.")
+    sync.add_argument("--no-ai", action="store_true", help="Disable Gemini grouping")
+    sync.add_argument("--skip-audit", action="store_true", help="Skip the grouping audit after sync")
+
+    chart = commands.add_parser("chart")
+    chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
+
+    for render in (csv, search, chart):
+        render.add_argument("--limit", type=int, help="Max songs to process")
+        render.add_argument("--download-workers", type=int,
+                            help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
+        render.add_argument("--encode-workers", type=int, help="Concurrent ffmpeg overlay encodes (default: 3)")
+
+    decouple = commands.add_parser("decouple")
+    regroup = commands.add_parser("regroup")
+    merge_versions = commands.add_parser("merge-versions")
+    clean_db = commands.add_parser("clean-db")
+    for grouping in (decouple, regroup, merge_versions):
+        grouping.add_argument("--genre", action="append", metavar="GENRE", help="Genre to process")
+    for confirm in (decouple, merge_versions, clean_db):
+        confirm.add_argument("--yes", action="store_true", help="Skip confirmation")
+
+    ai = regroup.add_mutually_exclusive_group()
+    ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
+    ai.add_argument("--no-ai", action="store_false", dest="ai", help="Use free grouping only")
+
+    audit = commands.add_parser("audit")
+    audit.add_argument("--prompt", metavar="TEXT", help="Extra instructions for the grouping audit")
+
+    commands.add_parser("pull")
+    commands.add_parser("push")
+
+    upload = commands.add_parser("upload")
+    upload.add_argument("video", metavar="MP4", help="Video file path")
+    upload.add_argument("--title", metavar="TEXT", required=True, help="Video title")
+    description = upload.add_mutually_exclusive_group()
+    description.add_argument("--description", metavar="TEXT", help="Video description")
+    description.add_argument("--description-file", metavar="PATH", help="UTF-8 file with the video description")
+    upload.add_argument("--tracklist-csv", metavar="CSV_PATH", help="Chart CSV to use for chapters")
+    upload.add_argument("--chart-name", metavar="CHART_NAME", help="Chart name from data/charts.yaml")
+    upload.add_argument("--tags", action="append", metavar="TAGS", help="Comma-separated video tags. Repeat to add more.")
+    upload.add_argument("--category-id", metavar="ID", default="10", help="YouTube category ID (default: 10)")
+    upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
+                        help="YouTube privacy status (default: unlisted)")
+    upload.add_argument("--publish-at", metavar="ISO8601", help="Publish time in ISO 8601 with a time zone")
+    upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
+    upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
+
     args = parser.parse_args()
+
+    if args.command == "upload":
+        from shared import youtube_upload
+
+        try:
+            result = youtube_upload.upload_video(
+                args.video,
+                title=args.title,
+                description=args.description,
+                description_file=args.description_file,
+                tracklist_csv=args.tracklist_csv,
+                chart_name=args.chart_name,
+                tags=args.tags,
+                category_id=args.category_id,
+                privacy=args.privacy,
+                publish_at=args.publish_at,
+                dry_run=args.dry_run,
+                client_secret_path=args.client_secret,
+            )
+        except ValueError as e:
+            upload.error(str(e))
+        except (FileNotFoundError, youtube_upload.AuthorizationTimeoutError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        if args.dry_run:
+            for notice in result.get("notices", []):
+                print(notice, file=sys.stderr)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
 
     if args.command == "sync":
         from registry import db, discovery, catalog, snapshot, grouping_audit
@@ -172,7 +231,7 @@ def main():
         try:
             published_after = catalog._validate_published_after(args.published_after)
         except ValueError as e:
-            parser.error(str(e))
+            sync.error(str(e))
 
         # A long-running sync only ever reads GEMINI_API_KEY once, at
         # process start - editing .env mid-run has no effect until the
@@ -234,7 +293,7 @@ def main():
 
         genres = args.genre or [None]
         if len(genres) > 1:
-            parser.error("decouple takes at most one --genre")
+            decouple.error("decouple takes at most one --genre")
         _print_push_reminder(decouple_mod.decouple(genre=genres[0], assume_yes=args.yes))
         return
 
@@ -243,17 +302,17 @@ def main():
 
         genres = args.genre or [None]
         if len(genres) > 1:
-            parser.error("regroup takes at most one --genre")
+            regroup.error("regroup takes at most one --genre")
         _print_push_reminder(regroup_mod.regroup_all(genre=genres[0], use_ai=args.ai))
         return
 
     if args.command == "merge-versions":
-        from registry import merge_versions
+        from registry import merge_versions as merge_versions_mod
 
         genres = args.genre or [None]
         if len(genres) > 1:
-            parser.error("merge-versions takes at most one --genre")
-        _print_push_reminder(merge_versions.merge_versions(genre=genres[0], assume_yes=args.yes))
+            merge_versions.error("merge-versions takes at most one --genre")
+        _print_push_reminder(merge_versions_mod.merge_versions(genre=genres[0], assume_yes=args.yes))
         return
 
     if args.command == "clean-db":
@@ -288,11 +347,22 @@ def main():
     offline = args.command == "csv" and args.offline
     ensure_yt_dlp_up_to_date(offline=offline)
 
+    if args.command == "clean":
+        run_pipeline(clean_titles=True)
+        return
+
+    download_workers = (
+        args.download_workers
+        if args.download_workers is not None
+        else config.DEFAULT_DOWNLOAD_WORKERS
+    )
+    encode_workers = args.encode_workers if args.encode_workers is not None else 3
+
     if args.command == "csv":
         run_pipeline(
             limit=args.limit,
-            download_workers=args.download_workers,
-            encode_workers=args.encode_workers,
+            download_workers=download_workers,
+            encode_workers=encode_workers,
             csv_file=args.file,
             offline=args.offline,
         )
@@ -302,21 +372,18 @@ def main():
             search=args.q,
             limit=args.limit,
             no_filter=args.no_filter,
-            download_workers=args.download_workers,
-            encode_workers=args.encode_workers,
+            download_workers=download_workers,
+            encode_workers=encode_workers,
         )
-
-    elif args.command == "clean":
-        run_pipeline(clean_titles=True)
 
     elif args.command == "chart":
         if not args.name:
-            parser.error("chart mode requires --name (see data/charts.yaml)")
+            chart.error("chart mode requires --name (see data/charts.yaml)")
         run_pipeline(
             chart_name=args.name,
             limit=args.limit,
-            download_workers=args.download_workers,
-            encode_workers=args.encode_workers,
+            download_workers=download_workers,
+            encode_workers=encode_workers,
         )
 
 
