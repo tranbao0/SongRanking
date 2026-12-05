@@ -133,6 +133,38 @@ _AWARD_SHOW_PRACTICE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_NON_VOCAL_UNCONDITIONAL_RE = re.compile(
+    r"\bsm\s+jazz\s+trio\b"
+    r"|\binstrumental\b"
+    r"|[\(\[]\s*inst\.?(?:\s+(?:ver\.?|version))?\s*[\)\]]"
+    r"|\binst\.?\s+ver(?:sion)?\b"
+    r"|\binst\.(?=\s|[\)\]|]|$)"
+    r"|\boff[\s-]vocal\b"
+    r"|\bkaraoke\s+ver(?:sion)?\b|노래방\s*버전"
+    r"|[\(\[]\s*mr\s*[\)\]]|\bmr\s+(?:ver(?:sion)?|버전)\b|\bmr(?=\s*\||$)",
+    re.IGNORECASE,
+)
+_CLASSICAL_ENSEMBLE = (
+    r"(?:philharmonic(?:\s+orchestra)?|(?:symphony|chamber)\s+orchestra"
+    r"|(?:piano|string|wind|brass)\s+quintet|string\s+quartet)"
+)
+_CLASSICAL_ENSEMBLE_RE = re.compile(
+    rf"\bsm\s+classics\b|서울시향|교향악단|필하모닉|\b{_CLASSICAL_ENSEMBLE}\b",
+    re.IGNORECASE,
+)
+_ENSEMBLE_ACCOMPANIMENT_RE = re.compile(
+    rf"\bwith\s+(?:[\w'.-]+\s+){{0,3}}?(?:{_CLASSICAL_ENSEMBLE}|orchestra)\b",
+    re.IGNORECASE,
+)
+_ORCHESTRA_VER_RE = re.compile(
+    r"\borchestra(?:l)?\s+ver(?:sion)?\b|오케스트라\s*버전",
+    re.IGNORECASE,
+)
+_ORCHESTRA_NAME_RE = re.compile(r"\b(?:orchestra|symphony)\b|오케스트라", re.IGNORECASE)
+_BILLING_END_RE = re.compile(rf"{_QUOTED_TITLE.pattern}|\s+[-–|]\s+")
+_BILLING_SEPARATOR_RE = re.compile(r"\s+x\s+|,\s+", re.IGNORECASE)
+# The Seoul Philharmonic's SM STATION releases credit Inyoung Park for orchestral arrangement.
+_ORCHESTRA_ARRANGER_BILLING_RE = re.compile(r"(?:\[station\]\s*)?서울시향\s+x\s+박인영", re.IGNORECASE)
 
 
 # Official MV duration window: 90 s (short singles) -> 720 s (extended cuts).
@@ -225,6 +257,37 @@ def _prepare_title(title: str) -> tuple[str, str]:
     return norm, format_text
 
 
+def _is_non_vocal_rendition(norm_spaced: str) -> bool:
+    if _NON_VOCAL_UNCONDITIONAL_RE.search(norm_spaced):
+        return True
+    ensemble_text = _ENSEMBLE_ACCOMPANIMENT_RE.sub(" ", norm_spaced)
+    arrangement = _ORCHESTRA_VER_RE.search(ensemble_text)
+    classical_ensemble = _CLASSICAL_ENSEMBLE_RE.search(ensemble_text)
+    if not (arrangement or classical_ensemble):
+        return False
+
+    billing_end = _BILLING_END_RE.search(ensemble_text)
+    if billing_end is None:
+        return bool(classical_ensemble)
+
+    billing = ensemble_text[:billing_end.start()].strip()
+    ensemble_credits = [
+        bool(_CLASSICAL_ENSEMBLE_RE.search(credit) or _ORCHESTRA_NAME_RE.search(credit))
+        for credit in _BILLING_SEPARATOR_RE.split(billing)
+    ]
+    vocal_collaboration = (
+        any(ensemble_credits)
+        and not all(ensemble_credits)
+        and not _ORCHESTRA_ARRANGER_BILLING_RE.fullmatch(billing)
+    )
+    if vocal_collaboration:
+        return bool(_CLASSICAL_ENSEMBLE_RE.search(ensemble_text, billing_end.start()))
+    return bool(
+        classical_ensemble
+        or (arrangement and arrangement.start() >= billing_end.start() and _ORCHESTRA_NAME_RE.search(billing))
+    )
+
+
 def _is_meta_title(norm: str, format_text: str) -> bool:
     norm_spaced = norm.replace("_", " ")
     format_spaced = format_text.replace("_", " ")
@@ -232,6 +295,7 @@ def _is_meta_title(norm: str, format_text: str) -> bool:
         BLOCKLIST.search(norm_spaced)
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
+        or _is_non_vocal_rendition(norm_spaced)
     )
 
 
@@ -278,7 +342,7 @@ def _classify_kind(norm: str, format_text: str, channel_name: str | None = None)
 
 
 def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> bool:
-    """Return True when the title explicitly names a blocked format, cover, medley, or award-show rehearsal."""
+    """Return True for blocked formats, covers, medleys, award-show rehearsals, and non-vocal renditions."""
     norm, format_text = _prepare_title(title)
     if _is_meta_title(norm, format_text):
         return True

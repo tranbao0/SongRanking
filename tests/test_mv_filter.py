@@ -14,6 +14,158 @@ from shared import mv_filter
 from shared.mv_filter import MAX_DURATION, MIN_DURATION, is_blocked_title, is_valid_mv
 
 
+class NonVocalRenditionTest(unittest.TestCase):
+    def test_ensemble_and_orchestral_renditions_are_blocked(self):
+        titles = (
+            "[SM Classics] 서울시립교향악단 '첫 눈 (Orchestra Ver.)' MV",
+            "[SM Classics] 'Golden Age' MV",
+            "SM Classics TOWN Orchestra 'Song' MV",
+            "SM Jazz Trio 'Song' MV",
+            "[STATION] 서울시향 X 박인영 ‘빨간 맛 (Red Flavor) (Orchestra Ver.)’ MV",
+            "[STATION] 서울시향 X 박인영 ‘하루의 끝 (End of a day) (Orchestra Ver.)’ Official Video",
+            "서울시립교향악단 '곡명' MV",
+            "코리안 필하모닉 '곡명' MV",
+            "Seoul Philharmonic 'Song' MV",
+            "City Symphony Orchestra 'Song' Official Audio",
+            "City Chamber Orchestra 'Song' Live Clip",
+            "[STATION] 문정재 X PACE 'Nikolai Kapustin : Piano Quintet No.1' MV",
+            "Artist 'String Quintet' Official Audio",
+            "Artist 'Wind Quintet' Official Audio",
+            "Artist 'Brass Quintet' Official Audio",
+            "Artist 'String Quartet' Official Audio",
+            "City Orchestra 'Song (Orchestra Ver.)' MV",
+            "City Symphony Orchestra X Town Philharmonic 'Song (Orchestra Ver.)' MV",
+            "SM Classics X Singer 'Song (Orchestra Ver.) (Inst.)' MV",
+            "City Symphony Orchestra 'Song X Singer (Orchestra Ver.)' MV",
+            "SM CLASSICS X 려욱 (RYEOWOOK) '아무것도 하지 않아도 돼 (Orchestra Ver.)' Live Video Teaser",
+            "SM Classics 'Song (Orchestra Ver.)' Lyric Video",
+            "City Symphony Orchestra 'Song (Orchestra Ver.)' Dance Practice",
+        )
+        self.assert_blocked_renditions(titles)
+
+    def test_backing_tracks_are_blocked_across_upload_formats(self):
+        titles = (
+            "Artist 'Snow Globe (Instrumental)' Lyric Video",
+            "Artist 'Song [Instrumental]' MV",
+            "Artist - Song instrumental [Audio]",
+            "Artist 'Instrumental #1' LIVE CLIP",
+            "Eb Instrumental | Encore Stage",
+            "Artist 'Song (Inst.)' Lyrics M/V",
+            "Artist 'Song (Inst)' MV",
+            "Artist 'Song [Inst.]' Official Audio",
+            "Artist 'Song [Inst]' Official Audio",
+            "Artist 'Song (Inst ver.)' Lyric Video",
+            "Artist 'Song (Inst Version)' Official Audio",
+            '"BTD(Before the Dawn) Inst Ver." Official Music Video',
+            "Artist 'Song' Official Audio Inst.",
+            "Artist 'Song (Orchestra Ver.) (Inst.)' Lyric Video",
+            "Artist 'Song (Off Vocal)' Live Clip",
+            "Artist 'Song (Off-Vocal)' MV",
+            "LE SSERAFIM 'BOOMPALA (Karaoke ver.)' Official Visualizer",
+            "Artist 'Song (Karaoke Version)' MV",
+            "Artist '곡명 (노래방 버전)' MV",
+            "Artist 'Song (MR)' Official Audio",
+            "Artist 'Song [MR]' Official Audio",
+            "Artist 'Song (MR ver.)' MV",
+            "Artist '곡명 (MR 버전)' MV",
+            "친구가 축가를 부탁했다 MR | 홍대광 Official Audio",
+            "Artist - Song Official Audio MR",
+            "Artist 'Song (𝑰𝒏𝒔𝒕.)' 𝐋𝐲𝐫𝐢𝐜 𝐕𝐢𝐝𝐞𝐨",
+            "[ＳＭ_Ｃｌａｓｓｉｃｓ] Artist 'Song' MV",
+        )
+        self.assert_blocked_renditions(titles)
+
+    def assert_blocked_renditions(self, titles):
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertEqual(
+                    (
+                        mv_filter.is_explicitly_blocked_title(title),
+                        is_blocked_title(title),
+                        is_valid_mv(title, 200),
+                        mv_filter.video_kind(title),
+                    ),
+                    (True, True, False, "other"),
+                )
+
+    def test_vocal_arrangements_and_accompaniment_are_kept(self):
+        cases = (
+            ("송하예 '니 소식' (Orchestra Ver.) MV", "mv"),
+            ("ATEEZ(에이티즈) 'UP (Orchestra Ver.)' Official Audio", "audio"),
+            ("Artist - Song (Orchestral Version) Official Audio", "audio"),
+            ("Artist '곡명 (오케스트라 버전)' MV", "mv"),
+            ("Artist 'Lyric Video (Orchestra Ver.)' MV", "mv"),
+            ("유니크노트 (uniqnote) -떠나지마(feat.맥켈리)_Live Clip", "live_clip"),
+            ("Singer X City Symphony Orchestra - Song (Orchestra Ver.) | Performance Video", "performance"),
+            ("[MV] City Philharmonic, Singer 'Song (Orchestral Version)'", "mv"),
+            ("ATEEZ(에이티즈) - 'UP (Orchestra Ver.)' Lyric Video", "lyric"),
+            ("[Dance Practice] UP10TION(업텐션)_하얗게 불태웠어(White Night) Orchestra ver.", "dance_practice"),
+            ("[DANCE PRACTICE] 백퍼센트(100%)_나쁜놈 오케스트라 버전 안무연습 영상", "dance_practice"),
+            ("FTISLAND (FT아일랜드) - 'Missing You' LIVE CLIP @FTISLAND with SYMPHONY", "stage"),
+            ("김준수 (XIA)ㅣ좋니(Like it) Live Clip @윤종신 (2019 XIA Ballad&Musical Concert with Orchestra Vol.6)", "stage"),
+            ("[Live Clip] 선우정아 - 더 바라지도 않겠어 (Peacock) | Acoustic Live with String Quartet", "live_clip"),
+            ("Lke a rain like a music M/V in Praha.Czech(with Czech Philharmonic Orchestra)", "mv"),
+            ("[MV] Gyeonggi Libera Orchestra(경기리베라오케스트라), YERIN(예린) _ The sky in me(나의 하늘을 담아)(Symphonic Ver.)", "mv"),
+            ("유다빈밴드 X 경기리베라오케스트라 - 커튼콜 | Performance Video", "performance"),
+            ("포레스텔라(Forestella) ‘Armageddon’ Live Clip (THE LEGACY: SYMPHONY ver.)", "live_clip"),
+            ("A Million Dreams Lyrics Young Angels Choir & Orchestra Zipper Hall 2023", "lyric"),
+            ("[MV] 2026 월간 윤종신 Repair 11월호 - 바다 이야기(with 박재정)", "mv"),
+            ("[MV] Big Ocean 빅오션 '촛불하나(Make a wish)' Official MV", "mv"),
+            ("[LIVE | 4K] SOMEDAY (썸데이) - 알고있나요 (2026 ver.) | Special Live Clip", "live_clip"),
+            ("BARA - 광명진언 Mantra of Light (Jazz Ver.) Official M/V", "mv"),
+            ("JENNIE - ‘You & Me (Jazz ver.)’ LIVE CLIP", "live_clip"),
+            ("[MV] 10CM _ Follow Your Steps(춤) (Feat. BIBI(비비)) (Piano ver.) (Live Clip)", "live_clip"),
+            ("로이킴 (Roy Kim) - 달리 표현할 수 없어요 (No Words Can Say) Live Clip (Piano ver.)", "live_clip"),
+            ("[LIVE CLIP] 케이시 (Kassy) - 너의 발걸음에 빛을 비춰줄게 (Prod. 조영수) [Piano by. 조영수] (ENG)", "live_clip"),
+            ("2013 월간 윤종신 Repair 11월호 - 그댄 여전히 멋있는 사람 with 김윤아 (String Ver.) [Official Audio]", "audio"),
+            ("[무반주 라이브] HYOLYN(효린) '9LIVES' LIVE CLIP", "live_clip"),
+            ("[LIVE CLIP] 케이시(Kassy)_'속는 셈 치고 다시 만나자' (무반주 ver.)", "live_clip"),
+        )
+        for title, kind in cases:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+                self.assertTrue(is_valid_mv(title, 200))
+                self.assertEqual(mv_filter.video_kind(title), kind)
+
+    def test_sm_classics_vocal_collaboration_is_not_blocked(self):
+        title = "SM CLASSICS X 려욱 (RYEOWOOK) '아무것도 하지 않아도 돼 (It's okay) (Orchestra Ver.)' Live Video"
+        self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+
+    def test_lookalike_vocal_titles_are_kept(self):
+        titles = (
+            "[MV] ‘첫눈처럼 (Like Our First Snow)’|규현 (KYUHYUN) EP [The Classic]",
+            "Weeekly 위클리 'Classic' 안무 연습 영상 (Choreography Practice Video) (4K)",
+            'J.Y. Park(박진영), Taecyeon(택연), Wooyoung(우영), Suzy(수지) "Classic" M/V',
+            "[MV] PIANO MAN(피아노맨) _ Rain(비가) (Feat.Parc Jae Jung(박재정))",
+            "[MV] #Annyeong(#안녕) - Piano(피아노(2026) : 저 사람을 원하고 사모하다.)",
+            '원필(WONPIL) "피아노" M/V',
+            "알레프 (ALEPH) - Instant Lover (MV)",
+            'JUNHO (준호) Of 2PM "Instant love" M/V',
+            'Xdinary Heroes "iNSTEAD! (Feat. YB Yoon Do Hyun)" M/V',
+            "Rain 2nd - Instead of Saying Goodbye (안녕이란 말대신) M/V Full version",
+            "24K(투포케이) 'Welcome to The MAINSTREET' MV",
+            "[MV] Against All Odds - Wheesung [2006.04.17]",
+            "Artist - Instinct, Instagram or Institution | MV",
+            "SUPER JUNIOR 슈퍼주니어 'Mr. Simple' MV",
+            "Apink 에이핑크 4TH MINI [Pink Blossom] 'Mr.Chu' (미스터 츄) M/V",
+            'ITZY "Mr. Vampire" M/V @ITZY',
+            "Girls' Generation 少女時代 'MR. TAXI' MV (JPN Ver.)",
+            "Girls' Generation 소녀시대 'Mr.Mr.' MV",
+            "[MV] 2018 월간 윤종신 8월호 - MR.REAL",
+            "Artist 'Mr.Bass' MV",
+            "Artist 'Mr.Black' MV",
+            "[앤씨아/NC.A]서은광(비투비),앤씨아 _ 노래방에서 MV",
+            'Twitch Highlights "중앙대 행사, 노래방" Live Performance At CAU, Karaoke, Etc',
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+                self.assertTrue(is_valid_mv(title, 200))
+                self.assertNotEqual(mv_filter.video_kind(title), "other")
+
+
 class BlockedTitleTest(unittest.TestCase):
     def test_pre_filtering_never_changes_the_outcome(self):
         """
