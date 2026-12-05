@@ -815,18 +815,18 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
             # Order: rank 3 (0:00, len 15 -> +14.4), rank 2 (0:14, len 10 -> +9.4 = 23.8), rank 1 (0:23).
             self.assertEqual(ranked_lines, [
-                "0:00 #3 Opening Act - Default Window",
-                "0:14 #2 Short Clip",
-                "0:23 #1 Lead ) Artist - Top (Song) Line2",
+                ("0:00 #3 Opening Act - Default Window", None),
+                ("0:14 #2 Short Clip", None),
+                ("0:23 #1 Lead ) Artist - Top (Song) Line2", None),
             ])
 
             unranked_lines = youtube_upload.build_tracklist_lines(
                 csv_path, ranked=False, clip_duration=15.0, overlap=0.6,
             )
             self.assertEqual(unranked_lines, [
-                "0:00 Opening Act - Default Window",
-                "0:14 Short Clip",
-                "0:23 Lead ) Artist - Top (Song) Line2",
+                ("0:00 Opening Act - Default Window", None),
+                ("0:14 Short Clip", None),
+                ("0:23 Lead ) Artist - Top (Song) Line2", None),
             ])
 
     def test_build_tracklist_rejects_csv_with_no_active_ranked_rows(self):
@@ -882,9 +882,9 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
             # Forward order: rank 1 (0:00, len 15 -> +14.4), rank 2 (0:14, len 10 -> +9.4 = 23.8), rank 3 (0:23).
             self.assertEqual(lines, [
-                "0:00 #1 Artist One - First Song",
-                "0:14 #2 Artist Two - Second Song",
-                "0:23 #3 Artist Three - Third Song",
+                ("0:00 #1 Artist One - First Song", None),
+                ("0:14 #2 Artist Two - Second Song", None),
+                ("0:23 #3 Artist Three - Third Song", None),
             ])
 
             explicit_reverse = youtube_upload.build_tracklist_lines(
@@ -895,7 +895,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 style_file=style_file,
                 charts_dir=charts_dir,
             )
-            self.assertEqual(explicit_reverse[0], "0:00 #3 Artist Three - Third Song")
+            self.assertEqual(explicit_reverse[0], ("0:00 #3 Artist Three - Third Song", None))
 
             with self.assertRaises(ValueError):
                 youtube_upload.build_tracklist_lines(csv_path, playback_order="sideways")
@@ -914,11 +914,13 @@ class TracklistAndInferenceTest(unittest.TestCase):
         base = "Weekly compilation."
         # Each line contains multi-byte Korean characters.
         lines = [f"{i}:00 아티스트{i} - 노래제목{i:03d} " + ("가" * 20) for i in range(120)]
-        desc, kept, truncated = youtube_upload.compose_description(base, lines, max_bytes=5000)
+        entries = [(line, None) for line in lines]
+        desc, kept, truncated, omitted_links = youtube_upload.compose_description(base, entries, max_bytes=5000)
 
         self.assertGreater(kept, 0)
         self.assertGreater(truncated, 0)
         self.assertEqual(kept + truncated, len(lines))
+        self.assertEqual(omitted_links, 0)
         self.assertLessEqual(len(desc.encode("utf-8")), 5000)
         self.assertTrue(desc.startswith(base + "\n\n"))
         emitted_lines = desc.split("\n\n", 1)[1].splitlines()
@@ -938,7 +940,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             entries = youtube_upload.build_tracklist_lines(csv_path, charts_dir=csv_path.parent)
-            description, kept, truncated = youtube_upload.compose_description("New releases.", entries)
+            description, kept, truncated, omitted_links = youtube_upload.compose_description("New releases.", entries)
 
         self.assertEqual(description.splitlines(), [
             "New releases.",
@@ -956,7 +958,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             "0:43 Artist 6 - Song 6",
             "https://youtu.be/abcdefghij6",
         ])
-        self.assertEqual((kept, truncated), (6, 0))
+        self.assertEqual((kept, truncated, omitted_links), (6, 0, 0))
 
     def test_ranking_descriptions_keep_chapters_without_links(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1006,8 +1008,71 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     )
                     self.assertEqual(len(lines), 7)
                     self.assertEqual(info["chapter_count"], 5)
+                    self.assertEqual(info["notices"], [])
 
-    def test_linked_description_truncates_whole_entries_and_reports_entry_count(self):
+    def _write_weekly_tracklist(self, csv_path):
+        csv_path.write_text(
+            "rank,title,artist,url\n" + "".join(
+                f"{rank},노래제목 {rank:03d},아티스트 {rank:03d},https://youtu.be/abcdefgh{rank:03d}\n"
+                for rank in range(100, 0, -1)
+            ),
+            encoding="utf-8",
+        )
+
+    def test_compose_description_keeps_every_chapter_and_a_prefix_of_links(self):
+        base = "Weekly releases."
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "releases.csv"
+            self._write_weekly_tracklist(csv_path)
+            entries = youtube_upload.build_tracklist_lines(csv_path, chart_name="kpop_new_week")
+            description, kept, truncated, omitted_links = youtube_upload.compose_description(base, entries)
+
+        self.assertEqual((kept, truncated), (100, 0))
+        self.assertLessEqual(len(description.encode("utf-8")), 5000)
+        prefix, _, tracklist = description.partition("\n\n")
+        self.assertEqual(prefix, base)
+        lines = tracklist.splitlines()
+        chapters = [line for line in lines if not line.startswith("https://youtu.be/")]
+        ranks = range(100, 0, -1)
+        self.assertEqual(
+            [chapter.split(" ", 1)[1] for chapter in chapters],
+            [f"아티스트 {rank:03d} - 노래제목 {rank:03d}" for rank in ranks],
+        )
+
+        links = [f"https://youtu.be/abcdefgh{rank:03d}" for rank in ranks]
+        link_count = len(lines) - len(chapters)
+        self.assertGreater(link_count, 0)
+        self.assertLess(link_count, 100)
+        self.assertEqual(omitted_links, 100 - link_count)
+        expected_lines = []
+        for index, chapter in enumerate(chapters):
+            expected_lines.append(chapter)
+            if index < link_count:
+                expected_lines.append(links[index])
+        self.assertEqual(lines, expected_lines)
+        self.assertGreater(len(f"{description}\n{links[link_count]}".encode("utf-8")), 5000)
+
+    def test_video_body_reports_only_omitted_links_when_all_chapters_fit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "releases.csv"
+            self._write_weekly_tracklist(csv_path)
+            body, info = youtube_upload.build_video_body(
+                title="Weekly releases",
+                description="Weekly releases.",
+                tracklist_csv=csv_path,
+                chart_name="kpop_new_week",
+            )
+
+        self.assertEqual(info["truncated_chapters"], 0)
+        self.assertEqual(info["chapter_count"], 100)
+        description = body["snippet"]["description"]
+        omitted_links = 100 - description.count("\nhttps://youtu.be/")
+        self.assertGreater(omitted_links, 0)
+        self.assertEqual(info["notices"], [
+            f"Notice: left out video links for {omitted_links} song(s) to stay within 5000 UTF-8 bytes.",
+        ])
+
+    def test_linked_description_keeps_only_whole_chapters_when_chapters_overflow(self):
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "releases.csv"
             csv_path.write_text(
@@ -1017,9 +1082,9 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            first_entry = "0:00 #120 Artist - 노래 120\nhttps://youtu.be/abcdefgh120"
+            first_chapter = "0:00 #120 Artist - 노래 120"
             second_chapter = "0:14 #119 Artist - 노래 119"
-            boundary = f"\n\n{first_entry}\n{second_chapter}"
+            boundary = f"\n\n{first_chapter}\n{second_chapter}"
             base = "a" * (5000 - len(boundary.encode("utf-8")))
             body, info = youtube_upload.build_video_body(
                 title="New releases",
@@ -1029,12 +1094,13 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
 
         prefix, _, tracklist = body["snippet"]["description"].partition("\n\n")
-        self.assertTrue(prefix == base)
-        self.assertEqual(tracklist, first_entry)
-        self.assertEqual(info["chapter_count"], 1)
-        self.assertEqual(info["truncated_chapters"], 119)
+        self.assertEqual(prefix, base)
+        self.assertEqual(tracklist.splitlines(), [first_chapter, second_chapter])
+        self.assertEqual(info["chapter_count"], 2)
+        self.assertEqual(info["truncated_chapters"], 118)
         self.assertEqual(info["notices"], [
-            "Notice: truncated 119 tracklist chapter(s) to stay within 5000 UTF-8 bytes.",
+            "Notice: truncated 118 tracklist chapter(s) to stay within 5000 UTF-8 bytes.",
+            "Notice: left out video links for 120 song(s) to stay within 5000 UTF-8 bytes.",
         ])
 
 

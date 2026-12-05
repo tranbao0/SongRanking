@@ -523,7 +523,7 @@ def build_tracklist_lines(
     templates_dir: Path | None = None,
     style_file: Path | None = None,
     charts_dir: Path | None = None,
-) -> list[str]:
+) -> list[tuple[str, str | None]]:
     if playback_order is not None:
         _validate_playback_order(playback_order)
 
@@ -571,7 +571,7 @@ def build_tracklist_lines(
     )
 
     cursor = 0.0
-    lines: list[str] = []
+    lines: list[tuple[str, str | None]] = []
     for rank_num, row in active_rows:
         start_s = _parse_secs(row.get("start"))
         end_s = _parse_secs(row.get("end"))
@@ -592,11 +592,8 @@ def build_tracklist_lines(
             line = f"{ts} #{rank_num} {label}" if label else f"{ts} #{rank_num}"
         else:
             line = f"{ts} {label}" if label else ts
-        if inferred["description_links"]:
-            link = _tracklist_video_link(row.get("url"))
-            if link is not None:
-                line = f"{line}\n{link}"
-        lines.append(line)
+        link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
+        lines.append((line, link))
         cursor += max(0.0, clip_len - effective_overlap)
 
     return lines
@@ -604,35 +601,46 @@ def build_tracklist_lines(
 
 def compose_description(
     base_description: str = "",
-    tracklist_lines: list[str] | None = None,
+    tracklist_lines: list[tuple[str, str | None]] | None = None,
     *,
     max_bytes: int = MAX_DESCRIPTION_BYTES,
-) -> tuple[str, int, int]:
-    """Fit complete tracklist entries, including any link lines, within the byte limit."""
+) -> tuple[str, int, int, int]:
+    """Return the description, kept and dropped chapter counts, and dropped link count."""
     base_desc = validate_manual_description(base_description)
-    if len(base_desc.encode("utf-8")) > max_bytes:
+    remaining_bytes = max_bytes - len(base_desc.encode("utf-8"))
+    if remaining_bytes < 0:
         raise ValueError(f"Description exceeds {max_bytes} UTF-8 bytes")
     if not tracklist_lines:
-        return base_desc, 0, 0
+        return base_desc, 0, 0, 0
 
-    kept: list[str] = []
-    for entry in tracklist_lines:
-        candidate_tracklist = "\n".join([*kept, entry])
-        candidate = f"{base_desc}\n\n{candidate_tracklist}" if base_desc else candidate_tracklist
-        if len(candidate.encode("utf-8")) <= max_bytes:
-            kept.append(entry)
-        else:
+    chapter_count = 0
+    separator_bytes = 2 if base_desc else 0
+    for chapter, _ in tracklist_lines:
+        chapter_bytes = separator_bytes + len(chapter.encode("utf-8"))
+        if chapter_bytes > remaining_bytes:
             break
+        remaining_bytes -= chapter_bytes
+        chapter_count += 1
+        separator_bytes = 1
 
-    if base_desc and kept:
-        final_desc = f"{base_desc}\n\n" + "\n".join(kept)
-    elif kept:
-        final_desc = "\n".join(kept)
-    else:
-        final_desc = base_desc
+    truncated_chapters = len(tracklist_lines) - chapter_count
+    omitted_links = sum(link is not None for _, link in tracklist_lines)
+    lines = []
+    keep_links = truncated_chapters == 0
+    for chapter, link in tracklist_lines[:chapter_count]:
+        lines.append(chapter)
+        if keep_links and link is not None:
+            link_bytes = 1 + len(link.encode("utf-8"))
+            if link_bytes <= remaining_bytes:
+                lines.append(link)
+                remaining_bytes -= link_bytes
+                omitted_links -= 1
+            else:
+                keep_links = False
 
-    truncated = len(tracklist_lines) - len(kept)
-    return final_desc, len(kept), truncated
+    tracklist = "\n".join(lines)
+    final_desc = f"{base_desc}\n\n{tracklist}" if base_desc and lines else base_desc or tracklist
+    return final_desc, chapter_count, truncated_chapters, omitted_links
 
 
 def build_video_body(
@@ -659,12 +667,17 @@ def build_video_body(
         if tracklist_csv is not None
         else None
     )
-    final_description, chapter_count, truncated_chapters = compose_description(
+    final_description, chapter_count, truncated_chapters, omitted_links = compose_description(
         description, tracklist_lines,
     )
     if truncated_chapters > 0:
         notices.append(
             f"Notice: truncated {truncated_chapters} tracklist chapter(s) to stay within "
+            f"{MAX_DESCRIPTION_BYTES} UTF-8 bytes."
+        )
+    if omitted_links > 0:
+        notices.append(
+            f"Notice: left out video links for {omitted_links} song(s) to stay within "
             f"{MAX_DESCRIPTION_BYTES} UTF-8 bytes."
         )
 
