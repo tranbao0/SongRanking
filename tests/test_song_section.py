@@ -5,10 +5,11 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 from . import context  # noqa: F401
-from render import song_section
+from render import audio_classifier, song_section
 
 
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
@@ -281,9 +282,9 @@ class SongSectionAnalyzerTest(unittest.TestCase):
     def test_pick_best_song_window_finds_fractional_gap_between_excluded_chapters(self):
         # 105s track: Prologue 0-40.2s, continuous song 40.2-55.2s, Credits 55.2-105s.
         samples = array.array("h")
-        samples.extend(_dialogue_segment(40.2))
-        samples.extend(_tone_segment(15.0, -10.0))
-        samples.extend(_tone_segment(49.8, -25.0))
+        samples.extend(_dialogue_segment(40.2, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(15.0, -10.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(49.8, -25.0, sample_rate=song_section.SAMPLE_RATE))
         profile = song_section.analyze_samples(samples)
 
         picked = song_section.pick_best_song_window(
@@ -348,6 +349,320 @@ class SongSectionAnalyzerTest(unittest.TestCase):
         self.assertIsNotNone(ev)
         self.assertFalse(ev.passed, f"14.2s audio in 15.0s container must fail: {ev}")
         self.assertIn("short_clip", ev.reasons)
+
+
+def _uniform_semantic_profile(
+    duration_s: float,
+    *,
+    music: float = 0.92,
+    vocal: float = 0.03,
+    speech: float = 0.01,
+    sfx: float = 0.01,
+    score_instr: float = 0.05,
+    overrides: dict[int, dict[str, float]] | None = None,
+    track_vocal_p90: float | None = None,
+) -> audio_classifier.YamnetProfile:
+    n = audio_classifier.complete_frame_count(int(round(duration_s * audio_classifier.SAMPLE_RATE)))
+    m_vals = [music] * n
+    v_vals = [vocal] * n
+    sp_vals = [speech] * n
+    sf_vals = [sfx] * n
+    sc_vals = [score_instr] * n
+    if overrides:
+        for idx, patch in overrides.items():
+            if 0 <= idx < n:
+                if "music" in patch:
+                    m_vals[idx] = patch["music"]
+                if "vocal" in patch:
+                    v_vals[idx] = patch["vocal"]
+                if "speech" in patch:
+                    sp_vals[idx] = patch["speech"]
+                if "sfx" in patch:
+                    sf_vals[idx] = patch["sfx"]
+                if "score_instr" in patch:
+                    sc_vals[idx] = patch["score_instr"]
+    if track_vocal_p90 is None:
+        music_vocals = [v_vals[i] for i in range(n) if m_vals[i] >= 0.45]
+        pool = music_vocals if len(music_vocals) >= 5 else v_vals
+        ordered = sorted(pool)
+        if not ordered:
+            p90 = 0.0
+        else:
+            pos = (len(ordered) - 1) * 0.90
+            lo = int(math.floor(pos))
+            hi = int(math.ceil(pos))
+            p90 = ordered[lo] if lo == hi else ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+    else:
+        p90 = track_vocal_p90
+    return audio_classifier.YamnetProfile(
+        duration=duration_s,
+        music=tuple(m_vals),
+        vocal=tuple(v_vals),
+        speech=tuple(sp_vals),
+        sfx=tuple(sf_vals),
+        score_instr=tuple(sc_vals),
+        track_vocal_p90=p90,
+    )
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg is required for song_section semantic tests")
+class SongSectionSemanticGateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls.work = cls._tmpdir.name
+        cls.loud_clip_mp4 = _write_mp4_from_samples(
+            _tone_segment(15.5, -10.0),
+            os.path.join(cls.work, "loud_15s.mp4"),
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmpdir.cleanup()
+
+    def test_standalone_rejects_loud_non_song_clips_and_passes_clean_controls(self):
+        # Loud -10 dB audio clears every RMS check; semantic gating must catch non-song failures.
+        failing_cases = {
+            "siren_explosion_intro": _uniform_semantic_profile(
+                15.0,
+                music=0.90,
+                vocal=0.02,
+                overrides={f: {"music": 0.16, "sfx": 0.72} for f in range(2, 7)},
+            ),
+            "car_crash_sfx": _uniform_semantic_profile(
+                15.0,
+                music=0.90,
+                vocal=0.02,
+                overrides={f: {"music": 0.25, "sfx": 0.65} for f in range(18, 28)},
+            ),
+            "black_screen_crowd": _uniform_semantic_profile(
+                15.0,
+                music=0.88,
+                vocal=0.04,
+                overrides={f: {"music": 0.02, "speech": 0.58} for f in range(6, 10)},
+            ),
+            "dialogue_scene": _uniform_semantic_profile(
+                15.0,
+                music=0.85,
+                vocal=0.04,
+                overrides={f: {"music": 0.11, "speech": 0.76} for f in range(5, 10)},
+            ),
+        }
+        passing_controls = {
+            "rap_control": _uniform_semantic_profile(
+                15.0, music=0.96, vocal=0.008, speech=0.04, sfx=0.01,
+            ),
+            "ballad_control": _uniform_semantic_profile(
+                15.0, music=0.84, vocal=0.035, speech=0.01, sfx=0.01, score_instr=0.45,
+            ),
+            "edm_control": _uniform_semantic_profile(
+                15.0, music=0.96, vocal=0.004, speech=0.01, sfx=0.01,
+            ),
+        }
+
+        with mock.patch.object(audio_classifier, "ENABLED", True):
+            for name, sem_profile in failing_cases.items():
+                with self.subTest(failing=name):
+                    with mock.patch.object(audio_classifier, "analyze_pcm", return_value=sem_profile):
+                        ev = song_section.evaluate_song_clip(self.loud_clip_mp4, duration=15.0)
+                        self.assertIsNotNone(ev)
+                        self.assertFalse(ev.passed, f"{name} must fail semantic gate: {ev}")
+                        self.assertTrue(
+                            any(r.startswith("sem_") for r in ev.reasons),
+                            f"expected sem_* reason for {name}, got {ev.reasons}",
+                        )
+                        self.assertFalse(
+                            song_section.is_valid_song_clip(self.loud_clip_mp4, duration=15.0)
+                        )
+
+            for name, sem_profile in passing_controls.items():
+                with self.subTest(passing=name):
+                    with mock.patch.object(audio_classifier, "analyze_pcm", return_value=sem_profile):
+                        ev = song_section.evaluate_song_clip(self.loud_clip_mp4, duration=15.0)
+                        self.assertIsNotNone(ev)
+                        self.assertTrue(ev.passed, f"{name} should pass: {ev}")
+                        self.assertTrue(
+                            song_section.is_valid_song_clip(self.loud_clip_mp4, duration=15.0)
+                        )
+
+    def test_full_track_rejects_loud_non_vocal_scores_and_picks_sung_chorus(self):
+        scenarios = (
+            ("organ_interlude", 0.001, 0.030, 0.72),
+            ("western_score_intro", 0.003, 0.058, 0.68),
+            ("dance_break", 0.002, 0.040, 0.50),
+        )
+        # 90s uniformly loud -10 dB audio: 0..45s non-vocal section, 45..90s sung chorus.
+        samples = _tone_segment(90.0, -10.0, sample_rate=song_section.SAMPLE_RATE)
+        n_frames = audio_classifier.complete_frame_count(len(samples))
+        split_frame = int(round(45.0 / audio_classifier.FRAME_HOP_S))
+
+        for name, low_voc, chorus_voc, score_instr in scenarios:
+            with self.subTest(name=name):
+                overrides = {
+                    f: {"vocal": low_voc, "score_instr": score_instr}
+                    for f in range(split_frame)
+                }
+                sem = _uniform_semantic_profile(
+                    90.0,
+                    music=0.90,
+                    vocal=chorus_voc,
+                    speech=0.01,
+                    sfx=0.01,
+                    score_instr=0.05,
+                    overrides=overrides,
+                )
+                self.assertEqual(len(sem.music), n_frames)
+                profile = song_section.analyze_samples(samples, semantic=sem)
+
+                non_vocal_ev = song_section.score_song_window(profile, 10.0, clip_duration=15.0)
+                self.assertFalse(non_vocal_ev.passed, f"{name} should fail vocal floor: {non_vocal_ev}")
+                self.assertTrue(
+                    any(r.startswith("non_vocal_score(") for r in non_vocal_ev.reasons),
+                    non_vocal_ev.reasons,
+                )
+
+                chorus_ev = song_section.score_song_window(profile, 55.0, clip_duration=15.0)
+                self.assertTrue(chorus_ev.passed, f"chorus should pass: {chorus_ev}")
+
+                picked = song_section.pick_best_song_window(
+                    profile, clip_duration=15.0, min_start=3.0, max_end=88.0,
+                )
+                self.assertIsNotNone(picked)
+                start, end = picked
+                self.assertGreaterEqual(start, 44.0)
+                self.assertLessEqual(end, 88.0)
+
+    def test_pick_best_song_window_relaxes_vocal_floor_before_movie_sfx(self):
+        # 0..15s clean low-vocal instrumental (-12 dB), 15..30s louder vocal + dialogue (-10 dB).
+        # Frames 30..32 sit past [0..15s] (frames 0..29) so every start >= 1.0s fails sem_speech_dom,
+        # while [15..30s] scores strictly higher overall than [0..15s].
+        samples = array.array("h")
+        samples.extend(_tone_segment(15.0, -12.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(15.0, -10.0, sample_rate=song_section.SAMPLE_RATE))
+
+        n_frames = audio_classifier.complete_frame_count(len(samples))
+        overrides = {
+            f: {"vocal": 0.06, "score_instr": 0.05}
+            for f in range(30, n_frames)
+        }
+        for f in (30, 31, 32):
+            overrides[f] = {
+                "music": 0.45,
+                "vocal": 0.06,
+                "speech": 0.80,
+                "sfx": 0.01,
+                "score_instr": 0.05,
+            }
+        sem = _uniform_semantic_profile(
+            30.0,
+            music=0.92,
+            vocal=0.002,
+            speech=0.01,
+            sfx=0.01,
+            score_instr=0.50,
+            overrides=overrides,
+            track_vocal_p90=0.040,
+        )
+        profile = song_section.analyze_samples(samples, semantic=sem)
+
+        clean_ev = song_section.score_song_window(profile, 0.0, clip_duration=15.0)
+        dialogue_ev = song_section.score_song_window(profile, 15.0, clip_duration=15.0)
+        self.assertFalse(clean_ev.passed)
+        self.assertTrue(any(r.startswith("non_vocal_score(") for r in clean_ev.reasons))
+        self.assertFalse(dialogue_ev.passed)
+        self.assertTrue(any(r.startswith("sem_speech_dom(") for r in dialogue_ev.reasons))
+        self.assertGreater(dialogue_ev.score, clean_ev.score)
+
+        # Tier 1 fails everywhere, so Tier 2 relaxes only the vocal floor and picks (0.0, 15.0).
+        self.assertIsNone(
+            song_section.pick_best_song_window(
+                profile, clip_duration=15.0, min_start=0.0, max_end=30.0, require_pass=True,
+            )
+        )
+        picked = song_section.pick_best_song_window(
+            profile, clip_duration=15.0, min_start=0.0, max_end=30.0, require_pass=False,
+        )
+        self.assertEqual(picked, (0.0, 15.0))
+
+    def test_single_pass_16khz_decode_and_unpadded_pcm_for_classifier(self):
+        self.assertEqual(song_section.SAMPLE_RATE, 16000)
+        clean_sem = _uniform_semantic_profile(15.0, music=0.92, vocal=0.04)
+
+        with mock.patch.object(audio_classifier, "ENABLED", True):
+            with (
+                mock.patch.object(
+                    song_section, "decode_audio_pcm", wraps=song_section.decode_audio_pcm
+                ) as spy_decode,
+                mock.patch.object(
+                    audio_classifier, "analyze_pcm", return_value=clean_sem
+                ) as spy_analyze,
+            ):
+                profile = song_section.analyze_audio(self.loud_clip_mp4, max_duration=15.0)
+                self.assertIsNotNone(profile)
+                self.assertEqual(profile.semantic, clean_sem)
+                self.assertEqual(spy_decode.call_count, 1)
+                self.assertEqual(spy_analyze.call_count, 1)
+                pcm_arg = spy_analyze.call_args.args[0]
+                self.assertEqual(spy_analyze.call_args.kwargs.get("sample_rate"), 16000)
+                self.assertGreater(len(pcm_arg), 14 * 16000)
+
+        # Truncated 13.8s audio inside a 15.0s video container: classifier receives unpadded PCM.
+        wav_path = os.path.join(self.work, "sem_trunc_138.wav")
+        trunc_mp4 = os.path.join(self.work, "sem_trunc_15s.mp4")
+        samples = _tone_segment(13.8, -10.0)
+        with wave.open(wav_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(8000)
+            wf.writeframes(samples.tobytes())
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=15.0",
+                    "-i", wav_path,
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "96k", trunc_mp4,
+                ],
+                check=True,
+            )
+        finally:
+            if os.path.exists(wav_path):
+                os.remove(wav_path)
+
+        seen_lengths = []
+
+        def record_pcm(pcm, sample_rate=16000):
+            seen_lengths.append((len(pcm), sample_rate))
+            return _uniform_semantic_profile(len(pcm) / sample_rate, music=0.92, vocal=0.04)
+
+        with mock.patch.object(audio_classifier, "ENABLED", True):
+            with (
+                mock.patch.object(
+                    song_section, "decode_audio_pcm", wraps=song_section.decode_audio_pcm
+                ) as spy_decode,
+                mock.patch.object(audio_classifier, "analyze_pcm", side_effect=record_pcm),
+            ):
+                ev = song_section.evaluate_song_clip(trunc_mp4, duration=15.0)
+                self.assertIsNotNone(ev)
+                self.assertFalse(ev.passed)
+                self.assertEqual(spy_decode.call_count, 1)
+                self.assertEqual(len(seen_lengths), 1)
+                pcm_len, rate = seen_lengths[0]
+                self.assertEqual(rate, 16000)
+                self.assertLess(pcm_len, int(14.5 * 16000))
+
+    def test_classifier_runtime_error_propagates(self):
+        with mock.patch.object(audio_classifier, "ENABLED", True):
+            with mock.patch.object(
+                audio_classifier,
+                "analyze_pcm",
+                side_effect=RuntimeError("model download failed"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    song_section.analyze_audio(self.loud_clip_mp4, max_duration=15.0)
+                with self.assertRaises(RuntimeError):
+                    song_section.evaluate_song_clip(self.loud_clip_mp4, duration=15.0)
 
 
 if __name__ == "__main__":

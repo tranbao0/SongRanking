@@ -9,6 +9,7 @@ always safe to run mid-sync.
 """
 
 import atexit
+import os
 import sqlite3
 import sys
 import tempfile
@@ -24,6 +25,11 @@ from shared import api_budget
 _usage_directory = tempfile.TemporaryDirectory()
 atexit.register(_usage_directory.cleanup)
 api_budget.USAGE_FILE = Path(_usage_directory.name) / ".api_usage.json"
+os.environ["SONGRANKING_CACHE_DIR"] = str(Path(_usage_directory.name) / "cache")
+
+from render import audio_classifier
+
+audio_classifier.ENABLED = False
 
 
 class KeepOpenConnection(sqlite3.Connection):

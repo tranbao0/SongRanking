@@ -2,10 +2,9 @@
 Audio-based song-section analysis for 15-second clip selection and cache
 validation.
 
-Decodes mono 8 kHz s16le PCM through ffmpeg and computes 100 ms frame RMS
-energy using Python stdlib only. Prefix sums over the 100 ms energy array
-make arbitrary window RMS queries O(1), enabling full-track scanning and
-fast standalone clip verification.
+Decodes mono 16 kHz s16le PCM through ffmpeg to compute 100 ms frame RMS
+energy prefix sums for O(1) window queries alongside optional YAMNet
+semantic audio classification.
 """
 
 from __future__ import annotations
@@ -16,8 +15,10 @@ import subprocess
 from dataclasses import dataclass
 from typing import Sequence
 
+from render import audio_classifier
 
-SAMPLE_RATE = 8000
+
+SAMPLE_RATE = 16000
 FRAMES_PER_SECOND = 10
 FRAME_SAMPLES = SAMPLE_RATE // FRAMES_PER_SECOND
 SILENCE_DB = -120.0
@@ -64,6 +65,7 @@ class AudioProfile:
     frame_db: tuple[float, ...]
     prefix_energies: tuple[float, ...]
     track_p80_db: float
+    semantic: audio_classifier.YamnetProfile | None = None
 
 
 @dataclass(frozen=True)
@@ -120,7 +122,7 @@ def _percentile(values: Sequence[float], fraction: float) -> float:
 
 
 def decode_audio_pcm(path: str, max_duration: float | None = None) -> array.array:
-    """Decode audio from `path` to 8 kHz mono signed 16-bit PCM anchored at container t=0."""
+    """Decode audio from `path` to 16 kHz mono signed 16-bit PCM anchored at container t=0."""
     cmd = ["ffmpeg", "-v", "error", "-i", path]
     if max_duration is not None:
         cmd += ["-t", f"{max_duration:.3f}"]
@@ -139,8 +141,12 @@ def decode_audio_pcm(path: str, max_duration: float | None = None) -> array.arra
     return samples
 
 
-def analyze_samples(samples: array.array) -> AudioProfile:
-    """Build a 100 ms frame energy profile and prefix-sum table from 8 kHz PCM."""
+def analyze_samples(
+    samples: array.array,
+    *,
+    semantic: audio_classifier.YamnetProfile | None = None,
+) -> AudioProfile:
+    """Build a 100 ms frame energy profile and prefix-sum table from 16 kHz PCM."""
     view = memoryview(samples)
     frame_count = len(samples) // FRAME_SAMPLES
     denom = FRAME_SAMPLES * _SCALE_SQ
@@ -166,6 +172,7 @@ def analyze_samples(samples: array.array) -> AudioProfile:
         frame_db=tuple(dbs),
         prefix_energies=tuple(prefix),
         track_p80_db=track_p80,
+        semantic=semantic,
     )
 
 
@@ -177,7 +184,12 @@ def analyze_audio(path: str, max_duration: float | None = None) -> AudioProfile 
         return None
     if len(samples) < FRAME_SAMPLES * FRAMES_PER_SECOND * 2:
         return None
-    return analyze_samples(samples)
+    semantic = (
+        audio_classifier.analyze_pcm(samples, sample_rate=SAMPLE_RATE)
+        if audio_classifier.is_enabled()
+        else None
+    )
+    return analyze_samples(samples, semantic=semantic)
 
 
 def _range_rms_db(prefix: Sequence[float], start_idx: int, end_idx: int) -> float:
@@ -340,8 +352,10 @@ def score_song_window(
     profile: AudioProfile,
     start: float,
     clip_duration: float = 15.0,
+    *,
+    allow_low_vocal: bool = False,
 ) -> WindowEvaluation:
-    """Evaluate a candidate window against clip-level and track-relative gates."""
+    """Evaluate a candidate window against clip-level, track-relative, and semantic gates."""
     metrics = _measure_window(profile, start, clip_duration, reference_db=profile.track_p80_db)
     if metrics is None:
         empty = WindowMetrics(
@@ -380,6 +394,23 @@ def score_song_window(
         reasons.append(f"track_tail1_drop({metrics.p75_1s - metrics.tail_1s:.1f}dB)")
 
     score = _musical_score(metrics, p80, profile.duration)
+    if profile.semantic is not None:
+        sem_metrics = audio_classifier.measure_semantic_window(
+            profile.semantic, start, clip_duration,
+        )
+        if sem_metrics is not None:
+            reasons.extend(
+                audio_classifier.semantic_gate_reasons(
+                    sem_metrics,
+                    profile.semantic.track_vocal_p90,
+                    allow_low_vocal=allow_low_vocal,
+                )
+            )
+            score += audio_classifier.score_semantic_window(
+                sem_metrics,
+                profile.semantic.track_vocal_p90,
+            )
+
     return WindowEvaluation(
         passed=len(reasons) == 0,
         score=score,
@@ -432,6 +463,8 @@ def pick_best_song_window(
     excluded_ranges: Sequence[tuple[float, float]] = (),
     step: float = 1.0,
     require_pass: bool = False,
+    *,
+    allow_low_vocal: bool = False,
 ) -> tuple[float, float] | None:
     """Scan grid and boundary-aligned candidates and pick the best song window."""
     effective_end = profile.duration if max_end is None else min(profile.duration, max_end)
@@ -440,17 +473,41 @@ def pick_best_song_window(
         return None
 
     best_passing: tuple[float, float, float] | None = None
+    best_low_vocal_passing: tuple[float, float, float] | None = None
     best_relaxed: tuple[float, float, float] | None = None
     best_any: tuple[float, float, float] | None = None
 
     for start in candidate_window_starts(min_start, last_start, clip_duration, excluded_ranges, step=step):
         end = start + clip_duration
         if not _overlaps_any(start, end, excluded_ranges):
-            ev = score_song_window(profile, start, clip_duration=clip_duration)
+            ev = score_song_window(
+                profile,
+                start,
+                clip_duration=clip_duration,
+                allow_low_vocal=allow_low_vocal,
+            )
             candidate = (ev.score, start, end)
             if ev.passed and (best_passing is None or candidate[0] > best_passing[0]):
                 best_passing = candidate
             if not require_pass:
+                if (
+                    profile.semantic is not None
+                    and not allow_low_vocal
+                    and not ev.passed
+                ):
+                    ev_low_vocal = score_song_window(
+                        profile,
+                        start,
+                        clip_duration=clip_duration,
+                        allow_low_vocal=True,
+                    )
+                    if ev_low_vocal.passed:
+                        lv_candidate = (ev_low_vocal.score, start, end)
+                        if (
+                            best_low_vocal_passing is None
+                            or lv_candidate[0] > best_low_vocal_passing[0]
+                        ):
+                            best_low_vocal_passing = lv_candidate
                 if (
                     ev.metrics.mean_1s >= -32.0
                     and ev.metrics.min_2s >= -38.0
@@ -460,7 +517,11 @@ def pick_best_song_window(
                 if best_any is None or candidate[0] > best_any[0]:
                     best_any = candidate
 
-    winner = best_passing if require_pass else (best_passing or best_relaxed or best_any)
+    winner = (
+        best_passing
+        if require_pass
+        else (best_passing or best_low_vocal_passing or best_relaxed or best_any)
+    )
     if winner is None:
         return None
     return winner[1], winner[2]
@@ -475,6 +536,12 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
     if len(samples) < FRAME_SAMPLES * FRAMES_PER_SECOND * 2:
         return None
     raw_audio_dur = len(samples) / SAMPLE_RATE
+    # Classify unpadded PCM so container-tail zero-padding affects only RMS checks.
+    sem_profile = (
+        audio_classifier.analyze_pcm(samples, sample_rate=SAMPLE_RATE)
+        if audio_classifier.is_enabled()
+        else None
+    )
 
     container_dur = _probe_container_duration(path)
     if container_dur is not None:
@@ -483,7 +550,7 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
         if len(samples) < expected_samples:
             samples.extend([0] * (expected_samples - len(samples)))
 
-    profile = analyze_samples(samples)
+    profile = analyze_samples(samples, semantic=sem_profile)
     span = min(profile.duration, duration)
     metrics = _measure_window(profile, 0.0, span, reference_db=None)
     if metrics is None:
@@ -499,6 +566,18 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
     ):
         reasons.append("short_clip")
     score = _musical_score(metrics, metrics.p80_1s, span)
+    if sem_profile is not None:
+        sem_metrics = audio_classifier.measure_semantic_window(
+            sem_profile, 0.0, min(raw_audio_dur, duration),
+        )
+        if sem_metrics is not None:
+            reasons.extend(
+                audio_classifier.semantic_gate_reasons(sem_metrics, track_vocal_p90=None)
+            )
+            score += audio_classifier.score_semantic_window(
+                sem_metrics,
+                sem_profile.track_vocal_p90,
+            )
     return WindowEvaluation(
         passed=len(reasons) == 0,
         score=score,
