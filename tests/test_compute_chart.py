@@ -695,6 +695,359 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(required_entry["representative"]["video_id"], "mv_zero")
         self.assertEqual(required_entry["cumulative"], 900)
 
+    def test_verify_live_defaults_false_and_skips_youtube_batch_fetch(self):
+        add_video(self.conn, "v1", "UC_a", title="Song 1 (Official MV)", song_id=1)
+        self._snapshot("v1", 0, 500)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=5), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata") as fetch_mock:
+            default_results = charts.compute_chart("t")
+            explicit_false = charts.compute_chart("t", verify_live=False)
+
+        self.assertEqual([r["id"] for r in default_results], ["v1"])
+        self.assertEqual([r["id"] for r in explicit_false], ["v1"])
+        fetch_mock.assert_not_called()
+
+    def test_verify_live_keeps_all_live_representatives_in_one_packed_batch(self):
+        for i in range(1, 6):
+            add_video(self.conn, f"v{i}", "UC_a", title=f"Song {i} (Official MV)", song_id=i)
+            self._snapshot(f"v{i}", 0, i * 100)
+        self.conn.commit()
+
+        calls = []
+
+        def fake_fetch(urls):
+            calls.append(list(urls))
+            return {u: {"views": 1} for u in urls}
+
+        with self._define(metric="cumulative", limit=3), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual([r["id"] for r in results], ["v5", "v4", "v3"])
+        self.assertEqual(
+            calls,
+            [[
+                "https://www.youtube.com/watch?v=v5",
+                "https://www.youtube.com/watch?v=v4",
+                "https://www.youtube.com/watch?v=v3",
+            ]],
+        )
+
+    def test_verify_live_omits_dead_singletons_and_backfills_across_multiple_rounds(self):
+        for i in range(1, 7):
+            add_video(self.conn, f"v{i}", "UC_a", title=f"Song {i} (Official MV)", song_id=i)
+            self._snapshot(f"v{i}", 0, (7 - i) * 100)
+        self.conn.commit()
+
+        # Sorted order: v1..v6. v2, v3, v4 are unavailable; v1, v5, v6 are live.
+        live_urls = {
+            "https://www.youtube.com/watch?v=v1",
+            "https://www.youtube.com/watch?v=v5",
+            "https://www.youtube.com/watch?v=v6",
+        }
+        calls = []
+
+        def fake_fetch(urls):
+            calls.append(list(urls))
+            return {u: {"views": 1} for u in urls if u in live_urls}
+
+        with self._define(metric="cumulative", limit=3), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual([r["id"] for r in results], ["v1", "v5", "v6"])
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "https://www.youtube.com/watch?v=v1",
+                    "https://www.youtube.com/watch?v=v2",
+                    "https://www.youtube.com/watch?v=v3",
+                ],
+                [
+                    "https://www.youtube.com/watch?v=v4",
+                    "https://www.youtube.com/watch?v=v5",
+                ],
+                [
+                    "https://www.youtube.com/watch?v=v6",
+                ],
+            ],
+        )
+
+    def test_verify_live_required_video_kinds_fails_over_to_admitted_sibling_only_and_backfills(self):
+        for sid, title in ((1, "Group A"), (2, "Group B"), (3, "Group C")):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+
+        # Group A: highest MV is private, Live Clip and secondary MV are live, audio is non-admitted.
+        add_video(self.conn, "a_au", "UC_a", title="Group A (Official Audio)",
+                  published_at=self._published(6), song_id=1)
+        add_video(self.conn, "a_mv1", "UC_a", title="Group A (Official MV)",
+                  published_at=self._published(4), song_id=1)
+        add_video(self.conn, "a_lc", "UC_a", title="Group A Live Clip",
+                  published_at=self._published(2), song_id=1)
+        add_video(self.conn, "a_mv2", "UC_a", title="Group A M/V",
+                  published_at=self._published(1), song_id=1)
+        self._snapshot("a_au", 10, 1000)
+        self._snapshot("a_au", 0, 9000)
+        self._snapshot("a_mv1", 10, 500)
+        self._snapshot("a_mv1", 0, 5000)
+        self._snapshot("a_lc", 10, 200)
+        self._snapshot("a_lc", 0, 3000)
+        self._snapshot("a_mv2", 10, 100)
+        self._snapshot("a_mv2", 0, 1000)
+
+        # Group B: only admitted MV is private; audio and performance video are live but non-admitted.
+        add_video(self.conn, "b_mv", "UC_a", title="Group B (Official MV)",
+                  published_at=self._published(3), song_id=2)
+        add_video(self.conn, "b_au", "UC_a", title="Group B (Official Audio)",
+                  published_at=self._published(3), song_id=2)
+        add_video(self.conn, "b_pv", "UC_a", title="Group B Performance Video",
+                  published_at=self._published(3), song_id=2)
+        self._snapshot("b_mv", 10, 100)
+        self._snapshot("b_mv", 0, 4000)
+        self._snapshot("b_au", 10, 100)
+        self._snapshot("b_au", 0, 8000)
+        self._snapshot("b_pv", 10, 100)
+        self._snapshot("b_pv", 0, 6000)
+
+        # Group C: backfill entry.
+        add_video(self.conn, "c_mv", "UC_a", title="Group C (Official MV)",
+                  published_at=self._published(5), song_id=3)
+        self._snapshot("c_mv", 10, 100)
+        self._snapshot("c_mv", 0, 2000)
+        self.conn.commit()
+
+        live_urls = {
+            "https://www.youtube.com/watch?v=a_au",
+            "https://www.youtube.com/watch?v=a_lc",
+            "https://www.youtube.com/watch?v=a_mv2",
+            "https://www.youtube.com/watch?v=b_au",
+            "https://www.youtube.com/watch?v=b_pv",
+            "https://www.youtube.com/watch?v=c_mv",
+        }
+        calls = []
+
+        def fake_fetch(urls):
+            calls.append(list(urls))
+            return {u: {"views": 1} for u in urls if u in live_urls}
+
+        d6 = self.today - timedelta(days=6)
+        with self._define(
+            metric="gained", window_days=7, limit=2, required_video_kinds=["mv", "live_clip"],
+        ), mock.patch.object(charts.snapshot, "take_snapshot"), \
+           mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual([r["id"] for r in results], ["a_lc", "c_mv"])
+        self.assertEqual(results[0]["views"], 18000)
+        self.assertEqual(results[0]["release_date"], d6.strftime("%Y.%m.%d"))
+        self.assertEqual(results[0]["upload_date"], d6.strftime("%Y%m%d"))
+        # Non-admitted audio/performance siblings are never queried as fallback representatives.
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "https://www.youtube.com/watch?v=b_mv",
+                    "https://www.youtube.com/watch?v=a_mv1",
+                ],
+                [
+                    "https://www.youtube.com/watch?v=a_lc",
+                    "https://www.youtube.com/watch?v=a_mv2",
+                ],
+                [
+                    "https://www.youtube.com/watch?v=c_mv",
+                ],
+            ],
+        )
+
+    def test_verify_live_unfiltered_prefers_live_visual_before_static_and_falls_back_to_static(self):
+        for sid, title in ((1, "Visual Failover"), (2, "Static Fallback"), (3, "All Dead"), (4, "Backfill")):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+
+        # Group 1: primary MV dead, live dance practice wins over higher-viewed audio.
+        add_video(self.conn, "g1_mv", "UC_a", title="Visual Failover (Official MV)",
+                  published_at=self._published(10), song_id=1)
+        add_video(self.conn, "g1_dp", "UC_a", title="Visual Failover Dance Practice",
+                  published_at=self._published(8), song_id=1)
+        add_video(self.conn, "g1_au", "UC_a", title="Visual Failover (Official Audio)",
+                  published_at=self._published(9), song_id=1)
+        self._snapshot("g1_mv", 0, 1000)
+        self._snapshot("g1_dp", 0, 500)
+        self._snapshot("g1_au", 0, 8500)
+
+        # Group 2: all visual uploads dead, highest-viewed live static upload wins.
+        add_video(self.conn, "g2_mv", "UC_a", title="Static Fallback (Official MV)",
+                  published_at=self._published(12), song_id=2)
+        add_video(self.conn, "g2_pv", "UC_a", title="Static Fallback Performance Video",
+                  published_at=self._published(11), song_id=2)
+        add_video(self.conn, "g2_au", "UC_a", title="Static Fallback (Official Audio)",
+                  published_at=self._published(11), song_id=2)
+        add_video(self.conn, "g2_ly", "UC_a", title="Static Fallback Lyrics Video",
+                  published_at=self._published(11), song_id=2)
+        self._snapshot("g2_mv", 0, 1000)
+        self._snapshot("g2_pv", 0, 800)
+        self._snapshot("g2_au", 0, 1200)
+        self._snapshot("g2_ly", 0, 4000)
+
+        # Group 3: all siblings dead -> omitted.
+        add_video(self.conn, "g3_mv", "UC_a", title="All Dead (Official MV)",
+                  published_at=self._published(5), song_id=3)
+        add_video(self.conn, "g3_au", "UC_a", title="All Dead (Official Audio)",
+                  published_at=self._published(5), song_id=3)
+        self._snapshot("g3_mv", 0, 3000)
+        self._snapshot("g3_au", 0, 2000)
+
+        # Group 4: backfill entry.
+        add_video(self.conn, "g4_mv", "UC_a", title="Backfill (Official MV)",
+                  published_at=self._published(2), song_id=4)
+        self._snapshot("g4_mv", 0, 1000)
+        self.conn.commit()
+
+        live_urls = {
+            "https://www.youtube.com/watch?v=g1_dp",
+            "https://www.youtube.com/watch?v=g1_au",
+            "https://www.youtube.com/watch?v=g2_au",
+            "https://www.youtube.com/watch?v=g2_ly",
+            "https://www.youtube.com/watch?v=g4_mv",
+        }
+        d10 = self.today - timedelta(days=10)
+        d12 = self.today - timedelta(days=12)
+
+        for req_kinds in (None, []):
+            calls = []
+
+            def fake_fetch(urls):
+                calls.append(list(urls))
+                return {u: {"views": 1} for u in urls if u in live_urls}
+
+            with self._define(metric="cumulative", limit=3, required_video_kinds=req_kinds), \
+                 mock.patch.object(charts.snapshot, "take_snapshot"), \
+                 mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+                results = charts.compute_chart("t", verify_live=True)
+
+            self.assertEqual(
+                [(r["id"], r["views"], r["release_date"]) for r in results],
+                [
+                    ("g1_dp", 10000, d10.strftime("%Y.%m.%d")),
+                    ("g2_ly", 7000, d12.strftime("%Y.%m.%d")),
+                    ("g4_mv", 1000, (self.today - timedelta(days=2)).strftime("%Y.%m.%d")),
+                ],
+            )
+            # Slice 1 primaries, slice 1 packed siblings, slice 2 backfill primary.
+            self.assertEqual(len(calls), 3)
+
+    def test_verify_live_resolves_multi_sibling_failover_in_single_sibling_batch(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Multi Sibling', '2026-01-01')"
+        )
+        add_video(self.conn, "mv_1", "UC_a", title="Multi Sibling (Official MV)", song_id=1)
+        add_video(self.conn, "mv_2", "UC_a", title="Multi Sibling M/V", song_id=1)
+        add_video(self.conn, "lc_3", "UC_a", title="Multi Sibling Live Clip", song_id=1)
+        self._snapshot("mv_1", 0, 3000)
+        self._snapshot("mv_2", 0, 2000)
+        self._snapshot("lc_3", 0, 1000)
+        self.conn.commit()
+
+        calls = []
+
+        def fake_fetch(urls):
+            calls.append(list(urls))
+            return {
+                u: {"views": 1}
+                for u in urls
+                if u == "https://www.youtube.com/watch?v=lc_3"
+            }
+
+        with self._define(metric="cumulative", limit=1, required_video_kinds=["mv", "live_clip"]), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual([(r["id"], r["views"]) for r in results], [("lc_3", 6000)])
+        self.assertEqual(
+            calls,
+            [
+                ["https://www.youtube.com/watch?v=mv_1"],
+                [
+                    "https://www.youtube.com/watch?v=mv_2",
+                    "https://www.youtube.com/watch?v=lc_3",
+                ],
+            ],
+        )
+
+    def test_verify_live_all_unavailable_returns_empty_list(self):
+        for i in range(1, 4):
+            add_video(self.conn, f"v{i}", "UC_a", title=f"Song {i} (Official MV)", song_id=i)
+            self._snapshot(f"v{i}", 0, i * 100)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=3), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", return_value={}):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual(results, [])
+
+    def test_verify_live_empty_entries_or_non_positive_limit_makes_zero_calls(self):
+        with self._define(metric="cumulative", limit=5), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata") as fetch_mock:
+            self.assertEqual(charts.compute_chart("t", verify_live=True), [])
+        fetch_mock.assert_not_called()
+
+        add_video(self.conn, "v1", "UC_a", title="Song 1 (Official MV)", song_id=1)
+        self._snapshot("v1", 0, 500)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=5), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata") as fetch_mock:
+            self.assertEqual(charts.compute_chart("t", limit=0, verify_live=True), [])
+        fetch_mock.assert_not_called()
+
+    def test_verify_live_raises_when_shutdown_requested_during_batch_fetch(self):
+        add_video(self.conn, "v1", "UC_a", title="Song 1 (Official MV)", song_id=1)
+        self._snapshot("v1", 0, 500)
+        self.conn.commit()
+
+        stop_flag = {"requested": False}
+
+        def interrupted_fetch(urls):
+            stop_flag["requested"] = True
+            return {}
+
+        with self._define(metric="cumulative", limit=5), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.shutdown.requested", side_effect=lambda: stop_flag["requested"]), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=interrupted_fetch):
+            with self.assertRaisesRegex(RuntimeError, r"stopped by user \(Ctrl\+C\)"):
+                charts.compute_chart("t", verify_live=True)
+
+    def test_verify_live_propagates_non_fallback_fetch_errors(self):
+        add_video(self.conn, "v1", "UC_a", title="Song 1 (Official MV)", song_id=1)
+        self._snapshot("v1", 0, 500)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=5), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=RuntimeError("network unreachable")):
+            with self.assertRaisesRegex(RuntimeError, "network unreachable"):
+                charts.compute_chart("t", verify_live=True)
+
 
 class LoadDefinitionRankedTest(unittest.TestCase):
     def test_ranked_defaults_to_true_when_omitted(self):
