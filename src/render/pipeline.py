@@ -6,7 +6,7 @@ from pathlib import Path
 
 from render import encoding, song_section
 from render.heatmap import CLIP_DURATION
-from render.overlay import load_style
+from render.overlay import format_header_date, is_vertical_stack, load_style
 from render.encoding import (
     SongPiece, detect_hw_encoder, download_song, encode_song, encode_transition, concatenate_clips, _log,
     cached_clip, ensure_raw_quality, read_raw_window, write_raw_window, probe_height,
@@ -148,7 +148,8 @@ def _load_offline(csv_path, limit, label, active_only=False):
 
 def run_pipeline(search=None, limit=None, no_filter=False,
                   download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
-                  chart_name=None, csv_file=None, offline=False):
+                  chart_name=None, csv_file=None, offline=False,
+                  style_path=None, clip_duration=None, header_title=None):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly.
@@ -158,12 +159,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         return
 
     batch_fetch_metadata, search_fn = _select_backend()
-    style = load_style(STYLE_FILE)
     # How long the CSV retains a fixed views baseline for the overlay
     # "views gained" delta. Set per chart in data/charts.yaml
     # (views_delta_days); None means rewrite the baseline every run.
     views_delta_days = None
     ranked = True
+    definition = None
 
     if not chart_name and not search and csv_file:
         matched_chart = _chart_name_for_csv(csv_file)
@@ -264,6 +265,29 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 songs = songs[:limit]
                 print(f"  Using top {limit} songs from {csv_path}.\n")
 
+    chosen_style = style_path if style_path is not None else (definition.get("style") if definition else None)
+    if chosen_style:
+        from charts import resolve_style_path
+        resolved_style_path = str(resolve_style_path(chosen_style, default_style=STYLE_FILE))
+    else:
+        resolved_style_path = STYLE_FILE
+    style = load_style(resolved_style_path)
+    vertical_stack = is_vertical_stack(style)
+
+    effective_clip_duration = definition.get("clip_duration") if definition else None
+    if effective_clip_duration is None:
+        effective_clip_duration = CLIP_DURATION
+    if clip_duration is not None:
+        effective_clip_duration = float(clip_duration)
+        if effective_clip_duration <= 0:
+            raise ValueError(f"clip_duration must be positive: {effective_clip_duration!r}")
+
+    resolved_header_title = (
+        header_title
+        if header_title is not None
+        else (definition.get("header_title") if definition else None)
+    )
+
     # Segments, transitions, and the final compilation for this run all land
     # in their own subfolder, named after the CSV they're tied to (a chart's
     # own data/charts/<name>.csv, or data/songs.csv for csv/search runs) -
@@ -300,7 +324,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             print(f"  Rank {s['rank']}{change_str}: {s['title']} - {s['_meta']['views']:,} views{gained_str}{badge_str}")
     print()
 
-    countdown = list(reversed(songs))
+    playback_order = (
+        definition.get("playback_order", "reverse")
+        if definition else "reverse"
+    )
+    countdown = list(songs) if playback_order == "forward" else list(reversed(songs))
     n = len(countdown)
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     t_pipeline_start = time.monotonic()
@@ -318,8 +346,15 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     ch  = style.get("canvas", {}).get("height", 1080)
     fps = style.get("canvas", {}).get("fps", 30)
     # Floor for raw-clip upgrades: at least MIN_RAW_HEIGHT, and never below
-    # the canvas so a 1440p style doesn't upscale a 1080p (or 360p) source.
-    min_raw_height = max(encoding.MIN_RAW_HEIGHT, ch)
+    # the active video frame height (canvas height in landscape, video_frame
+    # height in vertical_stack so 1920px canvas height does not force 4K upgrades).
+    target_video_height = int(style.get("video_frame", {}).get("height", 608)) if vertical_stack else ch
+    min_raw_height = max(encoding.MIN_RAW_HEIGHT, target_video_height)
+    header_date = (
+        format_header_date([s["_meta"]["release_date"] for s in songs])
+        if vertical_stack else None
+    )
+    shorter_output = effective_clip_duration < CLIP_DURATION
 
     def _download(song):
         if shutdown.requested():
@@ -333,42 +368,48 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         if cached:
             failure_reason = _clip_failure_reason(cached)
             if failure_reason is None:
-                if is_default_window:
-                    window = read_raw_window(cached)
-                    if window:
-                        start, end = window
-                        start, end, capped = _cap_window(start, end, CLIP_DURATION)
-                        song["start"] = start
-                        song["end"] = end
-                        if capped:
-                            write_raw_window(cached, start, end)
-                        _log(f"  [rank {song['rank']}] Using cached clip ({start}-{end})")
-                        raw_clip = ensure_raw_quality(
-                            song["rank"], song["url"], start, end, cached,
-                            min_height=min_raw_height,
+                window = read_raw_window(cached)
+                requested = _parse_window_range(start, end)
+                # A saved output window can be shorter than the shared raw clip.
+                preserve_window = shorter_output or (
+                    requested is not None and requested[1] - requested[0] < CLIP_DURATION - 0.05
+                )
+                raw_window = window if preserve_window or is_default_window else (start, end)
+
+                raw_clip = cached
+                if raw_window:
+                    raw_start, raw_end = raw_window
+                    song_start, song_end, _ = _cap_window(raw_start, raw_end, effective_clip_duration)
+                    song["start"], song["end"] = song_start, song_end
+                    _log(f"  [rank {song['rank']}] Using cached clip ({song_start}-{song_end})")
+                    if preserve_window:
+                        raw_range = _parse_window_range(raw_start, raw_end)
+                        can_upgrade = (
+                            raw_range is not None
+                            and abs(raw_range[1] - raw_range[0] - CLIP_DURATION) <= 0.05
                         )
                     else:
-                        height = probe_height(cached)
-                        if height is not None and height < min_raw_height:
-                            _log(
-                                f"  [rank {song['rank']}] Using cached clip "
-                                f"({height}p < {min_raw_height}p, no saved window - "
-                                "delete raw to re-pick / upgrade)"
-                            )
-                        else:
-                            _log(f"  [rank {song['rank']}] Using cached clip")
-                        raw_clip = cached
+                        raw_start, raw_end, capped = _cap_window(raw_start, raw_end)
+                        if capped:
+                            write_raw_window(cached, raw_start, raw_end)
+                        can_upgrade = True
+                    if can_upgrade:
+                        raw_clip = ensure_raw_quality(
+                            song["rank"], song["url"], raw_start, raw_end, cached,
+                            min_height=min_raw_height,
+                        )
                 else:
-                    start, end, capped = _cap_window(start, end, CLIP_DURATION)
-                    if capped:
-                        song["start"] = start
-                        song["end"] = end
-                        write_raw_window(cached, start, end)
-                    _log(f"  [rank {song['rank']}] Using cached clip ({start}-{end})")
-                    raw_clip = ensure_raw_quality(
-                        song["rank"], song["url"], start, end, cached,
-                        min_height=min_raw_height,
-                    )
+                    height = probe_height(cached)
+                    if height is not None and height < min_raw_height:
+                        _log(
+                            f"  [rank {song['rank']}] Using cached clip "
+                            f"({height}p < {min_raw_height}p, no saved window - "
+                            "delete raw to re-pick / upgrade)"
+                        )
+                    else:
+                        _log(f"  [rank {song['rank']}] Using cached clip")
+                    if shorter_output:
+                        song["start"], song["end"], _ = _cap_window(start, end, effective_clip_duration)
                 post_reason = _clip_failure_reason(raw_clip)
                 if post_reason is None:
                     dl_times[song["rank"]] = time.monotonic() - t0
@@ -396,10 +437,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             song["end"] = end
             _log(f"  [rank {song['rank']}] Picked clip at {picked_start:.1f}s-{picked_end:.1f}s")
         else:
-            start, end, capped = _cap_window(start, end, CLIP_DURATION)
-            if capped:
-                song["start"] = start
-                song["end"] = end
+            requested = _parse_window_range(start, end)
+            if requested and abs(requested[1] - requested[0] - CLIP_DURATION) > 0.05:
+                start, end = f"{requested[0]:.2f}", f"{requested[0] + CLIP_DURATION:.2f}"
+                song["start"], song["end"] = start, end
 
         download_error = None
         raw_clip = None
@@ -440,16 +481,29 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             if final_reason is not None:
                 encoding._remove_raw_variant(raw_clip)
                 raise RuntimeError(f"clip failed song-section check ({final_reason})")
+        if shorter_output:
+            raw_start, raw_end = read_raw_window(raw_clip) or (start, end)
+            song["start"], song["end"], _ = _cap_window(
+                raw_start, raw_end, effective_clip_duration,
+            )
         dl_times[song["rank"]] = time.monotonic() - t0
         return raw_clip
 
-    def _encode(song, raw_clip, head_trim, tail_trim):
+    def _encode(song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
         meta       = song["_meta"]
         entry_type = song["_entry_type"]
         peak       = song.get("peak", song["rank"])
         t0 = time.monotonic()
+        extra_encode_kwargs = {}
+        if vertical_stack:
+            extra_encode_kwargs = {
+                "item_index": item_index,
+                "total_items": total_items,
+                "header_title": resolved_header_title,
+                "header_date": header_date,
+            }
         result = encode_song(
             style, raw_clip,
             rank=song["rank"], title=song["title"], artist=song["artist"],
@@ -460,7 +514,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             rank_change=song["_rank_change"],
             codec=codec, head_trim=head_trim, tail_trim=tail_trim,
             clips_dir=clips_dir, ranked=ranked,
-            max_duration=CLIP_DURATION,
+            max_duration=effective_clip_duration,
+            **extra_encode_kwargs,
         )
         enc_times[song["rank"]] = time.monotonic() - t0
         return result
@@ -471,7 +526,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # trims use each song's position in `countdown` so encoding starts
     # immediately; any boundary clip whose neighbor fails is repaired after
     # encoding completes.
-    completed_by_rank, raw_by_rank, trims_by_rank, failed = {}, {}, {}, []
+    completed_by_rank, raw_by_rank, trims_by_rank, counter_by_rank, failed = {}, {}, {}, {}, []
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
     dl_stage_start = time.monotonic()
@@ -497,9 +552,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             head_trim = 0.0 if idx == 0 else transition_duration
             tail_trim = 0.0 if idx == n - 1 else transition_duration
             trims_by_rank[song["rank"]] = (head_trim, tail_trim)
+            item_index = idx + 1
+            counter_by_rank[song["rank"]] = (item_index, n)
             if enc_stage_start is None:
                 enc_stage_start = time.monotonic()
-            encode_future = enc_pool.submit(_encode, song, raw_clip, head_trim, tail_trim)
+            encode_future = enc_pool.submit(
+                _encode, song, raw_clip, head_trim, tail_trim, item_index, n,
+            )
             encode_futures[encode_future] = song
         dl_stage_end = time.monotonic()
 
@@ -517,8 +576,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
         return
 
-    # Repair outer boundary trims to match the surviving sequence when either
-    # endpoint of `countdown` failed download or encode.
+    # Repair outer boundary trims (and vertical progress counters) to match the
+    # surviving sequence when any song failed download or encode.
     while True:
         if shutdown.requested():
             print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
@@ -526,22 +585,41 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         surviving = [s for s in countdown if s["rank"] in completed_by_rank]
         if not surviving:
             break
-        if len(surviving) == 1:
-            boundary_targets = [(surviving[0], (0.0, 0.0))]
+        m = len(surviving)
+        if vertical_stack:
+            repair_targets = [
+                (
+                    song,
+                    (0.0, 0.0) if m == 1 else (
+                        0.0 if i == 0 else transition_duration,
+                        0.0 if i == m - 1 else transition_duration,
+                    ),
+                    (i + 1, m),
+                )
+                for i, song in enumerate(surviving)
+            ]
+        elif m == 1:
+            repair_targets = [(surviving[0], (0.0, 0.0), (1, 1))]
         else:
-            boundary_targets = [
-                (surviving[0], (0.0, transition_duration)),
-                (surviving[-1], (transition_duration, 0.0)),
+            repair_targets = [
+                (surviving[0], (0.0, transition_duration), (1, m)),
+                (surviving[-1], (transition_duration, 0.0), (m, m)),
             ]
         changed = False
-        for song, expected_trims in boundary_targets:
+        for song, expected_trims, expected_counter in repair_targets:
             rank = song["rank"]
-            if trims_by_rank[rank] == expected_trims:
+            trims_ok = trims_by_rank[rank] == expected_trims
+            counter_ok = (not vertical_stack) or (counter_by_rank.get(rank) == expected_counter)
+            if trims_ok and counter_ok:
                 continue
             head_trim, tail_trim = expected_trims
             try:
-                completed_by_rank[rank] = _encode(song, raw_by_rank[rank], head_trim, tail_trim)
+                completed_by_rank[rank] = _encode(
+                    song, raw_by_rank[rank], head_trim, tail_trim,
+                    item_index=expected_counter[0], total_items=expected_counter[1],
+                )
                 trims_by_rank[rank] = expected_trims
+                counter_by_rank[rank] = expected_counter
                 _log(f"  [rank {rank}] Re-encoded boundary clip ({head_trim:.1f}s/{tail_trim:.1f}s)")
             except RuntimeError as e:
                 _log(f"  ERROR: Rank {rank} ({song['title']}) - {e}\n")
@@ -576,10 +654,15 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             raise RuntimeError("stopped by user (Ctrl+C)")
         out_path = f"{clips_dir}/trans_rank{rank_a}_rank{rank_b}.mp4"
         t0 = time.monotonic()
+        extra_trans_kwargs = (
+            {"style": style, "header_title": resolved_header_title, "header_date": header_date}
+            if vertical_stack else {}
+        )
         result = encode_transition(
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
-            max_duration=CLIP_DURATION,
+            max_duration=effective_clip_duration,
+            **extra_trans_kwargs,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
         return result
