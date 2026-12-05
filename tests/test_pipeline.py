@@ -160,7 +160,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
 
         # Good clip is reused with zero downloads and capped to 60.00..75.00.
         # Bad clip fails song-section validation, re-picks, and re-downloads.
-        pick_mock.assert_called_once_with(f"https://www.youtube.com/watch?v={bad_id}")
+        pick_mock.assert_called_once_with(
+            f"https://www.youtube.com/watch?v={bad_id}",
+            extra_excluded=[(176.0, 196.0)],
+        )
         self.assertEqual(len(download_calls), 1)
         self.assertEqual(download_calls[0][1], f"https://www.youtube.com/watch?v={bad_id}")
         self.assertEqual(download_calls[0][2], "82.00")
@@ -224,7 +227,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             pick_return=(72.0, 87.0),
         )
 
-        pick_mock.assert_called_once_with(f"https://www.youtube.com/watch?v={bad_id}")
+        pick_mock.assert_called_once_with(
+            f"https://www.youtube.com/watch?v={bad_id}",
+            extra_excluded=[(200.0, 220.0)],
+        )
         self.assertEqual(len(download_calls), 1)
         self.assertEqual(download_calls[0][1], f"https://www.youtube.com/watch?v={bad_id}")
         with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
@@ -617,6 +623,334 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
         val_spy.assert_not_called()
         pick_mock.assert_not_called()
         dl_mock.assert_not_called()
+
+    def test_invalid_cached_clip_excludes_saved_window_cleans_orphans_and_repicks_once(self):
+        from render import audio_classifier
+        from tests.test_song_section import _uniform_semantic_profile
+
+        vid = "semc1234567"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        cached_path = _write_mp4_from_samples(
+            _tone_segment(15.5, -10.0),
+            str(self.raw_dir / f"{vid}_1080p.mp4"),
+        )
+        self.addCleanup(encoding._forget_duration, cached_path)
+
+        window_file = self.raw_dir / f"{vid}.window"
+        quality_file = self.raw_dir / f"{vid}.quality.json"
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
+            encoding.write_raw_window(cached_path, "15.00", "30.00")
+        quality_file.write_text('{"max_height": 1080}', encoding="utf-8")
+
+        self._write_csv([
+            {
+                "rank": "1", "title": "Narrative MV", "artist": "Artist J",
+                "url": url,
+                "peak": "", "is_new_entry": "false",
+                "start": "15.00", "end": "30.00",
+                "years_on_chart": "1", "release_date": "2026.12.01",
+                "last_views": "180000", "last_rank": "",
+                "views_baseline": "", "views_baseline_at": "",
+            },
+        ])
+
+        bad_sem = _uniform_semantic_profile(
+            15.0,
+            music=0.85,
+            vocal=0.04,
+            overrides={f: {"music": 0.10, "speech": 0.78} for f in range(5, 11)},
+        )
+        good_sem = _uniform_semantic_profile(15.0, music=0.94, vocal=0.05)
+
+        pre_download_state = {}
+        download_calls = []
+        saved_songs = []
+        sem_state = {"downloaded": False}
+
+        def fake_analyze(samples, sample_rate=16000):
+            return good_sem if sem_state["downloaded"] else bad_sem
+
+        def fake_download(rank, dl_url, start, end, min_height=None):
+            pre_download_state["mp4_exists"] = os.path.exists(cached_path)
+            pre_download_state["window_exists"] = window_file.exists()
+            pre_download_state["quality_exists"] = quality_file.exists()
+            download_calls.append((start, end))
+            sem_state["downloaded"] = True
+            new_path = _write_mp4_from_samples(
+                _tone_segment(15.5, -10.0),
+                str(self.raw_dir / f"{vid}_1080p.mp4"),
+            )
+            encoding.write_raw_window(new_path, start, end)
+            return new_path
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(audio_classifier, "ENABLED", True))
+            stack.enter_context(mock.patch.object(audio_classifier, "analyze_pcm", side_effect=fake_analyze))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(80.0, 95.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state", side_effect=lambda s, *a, **kw: saved_songs.extend(dict(x) for x in s)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+
+        self.assertEqual(
+            pre_download_state,
+            {"mp4_exists": False, "window_exists": False, "quality_exists": False},
+        )
+        pick_mock.assert_called_once_with(url, extra_excluded=[(15.0, 30.0)])
+        self.assertEqual(download_calls, [("80.00", "95.00")])
+        encode_mock.assert_called_once()
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
+            self.assertEqual(encoding.read_raw_window(cached_path), ("80.00", "95.00"))
+        self.assertEqual((saved_songs[0]["start"], saved_songs[0]["end"]), ("80.00", "95.00"))
+
+    def test_invalid_cached_clip_without_window_sidecar_skips_csv_exclusion(self):
+        vid = "nowi1234567"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        bad_cached = _write_mp4_from_samples(
+            _tone_segment(15.5, -25.0),
+            str(self.raw_dir / f"{vid}_1080p.mp4"),
+        )
+        self.addCleanup(encoding._forget_duration, bad_cached)
+        quality_file = self.raw_dir / f"{vid}.quality.json"
+        quality_file.write_text('{"max_height": 1080}', encoding="utf-8")
+
+        self._write_csv([
+            {
+                "rank": "1", "title": "Legacy Cache", "artist": "Artist K",
+                "url": url,
+                "peak": "", "is_new_entry": "false",
+                "start": "176.00", "end": "196.00",
+                "years_on_chart": "1", "release_date": "2026.12.01",
+                "last_views": "150000", "last_rank": "",
+                "views_baseline": "", "views_baseline_at": "",
+            },
+        ])
+
+        quality_existed_at_download = []
+
+        def fake_download(rank, dl_url, start, end, min_height=None):
+            quality_existed_at_download.append(quality_file.exists())
+            return _write_mp4_from_samples(
+                _tone_segment(15.5, -10.0),
+                str(self.raw_dir / f"{vid}_1080p.mp4"),
+            )
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(64.0, 79.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+
+        pick_mock.assert_called_once_with(url)
+        self.assertEqual(quality_existed_at_download, [False])
+
+    def test_invalid_cached_clip_double_failure_excludes_both_windows_and_cleans_sidecars(self):
+        vid = "dblf1234567"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        bad_cached = _write_mp4_from_samples(
+            _tone_segment(15.5, -25.0),
+            str(self.raw_dir / f"{vid}_1080p.mp4"),
+        )
+        self.addCleanup(encoding._forget_duration, bad_cached)
+
+        window_file = self.raw_dir / f"{vid}.window"
+        quality_file = self.raw_dir / f"{vid}.quality.json"
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
+            encoding.write_raw_window(bad_cached, "12.00", "27.00")
+        quality_file.write_text('{"max_height": 1080}', encoding="utf-8")
+
+        self._write_csv([
+            {
+                "rank": "1", "title": "Double Fail", "artist": "Artist L",
+                "url": url,
+                "peak": "", "is_new_entry": "false",
+                "start": "12.00", "end": "27.00",
+                "years_on_chart": "1", "release_date": "2026.12.01",
+                "last_views": "100000", "last_rank": "",
+                "views_baseline": "", "views_baseline_at": "",
+            },
+        ])
+
+        download_calls = []
+
+        def fake_download(rank, dl_url, start, end, min_height=None):
+            download_calls.append((start, end))
+            target = str(self.raw_dir / f"{vid}_1080p.mp4")
+            _write_mp4_from_samples(_tone_segment(15.5, -25.0), target)
+            encoding.write_raw_window(target, start, end)
+            quality_file.write_text('{"max_height": 1080}', encoding="utf-8")
+            return target
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            pick_mock = stack.enter_context(mock.patch.object(
+                pipeline, "pick_clip", side_effect=[(70.0, 85.0), (105.0, 120.0)],
+            ))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+
+        self.assertEqual(pick_mock.call_count, 2)
+        self.assertEqual(
+            pick_mock.call_args_list[0],
+            mock.call(url, extra_excluded=[(12.0, 27.0)]),
+        )
+        self.assertEqual(
+            pick_mock.call_args_list[1],
+            mock.call(url, extra_excluded=[(12.0, 27.0), (70.0, 85.0)]),
+        )
+        self.assertEqual(download_calls, [("70.00", "85.00"), ("105.00", "120.00")])
+        encode_mock.assert_not_called()
+        self.assertFalse((self.raw_dir / f"{vid}_1080p.mp4").exists())
+        self.assertFalse(window_file.exists())
+        self.assertFalse(quality_file.exists())
+
+    def test_remove_orphaned_raw_sidecars_preserves_sidecars_while_variant_exists(self):
+        vid = "keep1234567"
+        raw_1080 = self.raw_dir / f"{vid}_1080p.mp4"
+        raw_720 = self.raw_dir / f"{vid}_720p.mp4"
+        staging = self.raw_dir / f"{vid}.download.tmp.mp4"
+        window_file = self.raw_dir / f"{vid}.window"
+        quality_file = self.raw_dir / f"{vid}.quality.json"
+
+        raw_1080.write_bytes(b"1080")
+        raw_720.write_bytes(b"720")
+        staging.write_bytes(b"tmp")
+        window_file.write_text("40.00\n55.00\n", encoding="utf-8")
+        quality_file.write_text('{"max_height": 1080}', encoding="utf-8")
+
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
+            encoding._remove_raw_variant(str(raw_720))
+            encoding.remove_orphaned_raw_sidecars(str(raw_720))
+            self.assertTrue(raw_1080.exists())
+            self.assertTrue(window_file.exists())
+            self.assertTrue(quality_file.exists())
+
+            encoding._remove_raw_variant(str(staging))
+            encoding.remove_orphaned_raw_sidecars(str(staging))
+            self.assertTrue(raw_1080.exists())
+            self.assertTrue(window_file.exists())
+            self.assertTrue(quality_file.exists())
+
+            encoding._remove_raw_variant(str(raw_1080))
+            encoding.remove_orphaned_raw_sidecars(str(raw_1080))
+            self.assertFalse(raw_1080.exists())
+            self.assertFalse(window_file.exists())
+            self.assertFalse(quality_file.exists())
+
+    def test_invalid_legacy_cached_clip_preserves_beside_window_on_migration_and_cleans_it(self):
+        vid = "legc1234567"
+        url = f"https://www.youtube.com/watch?v={vid}"
+        legacy_mp4 = _write_mp4_from_samples(
+            _tone_segment(15.5, -25.0),
+            str(self.raw_dir / f"{vid}.mp4"),
+        )
+        self.addCleanup(encoding._forget_duration, legacy_mp4)
+
+        legacy_window = self.raw_dir / f"{vid}.mp4.window"
+        legacy_window.write_text("60.00\n75.00\n", encoding="utf-8")
+        canonical_window = self.raw_dir / f"{vid}.window"
+        self.assertFalse(canonical_window.exists())
+
+        self._write_csv([
+            {
+                "rank": "1", "title": "Legacy Beside Window", "artist": "Artist M",
+                "url": url,
+                "peak": "", "is_new_entry": "false",
+                "start": "00:01:00", "end": "00:01:15",
+                "years_on_chart": "1", "release_date": "2026.12.01",
+                "last_views": "120000", "last_rank": "",
+                "views_baseline": "", "views_baseline_at": "",
+            },
+        ])
+
+        pre_download_state = {}
+        download_calls = []
+
+        def fake_download(rank, dl_url, start, end, min_height=None):
+            pre_download_state["legacy_window_exists"] = legacy_window.exists()
+            pre_download_state["canonical_window_exists"] = canonical_window.exists()
+            download_calls.append((start, end))
+            return _write_mp4_from_samples(
+                _tone_segment(15.5, -10.0),
+                str(self.raw_dir / f"{vid}_1080p.mp4"),
+            )
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(85.0, 100.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+
+        pick_mock.assert_called_once_with(url, extra_excluded=[(60.0, 75.0)])
+        self.assertEqual(download_calls, [("85.00", "100.00")])
+        self.assertEqual(
+            pre_download_state,
+            {"legacy_window_exists": False, "canonical_window_exists": False},
+        )
+        self.assertFalse(legacy_window.exists())
 
 
 class PipelineSurvivorAssemblyTest(unittest.TestCase):

@@ -13,7 +13,7 @@ import tempfile
 
 import yt_dlp
 
-from render import song_section
+from render import song_section, sponsorblock
 from shared import config, shutdown, ytdlp_throttle
 
 
@@ -27,7 +27,7 @@ MIN_SECTION_START = 3.0
 
 _TAIL_BUFFER_MIN_S = 15.0
 _TAIL_BUFFER_RATIO = 0.10
-_HEAT_ALIGNMENT_OFFSETS = (-1.0, 0.0, 1.0, 2.0)
+_HEAT_ALIGNMENT_OFFSETS = (-1.0, 0.0, 1.0, 2.0, 3.0, 4.0)
 
 _PROBE_AUDIO_FORMAT = "ba[abr<=96]/wa/ba"
 _PROBE_AUDIO_SORT = "proto:m3u8,abr:64"
@@ -233,7 +233,9 @@ def _window_in_bounds(start, clip_duration, min_start, usable_end):
     return True
 
 
-def _pick_passing_hot_section(profile, sections, clip_duration, min_start, max_end, excluded):
+def _pick_passing_hot_section(
+    profile, sections, clip_duration, min_start, max_end, excluded, *, allow_low_vocal=False,
+):
     for section in sections:
         best_for_section = None
         for offset in _HEAT_ALIGNMENT_OFFSETS:
@@ -243,7 +245,9 @@ def _pick_passing_hot_section(profile, sections, clip_duration, min_start, max_e
                 continue
             if _overlaps_excluded(start, end, excluded):
                 continue
-            ev = song_section.score_song_window(profile, start, clip_duration=clip_duration)
+            ev = song_section.score_song_window(
+                profile, start, clip_duration=clip_duration, allow_low_vocal=allow_low_vocal,
+            )
             if ev.passed and (best_for_section is None or ev.score > best_for_section[0]):
                 best_for_section = (ev.score, start, end)
         if best_for_section is not None:
@@ -267,11 +271,12 @@ def _pick_from_audio(profile, heatmap, clip_duration, min_start, usable_end, ful
         start_bounds.append(0.0)
     search_pairs = [(lo, hi) for lo in start_bounds for hi in end_bounds]
 
-    # Prefer passing windows inside the tail-guarded span, then widen start/end
-    # bounds while keeping excluded ranges in force.
+    # Tier 1: full semantic, vocal, and RMS gate across search bounds.
     for lo, hi in search_pairs:
         if sections:
-            picked = _pick_passing_hot_section(profile, sections, clip_duration, lo, hi, excluded)
+            picked = _pick_passing_hot_section(
+                profile, sections, clip_duration, lo, hi, excluded, allow_low_vocal=False,
+            )
             if picked is not None:
                 return picked
         picked = song_section.pick_best_song_window(
@@ -282,11 +287,35 @@ def _pick_from_audio(profile, heatmap, clip_duration, min_start, usable_end, ful
             excluded_ranges=excluded,
             step=1.0,
             require_pass=True,
+            allow_low_vocal=False,
         )
         if picked is not None:
             return picked
 
-    # Relax audio score gates before ever considering excluded ranges.
+    # Tier 2: relax only the track-relative vocal floor while keeping semantic
+    # movie/SFX rejection and RMS continuity active.
+    if profile.semantic is not None:
+        for lo, hi in search_pairs:
+            if sections:
+                picked = _pick_passing_hot_section(
+                    profile, sections, clip_duration, lo, hi, excluded, allow_low_vocal=True,
+                )
+                if picked is not None:
+                    return picked
+            picked = song_section.pick_best_song_window(
+                profile,
+                clip_duration=clip_duration,
+                min_start=lo,
+                max_end=hi,
+                excluded_ranges=excluded,
+                step=1.0,
+                require_pass=True,
+                allow_low_vocal=True,
+            )
+            if picked is not None:
+                return picked
+
+    # Tier 3: relaxed audio scoring outside excluded ranges.
     for lo, hi in search_pairs:
         picked = song_section.pick_best_song_window(
             profile,
@@ -296,13 +325,18 @@ def _pick_from_audio(profile, heatmap, clip_duration, min_start, usable_end, ful
             excluded_ranges=excluded,
             step=1.0,
             require_pass=False,
+            allow_low_vocal=True,
         )
         if picked is not None:
             return picked
 
-    # Fall back to excluded ranges only when zero non-excluded windows fit.
+    # Tier 4: fall back to excluded ranges only when zero non-excluded windows fit.
     if excluded:
-        for require_pass in (True, False):
+        last_resort_passes = [(True, False)]
+        if profile.semantic is not None:
+            last_resort_passes.append((True, True))
+        last_resort_passes.append((False, True))
+        for require_pass, allow_low_vocal in last_resort_passes:
             picked = song_section.pick_best_song_window(
                 profile,
                 clip_duration=clip_duration,
@@ -311,6 +345,7 @@ def _pick_from_audio(profile, heatmap, clip_duration, min_start, usable_end, ful
                 excluded_ranges=(),
                 step=1.0,
                 require_pass=require_pass,
+                allow_low_vocal=allow_low_vocal,
             )
             if picked is not None:
                 return picked
@@ -393,6 +428,11 @@ def pick_clip(url, clip_duration=CLIP_DURATION, default_start=DEFAULT_START, ext
         heatmap, duration, chapters = None, None, None
 
     excluded = _excluded_chapter_ranges(chapters, duration)
+    try:
+        offtopic = sponsorblock.fetch_offtopic_segments(url, duration=duration)
+    except Exception:
+        offtopic = []
+    excluded.extend(offtopic)
     for item in extra_excluded or ():
         start_ex, end_ex = float(item[0]), float(item[1])
         if end_ex > start_ex:
