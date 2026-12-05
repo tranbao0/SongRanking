@@ -153,6 +153,12 @@ def main():
 
     for render in (csv, search, chart):
         render.add_argument("--limit", type=int, help="Max songs to process")
+        render.add_argument("--style", metavar="STYLE_PATH",
+                            help="Style template filename or path")
+        render.add_argument("--clip-duration", type=float,
+                            help="Target clip duration in seconds")
+        render.add_argument("--header-title", metavar="TEXT",
+                            help="Header title for vertical layouts")
         render.add_argument("--download-workers", type=int,
                             help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
         render.add_argument("--encode-workers", type=int, help="Concurrent ffmpeg overlay encodes (default: 3)")
@@ -358,6 +364,14 @@ def main():
     )
     encode_workers = args.encode_workers if args.encode_workers is not None else 3
 
+    render_overrides = {}
+    if args.style is not None:
+        render_overrides["style_path"] = args.style
+    if args.clip_duration is not None:
+        render_overrides["clip_duration"] = args.clip_duration
+    if args.header_title is not None:
+        render_overrides["header_title"] = args.header_title
+
     if args.command == "csv":
         run_pipeline(
             limit=args.limit,
@@ -365,6 +379,7 @@ def main():
             encode_workers=encode_workers,
             csv_file=args.file,
             offline=args.offline,
+            **render_overrides,
         )
 
     elif args.command == "search":
@@ -374,6 +389,7 @@ def main():
             no_filter=args.no_filter,
             download_workers=download_workers,
             encode_workers=encode_workers,
+            **render_overrides,
         )
 
     elif args.command == "chart":
@@ -384,6 +400,7 @@ def main():
             limit=args.limit,
             download_workers=download_workers,
             encode_workers=encode_workers,
+            **render_overrides,
         )
 
 

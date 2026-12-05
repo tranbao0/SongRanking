@@ -2,6 +2,8 @@
 # metric: cumulative (all-time views) | gained (views gained over window_days) | newest (latest release)
 # window_days: only used by "gained"; null for cumulative/newest.
 # published_within_days: optional; keep only songs released within the last N days before ranking.
+# latest_release_date_only: optional; keep only songs on the newest eligible release date.
+#   A song takes its release date from its earliest upload.
 # ranked: optional; true (default) computes ranks, movement, peaks, and badges.
 #   false treats the chart as an ordered list without rank movement, peaks, or badges.
 # required_video_kinds: optional list of video kinds (mv, live_clip, audio,
@@ -11,6 +13,11 @@
 #   overlay "views gained" delta. null = rewrite the baseline every chart run
 #   (default). 30 = monthly: gained accumulates against the same baseline
 #   until 30 days after that baseline was set, then the baseline resets.
+# style: optional template filename under assets/templates/ or a file path;
+#   defaults to style.json.
+# clip_duration: optional per-song clip length in seconds; defaults to 15.0.
+# header_title: optional static broadcast header label for layouts that display one.
+# playback_order: optional; reverse (default, countdown N -> 1) | forward (1 -> N).
 - name: kpop_alltime
   genre: kpop
   metric: cumulative
@@ -38,6 +45,19 @@
   ranked: false
   required_video_kinds: [mv, live_clip]
   limit: 100
+
+- name: kpop_released_today
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  latest_release_date_only: true
+  ranked: false
+  required_video_kinds: [mv, live_clip]
+  limit: 6
+  style: style_shorts.json
+  clip_duration: 9.0
+  header_title: "NEW K-POP TODAY"
+  playback_order: forward
 
 - name: kpop_top_year
   genre: kpop

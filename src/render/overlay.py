@@ -4,6 +4,7 @@ import math
 import os
 import subprocess
 import sys
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +21,103 @@ from shared.text_norm import normalize_text
 def load_style(path=config.STYLE_FILE):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+_MONTH_ABBR = (
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+)
+
+
+def is_vertical_stack(style) -> bool:
+    """Return True when `style` selects the 9:16 vertical stack layout."""
+    return bool(style and style.get("layout", "landscape") == "vertical_stack")
+
+
+def _parse_release_date(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not value:
+        return None
+    raw = str(value).strip()[:10].replace(".", "-")
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def format_header_date(release_dates=None, fallback_date: date | None = None) -> str:
+    """
+    Format the latest valid date from `release_dates` (a single date/string or
+    an iterable of them) as uppercase `MON D` (e.g. `DEC 5`), falling back to
+    `fallback_date` or today's date.
+    """
+    candidates = []
+    if isinstance(release_dates, (str, date, datetime)):
+        parsed = _parse_release_date(release_dates)
+        if parsed is not None:
+            candidates.append(parsed)
+    elif release_dates is not None:
+        for item in release_dates:
+            parsed = _parse_release_date(item)
+            if parsed is not None:
+                candidates.append(parsed)
+    chosen = max(candidates) if candidates else (fallback_date or date.today())
+    return f"{_MONTH_ABBR[chosen.month - 1]} {chosen.day}"
+
+
+def _shadow_cfg(style):
+    cfg = style.get("shadow")
+    if cfg is not None:
+        color = _rgb(cfg.get("color", [0, 0, 0]))
+        alpha = cfg.get("alpha", 195)
+        offset = cfg.get("offset", [0, 3])
+        return offset, (*color, alpha)
+    r_cfg = style.get("rank", {})
+    color = _rgb(r_cfg.get("shadow_color", [0, 0, 0]))
+    alpha = r_cfg.get("shadow_alpha", 195)
+    offset = r_cfg.get("shadow_offset", [0, 3])
+    return offset, (*color, alpha)
+
+
+def _accent_rgb(style, section_cfg=None):
+    for candidate in (
+        section_cfg.get("spine_color") if section_cfg else None,
+        style.get("bar", {}).get("spine_color"),
+        style.get("header", {}).get("spine_color"),
+        style.get("header", {}).get("date_color"),
+        style.get("rank", {}).get("color"),
+    ):
+        if candidate is not None:
+            return _rgb(candidate)
+    return (255, 199, 46)
+
+
+def _fit_line_text(draw, font_path, text, max_width, start_size, min_size):
+    """
+    Shrink `text` from `start_size` down to `min_size` so its ink width stays
+    within `max_width`, truncating with an ellipsis only if `min_size` still
+    overflows.
+    """
+    normalized = normalize_text(text)
+    if not normalized:
+        return _font(font_path, int(round(start_size))), ""
+    size = int(round(start_size))
+    floor = max(8, int(round(min_size)))
+    while size > floor:
+        font = _font(font_path, size)
+        if _text_w(draw, font, normalized) <= max_width:
+            return font, normalized
+        size -= 1
+    font = _font(font_path, floor)
+    if _text_w(draw, font, normalized) <= max_width:
+        return font, normalized
+    display = normalized
+    while len(display) > 1 and _text_w(draw, font, display + "…") > max_width:
+        display = display[:-1].rstrip()
+    return font, (display + "…") if display else "…"
 
 
 _FALLBACK_FONTS = (
@@ -891,13 +989,331 @@ def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg):
         draw.rectangle([div_x - 3, y_bot - 2, div_x + 4, y_bot], fill=tick_rgba)
 
 
+def build_frame_overlay_image(style, *, header_title=None, header_date=None):
+    """
+    Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
+    hairline borders plus the full-width top broadcast header strip. Composited
+    over every frame of both song segments and transitions so the header and
+    frame borders stay steady across song boundaries.
+    """
+    cw = style.get("canvas", {}).get("width", 1080)
+    ch = style.get("canvas", {}).get("height", 1920)
+    fb = style["font_bold"]
+    img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+
+    vf = style.get("video_frame", {})
+    vf_y = vf.get("y", 530)
+    vf_h = vf.get("height", 608)
+    bw = int(vf.get("border_width", 2))
+    border_alpha = int(vf.get("border_alpha", 145))
+    if bw > 0 and border_alpha > 0:
+        border_rgba = (*_rgb(vf.get("border_color", [255, 255, 255])), border_alpha)
+        line = Image.new("RGBA", (cw, bw), border_rgba)
+        if vf_y - bw >= 0:
+            img.alpha_composite(line, (0, vf_y - bw))
+        if vf_y + vf_h + bw <= ch:
+            img.alpha_composite(line, (0, vf_y + vf_h))
+
+    header = style.get("header")
+    title_str = normalize_text(header_title or "").strip()
+    date_str = normalize_text(header_date or "").strip()
+    if not header or (not title_str and not date_str):
+        return img
+
+    hy = int(header.get("y", 365))
+    hh = int(header.get("height", 86))
+    h_color = _rgb(header.get("bar_color", [8, 9, 18]))
+    h_alpha = header.get("opacity", 0.90) * 255
+    h_min_alpha = h_alpha * header.get("opacity_right", 0.40)
+    spine_w = int(header.get("spine_width", 7))
+    spine_alpha = int(header.get("spine_alpha", 245))
+    spine_rgb = _accent_rgb(style, header)
+
+    strip = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
+    if header.get("opacity", 0.90) > 0:
+        bg = Image.new("RGBA", (cw, hh), (*h_color, 0))
+        bg.putalpha(_halpha_ramp(cw, hh, h_alpha, h_min_alpha))
+        strip.alpha_composite(bg, (0, 0))
+
+        rail_w = cw - spine_w
+        if rail_w > 0:
+            rail_top_a = int(header.get("rail_top_alpha", 160))
+            rail_bot_a = int(header.get("rail_bottom_alpha", 160))
+            if rail_top_a > 0:
+                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
+                strip.alpha_composite(top_rail, (spine_w, 0))
+            if rail_bot_a > 0:
+                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
+                strip.alpha_composite(bot_rail, (spine_w, max(0, hh - 2)))
+
+        if spine_w > 0 and spine_alpha > 0:
+            spine = Image.new("RGBA", (spine_w, hh), (*spine_rgb, spine_alpha))
+            strip.alpha_composite(spine, (0, 0))
+
+    margin_left = int(header.get("margin_left", 52))
+    margin_right = int(header.get("margin_right", margin_left))
+    shadow_off, text_shadow_rgba = _shadow_cfg(style)
+    max_content_w = max(1, cw - margin_left - margin_right - max(0, shadow_off[0]))
+
+    d_cfg = style.get("divider", {"gap": 24, "width": 2, "color": [255, 255, 255], "alpha": 120})
+    d_gap = int(d_cfg.get("gap", 24))
+    d_w = int(d_cfg.get("width", 2))
+
+    tmp_draw = ImageDraw.Draw(strip)
+    date_font = _font(fb, int(header.get("date_fontsize", 32)))
+    date_w = _text_w(tmp_draw, date_font, date_str) if date_str else 0
+
+    reserved = (2 * d_gap + d_w + date_w) if (title_str and date_str) else 0
+    title_max_w = max(1, max_content_w - reserved)
+    title_font, display_title = _fit_line_text(
+        tmp_draw, fb, title_str, title_max_w,
+        int(header.get("fontsize", 34)),
+        int(header.get("min_fontsize", 20)),
+    )
+
+    sh_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    cy = hh / 2.0
+    cursor_x = float(margin_left)
+    if display_title:
+        tw, th = _measure(fg_draw, title_font, display_title)[2:]
+        ty = cy - th / 2.0
+        _draw_text(sh_draw, cursor_x + shadow_off[0], ty + shadow_off[1],
+                   display_title, title_font, text_shadow_rgba)
+        _draw_text(fg_draw, cursor_x, ty, display_title, title_font,
+                   _rgba(header.get("color", [255, 255, 255])))
+        cursor_x += tw
+
+    if date_str:
+        if display_title:
+            div_x = int(round(cursor_x + d_gap))
+            div_h = max(12, int(round(hh * 0.50)))
+            div_y = int(round(cy - div_h / 2.0))
+            div_layer = Image.new(
+                "RGBA", (max(1, d_w), div_h),
+                _rgba(d_cfg.get("color", [255, 255, 255]), int(d_cfg.get("alpha", 120))),
+            )
+            fg_layer.alpha_composite(div_layer, (div_x, div_y))
+            cursor_x = div_x + d_w + d_gap
+        _, dh = _measure(fg_draw, date_font, date_str)[2:]
+        dy = cy - dh / 2.0
+        _draw_text(sh_draw, cursor_x + shadow_off[0], dy + shadow_off[1],
+                   date_str, date_font, text_shadow_rgba)
+        _draw_text(fg_draw, cursor_x, dy, date_str, date_font,
+                   _rgba(header.get("date_color", [255, 199, 46])))
+
+    strip.alpha_composite(sh_layer, (0, 0))
+    strip.alpha_composite(fg_layer, (0, 0))
+    img.alpha_composite(strip, (0, hy))
+    return img
+
+
+def _build_vertical_bar_layers(style, *, title, artist, release_date,
+                               item_index=None, total_items=None):
+    """
+    Build the lower-third bar layers for `vertical_stack` (9:16 Shorts) layouts
+    using the same backdrop+spine / content split as landscape mode so the
+    horizontal side-swipe gold blade animation settles pixel-identically.
+    """
+    fb = style["font_bold"]
+    cw = style.get("canvas", {}).get("width", 1080)
+    ch = style.get("canvas", {}).get("height", 1920)
+
+    bar = style["bar"]
+    bar_top = int(bar["y"])
+    solid_h = int(bar["solid_height"])
+    fade_h = int(bar.get("fade_height", 24))
+    bar_bottom = bar_top + solid_h
+    top_fade_h = min(fade_h, bar_top)
+    bottom_fade_h = min(fade_h, max(0, ch - bar_bottom))
+    band_top = bar_top - top_fade_h
+    band_h = top_fade_h + solid_h + bottom_fade_h
+
+    bar_top_l = top_fade_h
+    bar_bottom_l = top_fade_h + solid_h
+    bar_color = _rgb(bar["color"])
+    bar_alpha = bar["opacity"] * 255
+    min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
+    spine_w = int(bar.get("spine_width", 7))
+    spine_rgb = _accent_rgb(style, bar)
+
+    backdrop = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if top_fade_h > 0:
+        h_fade_top = _halpha_ramp(cw, top_fade_h, bar_alpha, min_alpha)
+        v_fade_top = _valpha_ramp(cw, top_fade_h, 255)
+        fade_img = Image.new("RGBA", (cw, top_fade_h), (*bar_color, 0))
+        fade_img.putalpha(ImageChops.multiply(v_fade_top, h_fade_top))
+        backdrop.paste(fade_img, (0, 0), fade_img)
+
+    solid_img = Image.new("RGBA", (cw, solid_h), (*bar_color, 0))
+    solid_img.putalpha(_halpha_ramp(cw, solid_h, bar_alpha, min_alpha))
+    backdrop.paste(solid_img, (0, bar_top_l), solid_img)
+
+    if bottom_fade_h > 0:
+        h_fade_bottom = _halpha_ramp(cw, bottom_fade_h, bar_alpha, min_alpha)
+        v_fade_bottom = _valpha_ramp(cw, bottom_fade_h, 255).transpose(Image.FLIP_TOP_BOTTOM)
+        bottom_fade_img = Image.new("RGBA", (cw, bottom_fade_h), (*bar_color, 0))
+        bottom_fade_img.putalpha(ImageChops.multiply(v_fade_bottom, h_fade_bottom))
+        backdrop.paste(bottom_fade_img, (0, bar_bottom_l), bottom_fade_img)
+
+    if bar["opacity"] > 0:
+        rail_w = cw - spine_w
+        rail_top_a = int(bar.get("rail_top_alpha", 0))
+        rail_bot_a = int(bar.get("rail_bottom_alpha", 0))
+        if rail_w > 0:
+            if rail_top_a > 0:
+                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
+                backdrop.alpha_composite(top_rail, (spine_w, bar_top_l))
+            if rail_bot_a > 0:
+                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
+                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
+                backdrop.alpha_composite(bot_rail, (spine_w, bar_bottom_l - 2))
+
+    spine_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if spine_w > 0 and bar["opacity"] > 0:
+        spine_alpha = int(bar.get("spine_alpha", 245))
+        spine_patch = Image.new("RGBA", (spine_w, solid_h), (*spine_rgb, spine_alpha))
+        spine_layer.alpha_composite(spine_patch, (0, bar_top_l))
+
+    shadow_off, text_shadow_rgba = _shadow_cfg(style)
+    left_x = int(bar.get("margin_left", 52))
+    right_safe_pad = int(bar.get("right_safe_pad", bar.get("margin_right", 175)))
+    right_x = cw - right_safe_pad - max(0, shadow_off[0])
+    max_w = max(1, right_x - left_x)
+
+    t_cfg = style["title"]
+    m_cfg = style.get("meta", {})
+    tmp_draw = ImageDraw.Draw(backdrop)
+
+    title_font, display_title = _fit_line_text(
+        tmp_draw, fb, title, max_w,
+        int(t_cfg.get("fontsize", 54)),
+        int(t_cfg.get("min_fontsize", 28)),
+    )
+    artist_norm = normalize_text(artist).strip()
+    artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
+    artist_font, display_artist = _fit_line_text(
+        tmp_draw, fb, artist_raw, max_w,
+        int(t_cfg.get("artist_fontsize", 34)),
+        int(t_cfg.get("artist_min_fontsize", 22)),
+    )
+
+    meta_size = int(m_cfg.get("fontsize", 28))
+    counter_text = (
+        f"{int(item_index)} / {int(total_items)}"
+        if (item_index is not None and total_items is not None and int(total_items) > 0)
+        else ""
+    )
+    meta_font = _font(fb, meta_size)
+    counter_w, counter_h = _measure(tmp_draw, meta_font, counter_text)[2:] if counter_text else (0, 0)
+    released_raw = f"RELEASED: {normalize_text(str(release_date))}"
+    released_max_w = max(1, max_w - (counter_w + 16 if counter_text else 0))
+    released_font, display_released = _fit_line_text(
+        tmp_draw, fb, released_raw, released_max_w, meta_size, max(14, meta_size - 10),
+    )
+
+    h1 = _measure(tmp_draw, title_font, display_title)[3] if display_title else 0
+    h2 = _measure(tmp_draw, artist_font, display_artist)[3] if display_artist else 0
+    h3_rel = _measure(tmp_draw, released_font, display_released)[3] if display_released else 0
+    h3 = max(h3_rel, counter_h)
+
+    gap12 = 14
+    gap23 = 18
+    rows = []
+    if display_title:
+        rows.append(("title", h1))
+    if display_artist:
+        rows.append(("artist", h2))
+    rows.append(("meta", h3))
+
+    total_h = sum(h for _, h in rows)
+    if display_title and display_artist:
+        total_h += gap12 + gap23
+    elif display_title or display_artist:
+        total_h += gap23
+    cur_y = bar_top_l + max(10.0, (solid_h - total_h) / 2.0)
+
+    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    if display_title:
+        _draw_text(sh_draw, left_x + shadow_off[0], cur_y + shadow_off[1],
+                   display_title, title_font, text_shadow_rgba)
+        _draw_text(fg_draw, left_x, cur_y, display_title, title_font,
+                   _rgba(t_cfg.get("color", [255, 255, 255])))
+        cur_y += h1 + (gap12 if display_artist else gap23)
+
+    if display_artist:
+        _draw_text(sh_draw, left_x + shadow_off[0], cur_y + shadow_off[1],
+                   display_artist, artist_font, text_shadow_rgba)
+        _draw_text(fg_draw, left_x, cur_y, display_artist, artist_font,
+                   _rgba(t_cfg.get("artist_color", [220, 223, 235])))
+        cur_y += h2 + gap23
+
+    row3_mid = cur_y + h3 / 2.0
+    rel_y = row3_mid - h3_rel / 2.0
+    date_color = _rgba(m_cfg.get("date_color", [255, 199, 46]))
+    _draw_text(sh_draw, left_x + shadow_off[0], rel_y + shadow_off[1],
+               display_released, released_font, text_shadow_rgba)
+    _draw_text(fg_draw, left_x, rel_y, display_released, released_font, date_color)
+
+    if counter_text:
+        counter_x = right_x - counter_w
+        counter_y = row3_mid - counter_h / 2.0
+        counter_color = _rgba(m_cfg.get("counter_color", [220, 223, 235]))
+        _draw_text(sh_draw, counter_x + shadow_off[0], counter_y + shadow_off[1],
+                   counter_text, meta_font, text_shadow_rgba)
+        _draw_text(fg_draw, counter_x, counter_y, counter_text, meta_font, counter_color)
+
+    base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    base_plane.alpha_composite(backdrop, (0, 0))
+    base_plane.alpha_composite(spine_layer, (0, 0))
+
+    content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    content_plane.alpha_composite(sh_layer, (0, 0))
+    content_plane.alpha_composite(fg_layer, (0, 0))
+
+    return {
+        "cw": cw,
+        "ch": ch,
+        "band_top": band_top,
+        "band_h": band_h,
+        "bar_top_l": bar_top_l,
+        "bar_bottom_l": bar_bottom_l,
+        "spine_w": spine_w,
+        "rank_center_y": (bar_top + bar_bottom) / 2.0,
+        "r_cfg": {"color": list(spine_rgb)},
+        "bar_cfg": bar,
+        "base_plane": base_plane,
+        "content_plane": content_plane,
+    }
+
+
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
-                      views, views_gained=None, rank_change="", ranked=True):
+                      views, views_gained=None, rank_change="", ranked=True,
+                      item_index=None, total_items=None):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
     holds and horizontal side-swipe transitions share pixel-identical layout.
     """
+    if is_vertical_stack(style):
+        return _build_vertical_bar_layers(
+            style,
+            title=title,
+            artist=artist,
+            release_date=release_date,
+            item_index=item_index,
+            total_items=total_items,
+        )
     fb = style["font_bold"]
     cw = style.get("canvas", {}).get("width", 1920)
     ch = style.get("canvas", {}).get("height", 1080)
@@ -1235,7 +1651,8 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
-                         mode="enter", duration=0.7, fps=30, out_path, ranked=True):
+                         mode="enter", duration=0.7, fps=30, out_path, ranked=True,
+                         item_index=None, total_items=None):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -1245,7 +1662,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         style, rank=rank, title=title, artist=artist, peak=peak,
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
-        ranked=ranked,
+        ranked=ranked, item_index=item_index, total_items=total_items,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -1286,17 +1703,20 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
 
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, entry_type="", views_gained=None, rank_change="",
-                         include_badge=True, ranked=True):
+                         include_badge=True, ranked=True,
+                         item_index=None, total_items=None,
+                         header_title=None, header_date=None,
+                         include_frame=True):
     """
-    Render the full bottom-bar overlay as an RGBA PNG-ready image, sized to the
-    style's canvas. Uses the shared bar layer builder so the static hold matches
-    the choreographed entrance and exit animations pixel-for-pixel.
+    Render the full overlay as an RGBA PNG-ready image, sized to the style's
+    canvas. Uses the shared bar layer builder so the static hold matches the
+    choreographed entrance and exit animations pixel-for-pixel.
     """
     layers = _build_bar_layers(
         style, rank=rank, title=title, artist=artist, peak=peak,
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
-        ranked=ranked,
+        ranked=ranked, item_index=item_index, total_items=total_items,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]
@@ -1305,10 +1725,16 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     strip.alpha_composite(layers["content_plane"], (0, 0))
 
     img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if is_vertical_stack(style) and include_frame:
+        resolved_date = format_header_date(release_date) if header_date is None else header_date
+        frame_img = build_frame_overlay_image(
+            style, header_title=header_title, header_date=resolved_date,
+        )
+        img.alpha_composite(frame_img, (0, 0))
     img.alpha_composite(strip, (0, band_top))
 
     badge_types = style.get("badge_types", {})
-    if ranked and include_badge and entry_type and entry_type in badge_types:
+    if not is_vertical_stack(style) and ranked and include_badge and entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
         badge_layer = _render_badge(style["font_bold"], bg, bt)
@@ -1321,10 +1747,66 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     return img
 
 
+def _vertical_stack_base_parts(in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v"):
+    """
+    Build the FFmpeg filter steps that compose one input clip into a 9:16
+    vertical stack: center-cropped blurred darkened ambient backdrop with the
+    uncropped 16:9 video centered inside `video_frame`.
+    """
+    vf = style.get("video_frame", {})
+    vf_y = int(vf.get("y", 530))
+    vf_h = int(vf.get("height", 608))
+    blur_sigma = float(vf.get("blur_sigma", 36))
+    tint_rgb = _rgb(vf.get("backdrop_tint_color", [8, 9, 18]))
+    tint_alpha = float(vf.get("backdrop_tint_alpha", 0.67))
+    tint_hex = f"0x{tint_rgb[0]:02x}{tint_rgb[1]:02x}{tint_rgb[2]:02x}"
+
+    src_filters = [f"fps={fps}"]
+    if total_frames is not None:
+        src_filters.extend([
+            f"trim=end_frame={total_frames}",
+            f"settb=1/{fps}",
+            "setpts=PTS-STARTPTS",
+        ])
+    src_filters.append("setsar=1")
+    bg_src = f"{prefix}_bgsrc"
+    fg_src = f"{prefix}_fgsrc"
+    bg_tag = f"{prefix}_bg"
+    fg_tag = f"{prefix}_fg"
+
+    if blur_sigma > 0 and cw >= 540 and ch >= 960 and blur_sigma >= 12:
+        # Quarter-resolution Gaussian blur followed by bicubic upscale matches
+        # full-resolution blur closely at heavy radii while cutting CPU cost.
+        bw = max(2, (cw // 4) & ~1)
+        bh = max(2, (ch // 4) & ~1)
+        bg_chain = (
+            f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+            f"gblur=sigma={blur_sigma / 4.0:.2f},scale={cw}:{ch}:flags=bicubic"
+        )
+    else:
+        blur_step = f",gblur=sigma={blur_sigma:g}" if blur_sigma > 0 else ""
+        bg_chain = f"scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch}{blur_step}"
+
+    if tint_alpha > 0:
+        bg_chain += f",drawbox=x=0:y=0:w=iw:h=ih:color={tint_hex}@{tint_alpha:.3g}:t=fill"
+    bg_chain += ",setsar=1"
+
+    return [
+        f"[{in_idx}:v]{','.join(src_filters)},split=2[{bg_src}][{fg_src}]",
+        f"[{bg_src}]{bg_chain}[{bg_tag}]",
+        (
+            f"[{fg_src}]scale={cw}:{vf_h}:force_original_aspect_ratio=decrease,"
+            f"pad={cw}:{vf_h}:(ow-iw)/2:(oh-ih)/2:color={tint_hex},setsar=1[{fg_tag}]"
+        ),
+        f"[{bg_tag}][{fg_tag}]overlay=x=0:y={vf_y}:format=auto,format=yuv420p[{out_tag}]",
+    ]
+
+
 def build_song_filter_complex(
     cw, ch, fps, total_frames, bar_y,
     in_start_frame, in_end_frame, out_start_frame, out_end_frame,
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
+    style=None, has_frame_overlay=False,
 ):
     """
     One-pass video graph for a full song segment.
@@ -1336,37 +1818,65 @@ def build_song_filter_complex(
       input 2 = bar entrance clip    [in_start_frame, in_end_frame)
       input 3 = bar exit clip        [out_start_frame, out_end_frame)
       input 4 = optional badge clip  [badge_start_frame, badge_end_frame)
+      next    = optional static frame overlay PNG (vertical_stack header + borders)
     """
-    parts = [
-        (
-            f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-            f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,"
-            f"fps={fps},trim=end_frame={total_frames},"
-            f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1[v0]"
-        ),
+    next_idx = 4
+    badge_idx = None
+    if badge_pos is not None:
+        badge_idx = next_idx
+        next_idx += 1
+    frame_idx = next_idx if has_frame_overlay else None
+
+    if is_vertical_stack(style):
+        base_tag = "vbase" if frame_idx is not None else "v0"
+        parts = _vertical_stack_base_parts(
+            0, base_tag, style, cw, ch, fps, total_frames=total_frames, prefix="s",
+        )
+        if frame_idx is not None:
+            parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[v0]")
+    else:
+        parts = [
+            (
+                f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
+                f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,"
+                f"fps={fps},trim=end_frame={total_frames},"
+                f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1[v0]"
+            ),
+        ]
+
+    parts.extend([
         f"[1:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS[ovhold]",
         f"[2:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{in_start_frame}[barin]",
         f"[3:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{out_start_frame}[barout]",
+    ])
+    # PTS-shifted finite bar_in/bar_out clips gate themselves cleanly via
+    # eof_action=pass across FFmpeg 6.x and 8.x (FFmpeg 6.1 offsets timeline
+    # `n` on delayed secondary inputs when `enable='between(n,...)'` is set).
+    if is_vertical_stack(style):
+        in_enable = ""
+        out_enable = ""
+    else:
+        in_enable = f"enable='between(n,{in_start_frame},{in_end_frame - 1})':"
+        out_enable = f"enable='between(n,{out_start_frame},{out_end_frame - 1})':"
+    parts.extend([
         (
             f"[v0][barin]overlay=x=0:y={bar_y}:"
-            f"enable='between(n,{in_start_frame},{in_end_frame - 1})':"
-            f"eof_action=pass:format=auto[v1]"
+            f"{in_enable}eof_action=pass:format=auto[v1]"
         ),
         (
             f"[v1][ovhold]overlay=x=0:y=0:"
             f"enable='between(n,{in_end_frame},{out_start_frame - 1})':"
             f"eof_action=pass:format=auto[v2]"
         ),
-    ]
+    ])
     bar_final_tag = "vbar" if badge_pos is not None else "vout"
     parts.append(
         f"[v2][barout]overlay=x=0:y={bar_y}:"
-        f"enable='between(n,{out_start_frame},{out_end_frame - 1})':"
-        f"eof_action=pass:format=auto[{bar_final_tag}]"
+        f"{out_enable}eof_action=pass:format=auto[{bar_final_tag}]"
     )
     if badge_pos is not None:
         bx, by = badge_pos
-        parts.append(f"[4:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
+        parts.append(f"[{badge_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
         enable = (
             f":enable='between(n,{badge_start_frame},{badge_end_frame - 1})'"
             if badge_end_frame is not None else ""
@@ -1375,14 +1885,33 @@ def build_song_filter_complex(
     return ";\n".join(parts)
 
 
-def build_transition_filter_complex(cw, ch, video_transition, duration, fps=30):
+def build_transition_filter_complex(
+    cw, ch, video_transition, duration, fps=30,
+    style=None, has_frame_overlay=False,
+):
     """
     Video-only clip-to-clip crossfade between two adjacent clips' bare footage.
     Each clip wipes its own overlay off during encode_song, so both sides are
-    plain video here.
+    plain video here (with the static vertical_stack frame overlay composited
+    on top of the crossfade when present).
 
-    Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s).
+    Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s),
+            2 = optional static frame overlay PNG.
     """
+    if is_vertical_stack(style):
+        parts = [
+            *_vertical_stack_base_parts(0, "bgA", style, cw, ch, fps, prefix="a"),
+            *_vertical_stack_base_parts(1, "bgB", style, cw, ch, fps, prefix="b"),
+        ]
+        xf_tag = "xf" if has_frame_overlay else "vout"
+        parts.append(
+            f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
+            f"trim=duration={duration},setpts=PTS-STARTPTS[{xf_tag}]"
+        )
+        if has_frame_overlay:
+            parts.append("[xf][2:v]overlay=x=0:y=0:eof_action=repeat:format=auto[vout]")
+        return ";\n".join(parts)
+
     def _bg(idx, tag):
         # Match frame rate before xfade so clips with different source frame
         # rates blend evenly.

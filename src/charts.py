@@ -22,6 +22,7 @@ docstring) - it doesn't belong in a chart until it's grouped.
 """
 
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import yaml
 
@@ -32,13 +33,39 @@ from shared.dates import months_since
 CHARTS_FILE = config.CHARTS_FILE
 
 
+def resolve_style_path(style_name: str | Path | None, default_style: str | Path = config.STYLE_FILE) -> Path:
+    """Use an explicit path or look up a filename in the templates directory."""
+    if not style_name:
+        return Path(default_style)
+    candidate = Path(style_name)
+    if candidate.is_absolute() or candidate.is_file():
+        return candidate
+    return Path(default_style).parent / candidate
+
+
 def load_definition(name: str) -> dict:
     """Return the named chart entry from data/charts.yaml."""
     definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8"))
     for entry in definitions:
         if entry["name"] == name:
             ranked = True if entry.get("ranked") is None else bool(entry["ranked"])
-            return {**entry, "ranked": ranked}
+            out = {**entry, "ranked": ranked}
+            if out.get("clip_duration") is not None:
+                clip_duration = float(out["clip_duration"])
+                if clip_duration <= 0:
+                    raise ValueError(f"Chart {name!r} clip_duration must be positive: {clip_duration!r}")
+                out["clip_duration"] = clip_duration
+            playback_order = (
+                "reverse"
+                if out.get("playback_order") is None
+                else str(out["playback_order"]).strip().lower()
+            )
+            if playback_order not in ("forward", "reverse"):
+                raise ValueError(
+                    f"Chart {name!r} playback_order must be 'forward' or 'reverse': {playback_order!r}"
+                )
+            out["playback_order"] = playback_order
+            return out
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
 
 
@@ -109,6 +136,26 @@ def _filter_by_published_within(
         for sid, members in groups.items()
         if _group_published_at(members)[:10] >= cutoff
     }
+
+
+def _eligible_groups(
+    rows: list,
+    published_within_days: int | None,
+    required_video_kinds: list[str] | None,
+    latest_release_date_only: bool,
+) -> dict[int, list]:
+    groups = _filter_by_video_kinds(
+        _filter_by_published_within(_group_videos(rows), published_within_days),
+        required_video_kinds,
+    )
+    if latest_release_date_only and groups:
+        release_dates = {
+            sid: _group_published_at(members)[:10]
+            for sid, members in groups.items()
+        }
+        latest = max(release_dates.values())
+        groups = {sid: members for sid, members in groups.items() if release_dates[sid] == latest}
+    return groups
 
 
 _STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
@@ -229,6 +276,7 @@ def _candidate_video_ids(
     limit: int,
     published_within_days: int | None = None,
     required_video_kinds: list[str] | None = None,
+    latest_release_date_only: bool = False,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -254,10 +302,7 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
-    groups = _filter_by_video_kinds(
-        _filter_by_published_within(_group_videos(rows), published_within_days),
-        required_video_kinds,
-    )
+    groups = _eligible_groups(rows, published_within_days, required_video_kinds, latest_release_date_only)
 
     recent_cutoff = (date.today() - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
@@ -442,6 +487,7 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
     window_days           = definition.get("window_days")
     published_within_days = definition.get("published_within_days")
     required_video_kinds  = definition.get("required_video_kinds")
+    latest_release_date_only = definition.get("latest_release_date_only", False)
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -456,17 +502,14 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
         # no-op for anything in that pool that already has today's snapshot.
         candidate_ids = _candidate_video_ids(
             conn, genre, limit, published_within_days, required_video_kinds,
+            latest_release_date_only=latest_release_date_only,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
         snapshot.take_snapshot(video_ids=candidate_ids)
 
-        groups = _filter_by_video_kinds(
-            _filter_by_published_within(
-                _group_videos(_video_rows(conn, genre)),
-                published_within_days,
-            ),
-            required_video_kinds,
+        groups = _eligible_groups(
+            _video_rows(conn, genre), published_within_days, required_video_kinds, latest_release_date_only,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the

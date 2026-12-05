@@ -1,0 +1,90 @@
+{
+  "font_bold": "C:/Windows/Fonts/malgunbd.ttf",
+  "layout": "vertical_stack",
+
+  "canvas": {
+    "width":  1080,
+    "height": 1920,
+    "fps":    30
+  },
+
+  "video_frame": {
+    "y":                   530,
+    "height":              608,
+    "blur_sigma":          36,
+    "backdrop_tint_color": [8, 9, 18],
+    "backdrop_tint_alpha": 0.67,
+    "border_width":        2,
+    "border_color":        [255, 255, 255],
+    "border_alpha":        145
+  },
+
+  "header": {
+    "y":                 365,
+    "height":            86,
+    "margin_left":       52,
+    "spine_width":       7,
+    "spine_alpha":       245,
+    "spine_color":       [255, 199, 46],
+    "bar_color":         [8, 9, 18],
+    "opacity":           0.90,
+    "opacity_right":     0.40,
+    "rail_top_alpha":    160,
+    "rail_bottom_alpha": 160,
+    "fontsize":          34,
+    "date_fontsize":     32,
+    "color":             [255, 255, 255],
+    "date_color":        [255, 199, 46]
+  },
+
+  "divider": {
+    "gap":   24,
+    "width": 2,
+    "color": [255, 255, 255],
+    "alpha": 120
+  },
+
+  "shadow": {
+    "color":  [0, 0, 0],
+    "alpha":  195,
+    "offset": [0, 3]
+  },
+
+  "bar": {
+    "y":                 1186,
+    "solid_height":      178,
+    "fade_height":       24,
+    "color":             [8, 9, 18],
+    "opacity":           0.94,
+    "opacity_right":     0.34,
+    "margin_left":       52,
+    "right_safe_pad":    175,
+    "spine_width":       7,
+    "spine_alpha":       245,
+    "spine_color":       [255, 199, 46],
+    "rail_top_alpha":    180,
+    "rail_bottom_alpha": 180
+  },
+
+  "title": {
+    "fontsize":            54,
+    "min_fontsize":        28,
+    "color":               [255, 255, 255],
+    "artist_fontsize":     34,
+    "artist_min_fontsize": 22,
+    "artist_color":        [220, 223, 235]
+  },
+
+  "meta": {
+    "fontsize":      28,
+    "date_color":    [255, 199, 46],
+    "counter_color": [220, 223, 235]
+  },
+
+  "transition": {
+    "video_type":            "fade",
+    "duration":              0.4,
+    "overlay_duration":      0.85,
+    "overlay_exit_duration": 0.55
+  }
+}

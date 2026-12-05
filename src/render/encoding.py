@@ -19,8 +19,9 @@ from pathlib import Path
 
 from render import song_section
 from render.overlay import (
-    badge_geometry, build_overlay_image, build_song_filter_complex,
-    build_transition_filter_complex, extract_beat_envelope,
+    badge_geometry, build_frame_overlay_image, build_overlay_image,
+    build_song_filter_complex, build_transition_filter_complex,
+    extract_beat_envelope, format_header_date, is_vertical_stack,
     render_badge_animation, render_bar_animation,
 )
 from shared import config, ytdlp_throttle
@@ -136,11 +137,14 @@ def _build_song_video_cmd(
     cw, ch, fps, trim_start, trim_duration, total_frames, bar_y,
     in_start_frame, in_end_frame, out_start_frame, out_end_frame,
     out_path, badge_mov=None, badge_pos=None, badge_start_frame=0, badge_end_frame=None,
+    style=None, frame_overlay_png=None,
 ):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
     if badge_mov:
         extra_inputs += ["-i", badge_mov]
+    if frame_overlay_png:
+        extra_inputs += ["-i", frame_overlay_png]
     return [
         "ffmpeg",
         *_trim_input_args(raw_clip, trim_start, trim_duration),
@@ -151,6 +155,7 @@ def _build_song_video_cmd(
             in_start_frame, in_end_frame, out_start_frame, out_end_frame,
             badge_pos=badge_pos, badge_start_frame=badge_start_frame,
             badge_end_frame=badge_end_frame,
+            style=style, has_frame_overlay=bool(frame_overlay_png),
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -538,14 +543,15 @@ def ensure_raw_quality(rank, url, start, end, raw_clip, min_height=None):
     """
     If `raw_clip` is shorter than `min_height` (default MIN_RAW_HEIGHT),
     re-fetch the same section via quality-preserving clients and replace
-    the cache only when the new file is taller. Always writes the window
+    the cache only when the new file is taller. Saves the window
     sidecar so a later run can upgrade without re-rolling the heatmap.
     Returns the canonical height-named path.
     """
     if min_height is None:
         min_height = _module.MIN_RAW_HEIGHT
     video_id = extract_video_id(url)
-    write_raw_window(raw_clip, start, end)
+    if not os.path.isfile(raw_window_path(raw_clip)) or read_raw_window(raw_clip) != (str(start), str(end)):
+        write_raw_window(raw_clip, start, end)
 
     height = probe_height(raw_clip)
     if height is None:
@@ -852,7 +858,8 @@ def _effective_clip_duration(path, max_duration=None):
 def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
                 codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True,
-                max_duration=None):
+                max_duration=None, item_index=None, total_items=None,
+                header_title=None, header_date=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -872,10 +879,19 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     overlay_png = f"{clips_dir}/overlay_{slug}_rank{rank}.png"
     bar_in_mov  = f"{clips_dir}/bar_in_{slug}_rank{rank}.mov"
     bar_out_mov = f"{clips_dir}/bar_out_{slug}_rank{rank}.mov"
-    has_badge   = bool(ranked and entry_type and entry_type in style.get("badge_types", {}))
+    vertical    = is_vertical_stack(style)
+    has_badge   = bool(not vertical and ranked and entry_type and entry_type in style.get("badge_types", {}))
     badge_mov   = None
+    frame_overlay_png = None
 
     _log(f"  [rank {rank}] Rendering overlay...")
+    overlay_extra = {}
+    if vertical:
+        overlay_extra = {
+            "item_index": item_index,
+            "total_items": total_items,
+            "include_frame": False,
+        }
     img = build_overlay_image(
         style,
         rank=rank, title=title, artist=artist,
@@ -885,6 +901,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         rank_change=rank_change,
         include_badge=not has_badge,
         ranked=ranked,
+        **overlay_extra,
     )
     img.save(overlay_png)
 
@@ -899,6 +916,13 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     boundary_duration   = transition_cfg.get("duration", 1.0)
 
     try:
+        if vertical:
+            frame_overlay_png = f"{clips_dir}/frame_{slug}_rank{rank}.png"
+            resolved_date = format_header_date(release_date) if header_date is None else header_date
+            build_frame_overlay_image(
+                style, header_title=header_title, header_date=resolved_date,
+            ).save(frame_overlay_png)
+
         full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
         if full_dur is None:
             raise RuntimeError(f"OVERLAY failed: rank {rank} raw clip has no readable duration (corrupt/empty download).")
@@ -922,19 +946,23 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 f"to fit a {overlay_duration}s overlay transition on each side."
             )
 
+        bar_anim_extra = (
+            {"item_index": item_index, "total_items": total_items}
+            if vertical else {}
+        )
         _, bar_y = render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
-            ranked=ranked,
+            ranked=ranked, **bar_anim_extra,
         )
         render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
-            ranked=ranked,
+            ranked=ranked, **bar_anim_extra,
         )
 
         badge_pos = None
@@ -960,7 +988,12 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             in_start_frame, in_end_frame, out_start_frame, out_end_frame,
             final_clip,
         )
-        if has_badge:
+        if vertical:
+            video_args = (
+                *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
+                style, frame_overlay_png,
+            )
+        elif has_badge:
             video_args = (
                 *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
             )
@@ -971,7 +1004,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             f"OVERLAY[rank {rank}]",
         )
     finally:
-        for tmp_path in (overlay_png, badge_mov, bar_in_mov, bar_out_mov):
+        for tmp_path in (overlay_png, frame_overlay_png, badge_mov, bar_in_mov, bar_out_mov):
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
@@ -981,16 +1014,22 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
 
 def _build_transition_cmd(
     codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration=None,
+    style=None, frame_overlay_png=None,
 ):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     dur_a = _effective_clip_duration(clip_a, max_duration=max_duration)
     if dur_a is None:
         raise RuntimeError(f"TRANSITION failed: {clip_a} has no readable duration.")
+    extra_inputs = ["-i", frame_overlay_png] if frame_overlay_png else []
     return [
         "ffmpeg",
         "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
         "-t", str(duration), "-i", clip_b,
-        "-filter_complex", build_transition_filter_complex(cw, ch, video_transition, duration, fps),
+        *extra_inputs,
+        "-filter_complex", build_transition_filter_complex(
+            cw, ch, video_transition, duration, fps,
+            style=style, has_frame_overlay=bool(frame_overlay_png),
+        ),
         "-map", "[vout]", "-an",
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
@@ -1002,16 +1041,32 @@ def _build_transition_cmd(
 def encode_transition(
     clip_a, clip_b, cw, ch, fps, out_path, codec=None,
     video_transition="fade", duration=1.0, max_duration=None,
+    style=None, header_title=None, header_date=None,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
     bare footage (see build_transition_filter_complex).
     """
-    _run_ffmpeg(
-        _build_transition_cmd, codec,
-        (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration),
-        f"TRANSITION[{os.path.basename(out_path)}]",
-    )
+    vertical = is_vertical_stack(style)
+    frame_overlay_png = None
+    if vertical:
+        frame_overlay_png = f"{out_path}.frame.png"
+        resolved_date = "" if header_date is None else header_date
+        build_frame_overlay_image(
+            style, header_title=header_title, header_date=resolved_date,
+        ).save(frame_overlay_png)
+    try:
+        args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
+        if vertical:
+            args = (*args, style, frame_overlay_png)
+        _run_ffmpeg(
+            _build_transition_cmd, codec,
+            args,
+            f"TRANSITION[{os.path.basename(out_path)}]",
+        )
+    finally:
+        if frame_overlay_png and os.path.exists(frame_overlay_png):
+            os.remove(frame_overlay_png)
     return out_path
 
 
