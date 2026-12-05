@@ -2,6 +2,7 @@ yt-dlp[default,deno]
 bgutil-ytdlp-pot-provider
 google-genai
 google-api-python-client
+google-auth-oauthlib>=1.5.0
 python-dotenv
 Pillow
 requests
