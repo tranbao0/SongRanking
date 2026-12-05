@@ -728,6 +728,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "  ranked: false\n"
                 "- name: custom_shorts\n"
                 "  ranked: true\n"
+                "  description_links: true\n"
                 "  clip_duration: 12.5\n"
                 "  style: style_shorts\n",
                 encoding="utf-8",
@@ -745,6 +746,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             self.assertEqual(auto, {
                 "chart_name": "unranked_week",
                 "ranked": False,
+                "description_links": False,
                 "clip_duration": 15.0,
                 "overlap": 0.6,
                 "playback_order": "reverse",
@@ -761,6 +763,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             self.assertEqual(explicit, {
                 "chart_name": "custom_shorts",
                 "ranked": True,
+                "description_links": True,
                 "clip_duration": 12.5,
                 "overlap": 0.4,
                 "playback_order": "reverse",
@@ -777,6 +780,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             self.assertEqual(fallback, {
                 "chart_name": None,
                 "ranked": True,
+                "description_links": False,
                 "clip_duration": 15.0,
                 "overlap": 0.6,
                 "playback_order": "reverse",
@@ -922,6 +926,116 @@ class TracklistAndInferenceTest(unittest.TestCase):
         # Adding the next whole line must exceed 5000 UTF-8 bytes.
         next_candidate = desc + "\n" + lines[kept]
         self.assertGreater(len(next_candidate.encode("utf-8")), 5000)
+
+    def test_released_today_description_links_each_song_in_playback_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_released_today.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n" + "".join(
+                    f"{rank},Song {rank},Artist {rank},https://www.youtube.com/watch?v=abcdefghij{rank}\n"
+                    for rank in range(6, 0, -1)
+                ),
+                encoding="utf-8",
+            )
+            entries = youtube_upload.build_tracklist_lines(csv_path, charts_dir=csv_path.parent)
+            description, kept, truncated = youtube_upload.compose_description("New releases.", entries)
+
+        self.assertEqual(description.splitlines(), [
+            "New releases.",
+            "",
+            "0:00 Artist 1 - Song 1",
+            "https://youtu.be/abcdefghij1",
+            "0:08 Artist 2 - Song 2",
+            "https://youtu.be/abcdefghij2",
+            "0:17 Artist 3 - Song 3",
+            "https://youtu.be/abcdefghij3",
+            "0:25 Artist 4 - Song 4",
+            "https://youtu.be/abcdefghij4",
+            "0:34 Artist 5 - Song 5",
+            "https://youtu.be/abcdefghij5",
+            "0:43 Artist 6 - Song 6",
+            "https://youtu.be/abcdefghij6",
+        ])
+        self.assertEqual((kept, truncated), (6, 0))
+
+    def test_ranking_descriptions_keep_chapters_without_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_alltime.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n"
+                "1,Song One,Artist A,https://www.youtube.com/watch?v=abcdefghij1\n"
+                "2,Song Two,Artist B,https://youtu.be/abcdefghij2\n",
+                encoding="utf-8",
+            )
+            for chart_name in ("kpop_alltime", "kpop_weekly_gainers", "kpop_top_year", "jpop_alltime"):
+                with self.subTest(chart_name=chart_name):
+                    body, _ = youtube_upload.build_video_body(
+                        title="Top songs",
+                        description="Top songs.",
+                        tracklist_csv=csv_path,
+                        chart_name=chart_name,
+                    )
+                    self.assertEqual(
+                        body["snippet"]["description"].encode("utf-8"),
+                        b"Top songs.\n\n0:00 #2 Artist B - Song Two\n0:14 #1 Artist A - Song One",
+                    )
+
+    def test_release_description_normalizes_links_and_skips_invalid_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "releases.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n"
+                "5,Watch,Artist,https://www.youtube.com/watch?feature=share&v=Abcde-_0123&t=20s\n"
+                "4,Short link,Artist,https://youtu.be/zyxwvutsrq0?si=sample\n"
+                "3,Long ID,Artist,https://www.youtube.com/watch?v=abcdefghij12\n"
+                "2,Other site,Artist,https://example.com/watch?v=abcdefghij2\n"
+                "1,Missing link,Artist,\n",
+                encoding="utf-8",
+            )
+            for chart_name in ("kpop_newest", "kpop_new_week", "jpop_newest"):
+                with self.subTest(chart_name=chart_name):
+                    body, info = youtube_upload.build_video_body(
+                        title="New releases", tracklist_csv=csv_path, chart_name=chart_name,
+                    )
+                    lines = body["snippet"]["description"].splitlines()
+                    self.assertEqual(lines[1], "https://youtu.be/Abcde-_0123")
+                    self.assertEqual(lines[3], "https://youtu.be/zyxwvutsrq0")
+                    self.assertEqual(
+                        [line.split("Artist - ", 1)[1] for line in lines if "Artist - " in line],
+                        ["Watch", "Short link", "Long ID", "Other site", "Missing link"],
+                    )
+                    self.assertEqual(len(lines), 7)
+                    self.assertEqual(info["chapter_count"], 5)
+
+    def test_linked_description_truncates_whole_entries_and_reports_entry_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "releases.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n" + "".join(
+                    f"{rank},노래 {rank},Artist,https://youtu.be/abcdefgh{rank:03d}\n"
+                    for rank in range(1, 121)
+                ),
+                encoding="utf-8",
+            )
+            first_entry = "0:00 #120 Artist - 노래 120\nhttps://youtu.be/abcdefgh120"
+            second_chapter = "0:14 #119 Artist - 노래 119"
+            boundary = f"\n\n{first_entry}\n{second_chapter}"
+            base = "a" * (5000 - len(boundary.encode("utf-8")))
+            body, info = youtube_upload.build_video_body(
+                title="New releases",
+                description=base,
+                tracklist_csv=csv_path,
+                chart_name="kpop_newest",
+            )
+
+        prefix, _, tracklist = body["snippet"]["description"].partition("\n\n")
+        self.assertTrue(prefix == base)
+        self.assertEqual(tracklist, first_entry)
+        self.assertEqual(info["chapter_count"], 1)
+        self.assertEqual(info["truncated_chapters"], 119)
+        self.assertEqual(info["notices"], [
+            "Notice: truncated 119 tracklist chapter(s) to stay within 5000 UTF-8 bytes.",
+        ])
 
 
 class ResumableUploadAndRetryTest(unittest.TestCase):
