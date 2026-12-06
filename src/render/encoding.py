@@ -14,8 +14,20 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 from render import song_section
 from render.overlay import (
@@ -44,6 +56,7 @@ CLIPS_DIR = str(config.CLIPS_DIR)
 RAW_CACHE_DIR = str(config.RAW_CACHE_DIR)
 
 _print_lock = threading.Lock()
+_clip_usage_lock = threading.Lock()
 
 
 # Floor for raw-clip video height. Below this, ensure_raw_quality retries
@@ -287,6 +300,141 @@ def video_id_from_raw_path(path: str) -> str:
     if base.lower().endswith(".mp4"):
         return base[:-4]
     return base
+
+
+def video_id_for_clip(raw_clip: str) -> str:
+    """Resolve the YouTube video ID from a watch/short URL or a raw clip path."""
+    if not raw_clip:
+        return ""
+    try:
+        return extract_video_id(raw_clip)
+    except ValueError:
+        return video_id_from_raw_path(raw_clip)
+
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def clip_usage_path(raw_cache_dir: str | Path | None = None) -> Path:
+    base = RAW_CACHE_DIR if raw_cache_dir is None else raw_cache_dir
+    return Path(base) / config.CLIP_USAGE_FILENAME
+
+
+def read_clip_usage(raw_cache_dir: str | Path | None = None) -> dict[str, str]:
+    path = clip_usage_path(raw_cache_dir)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    usage: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key or not isinstance(value, str):
+            continue
+        if not _ISO_DATE_RE.match(value):
+            continue
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            continue
+        usage[key] = value
+    return usage
+
+
+def _write_clip_usage(usage: dict[str, str], raw_cache_dir: str | Path | None = None) -> Path:
+    path = clip_usage_path(raw_cache_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False,
+        ) as file:
+            tmp_path = Path(file.name)
+            json.dump(usage, file, indent=2, sort_keys=True)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return path
+
+
+@contextmanager
+def _clip_usage_file_lock(raw_cache_dir: str | Path | None = None):
+    lock_path = clip_usage_path(raw_cache_dir).parent / config.CLIP_USAGE_LOCK_FILENAME
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _clip_usage_lock:
+        with open(lock_path, "a+b") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def record_clip_usage(
+    video_ids,
+    used_date: date | str | None = None,
+    *,
+    raw_cache_dir: str | Path | None = None,
+) -> dict[str, str]:
+    if used_date is None:
+        iso_date = date.today().isoformat()
+    elif isinstance(used_date, datetime):
+        iso_date = used_date.date().isoformat()
+    elif isinstance(used_date, date):
+        iso_date = used_date.isoformat()
+    elif isinstance(used_date, str):
+        if not _ISO_DATE_RE.match(used_date):
+            raise ValueError(f"Expected YYYY-MM-DD date string, got: {used_date!r}")
+        iso_date = date.fromisoformat(used_date).isoformat()
+    else:
+        raise TypeError(f"Unsupported used_date type: {type(used_date).__name__}")
+
+    unique_ids = [vid for vid in dict.fromkeys(str(v).strip() for v in video_ids if v is not None) if vid]
+    if not unique_ids:
+        return read_clip_usage(raw_cache_dir)
+    with _clip_usage_file_lock(raw_cache_dir):
+        usage = read_clip_usage(raw_cache_dir)
+        for vid in unique_ids:
+            usage[vid] = iso_date
+        _write_clip_usage(usage, raw_cache_dir)
+        return usage
+
+
+def remove_clip_usage_entries(
+    video_ids,
+    *,
+    raw_cache_dir: str | Path | None = None,
+) -> dict[str, str]:
+    to_remove = {str(v).strip() for v in video_ids if v is not None and str(v).strip()}
+    if not to_remove:
+        return read_clip_usage(raw_cache_dir)
+    with _clip_usage_file_lock(raw_cache_dir):
+        usage = read_clip_usage(raw_cache_dir)
+        removed = False
+        for vid in to_remove:
+            if vid in usage:
+                del usage[vid]
+                removed = True
+        if removed:
+            _write_clip_usage(usage, raw_cache_dir)
+        return usage
 
 
 def height_from_raw_path(path: str) -> int | None:
