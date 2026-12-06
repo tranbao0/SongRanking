@@ -1097,6 +1097,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             resolved_date = format_header_date(release_date) if header_date is None else header_date
             build_frame_overlay_image(
                 style, header_title=header_title, header_date=resolved_date,
+                item_index=item_index, total_items=total_items,
             ).save(frame_overlay_png)
 
         full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
@@ -1190,13 +1191,17 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
 
 def _build_transition_cmd(
     codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration=None,
-    style=None, frame_overlay_png=None,
+    style=None, frame_overlay_png=None, frame_overlay_b_png=None,
 ):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     dur_a = _effective_clip_duration(clip_a, max_duration=max_duration)
     if dur_a is None:
         raise RuntimeError(f"TRANSITION failed: {clip_a} has no readable duration.")
-    extra_inputs = ["-i", frame_overlay_png] if frame_overlay_png else []
+    extra_inputs = []
+    if frame_overlay_png:
+        extra_inputs += ["-i", frame_overlay_png]
+    if frame_overlay_b_png:
+        extra_inputs += ["-i", frame_overlay_b_png]
     return [
         "ffmpeg",
         "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
@@ -1204,7 +1209,9 @@ def _build_transition_cmd(
         *extra_inputs,
         "-filter_complex", build_transition_filter_complex(
             cw, ch, video_transition, duration, fps,
-            style=style, has_frame_overlay=bool(frame_overlay_png),
+            style=style,
+            has_frame_overlay=bool(frame_overlay_png),
+            has_dual_frame_overlay=bool(frame_overlay_png and frame_overlay_b_png),
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -1218,6 +1225,7 @@ def encode_transition(
     clip_a, clip_b, cw, ch, fps, out_path, codec=None,
     video_transition="fade", duration=1.0, max_duration=None,
     style=None, header_title=None, header_date=None,
+    item_index_a=None, item_index_b=None, total_items=None,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
@@ -1225,24 +1233,47 @@ def encode_transition(
     """
     vertical = is_vertical_stack(style)
     frame_overlay_png = None
-    if vertical:
-        frame_overlay_png = f"{out_path}.frame.png"
-        resolved_date = "" if header_date is None else header_date
-        build_frame_overlay_image(
-            style, header_title=header_title, header_date=resolved_date,
-        ).save(frame_overlay_png)
+    frame_overlay_b_png = None
     try:
+        if vertical:
+            resolved_date = "" if header_date is None else header_date
+            has_distinct_counters = (
+                total_items is not None
+                and int(total_items) > 0
+                and item_index_a is not None
+                and item_index_b is not None
+                and int(item_index_a) != int(item_index_b)
+            )
+            if has_distinct_counters:
+                frame_overlay_png = f"{out_path}.frame_a.png"
+                frame_overlay_b_png = f"{out_path}.frame_b.png"
+                build_frame_overlay_image(
+                    style, header_title=header_title, header_date=resolved_date,
+                    item_index=item_index_a, total_items=total_items,
+                ).save(frame_overlay_png)
+                build_frame_overlay_image(
+                    style, header_title=header_title, header_date=resolved_date,
+                    item_index=item_index_b, total_items=total_items,
+                ).save(frame_overlay_b_png)
+            else:
+                frame_overlay_png = f"{out_path}.frame.png"
+                single_index = item_index_a if item_index_a is not None else item_index_b
+                build_frame_overlay_image(
+                    style, header_title=header_title, header_date=resolved_date,
+                    item_index=single_index, total_items=total_items,
+                ).save(frame_overlay_png)
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:
-            args = (*args, style, frame_overlay_png)
+            args = (*args, style, frame_overlay_png, frame_overlay_b_png)
         _run_ffmpeg(
             _build_transition_cmd, codec,
             args,
             f"TRANSITION[{os.path.basename(out_path)}]",
         )
     finally:
-        if frame_overlay_png and os.path.exists(frame_overlay_png):
-            os.remove(frame_overlay_png)
+        for tmp_path in (frame_overlay_png, frame_overlay_b_png):
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
     return out_path
 
 

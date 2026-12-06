@@ -736,14 +736,22 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         (surviving[i]["rank"], surviving[i + 1]["rank"])
         for i in range(len(surviving) - 1)
     ]
+    total_surviving = len(surviving)
 
-    def _build_transition(rank_a, rank_b):
+    def _build_transition(rank_a, rank_b, item_index_a=None, item_index_b=None):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
         out_path = f"{clips_dir}/trans_rank{rank_a}_rank{rank_b}.mp4"
         t0 = time.monotonic()
         extra_trans_kwargs = (
-            {"style": style, "header_title": resolved_header_title, "header_date": header_date}
+            {
+                "style": style,
+                "header_title": resolved_header_title,
+                "header_date": header_date,
+                "item_index_a": item_index_a,
+                "item_index_b": item_index_b,
+                "total_items": total_surviving,
+            }
             if vertical_stack else {}
         )
         result = encode_transition(
@@ -761,7 +769,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         print(f"Building {len(transition_jobs)} transition(s)...")
         trans_stage_start = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=encode_workers) as trans_pool:
-            trans_futures = {trans_pool.submit(_build_transition, a, b): (a, b) for a, b in transition_jobs}
+            trans_futures = {
+                trans_pool.submit(_build_transition, a, b, idx + 1, idx + 2): (a, b)
+                for idx, (a, b) in enumerate(transition_jobs)
+            }
             for future in concurrent.futures.as_completed(trans_futures):
                 pair = trans_futures[future]
                 try:

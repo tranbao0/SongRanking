@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .context import add_channel, add_snapshot, add_video, make_db
 from tests.test_audio_seams import _count_video_frames, _decode_mono_pcm, _find_level_dips
@@ -45,11 +45,18 @@ class StyleShortsTemplateTest(unittest.TestCase):
         self.assertEqual(self.style["video_frame"]["border_alpha"], 145)
         self.assertEqual(self.style["header"]["y"], 365)
         self.assertEqual(self.style["header"]["height"], 86)
-        self.assertEqual(self.style["header"]["margin_left"], 52)
+        self.assertEqual(self.style["header"]["spine_x"], 88)
+        self.assertEqual(self.style["header"]["spine_width"], 7)
+        self.assertEqual(self.style["header"]["margin_left"], 112)
+        self.assertEqual(self.style["header"]["margin_right"], 112)
+        self.assertEqual(self.style["header"]["counter_fontsize"], 30)
+        self.assertEqual(self.style["header"]["counter_color"], [220, 223, 235])
         self.assertEqual(self.style["bar"]["y"], 1186)
         self.assertEqual(self.style["bar"]["solid_height"], 178)
-        self.assertEqual(self.style["bar"]["margin_left"], 52)
-        self.assertEqual(self.style["bar"]["right_safe_pad"], 175)
+        self.assertEqual(self.style["bar"]["spine_x"], 88)
+        self.assertEqual(self.style["bar"]["spine_width"], 7)
+        self.assertEqual(self.style["bar"]["margin_left"], 112)
+        self.assertEqual(self.style["bar"]["right_safe_pad"], 215)
         self.assertEqual(self.style["transition"]["duration"], 0.4)
         self.assertEqual(self.style["transition"]["overlay_duration"], 0.85)
         self.assertEqual(self.style["transition"]["overlay_exit_duration"], 0.55)
@@ -93,13 +100,30 @@ class VerticalStackOverlayTest(unittest.TestCase):
         self.assertEqual(img.getpixel((540, 1139)), (255, 255, 255, 145))
         self.assertEqual(img.getpixel((540, 1140))[3], 0)
 
-        # Gold left spine appears on both the top header and the lower-third bar.
-        hdr_spine = img.getpixel((3, 408))
-        bar_spine = img.getpixel((3, 1275))
+        # Inset gold spine appears at spine_x on both the top header and lower bar,
+        # while the dark translucent backdrop remains full-bleed to x=0.
+        hdr_spine_x = self.style["header"]["spine_x"]
+        bar_spine_x = self.style["bar"]["spine_x"]
+        hdr_spine = img.getpixel((hdr_spine_x + 3, 408))
+        bar_spine = img.getpixel((bar_spine_x + 3, 1275))
         for px in (hdr_spine, bar_spine):
             self.assertGreater(px[0], 220)
             self.assertGreater(px[1], 170)
             self.assertLess(px[2], 70)
+
+        # Left overscan area carries only dark translucent backdrop (no spine or rail).
+        hdr_edge = img.getpixel((3, 365))
+        bar_edge = img.getpixel((3, 1186))
+        self.assertLess(hdr_edge[0], 40)
+        self.assertGreater(hdr_edge[3], 150)
+        self.assertLess(bar_edge[0], 40)
+        self.assertGreater(bar_edge[3], 150)
+
+        # Top hairline rails start flush right of each inset gold spine.
+        hdr_rail_x = hdr_spine_x + self.style["header"]["spine_width"]
+        bar_rail_x = bar_spine_x + self.style["bar"]["spine_width"]
+        self.assertGreater(img.getpixel((hdr_rail_x + 2, 365))[0], img.getpixel((hdr_spine_x - 4, 365))[0] + 40)
+        self.assertGreater(img.getpixel((bar_rail_x + 2, 1186))[0], img.getpixel((bar_spine_x - 4, 1186))[0] + 40)
 
         # Bottom YouTube Shorts caption zone stays completely clear.
         caption_zone = img.crop((0, 1620, 1080, 1920))
@@ -107,7 +131,7 @@ class VerticalStackOverlayTest(unittest.TestCase):
 
     def test_long_english_and_korean_titles_stay_strictly_inside_safe_zone(self):
         safe_x_limit = self.style["canvas"]["width"] - self.style["bar"]["right_safe_pad"]
-        self.assertEqual(safe_x_limit, 905)
+        self.assertEqual(safe_x_limit, 865)
 
         cases = [
             (
@@ -132,12 +156,34 @@ class VerticalStackOverlayTest(unittest.TestCase):
                     ranked=False, item_index=6, total_items=6,
                 )
                 content = layers["content_plane"]
-                # Every pixel past x=905 (right Shorts button rail) must be transparent.
+                # Every pixel past x=865 (right Shorts button rail) must be transparent.
                 intrusion = content.crop((safe_x_limit + 1, 0, content.width, content.height))
                 self.assertIsNone(
                     intrusion.getbbox(),
                     f"Text intruded past x={safe_x_limit}: bbox={intrusion.getbbox()}",
                 )
+
+        # Long header title shrinks/truncates cleanly without colliding with the top-header counter.
+        text_only_style = copy.deepcopy(self.style)
+        text_only_style["header"]["opacity"] = 0.0
+        text_only_style["video_frame"]["border_alpha"] = 0
+        long_hdr = "NEW K-POP RELEASES SPECIAL EXTENDED BROADCAST SHOWCASE EDITION TODAY"
+        hdr_left_only = overlay.build_frame_overlay_image(
+            text_only_style, header_title=long_hdr, header_date="DEC 12",
+            item_index=12, total_items=12,
+        )
+        hdr_counter_only = overlay.build_frame_overlay_image(
+            text_only_style, header_title="", header_date="",
+            item_index=12, total_items=12,
+        )
+        counter_box = hdr_counter_only.getbbox()
+        self.assertIsNotNone(counter_box)
+        self.assertLessEqual(counter_box[2], 1080 - 110)
+        left_strip = ImageChops.difference(hdr_left_only, hdr_counter_only)
+        left_box = left_strip.getbbox()
+        self.assertIsNotNone(left_box)
+        self.assertGreaterEqual(left_box[0], 108)
+        self.assertLessEqual(left_box[2], counter_box[0] - 20)
 
     def test_styled_unicode_normalizes_identically_in_vertical_stack(self):
         plain = overlay.build_overlay_image(
@@ -173,6 +219,229 @@ class VerticalStackOverlayTest(unittest.TestCase):
         static_strip = bar_only.crop((0, layers["band_top"], layers["cw"], layers["band_top"] + layers["band_h"]))
         self.assertEqual(f_enter_end.tobytes(), static_strip.tobytes())
         self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
+
+        # Mid-swipe frames keep sliding text clipped cleanly right of the inset gold spine.
+        spine_right = layers["spine_x"] + layers["spine_w"]
+        no_bg_layers = dict(layers)
+        no_bg_layers["base_plane"] = Image.new("RGBA", layers["base_plane"].size, (0, 0, 0, 0))
+        no_bg_layers["bar_cfg"] = dict(layers["bar_cfg"], opacity=0.0)
+        for t_norm in (0.15, 0.35, 0.65):
+            mid = overlay._render_bar_transition_frame(no_bg_layers, t_norm, mode="enter")
+            self.assertIsNone(
+                mid.crop((0, 0, spine_right, mid.height)).getbbox(),
+                f"Sliding text bled across inset spine at t_norm={t_norm}",
+            )
+
+        # Verify render_bar_animation final frame matches static hold pixel-identically.
+        if _HAS_FFMPEG:
+            with tempfile.TemporaryDirectory() as tmp:
+                mov_path = os.path.join(tmp, "bar_enter.mov")
+                out_png = os.path.join(tmp, "last_frame.png")
+                _, band_top = overlay.render_bar_animation(
+                    self.style, mode="enter", duration=0.3, fps=10, out_path=mov_path, **kwargs,
+                )
+                self.assertEqual(band_top, layers["band_top"])
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y", "-sseof", "-0.15", "-i", mov_path,
+                    "-update", "1", "-frames:v", "1", "-pix_fmt", "rgba", out_png,
+                ], check=True)
+                rendered_final = Image.open(out_png).convert("RGBA")
+                self.assertEqual(rendered_final.tobytes(), static_strip.tobytes())
+
+    def test_mobile_overscan_safe_zone_and_top_header_counter(self):
+        # Verify tall-phone 20:9 horizontal overscan (crop_x=68) and YouTube
+        # right-rail clearance (x <= 865 in lower bar, x <= 970 in top header).
+        crop_x = 68
+        img = overlay.build_overlay_image(
+            self.style,
+            rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
+            release_date="2026.12.04", months_on_chart=1, views=500_000,
+            ranked=False, item_index=2, total_items=6,
+            header_title="NEW K-POP TODAY", header_date="DEC 4",
+        )
+
+        def _is_gold(px):
+            return px[0] > 220 and px[1] > 170 and px[2] < 70 and px[3] > 200
+
+        hdr_spine_y = self.style["header"]["y"] + 4
+        hdr_mid_y = self.style["header"]["y"] + self.style["header"]["height"] // 2
+        bar_spine_y = self.style["bar"]["y"] + 4
+        bar_mid_y = self.style["bar"]["y"] + self.style["bar"]["solid_height"] // 2
+        hdr_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, hdr_spine_y)))]
+        bar_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, bar_spine_y)))]
+
+        # Gold spines sit inside [85..100], completely clear of 20:9 overscan (<68).
+        with self.subTest("gold spines inside mobile safe zone"):
+            self.assertTrue(hdr_gold_xs, "Header gold spine missing")
+            self.assertTrue(bar_gold_xs, "Lower bar gold spine missing")
+            self.assertGreaterEqual(min(hdr_gold_xs), 85)
+            self.assertLessEqual(max(hdr_gold_xs), 100)
+            self.assertGreaterEqual(min(bar_gold_xs), 85)
+            self.assertLessEqual(max(bar_gold_xs), 100)
+            self.assertGreater(min(hdr_gold_xs), crop_x)
+            self.assertGreater(min(bar_gold_xs), crop_x)
+            self.assertEqual(
+                [x for x in range(108) if _is_gold(img.getpixel((x, hdr_mid_y)))],
+                hdr_gold_xs,
+            )
+            self.assertEqual(
+                [x for x in range(108) if _is_gold(img.getpixel((x, bar_mid_y)))],
+                bar_gold_xs,
+            )
+
+        # Dark translucent backdrop remains full-bleed across 0..1080.
+        with self.subTest("full-bleed dark backdrop"):
+            self.assertGreater(img.getpixel((10, hdr_mid_y))[3], 150)
+            self.assertGreater(img.getpixel((10, bar_mid_y))[3], 150)
+
+        # Isolate header text pixels with opacity=0 and no MV borders.
+        with self.subTest("top header text bounds and counter"):
+            text_only_style = copy.deepcopy(self.style)
+            text_only_style["header"]["opacity"] = 0.0
+            text_only_style["video_frame"]["border_alpha"] = 0
+            hdr_with_counter = overlay.build_frame_overlay_image(
+                text_only_style,
+                header_title="NEW K-POP TODAY", header_date="DEC 4",
+                item_index=2, total_items=6,
+            )
+            hdr_without_counter = overlay.build_frame_overlay_image(
+                text_only_style,
+                header_title="NEW K-POP TODAY", header_date="DEC 4",
+            )
+            hdr_bbox = hdr_with_counter.getbbox()
+            self.assertIsNotNone(hdr_bbox)
+            self.assertGreaterEqual(hdr_bbox[0], 108)
+            self.assertLessEqual(hdr_bbox[2], 1080 - 110)
+            self.assertGreaterEqual(hdr_bbox[1], 365)
+            self.assertLessEqual(hdr_bbox[3], 451)
+
+            # Header counter appears in top-header right safe zone.
+            counter_diff = ImageChops.difference(hdr_with_counter, hdr_without_counter)
+            counter_bbox = counter_diff.getbbox()
+            self.assertIsNotNone(counter_bbox, "Counter missing from top header")
+            self.assertGreater(counter_bbox[0], 800)
+            self.assertLessEqual(counter_bbox[2], 1080 - 110)
+            self.assertGreaterEqual(counter_bbox[1], 365)
+            self.assertLessEqual(counter_bbox[3], 451)
+
+        # Lower-bar text starts at x >= 108, stays x <= 865, and omits the counter.
+        with self.subTest("lower bar safe zone and no counter"):
+            bar_with_counter = overlay._build_bar_layers(
+                self.style,
+                rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
+                release_date="2026.12.04", months_on_chart=1, views=500_000,
+                ranked=False, item_index=2, total_items=6,
+            )["content_plane"]
+            bar_without_counter = overlay._build_bar_layers(
+                self.style,
+                rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
+                release_date="2026.12.04", months_on_chart=1, views=500_000,
+                ranked=False, item_index=None, total_items=None,
+            )["content_plane"]
+            bar_bbox = bar_with_counter.getbbox()
+            self.assertIsNotNone(bar_bbox)
+            self.assertGreaterEqual(bar_bbox[0], 108)
+            self.assertLessEqual(bar_bbox[2], 865)
+            self.assertEqual(
+                bar_with_counter.tobytes(),
+                bar_without_counter.tobytes(),
+                "Lower bar must not render the i / N counter",
+            )
+
+    def test_transition_filter_complex_uses_dual_frame_overlays_for_counter_crossfade(self):
+        dual_fg = overlay.build_transition_filter_complex(
+            1080, 1920, "slideleft", 0.4, 30,
+            style=self.style, has_frame_overlay=True, has_dual_frame_overlay=True,
+        )
+        # xfade runs strictly on video clips; frame overlays crossfade in RGBA on top.
+        self.assertIn("[bgA][bgB]xfade=transition=slideleft:duration=0.4:offset=0", dual_fg)
+        self.assertIn("[fA][fB]blend=all_expr='A+(B-A)*min(1,T/0.4)':shortest=1,format=rgba[ftrans]", dual_fg)
+        self.assertIn("[vtrans][ftrans]overlay=x=0:y=0:eof_action=repeat:format=auto[vout]", dual_fg)
+
+        single_fg = overlay.build_transition_filter_complex(
+            1080, 1920, "fade", 0.4, 30,
+            style=self.style, has_frame_overlay=True, has_dual_frame_overlay=False,
+        )
+        self.assertIn("[bgA][bgB]xfade=transition=fade:duration=0.4:offset=0", single_fg)
+        self.assertIn("[xf][2:v]overlay=x=0:y=0:eof_action=repeat:format=auto[vout]", single_fg)
+
+    def test_headerless_vertical_style_falls_back_to_lower_bar_counter(self):
+        # A vertical template without a header section renders i / N on the lower bar,
+        # while a template with a header keeps the counter exclusively in the top header.
+        headerless = copy.deepcopy(self.style)
+        headerless.pop("header", None)
+
+        common = dict(
+            rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
+            release_date="2026.12.04", months_on_chart=1, views=500_000,
+            ranked=False,
+        )
+        hl_with = overlay._build_bar_layers(
+            headerless, item_index=2, total_items=6, **common,
+        )["content_plane"]
+        hl_without = overlay._build_bar_layers(
+            headerless, item_index=None, total_items=None, **common,
+        )["content_plane"]
+        diff_box = ImageChops.difference(hl_with, hl_without).getbbox()
+        self.assertIsNotNone(diff_box, "Headerless vertical template must render lower-bar counter")
+        self.assertGreater(diff_box[0], 650)
+        self.assertLessEqual(diff_box[2], 865)
+
+        hdr_with = overlay._build_bar_layers(
+            self.style, item_index=2, total_items=6, **common,
+        )["content_plane"]
+        hdr_without = overlay._build_bar_layers(
+            self.style, item_index=None, total_items=None, **common,
+        )["content_plane"]
+        self.assertEqual(hdr_with.tobytes(), hdr_without.tobytes())
+
+    def test_long_header_title_has_zero_shift_across_multi_digit_counters(self):
+        text_only = copy.deepcopy(self.style)
+        text_only["header"]["opacity"] = 0.0
+        text_only["video_frame"]["border_alpha"] = 0
+        long_title = "NEW K-POP RELEASES SPECIAL EXTENDED BROADCAST SHOWCASE EDITION TODAY"
+
+        # Find the counter's left edge at widest counter 12 / 12 so we can slice strictly the left header block.
+        counter_only = overlay.build_frame_overlay_image(
+            text_only, header_title="", header_date="", item_index=12, total_items=12,
+        )
+        counter_left_x = counter_only.getbbox()[0]
+
+        def _gold_date_bbox(im):
+            hy = text_only["header"]["y"]
+            hh = text_only["header"]["height"]
+            xs, ys = [], []
+            for y in range(hy, hy + hh):
+                for x in range(counter_left_x - 4):
+                    r, g, b, a = im.getpixel((x, y))
+                    if r > 220 and g > 170 and b < 70 and a > 200:
+                        xs.append(x)
+                        ys.append(y)
+            return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+        rendered = {
+            idx: overlay.build_frame_overlay_image(
+                text_only, header_title=long_title, header_date="DEC 4",
+                item_index=idx, total_items=12,
+            )
+            for idx in (1, 9, 10, 11, 12)
+        }
+        ref_left = rendered[12].crop((0, 365, counter_left_x - 4, 451))
+        ref_date_bbox = _gold_date_bbox(rendered[12])
+        self.assertIsNotNone(ref_date_bbox)
+        for idx in (1, 9, 10, 11):
+            with self.subTest(item_index=idx):
+                left_crop = rendered[idx].crop((0, 365, counter_left_x - 4, 451))
+                self.assertEqual(
+                    _gold_date_bbox(rendered[idx]),
+                    ref_date_bbox,
+                    f"Header date shifted on {idx} / 12 vs 12 / 12",
+                )
+                self.assertEqual(
+                    left_crop.tobytes(),
+                    ref_left.tobytes(),
+                    f"Header title/divider/date shifted on {idx} / 12 vs 12 / 12",
+                )
 
 
 class KpopReleasedTodayConfigTest(unittest.TestCase):
@@ -438,6 +707,9 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
         self.assertEqual(t_kw["header_title"], "NEW K-POP TODAY")
         self.assertEqual(t_kw["header_date"], "DEC 4")
         self.assertEqual(t_kw["style"]["layout"], "vertical_stack")
+        self.assertEqual(t_kw["item_index_a"], 1)
+        self.assertEqual(t_kw["item_index_b"], 2)
+        self.assertEqual(t_kw["total_items"], 2)
 
     def test_shorts_and_landscape_reuse_the_same_raw_clips(self):
         samples = {
@@ -530,6 +802,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                 })
 
         final_counters = {}
+        transition_counters = []
 
         def fake_download(rank, url, start, end, min_height=None):
             if str(rank) == "2":
@@ -540,6 +813,14 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             final_counters[str(kwargs["rank"])] = (kwargs["item_index"], kwargs["total_items"])
             return f"seg_{kwargs['rank']}.mp4"
 
+        def fake_transition(*args, **kwargs):
+            transition_counters.append((
+                kwargs.get("item_index_a"),
+                kwargs.get("item_index_b"),
+                kwargs.get("total_items"),
+            ))
+            return "trans.mp4"
+
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(config, "CHARTS_DIR", self.charts_dir))
             stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
@@ -548,7 +829,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
-            stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
             with contextlib.redirect_stdout(io.StringIO()):
@@ -561,6 +842,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
 
         # Forward playback order is rank 1 then rank 3; surviving counters re-number to 1/2 and 2/2.
         self.assertEqual(final_counters, {"1": (1, 2), "3": (2, 2)})
+        self.assertEqual(transition_counters, [(1, 2, 2)])
 
     def test_real_ffmpeg_vertical_shorts_compilation_is_9x16_steady_and_sample_aligned(self):
         base_style = copy.deepcopy(overlay.load_style(config.TEMPLATES_DIR / "style_shorts.json"))
@@ -574,12 +856,18 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
         style["video_frame"]["blur_sigma"] = 12
         style["header"]["y"] = int(base_style["header"]["y"] * scale)
         style["header"]["height"] = int(base_style["header"]["height"] * scale)
+        style["header"]["spine_x"] = int(base_style["header"]["spine_x"] * scale)
+        style["header"]["spine_width"] = max(2, int(base_style["header"]["spine_width"] * scale))
         style["header"]["margin_left"] = int(base_style["header"]["margin_left"] * scale)
+        style["header"]["margin_right"] = int(base_style["header"]["margin_right"] * scale)
         style["header"]["fontsize"] = 18
         style["header"]["date_fontsize"] = 16
+        style["header"]["counter_fontsize"] = 15
         style["bar"]["y"] = int(base_style["bar"]["y"] * scale)
         style["bar"]["solid_height"] = int(base_style["bar"]["solid_height"] * scale)
         style["bar"]["fade_height"] = int(base_style["bar"]["fade_height"] * scale)
+        style["bar"]["spine_x"] = int(base_style["bar"]["spine_x"] * scale)
+        style["bar"]["spine_width"] = max(2, int(base_style["bar"]["spine_width"] * scale))
         style["bar"]["margin_left"] = int(base_style["bar"]["margin_left"] * scale)
         style["bar"]["right_safe_pad"] = int(base_style["bar"]["right_safe_pad"] * scale)
         style["title"]["fontsize"] = 26
@@ -624,6 +912,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                 raws[0], raws[1], cw, ch, fps, trans,
                 codec=None, video_transition="fade", duration=trans_dur, max_duration=9.0,
                 style=style, header_title="NEW K-POP TODAY", header_date="DEC 5",
+                item_index_a=1, item_index_b=2, total_items=2,
             )
             final = os.path.join(work, "final_shorts.mp4")
             encoding.concatenate_clips(
@@ -646,19 +935,52 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             frames = _count_video_frames(final)
             self.assertEqual(frames, expected_frames)
 
-            # Sample a transition frame (mid-crossfade) to confirm the gold header spine is present.
-            mid_trans_png = os.path.join(work, "mid_trans.png")
-            subprocess.run([
-                "ffmpeg", "-v", "error", "-y", "-ss", "0.2", "-i", trans,
-                "-frames:v", "1", mid_trans_png,
-            ], check=True)
-            px = Image.open(mid_trans_png).getpixel((2, style["header"]["y"] + style["header"]["height"] // 2))
-            self.assertGreater(px[0], 200)
-            self.assertGreater(px[1], 150)
-            self.assertLess(px[2], 90)
+            # Sample early, mid, and late transition frames to confirm the inset gold
+            # header spine and title stay intact while the counter crossfades 1 / 2 -> 2 / 2.
+            hdr_mid_y = style["header"]["y"] + style["header"]["height"] // 2
+            title_box = (
+                style["header"]["margin_left"],
+                style["header"]["y"] + 8,
+                style["header"]["margin_left"] + 160,
+                style["header"]["y"] + style["header"]["height"] - 8,
+            )
+            counter_box = (
+                cw - style["header"]["margin_right"] - 50,
+                style["header"]["y"] + 8,
+                cw - style["header"]["margin_right"] + 2,
+                style["header"]["y"] + style["header"]["height"] - 8,
+            )
+            trans_samples = {}
+            for label, ts in (("early", "0.00"), ("mid", "0.20"), ("late", "0.35")):
+                sample_png = os.path.join(work, f"{label}_trans.png")
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y", "-ss", ts, "-i", trans,
+                    "-frames:v", "1", sample_png,
+                ], check=True)
+                sample_img = Image.open(sample_png)
+                px = sample_img.getpixel((style["header"]["spine_x"] + 1, hdr_mid_y))
+                self.assertGreater(px[0], 200, f"{label} spine pixel {px}")
+                self.assertGreater(px[1], 150, f"{label} spine pixel {px}")
+                self.assertLess(px[2], 90, f"{label} spine pixel {px}")
+                title_crop = sample_img.crop(title_box).convert("L")
+                counter_crop = sample_img.crop(counter_box).convert("L")
+                self.assertGreater(max(title_crop.tobytes()), 180)
+                self.assertGreater(max(counter_crop.tobytes()), 150)
+                trans_samples[label] = (title_crop, counter_crop)
+
+            # Top-header counter changes from 1 / 2 to 2 / 2 while the steady title stays intact.
+            counter_delta = ImageChops.difference(
+                trans_samples["early"][1], trans_samples["late"][1],
+            ).tobytes()
+            self.assertGreater(max(counter_delta), 80)
+            title_delta = ImageChops.difference(
+                trans_samples["early"][0], trans_samples["late"][0],
+            ).tobytes()
+            self.assertLess(sum(title_delta) / len(title_delta), 15.0)
 
             # Confirm bar entrance and bar exit both play at their scheduled frame windows.
             bar_mid_y = style["bar"]["y"] + style["bar"]["solid_height"] // 2
+            bar_spine_probe_x = style["bar"]["spine_x"] + 1
             for label, ts, expect_gold in (
                 ("lead_bare", "0.10", False),
                 ("mid_enter", "0.60", True),
@@ -669,7 +991,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                     "ffmpeg", "-v", "error", "-y", "-ss", ts, "-i", seg0,
                     "-frames:v", "1", frame_png,
                 ], check=True)
-                sp = Image.open(frame_png).getpixel((2, bar_mid_y))
+                sp = Image.open(frame_png).getpixel((bar_spine_probe_x, bar_mid_y))
                 is_gold = sp[0] > 200 and sp[1] > 150 and sp[2] < 90
                 self.assertEqual(is_gold, expect_gold, f"{label} at t={ts}s had spine pixel {sp}")
 
@@ -678,6 +1000,71 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             self.assertGreaterEqual(len(samples), expected_samples)
             self.assertLessEqual(len(samples), expected_samples + 2048)
             self.assertEqual(_find_level_dips(samples, sr), [])
+
+    def test_slideleft_transition_keeps_steady_header_stationary_while_counter_crossfades(self):
+        style = copy.deepcopy(overlay.load_style(config.TEMPLATES_DIR / "style_shorts.json"))
+        cw = style["canvas"]["width"]
+        ch = style["canvas"]["height"]
+        fps = style["canvas"]["fps"]
+        trans_dur = style["transition"]["duration"]
+
+        with tempfile.TemporaryDirectory() as work:
+            raws = []
+            for idx, color in enumerate(("0x204080", "0x804020")):
+                raw_path = os.path.join(work, f"raw_{idx}.mp4")
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"color=c={color}:s=640x360:r=30:d=1.0",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    raw_path,
+                ], check=True)
+                self.addCleanup(encoding._forget_duration, raw_path)
+                raws.append(raw_path)
+
+            trans = os.path.join(work, "trans_slideleft.mp4")
+            encoding.encode_transition(
+                raws[0], raws[1], cw, ch, fps, trans,
+                codec=None, video_transition="slideleft", duration=trans_dur,
+                style=style, header_title="NEW K-POP TODAY", header_date="DEC 4",
+                item_index_a=1, item_index_b=2, total_items=2,
+            )
+
+            hdr_y = style["header"]["y"]
+            hdr_h = style["header"]["height"]
+            hdr_mid_y = hdr_y + hdr_h // 2
+            title_box = (112, hdr_y + 12, 460, hdr_y + hdr_h - 12)
+            counter_box = (cw - 112 - 110, hdr_y + 12, cw - 110, hdr_y + hdr_h - 12)
+
+            samples = {}
+            for label, ts in (("early", "0.00"), ("mid", "0.20"), ("late", "0.35")):
+                out_png = os.path.join(work, f"{label}.png")
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y", "-ss", ts, "-i", trans,
+                    "-frames:v", "1", out_png,
+                ], check=True)
+                im = Image.open(out_png)
+                # Inset gold spine remains fixed at x=88..94 across the entire slideleft transition.
+                for sx in (89, 91, 93):
+                    px = im.getpixel((sx, hdr_mid_y))
+                    self.assertGreater(px[0], 200, f"{label} spine at x={sx} moved: {px}")
+                    self.assertGreater(px[1], 150, f"{label} spine at x={sx} moved: {px}")
+                    self.assertLess(px[2], 90, f"{label} spine at x={sx} moved: {px}")
+                title_crop = im.crop(title_box).convert("L")
+                counter_crop = im.crop(counter_box).convert("L")
+                self.assertGreater(max(title_crop.tobytes()), 200)
+                self.assertGreater(max(counter_crop.tobytes()), 160)
+                samples[label] = (title_crop, counter_crop)
+
+            # Steady header title stays stationary across early -> mid -> late (no slide).
+            for pair_label, other in (("early-mid", "mid"), ("early-late", "late")):
+                t_diff = ImageChops.difference(samples["early"][0], samples[other][0]).tobytes()
+                self.assertLess(
+                    sum(t_diff) / len(t_diff), 12.0,
+                    f"Header title shifted during slideleft ({pair_label})",
+                )
+            # Top-header counter crossfades cleanly from 1 / 2 to 2 / 2.
+            c_diff = ImageChops.difference(samples["early"][1], samples["late"][1]).tobytes()
+            self.assertGreater(max(c_diff), 100)
 
 
 if __name__ == "__main__":
