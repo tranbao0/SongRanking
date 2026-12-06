@@ -5,7 +5,7 @@ from unittest import mock
 
 from .context import make_db, add_channel, fake_gemini_assign_singles
 
-from registry import song_grouping
+from registry import catalog, discovery, song_grouping
 from registry.song_grouping import normalize_title
 
 
@@ -444,6 +444,128 @@ class ArtistIndexTest(unittest.TestCase):
         )
         self.assertEqual(
             index.match("[MV] Kwon Jin-Ah(권진아) _ Behind the page"), "Kwon Jin Ah",
+        )
+
+    def test_performer_only_alias_matches_performer_slot_without_full_title_false_positives(self):
+        patterns = song_grouping.ArtistPatterns(
+            [
+                ("BTS", song_grouping.artist_pattern("BTS")),
+                ("CNBLUE", song_grouping.artist_pattern("CNBLUE")),
+                ("Park Hyo Shin", song_grouping.artist_pattern("Park Hyo Shin")),
+                ("V", song_grouping.artist_pattern("V", ("V", "뷔"))),
+            ],
+            aliases={"V"},
+            match_terms={"V": ("V", "뷔")},
+            performer_only_aliases={"V"},
+        )
+        index = song_grouping.build_artist_index(patterns)
+
+        for title in (
+            "V 'Slow Dancing' Official MV",
+            "V ‘FRI(END)S’ Official MV",
+            "V 'Winter Ahead (with PARK HYO SHIN)' Official MV",
+            "[MV] V(뷔) _ Sweet Night",
+            "[MV] V _ Christmas Tree",
+        ):
+            with self.subTest(v_title=title):
+                self.assertEqual(index.match(title), "V")
+                self.assertEqual(index.match_performer(title), "V")
+
+        self.assertEqual(index.match("CNBLUE - I'm Sorry M/V"), "CNBLUE")
+        self.assertEqual(index.match("BTS (방탄소년단) 'Dynamite' Official MV"), "BTS")
+        self.assertIsNone(index.match("Unknown Artist - Symphony V Official MV"))
+        self.assertIsNone(index.match_performer("Unknown Artist - Symphony V Official MV"))
+
+    def test_artist_aliases_parses_performer_only_and_confirmed_artists_accepts_three_or_four_tuples(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "testgenre_aliases.yaml").write_text(
+                "- artist: BTS\n"
+                "  aliases:\n"
+                "    - RM\n"
+                "    - name: V\n"
+                "      performer_only: true\n"
+                "      match: ['V', '뷔']\n"
+                "    - name: X\n"
+                "      performer_only: true\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(discovery, "CHANNELS_DIR", tmp):
+                parsed = discovery.artist_aliases("testgenre")
+        self.assertEqual(
+            parsed,
+            [
+                ("RM", "BTS", ("RM",), False),
+                ("V", "BTS", ("V", "뷔"), True),
+                ("X", "BTS", ("X",), True),
+            ],
+        )
+
+        conn = make_db()
+        self.addCleanup(conn.close)
+        add_channel(conn, "UC_bts", genre="kpop", display_name="BTS", source="wikidata")
+        conn.commit()
+        mixed_aliases = [
+            ("RM", "BTS", ("RM",)),
+            ("Q", "BTS", ("Q",), False),
+            ("V", "BTS", ("V", "뷔"), True),
+        ]
+        with mock.patch.object(discovery, "artist_aliases", return_value=mixed_aliases):
+            patterns, homes = catalog._confirmed_artists(conn)
+        self.assertIn("RM", homes["kpop"])
+        self.assertNotIn("Q", homes["kpop"])
+        self.assertEqual(homes["kpop"]["V"], ["UC_bts"])
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        self.assertEqual(index.match("V 'Love Me Again' Official MV"), "V")
+        self.assertIsNone(index.match("Unknown Artist - Symphony V Official MV"))
+
+    def test_real_kpop_aliases_yaml_maps_bts_soloists_and_zico_without_false_positives(self):
+        conn = make_db()
+        self.addCleanup(conn.close)
+        add_channel(conn, "UCLkAepWjdylmXSltofFvsYQ", genre="kpop", display_name="BTS", source="wikidata")
+        add_channel(conn, "UClOZoLNwJVdNzkEhzeevBSA", genre="kpop", display_name="ZICO", source="manual")
+        add_channel(conn, "UC_idle", genre="kpop", display_name="(G)I-DLE", source="wikidata")
+        add_channel(conn, "UC_phs", genre="kpop", display_name="Park Hyo Shin", source="wikidata")
+        conn.commit()
+
+        patterns, homes = catalog._confirmed_artists(conn)
+        kpop_homes = homes["kpop"]
+        for alias in ("RM", "j-hope", "Jung Kook", "Jimin", "SUGA", "Agust D", "V"):
+            with self.subTest(bts_alias=alias):
+                self.assertEqual(kpop_homes.get(alias), ["UCLkAepWjdylmXSltofFvsYQ"])
+        self.assertNotIn("Jin", kpop_homes)
+        self.assertEqual(kpop_homes.get("지코"), ["UClOZoLNwJVdNzkEhzeevBSA"])
+
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        positive = (
+            ("j-hope 'MONA LISA' Official MV", "j-hope"),
+            ("정국 (Jung Kook) 'Seven (feat. Latto)' Official MV", "Jung Kook"),
+            ("지민 (Jimin) 'Like Crazy' Official MV", "Jimin"),
+            ("SUGA 'Haegeum' Official MV", "SUGA"),
+            ("Agust D '대취타' MV", "Agust D"),
+            ("V 'Winter Ahead (with PARK HYO SHIN)' Official MV", "V"),
+            ("지코 (ZICO) - 아무노래 (Any song) Official MV", "ZICO"),
+        )
+        for title, expected in positive:
+            with self.subTest(positive=title):
+                self.assertEqual(index.match(title), expected)
+                self.assertEqual(index.match_performer(title), expected)
+
+        for title in (
+            "[MV] JIMIN (AOA) (지민 (AOA)) _ Hey",
+            'Jimin Park "Stay Beautiful" M/V',
+            "지코바 치킨 Official MV",
+            "Unknown Artist - Symphony V Official MV",
+        ):
+            with self.subTest(negative=title):
+                self.assertIsNone(index.match(title))
+                self.assertIsNone(index.match_performer(title))
+
+        self.assertIsNone(
+            index.match_performer("K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)")
         )
 
 

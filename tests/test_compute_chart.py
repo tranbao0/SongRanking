@@ -1116,6 +1116,103 @@ class ComputeChartTest(unittest.TestCase):
             [("solo_mv", 'NAYEON "POP!" M/V', "NAYEON")],
         )
 
+    def test_display_uploader_with_real_kpop_aliases_resolves_bts_soloists_and_dreamers(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        fifa_cid = "UCpcTrCXblq78GZrTUTLWeBw"
+        coldplay_cid = "UCDPM_n1atn2ijUwHd0NNRQw"
+        hybe_cid = "UC3IZKseVpdzPSBaWxBxundA"
+        add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_phs", "kpop", "Park Hyo Shin", "wikidata")
+        add_channel(self.conn, hybe_cid, "kpop", "HYBE LABELS", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = ?", (hybe_cid,))
+        add_channel(self.conn, fifa_cid, "kpop", "FIFA", "manual_video")
+        add_channel(self.conn, coldplay_cid, "kpop", "Coldplay", "manual_video")
+
+        solo_songs = [
+            (201, "seven_mv", hybe_cid, "정국 (Jung Kook) 'Seven (feat. Latto)' Official MV", 667_000_000),
+            (202, "like_crazy_mv", hybe_cid, "지민 (Jimin) 'Like Crazy' Official MV", 193_000_000),
+            (203, "mona_lisa_mv", hybe_cid, "j-hope 'MONA LISA' Official MV", 120_000_000),
+            (204, "daechwita_mv", hybe_cid, "Agust D '대취타' MV", 496_000_000),
+            (205, "winter_ahead_mv", hybe_cid, "V 'Winter Ahead (with PARK HYO SHIN)' Official MV", 28_000_000),
+        ]
+        for sid, vid, cid, title, views in solo_songs:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, bts_cid, title),
+            )
+            add_video(self.conn, vid, cid, title=title, song_id=sid)
+            self._snapshot(vid, 0, views)
+
+        # Dreamers: FIFA official video (485M, kind=other) + BANGTANTV Opening Ceremony (242M) + FIFA live (68M).
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (206, ?, ?, '2026-01-01')",
+            (bts_cid, "Jung Kook 정국 (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack"),
+        )
+        add_video(
+            self.conn, "IwzkfMmNMpM", fifa_cid,
+            title="Jung Kook 정국 (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack",
+            song_id=206,
+        )
+        add_video(
+            self.conn, "jEdfjuG0Fx4", bts_cid,
+            title="정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+            song_id=206,
+        )
+        add_video(
+            self.conn, "Jm29kLeWqDA", fifa_cid,
+            title="Jung Kook (of BTS) - Dreamers (FIFA World Cup Opening Ceremony)",
+            song_id=206,
+        )
+        self._snapshot("IwzkfMmNMpM", 0, 485_000_000)
+        self._snapshot("jEdfjuG0Fx4", 0, 242_000_000)
+        self._snapshot("Jm29kLeWqDA", 0, 68_000_000)
+
+        # Group songs must remain credited to BTS even with solo-member focus or remix siblings.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (207, ?, \"BTS (방탄소년단) 'Butter' Official MV\", '2026-01-01')",
+            (bts_cid,),
+        )
+        add_video(self.conn, "butter_mv", hybe_cid, title="BTS (방탄소년단) 'Butter' Official MV", song_id=207)
+        add_video(self.conn, "butter_jimin", bts_cid, title="지민 (Jimin) 'Butter' Focus Cam", song_id=207)
+        self._snapshot("butter_mv", 0, 990_000_000)
+        self._snapshot("butter_jimin", 0, 10_000_000)
+
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (208, ?, 'Coldplay X BTS - My Universe (Official Video)', '2026-01-01')",
+            (bts_cid,),
+        )
+        add_video(
+            self.conn, "3YqPKLZF_WU", coldplay_cid,
+            title="Coldplay X BTS - My Universe (Official Video)", song_id=208,
+        )
+        add_video(
+            self.conn, "HwRozlhZeIU", coldplay_cid,
+            title="Coldplay X BTS - My Universe (SUGA's Remix) (Official Lyric Video)", song_id=208,
+        )
+        self._snapshot("3YqPKLZF_WU", 0, 354_000_000)
+        self._snapshot("HwRozlhZeIU", 0, 10_000_000)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=20), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        by_id = {r["id"]: r for r in results}
+        self.assertEqual(by_id["seven_mv"]["uploader"], "Jung Kook")
+        self.assertEqual(by_id["like_crazy_mv"]["uploader"], "Jimin")
+        self.assertEqual(by_id["mona_lisa_mv"]["uploader"], "j-hope")
+        self.assertEqual(by_id["daechwita_mv"]["uploader"], "Agust D")
+        self.assertEqual(by_id["winter_ahead_mv"]["uploader"], "V")
+        self.assertIn("IwzkfMmNMpM", by_id)
+        self.assertEqual(by_id["IwzkfMmNMpM"]["views"], 795_000_000)
+        self.assertEqual(by_id["IwzkfMmNMpM"]["uploader"], "Jung Kook")
+        self.assertEqual(by_id["butter_mv"]["uploader"], "BTS")
+        self.assertEqual(by_id["3YqPKLZF_WU"]["uploader"], "BTS")
+
     def test_min_unconfirmed_distributor_views_filters_and_promotes_on_growth(self):
         add_channel(self.conn, "UC_dist", "kpop", "SUPER SOUND Bugs!", "manual")
         add_channel(self.conn, "UC_label", "kpop", "Brand New Music", "manual")

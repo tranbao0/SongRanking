@@ -81,6 +81,51 @@ class ManualVideosParsingTest(unittest.TestCase):
         with mock.patch.object(discovery, "_load_yaml_list", return_value=[]):
             self.assertEqual(discovery.manual_videos("kpop"), [])
 
+    def test_real_kpop_manual_videos_yaml_has_unique_ids_and_collaborator_entries(self):
+        entries = discovery.manual_videos("kpop")
+        ids = [entry["video_id"] for entry in entries]
+        self.assertEqual(len(ids), len(set(ids)))
+
+        by_id = {entry["video_id"]: entry for entry in entries}
+        expected = {
+            "f1r0XZLNlGQ": ("UC0WP5P-ufpRfjbNrmOWwLBQ", "The Weeknd", "Jennie"),
+            "Mx92lTYxrJQ": ("UCF_fDSgPpBQuh1MsUTgIARQ", "TheWeekndVEVO", "Jennie"),
+            "9B_Fbnx6Ewg": ("UC0WP5P-ufpRfjbNrmOWwLBQ", "The Weeknd", "Jennie"),
+            "UOxkGD8qRB4": ("UC2t5bjwHdUX4vM2g8TRDq5g", "League of Legends", None),
+            "p9oDlvOV3qs": ("UC2t5bjwHdUX4vM2g8TRDq5g", "League of Legends", None),
+            "3VTkBuxU4yk": ("UC2t5bjwHdUX4vM2g8TRDq5g", "League of Legends", None),
+            "IwzkfMmNMpM": ("UCpcTrCXblq78GZrTUTLWeBw", "FIFA", "BTS"),
+            "Jm29kLeWqDA": ("UCpcTrCXblq78GZrTUTLWeBw", "FIFA", "BTS"),
+            "jEdfjuG0Fx4": ("UCLkAepWjdylmXSltofFvsYQ", None, "BTS"),
+            "a7GITgqwDVg": ("UCwppdrjsBPAZg5_cUwQjfMQ", "Charlie Puth", "BTS"),
+            "6_tpVzBhIII": ("UCwppdrjsBPAZg5_cUwQjfMQ", "Charlie Puth", "BTS"),
+            "aJ3_PzuU_jY": ("UCwppdrjsBPAZg5_cUwQjfMQ", "Charlie Puth", "BTS"),
+            "WNQketqy7cE": ("UCwppdrjsBPAZg5_cUwQjfMQ", "Charlie Puth", "BTS"),
+            "3YqPKLZF_WU": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "bZYPI4mYwhw": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "9L3aw9PfDpw": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "fQQsvUGXEY4": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "HwRozlhZeIU": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "0mTgbA-B0VI": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "f1mKf7mjLgo": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "AnBP4sqp5MM": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "THpDRLWaL-I": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "S4_cMv5UcYg": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "O32dCVY15oo": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "8W8NIGKpGoQ": ("UCDPM_n1atn2ijUwHd0NNRQw", "Coldplay", "BTS"),
+            "AX3Bsiq-13k": ("UC-J-KZfRV8c13fOCkhXdLiQ", "Dua Lipa", "Blackpink"),
+            "jubpICnlc-Q": ("UC1oPBUWifc0QOOY8DEKhLuQ", "avex", "Blackpink"),
+            "tJXPfNDVF4I": ("UCGkSXL5saM8y3VvJD_PdMFQ", "DJSnakeVEVO", "Lisa"),
+        }
+        self.assertEqual(len(expected), 28)
+        for vid, (cid, chan_name, artist) in expected.items():
+            with self.subTest(video_id=vid):
+                self.assertIn(vid, by_id)
+                entry = by_id[vid]
+                self.assertEqual(entry["channel_id"], cid)
+                self.assertEqual(entry["channel_display_name"], chan_name)
+                self.assertEqual(entry["artist"], artist)
+
 
 class DiscoverGenrePinnedChannelTest(unittest.TestCase):
     def _pinned(self, video_id="vid1", channel_id="UC_studio"):
@@ -584,6 +629,383 @@ class SyncVideosSkipsManualVideoChannelsTest(unittest.TestCase):
             catalog.sync_videos()
 
         self.assertEqual(order, ["UC_z_rose", "UC_m_label", "UC_a_bruno"])
+
+    def test_tracked_channel_unchanged_rescues_rejected_pinned_override_and_skips_when_known(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        fifa_cid = "UCpcTrCXblq78GZrTUTLWeBw"
+        add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
+        add_channel(self.conn, fifa_cid, "kpop", "FIFA", "manual_video")
+        self.conn.execute(
+            "UPDATE channels SET last_known_video_count = 100 WHERE channel_id = ?",
+            (bts_cid,),
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (42, ?, 'Jung Kook - Dreamers', '2026-01-01')",
+            (fifa_cid,),
+        )
+        add_video(
+            self.conn, "IwzkfMmNMpM", fifa_cid,
+            title="Jung Kook (of BTS) feat. Fahad Al Kubaisi - Dreamers (FIFA World Cup 2022 Soundtrack)",
+            song_id=42,
+        )
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
+            "VALUES ('jEdfjuG0Fx4', ?, '정국 (Jung Kook) Dreamers', '2026-01-01')",
+            (bts_cid,),
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "IwzkfMmNMpM",
+                "channel_id": fifa_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers",
+                "channel_display_name": "FIFA",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "jEdfjuG0Fx4",
+                "channel_id": bts_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                "artist": "BTS",
+            },
+        ]
+        youtube = _fake_youtube({
+            "jEdfjuG0Fx4": {
+                "title": "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                "publishedAt": "2022-11-22T00:00:00Z",
+            },
+        })
+
+        captured = {}
+        real_group = song_grouping.group_channel_videos
+
+        def _spy(conn, channel_id, existing_videos, new_videos, **kwargs):
+            captured["existing_video_ids"] = {v["video_id"] for v in existing_videos}
+            return real_group(conn, channel_id, existing_videos, new_videos, **kwargs)
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={bts_cid: ("PL_bts", 100)}), \
+             mock.patch.object(catalog, "_list_new_uploads", side_effect=AssertionError("must not walk unchanged channel")), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned), \
+             mock.patch.object(catalog.song_grouping, "group_channel_videos", side_effect=_spy):
+            added = catalog.sync_videos(channel_ids=[bts_cid], use_ai=False)
+
+        self.assertEqual(added, 1)
+        self.assertIn("IwzkfMmNMpM", captured["existing_video_ids"])
+        self.assertIsNotNone(
+            self.conn.execute("SELECT 1 FROM videos WHERE video_id = 'jEdfjuG0Fx4'").fetchone()
+        )
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM rejected_videos WHERE video_id = 'jEdfjuG0Fx4'").fetchone()
+        )
+        self.assertIsNotNone(
+            self.conn.execute(
+                "SELECT last_catalog_sync FROM channels WHERE channel_id = ?", (bts_cid,)
+            ).fetchone()["last_catalog_sync"]
+        )
+
+        # Once the pinned override is in videos, a follow-up sync makes zero videos.list calls.
+        def _boom(*args, **kwargs):
+            raise AssertionError("must not call videos.list for already-ingested pinned override")
+
+        youtube_second = mock.Mock(videos=_boom)
+        with mock.patch.object(catalog, "get_client", return_value=youtube_second), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={bts_cid: ("PL_bts", 100)}), \
+             mock.patch.object(catalog, "_list_new_uploads", side_effect=AssertionError("must not walk unchanged channel")), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned):
+            second_added = catalog.sync_videos(channel_ids=[bts_cid], use_ai=False)
+
+        self.assertEqual(second_added, 0)
+
+    def test_tracked_channel_walk_runs_before_pinned_override_rescue(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
+            "VALUES ('jEdfjuG0Fx4', ?, '정국 (Jung Kook) Dreamers', '2026-01-01')",
+            (bts_cid,),
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "jEdfjuG0Fx4",
+                "channel_id": bts_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                "artist": "BTS",
+            },
+        ]
+        events = []
+
+        def _fake_list_new(youtube, playlist_id, known_ids, **kwargs):
+            events.append("walk")
+            self.assertIsNone(
+                self.conn.execute("SELECT 1 FROM videos WHERE video_id = 'jEdfjuG0Fx4'").fetchone()
+            )
+            return [
+                {
+                    "video_id": "new_mv_1",
+                    "title": "BTS 'Dynamite' Official MV",
+                    "published_at": "2020-08-21T00:00:00Z",
+                },
+            ]
+
+        class _RecordingVideosResource(_FakeVideosResource):
+            def list(self, part, id):
+                events.append("pinned_fetch")
+                return super().list(part, id)
+
+        youtube = mock.Mock(
+            videos=mock.Mock(return_value=_RecordingVideosResource({
+                "jEdfjuG0Fx4": {
+                    "title": "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                    "publishedAt": "2022-11-22T00:00:00Z",
+                },
+            }))
+        )
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={bts_cid: ("PL_bts", 2)}), \
+             mock.patch.object(catalog, "_list_new_uploads", side_effect=_fake_list_new), \
+             mock.patch.object(
+                 catalog, "_fetch_video_details",
+                 return_value={"new_mv_1": {"duration": 220, "tags": [], "contains_synthetic_media": False, "description": ""}},
+             ), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned):
+            added = catalog.sync_videos(channel_ids=[bts_cid], use_ai=False)
+
+        self.assertEqual(added, 2)
+        self.assertEqual(events, ["walk", "pinned_fetch"])
+        video_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos WHERE channel_id = ?", (bts_cid,))}
+        self.assertEqual(video_ids, {"new_mv_1", "jEdfjuG0Fx4"})
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM rejected_videos WHERE video_id = 'jEdfjuG0Fx4'").fetchone()
+        )
+
+    def test_tracked_channel_first_walk_defers_mv_passing_pinned_override_to_manual_grouping(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        fifa_cid = "UCpcTrCXblq78GZrTUTLWeBw"
+        add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
+        add_channel(self.conn, fifa_cid, "kpop", "FIFA", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (42, ?, 'Jung Kook - Dreamers', '2026-01-01')",
+            (fifa_cid,),
+        )
+        add_video(
+            self.conn, "IwzkfMmNMpM", fifa_cid,
+            title="Jung Kook - Dreamers (Official Music Video)",
+            song_id=42,
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "IwzkfMmNMpM",
+                "channel_id": fifa_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers",
+                "channel_display_name": "FIFA",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "pin_mv_1",
+                "channel_id": bts_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers (Official MV)",
+                "artist": "BTS",
+            },
+        ]
+
+        detail_fetch_ids = []
+
+        def _fake_details(youtube, video_ids):
+            detail_fetch_ids.extend(video_ids)
+            return {
+                vid: {"duration": 220, "tags": [], "contains_synthetic_media": False, "description": ""}
+                for vid in video_ids
+            }
+
+        pinned_fetches = []
+
+        class _RecordingVideosResource(_FakeVideosResource):
+            def list(self, part, id):
+                pinned_fetches.extend(id.split(","))
+                return super().list(part, id)
+
+        youtube = mock.Mock(
+            videos=mock.Mock(return_value=_RecordingVideosResource({
+                "pin_mv_1": {
+                    "title": "Jung Kook - Dreamers (Official MV)",
+                    "publishedAt": "2022-11-22T00:00:00Z",
+                },
+            }))
+        )
+
+        grouping_calls = []
+        real_group = song_grouping.group_channel_videos
+
+        def _spy(conn, channel_id, existing_videos, new_videos, **kwargs):
+            if new_videos:
+                grouping_calls.append({
+                    "new_ids": [v["video_id"] for v in new_videos],
+                    "existing_ids": {v["video_id"] for v in existing_videos},
+                    "extra_candidate_channels": list(kwargs.get("extra_candidate_channels") or ()),
+                })
+            return real_group(conn, channel_id, existing_videos, new_videos, **kwargs)
+
+        uploads = [
+            {
+                "video_id": "pin_mv_1",
+                "title": "Jung Kook - Dreamers (Official MV)",
+                "published_at": "2022-11-22T00:00:00Z",
+            },
+        ]
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={bts_cid: ("PL_bts", 1)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned), \
+             mock.patch.object(catalog.song_grouping, "group_channel_videos", side_effect=_spy):
+            added = catalog.sync_videos(channel_ids=[bts_cid], use_ai=False)
+
+        self.assertEqual(added, 1)
+        row = self.conn.execute(
+            "SELECT song_id FROM videos WHERE video_id = 'pin_mv_1'"
+        ).fetchone()
+        self.assertEqual(row["song_id"], 42)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+        self.assertEqual(detail_fetch_ids, [])
+        self.assertEqual(pinned_fetches, ["pin_mv_1"])
+        self.assertEqual(len(grouping_calls), 1)
+        self.assertEqual(grouping_calls[0]["new_ids"], ["pin_mv_1"])
+        self.assertIn("IwzkfMmNMpM", grouping_calls[0]["existing_ids"])
+        self.assertIn(fifa_cid, grouping_calls[0]["extra_candidate_channels"])
+        channel_row = self.conn.execute(
+            "SELECT last_catalog_sync, last_known_video_count FROM channels WHERE channel_id = ?",
+            (bts_cid,),
+        ).fetchone()
+        self.assertIsNotNone(channel_row["last_catalog_sync"])
+        self.assertEqual(channel_row["last_known_video_count"], 1)
+
+    def test_tracked_channel_walk_defers_blocked_and_mv_pinned_overrides_alongside_normal_upload(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        fifa_cid = "UCpcTrCXblq78GZrTUTLWeBw"
+        anchor_cid = "UC_collab_anchor"
+        add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
+        add_channel(self.conn, fifa_cid, "kpop", "FIFA", "manual_video")
+        add_channel(self.conn, anchor_cid, "kpop", "Collab Partner", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (42, ?, 'Jung Kook - Dreamers', '2026-01-01')",
+            (fifa_cid,),
+        )
+        add_video(
+            self.conn, "IwzkfMmNMpM", fifa_cid,
+            title="Jung Kook - Dreamers (Official Music Video)",
+            song_id=42,
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "IwzkfMmNMpM",
+                "channel_id": fifa_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers",
+                "channel_display_name": "FIFA",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "pin_mv_1",
+                "channel_id": bts_cid,
+                "genre": "kpop",
+                "display_name": "Jung Kook - Dreamers (Official MV)",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "pin_blocked_1",
+                "channel_id": bts_cid,
+                "genre": "kpop",
+                "display_name": "Partner - Special Collab (Official Teaser)",
+                "anchor_channel_id": anchor_cid,
+            },
+        ]
+
+        detail_fetch_ids = []
+
+        def _fake_details(youtube, video_ids):
+            detail_fetch_ids.extend(video_ids)
+            return {
+                vid: {"duration": 220, "tags": [], "contains_synthetic_media": False, "description": ""}
+                for vid in video_ids
+            }
+
+        youtube = _fake_youtube({
+            "pin_mv_1": {
+                "title": "Jung Kook - Dreamers (Official MV)",
+                "publishedAt": "2022-11-22T00:00:00Z",
+            },
+            "pin_blocked_1": {
+                "title": "Partner - Special Collab (Official Teaser)",
+                "publishedAt": "2023-01-01T00:00:00Z",
+            },
+        })
+
+        uploads = [
+            {
+                "video_id": "normal_mv_1",
+                "title": "BTS 'Dynamite' Official MV",
+                "published_at": "2020-08-21T00:00:00Z",
+            },
+            {
+                "video_id": "pin_mv_1",
+                "title": "Jung Kook - Dreamers (Official MV)",
+                "published_at": "2022-11-22T00:00:00Z",
+            },
+            {
+                "video_id": "pin_blocked_1",
+                "title": "Partner - Special Collab (Official Teaser)",
+                "published_at": "2023-01-01T00:00:00Z",
+            },
+        ]
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={bts_cid: ("PL_bts", 3)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned):
+            added = catalog.sync_videos(channel_ids=[bts_cid], use_ai=False)
+
+        self.assertEqual(added, 3)
+        self.assertEqual(detail_fetch_ids, ["normal_mv_1"])
+        self.assertEqual(
+            self.conn.execute("SELECT song_id FROM videos WHERE video_id = 'pin_mv_1'").fetchone()["song_id"],
+            42,
+        )
+        blocked_anchor = self.conn.execute(
+            "SELECT s.channel_id FROM videos v JOIN songs s ON s.song_id = v.song_id "
+            "WHERE v.video_id = 'pin_blocked_1'"
+        ).fetchone()
+        self.assertEqual(blocked_anchor["channel_id"], anchor_cid)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM rejected_videos").fetchone()[0], 0)
+        channel_row = self.conn.execute(
+            "SELECT last_catalog_sync, last_known_video_count FROM channels WHERE channel_id = ?",
+            (bts_cid,),
+        ).fetchone()
+        self.assertIsNotNone(channel_row["last_catalog_sync"])
+        self.assertEqual(channel_row["last_known_video_count"], 3)
 
 
 if __name__ == "__main__":

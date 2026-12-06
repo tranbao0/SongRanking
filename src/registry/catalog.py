@@ -308,14 +308,18 @@ def _confirmed_artists(conn):
             artists.setdefault(name, []).append(row["channel_id"])
     aliases_by_genre = {}
     match_terms_by_genre = {}
+    performer_only_by_genre = {}
     for genre, artists in channels_by_genre.items():
         by_lower = {name.lower(): homes for name, homes in artists.items()}
         genre_aliases = set()
         genre_terms = {}
-        for raw_alias, raw_target, raw_terms in discovery.artist_aliases(genre):
+        genre_performer_only = set()
+        for entry in discovery.artist_aliases(genre):
+            raw_alias, raw_target, raw_terms = entry[:3]
+            performer_only = bool(entry[3]) if len(entry) > 3 else False
             alias = normalize_text(raw_alias).strip()
             target = normalize_text(raw_target).strip()
-            if len(alias) < _MIN_ARTIST_NAME_LENGTH or alias.lower() in by_lower:
+            if not alias or (len(alias) < _MIN_ARTIST_NAME_LENGTH and not performer_only) or alias.lower() in by_lower:
                 continue
             homes = by_lower.get(target.lower())
             if homes:
@@ -324,8 +328,11 @@ def _confirmed_artists(conn):
                 by_lower[alias.lower()] = homes
                 genre_aliases.add(alias)
                 genre_terms[alias] = terms
+                if performer_only:
+                    genre_performer_only.add(alias)
         aliases_by_genre[genre] = genre_aliases
         match_terms_by_genre[genre] = genre_terms
+        performer_only_by_genre[genre] = genre_performer_only
     patterns = {
         genre: song_grouping.ArtistPatterns(
             [
@@ -334,6 +341,7 @@ def _confirmed_artists(conn):
             ],
             aliases=aliases_by_genre.get(genre, ()),
             match_terms=match_terms_by_genre.get(genre, {}),
+            performer_only_aliases=performer_only_by_genre.get(genre, ()),
         )
         for genre, artists in channels_by_genre.items()
     }
@@ -478,12 +486,18 @@ def _manual_video_grouping_context(
 def _sync_manual_video_channel(
     conn, youtube, channel_id: str, genre: str, sibling_channel_ids: list[str] | None = None,
     *, use_ai: bool = True, artist_index=None, artist_channels=None,
+    rescue_rejected: bool = False,
 ) -> int:
     """
     Fetch only this channel's individually pinned videos (discovery.py's
     manual-videos yaml) - never its upload history, since a "manual_video"
     source channel is typically mostly a different genre (a movie studio,
     a collaborator channel) and only specific uploads belong here.
+
+    When `rescue_rejected` is True (pinned overrides on an already-tracked
+    channel), known IDs come only from `videos` so a pinned upload that
+    previously landed in `rejected_videos` is fetched, grouped, and cleared
+    from `rejected_videos`.
 
     Grouping context folds in sibling "manual_video" channels in `genre`
     and any confirmed artist home channels resolved via explicit YAML
@@ -492,11 +506,21 @@ def _sync_manual_video_channel(
     """
     pinned = discovery.manual_videos(genre)
     own_pinned_ids = list(dict.fromkeys(v["video_id"] for v in pinned if v["channel_id"] == channel_id))
-    existing = _existing_videos(conn, channel_id)
-    known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
+    if not own_pinned_ids:
+        return 0
+    if rescue_rejected:
+        known_ids = {
+            r["video_id"]
+            for r in conn.execute("SELECT video_id FROM videos WHERE channel_id = ?", (channel_id,))
+        }
+    else:
+        existing = _existing_videos(conn, channel_id)
+        known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
     new_ids = [vid for vid in own_pinned_ids if vid not in known_ids]
     if not new_ids:
         return 0
+    if rescue_rejected:
+        existing = _existing_videos(conn, channel_id)
 
     details: dict[str, dict] = {}
     for chunk in chunked_ids(new_ids):
@@ -539,6 +563,9 @@ def _sync_manual_video_channel(
         video_anchor_channels=video_anchor_channels, extra_candidate_channels=siblings,
     )
     upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
+    upserted_ids = [(v["video_id"],) for v in new_video_dicts if v["video_id"] not in ai_rejected]
+    if upserted_ids:
+        conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", upserted_ids)
     conn.commit()
     return upserted
 
@@ -599,17 +626,34 @@ def _sync_channel(
             _mark_synced(conn, channel_id, video_count)
             return 0
 
+        def _sync_overrides() -> int:
+            return _sync_manual_video_channel(
+                conn, youtube, channel_id, row["genre"],
+                manual_video_siblings.get(row["genre"], []),
+                use_ai=use_ai,
+                artist_index=artist_index_by_genre.get(row["genre"], no_artist_index),
+                artist_channels=channels_by_genre.get(row["genre"], {}),
+                rescue_rejected=True,
+            )
+
         backfill_shared = bool(
             published_after and row["is_shared"] and not row["require_confirmed_artist"]
         )
         if not backfill_shared and video_count is not None and video_count == row["last_known_video_count"]:
-            print(f"  {progress} {channel_id}: unchanged ({video_count} videos), skipped")
+            pinned_added = _sync_overrides()
             conn.execute(
                 "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
                 (datetime.now().isoformat(), channel_id),
             )
             conn.commit()
-            return 0
+            if pinned_added:
+                print(
+                    f"  {progress} {channel_id}: unchanged ({video_count} videos), "
+                    f"{pinned_added} pinned video(s) upserted"
+                )
+            else:
+                print(f"  {progress} {channel_id}: unchanged ({video_count} videos), skipped")
+            return pinned_added
 
         if backfill_shared and video_count == row["last_known_video_count"]:
             print(f"  {progress} {channel_id}: backfilling shared uploads since {published_after}...")
@@ -636,6 +680,15 @@ def _sync_channel(
             new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
         for upload in new_uploads:
             upload["title"] = normalize_text(upload["title"])
+        if new_uploads:
+            own_pinned_ids = {
+                v["video_id"]
+                for v in discovery.manual_videos(row["genre"])
+                if v["channel_id"] == channel_id
+            }
+            if own_pinned_ids:
+                # Defer pinned uploads to _sync_overrides() so they use manual-video grouping context.
+                new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]
         new_mvs = []
         rejected = []
         if new_uploads:
@@ -725,13 +778,16 @@ def _sync_channel(
             (datetime.now().isoformat(), video_count, channel_id),
         )
         conn.commit()
+        # Run after the normal walk so an older pinned video never stops pagination early.
+        pinned_added = _sync_overrides()
         rejected_note = f", {rejected_count} rejected" if rejected_count else ""
         unassigned_note = (
             f", {unassigned} left song_id NULL (run regroup to finish)"
             if unassigned else ""
         )
-        print(f"    done - {upserted} new video(s) upserted{rejected_note}{unassigned_note}")
-        return upserted
+        pinned_note = f", {pinned_added} pinned upserted" if pinned_added else ""
+        print(f"    done - {upserted} new video(s) upserted{pinned_note}{rejected_note}{unassigned_note}")
+        return upserted + pinned_added
 
     except _HTTP_ERRORS as e:
         # One channel failing must not end the run. A roster of

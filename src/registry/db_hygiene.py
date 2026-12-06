@@ -21,6 +21,15 @@ def _title_updates(conn, table, key, title_column):
     return updates
 
 
+def _pinned_video_ids(conn) -> set[str]:
+    genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
+    return {
+        v["video_id"]
+        for genre in genres
+        for v in discovery.manual_videos(genre)
+    }
+
+
 def _legacy_uploads(conn):
     newest = conn.execute("SELECT MAX(snapshot_date) FROM view_snapshots").fetchone()[0]
     decoupled = conn.execute("""
@@ -34,15 +43,18 @@ def _legacy_uploads(conn):
         return []
 
     rows = conn.execute("""
-        SELECT v.video_id, v.channel_id, v.title, c.display_name,
+        SELECT v.video_id, v.channel_id, v.title, c.display_name, c.genre,
                EXISTS(SELECT 1 FROM view_snapshots s WHERE s.video_id = v.video_id) AS has_snapshots
         FROM videos v
         LEFT JOIN channels c ON c.channel_id = v.channel_id
         WHERE v.song_id IS NULL AND COALESCE(c.source, '') != 'manual_video'
         ORDER BY v.video_id
     """)
+    pinned_ids = _pinned_video_ids(conn)
     uploads = []
     for row in rows:
+        if row["video_id"] in pinned_ids:
+            continue
         title = normalize_text(row["title"])
         if row["has_snapshots"] or is_blocked_title(title, channel_name=row["display_name"]):
             uploads.append({**dict(row), "title": title})
@@ -76,9 +88,12 @@ def _blocked_grouped_uploads(conn):
         WHERE v.song_id IS NOT NULL AND c.source != 'manual_video'
         ORDER BY v.video_id
     """)
+    pinned_ids = _pinned_video_ids(conn)
     excluded_indexes = {}
     uploads = []
     for row in rows:
+        if row["video_id"] in pinned_ids:
+            continue
         title = normalize_text(row["title"])
         tags = _parse_tags(row["tags"])
         if (

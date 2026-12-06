@@ -874,10 +874,11 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
 class ArtistPatterns(list):
     """List of (name, pattern) pairs carrying member aliases and explicit match phrases."""
 
-    def __init__(self, items, aliases=(), match_terms=None):
+    def __init__(self, items, aliases=(), match_terms=None, performer_only_aliases=()):
         super().__init__(items)
         self.aliases = frozenset(aliases)
         self.match_terms = dict(match_terms or {})
+        self.performer_only_aliases = frozenset(performer_only_aliases)
 
 
 class _ArtistIndex:
@@ -900,10 +901,15 @@ class _ArtistIndex:
     At the same position, longer names win, then alphabetical order breaks ties.
     """
 
-    def __init__(self, patterns, aliases=None, match_terms=None):
+    def __init__(self, patterns, aliases=None, match_terms=None, performer_only_aliases=None):
         self._patterns = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
         resolved_aliases = getattr(patterns, "aliases", ()) if aliases is None else aliases
-        self._aliases = frozenset(resolved_aliases)
+        resolved_performer_only = (
+            getattr(patterns, "performer_only_aliases", ())
+            if performer_only_aliases is None else performer_only_aliases
+        )
+        self._performer_only_aliases = frozenset(resolved_performer_only)
+        self._aliases = frozenset(resolved_aliases) | self._performer_only_aliases
         resolved_terms = getattr(patterns, "match_terms", None) if match_terms is None else match_terms
         self._match_terms = dict(resolved_terms or {})
         self._any_memo: dict[str, str | None] = {}
@@ -913,16 +919,19 @@ class _ArtistIndex:
         self._alias_space: dict[str, str] = {}
         self._alias_compact: dict[str, str] = {}
         self._build_performer_tables()
+        self._regex_patterns = [
+            item for item in self._patterns if item[0] not in self._performer_only_aliases
+        ]
         self._prefilter = (
             re.compile(
                 _ARTIST_PREFIX
                 + "(?:"
-                + "|".join(_pattern_body(n, p) for n, p in self._patterns)
+                + "|".join(_pattern_body(n, p) for n, p in self._regex_patterns)
                 + ")"
                 + _ARTIST_SUFFIX,
                 re.IGNORECASE,
             )
-            if self._patterns else None
+            if self._regex_patterns else None
         )
 
     def _build_performer_tables(self) -> None:
@@ -1046,10 +1055,10 @@ class _ArtistIndex:
         except KeyError:
             pass
         result = None
-        first_hit = self._prefilter.search(title)
+        best = None
+        first_hit = self._prefilter.search(title) if self._prefilter else None
         if first_hit:
-            best = None
-            for name, pattern in self._patterns:
+            for name, pattern in self._regex_patterns:
                 is_alias = name in self._aliases
                 classified = _classify_artist_mention(name, title, pattern, is_alias=is_alias)
                 if classified is None:
@@ -1061,6 +1070,10 @@ class _ArtistIndex:
                     result = name
                 if mention is _Mention.MAIN and not is_alias and position == first_hit.start():
                     break
+        if self._performer_only_aliases and (best is None or best[0]):
+            performer = self.match_performer(title)
+            if performer in self._performer_only_aliases:
+                result = performer
         self._any_memo[title] = result
         return result
 

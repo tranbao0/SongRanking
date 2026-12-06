@@ -128,10 +128,10 @@ def excluded_artists(genre: str) -> list[tuple[str, tuple[str, ...]]]:
     return excluded
 
 
-def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...]]]:
-    """Return (alias_name, target_artist, match_terms) tuples from `<genre>_aliases.yaml`."""
+def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...], bool]]:
+    """Return (alias_name, target_artist, match_terms, performer_only) tuples from `<genre>_aliases.yaml`."""
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_aliases.yaml")
-    aliases: list[tuple[str, str, tuple[str, ...]]] = []
+    aliases: list[tuple[str, str, tuple[str, ...], bool]] = []
     for entry in entries:
         artist = entry["artist"].strip()
         if not artist:
@@ -139,12 +139,18 @@ def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...]]]:
         for raw in entry.get("aliases") or []:
             if isinstance(raw, dict):
                 name = str(raw["name"]).strip()
-                terms = tuple(str(t).strip() for t in (raw.get("match") or ()) if str(t).strip())
+                raw_terms = raw.get("match")
+                if raw_terms is None:
+                    terms = (name,) if name else ()
+                else:
+                    terms = tuple(str(t).strip() for t in raw_terms if str(t).strip())
+                performer_only = bool(raw.get("performer_only"))
             else:
                 name = str(raw).strip()
                 terms = (name,) if name else ()
+                performer_only = False
             if name and terms:
-                aliases.append((name, artist, terms))
+                aliases.append((name, artist, terms, performer_only))
     return aliases
 
 

@@ -101,6 +101,9 @@
 - channel_id: UCQi67q4kGdmnJaRzX81uK5g
   display_name: YG Entertainment
   shared: true
+- channel_id: UCTk7wEWFxDGd1p1BUnUBINg
+  display_name: KOZ Entertainment
+  shared: true
 - channel_id: UCZECMCJJJE47ei170XCXgdA
   display_name: FNCEnt
   shared: true
@@ -317,6 +320,8 @@
   display_name: lilli lilli
 - channel_id: UCkPp7r-2w3zzWa6Aa1CYnug
   display_name: Lim Kim
+- channel_id: UC6-BgjsBa5R3PZQ_kZ8hKPg
+  display_name: Lisa
 - channel_id: UCI_33dy48k18Jsw9-fpZzwg
   display_name: Loopy
 - channel_id: UCZAdaUPmqlFfS0i29X9UAoA
@@ -433,6 +438,8 @@
   display_name: YULEUM
 - channel_id: UCCIzIDF82D27jbmhKxPxORg
   display_name: Yun min soo
+- channel_id: UClOZoLNwJVdNzkEhzeevBSA
+  display_name: ZICO
 - channel_id: UCWao59Yeik9qt4iLCJTf2cQ
   display_name: 김조한
 - channel_id: UCIDkJ9VVpLNlKUI6v9omEVw
