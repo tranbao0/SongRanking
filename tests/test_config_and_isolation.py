@@ -1,4 +1,5 @@
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -52,3 +53,58 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(
             production_file.read_bytes() if production_file.exists() else None, before,
         )
+
+    def test_offline_guard_blocks_dns_lookup(self):
+        self.addCleanup(context.clear_network_leaks)
+        context.clear_network_leaks()
+        with self.assertRaises(RuntimeError):
+            socket.getaddrinfo("example.com", 443)
+        self.assertEqual(len(context.NETWORK_LEAKS), 1)
+        self.assertIn("socket.getaddrinfo", context.NETWORK_LEAKS[0])
+        self.assertIn("example.com", context.NETWORK_LEAKS[0])
+
+    def test_offline_guard_blocks_tcp_connections(self):
+        self.addCleanup(context.clear_network_leaks)
+        context.clear_network_leaks()
+        with self.assertRaises(RuntimeError):
+            socket.create_connection(("127.0.0.1", 80))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            with self.assertRaises(RuntimeError):
+                sock.connect(("127.0.0.1", 80))
+            with self.assertRaises(RuntimeError):
+                sock.connect_ex(("127.0.0.1", 80))
+        self.assertEqual(len(context.NETWORK_LEAKS), 3)
+        self.assertIn("socket.create_connection", context.NETWORK_LEAKS[0])
+        self.assertIn("socket.connect(", context.NETWORK_LEAKS[1])
+        self.assertIn("socket.connect_ex(", context.NETWORK_LEAKS[2])
+
+    def test_offline_guard_blocks_ytdlp_subprocess(self):
+        self.addCleanup(context.clear_network_leaks)
+        context.clear_network_leaks()
+        with self.assertRaises(RuntimeError):
+            subprocess.run([sys.executable, "-m", "yt_dlp", "--version"])
+        with self.assertRaises(RuntimeError):
+            subprocess.run(["yt-dlp", "--version"])
+        self.assertEqual(len(context.NETWORK_LEAKS), 2)
+        self.assertTrue(all("subprocess.yt_dlp" in entry for entry in context.NETWORK_LEAKS))
+
+    def test_offline_guard_allows_unconnected_ipv6_socket_and_local_subprocess(self):
+        self.addCleanup(context.clear_network_leaks)
+        context.clear_network_leaks()
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM):
+            pass
+        result = subprocess.run(
+            [sys.executable, "-c", "print('ok')"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout.strip(), "ok")
+        self.assertEqual(context.NETWORK_LEAKS, [])
+
+    def test_offline_guard_install_is_idempotent(self):
+        before_getaddrinfo = socket.getaddrinfo
+        before_popen = subprocess.Popen
+        context._install_offline_network_guard()
+        self.assertIs(socket.getaddrinfo, before_getaddrinfo)
+        self.assertIs(subprocess.Popen, before_popen)

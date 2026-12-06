@@ -10,7 +10,10 @@ always safe to run mid-sync.
 
 import atexit
 import os
+import shlex
+import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -31,6 +34,94 @@ from render import audio_classifier, sponsorblock
 
 audio_classifier.ENABLED = False
 sponsorblock.ENABLED = False
+
+NETWORK_LEAKS: list[str] = []
+_NETWORK_GUARD_INSTALLED = False
+_YTDLP_BINARIES = frozenset({"yt_dlp", "yt-dlp", "yt_dlp.exe", "yt-dlp.exe"})
+
+
+def clear_network_leaks() -> None:
+    NETWORK_LEAKS.clear()
+
+
+def _command_tokens(args, executable=None) -> list[str]:
+    if isinstance(args, (str, bytes, os.PathLike)):
+        text = os.fsdecode(args)
+        try:
+            tokens = shlex.split(text)
+        except ValueError:
+            tokens = text.split()
+    else:
+        tokens = [os.fsdecode(part) for part in args]
+    if executable is not None:
+        tokens.append(os.fsdecode(executable))
+    return tokens
+
+
+def _is_ytdlp_command(args, executable=None) -> bool:
+    for token in _command_tokens(args, executable):
+        name = os.path.basename(token.replace("\\", "/")).lower()
+        if name in _YTDLP_BINARIES:
+            return True
+    return False
+
+
+def _format_command_preview(args) -> list[str] | str:
+    if isinstance(args, (str, bytes, os.PathLike)):
+        return os.fsdecode(args)[:120]
+    return [os.fsdecode(part) for part in args][:6]
+
+
+def _install_offline_network_guard() -> None:
+    global _NETWORK_GUARD_INSTALLED
+    if _NETWORK_GUARD_INSTALLED or getattr(socket.getaddrinfo, "_offline_network_guard", False):
+        _NETWORK_GUARD_INSTALLED = True
+        return
+
+    def _guarded_getaddrinfo(*args, **kwargs):
+        entry = f"socket.getaddrinfo({args[:2]!r})"
+        NETWORK_LEAKS.append(entry)
+        raise RuntimeError(f"Offline test guard blocked {entry}")
+
+    def _guarded_create_connection(*args, **kwargs):
+        entry = f"socket.create_connection({args[:1]!r})"
+        NETWORK_LEAKS.append(entry)
+        raise RuntimeError(f"Offline test guard blocked {entry}")
+
+    def _make_guarded_connect(method, orig):
+        def _guarded(self, *args, **kwargs):
+            if self.family in (socket.AF_INET, socket.AF_INET6):
+                entry = f"socket.{method}({args[:1]!r})"
+                NETWORK_LEAKS.append(entry)
+                raise RuntimeError(f"Offline test guard blocked {entry}")
+            return orig(self, *args, **kwargs)
+        return _guarded
+
+    orig_popen = subprocess.Popen
+
+    class _OfflineGuardedPopen(orig_popen):
+        def __init__(self, args, *rest, **kwargs):
+            executable = kwargs.get("executable")
+            if executable is None and len(rest) >= 2:
+                executable = rest[1]
+            if _is_ytdlp_command(args, executable):
+                cmd_preview = _format_command_preview(args)
+                entry = f"subprocess.yt_dlp({cmd_preview!r})"
+                NETWORK_LEAKS.append(entry)
+                raise RuntimeError(f"Offline test guard blocked {entry}")
+            super().__init__(args, *rest, **kwargs)
+
+    # Guard connect methods so unconnected AF_INET6 capability probes stay quiet on import.
+    _guarded_getaddrinfo._offline_network_guard = True
+    socket.getaddrinfo = _guarded_getaddrinfo
+    socket.create_connection = _guarded_create_connection
+    socket.socket.connect = _make_guarded_connect("connect", socket.socket.connect)
+    socket.socket.connect_ex = _make_guarded_connect("connect_ex", socket.socket.connect_ex)
+    subprocess.Popen = _OfflineGuardedPopen
+    _NETWORK_GUARD_INSTALLED = True
+
+
+_install_offline_network_guard()
 
 
 class KeepOpenConnection(sqlite3.Connection):
