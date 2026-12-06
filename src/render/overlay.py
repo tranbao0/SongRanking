@@ -1030,7 +1030,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     if not header or (not title_str and not date_str and not resolved_counter):
         return img
 
-    hy = int(header.get("y", 365))
+    hy = int(header.get("y", 402))
     hh = int(header.get("height", 86))
     h_color = _rgb(header.get("bar_color", [8, 9, 18]))
     h_alpha = header.get("opacity", 0.90) * 255
