@@ -58,6 +58,65 @@ def _avg(times):
     return sum(times) / len(times) if times else 0.0
 
 
+def _is_render_intermediate_name(name: str) -> bool:
+    lower = name.lower()
+    return (lower.startswith("seg_") or lower.startswith("trans_")) and lower.endswith(".mp4")
+
+
+def _cleanup_render_intermediates(clips_dir: str, assembly_songs: list[SongPiece]) -> tuple[int, int]:
+    clips_root = Path(clips_dir).resolve()
+    raw_root = Path(encoding.RAW_CACHE_DIR).resolve()
+    if clips_root == raw_root:
+        return 0, 0
+
+    candidates: list[str] = []
+    if os.path.isdir(clips_dir):
+        try:
+            entries = sorted(os.listdir(clips_dir))
+        except OSError as err:
+            print(f"WARNING - Could not list intermediates in {clips_dir}: {err}")
+            entries = []
+        for entry in entries:
+            if _is_render_intermediate_name(entry):
+                candidates.append(os.path.join(clips_dir, entry))
+
+    for piece in assembly_songs:
+        for path_str in (piece.video_path, piece.transition_after):
+            if not path_str:
+                continue
+            path = Path(path_str)
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved.parent == clips_root and _is_render_intermediate_name(path.name):
+                candidates.append(str(path))
+
+    seen: set[Path] = set()
+    removed_count = 0
+    removed_bytes = 0
+    for path_str in candidates:
+        try:
+            resolved = Path(path_str).resolve()
+        except OSError:
+            continue
+        if resolved in seen or resolved.parent != clips_root or resolved.parent == raw_root:
+            continue
+        seen.add(resolved)
+        if not os.path.isfile(path_str):
+            continue
+        try:
+            size = os.path.getsize(path_str)
+            os.remove(path_str)
+        except OSError as err:
+            print(f"WARNING - Could not remove intermediate {path_str}: {err}")
+            continue
+        removed_count += 1
+        removed_bytes += size
+
+    return removed_count, removed_bytes
+
+
 def _cap_window(start, end, max_duration=CLIP_DURATION):
     """Clamp `(start, end)` so its span never exceeds `max_duration` seconds."""
     try:
@@ -826,6 +885,19 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
                        track_title_cleanup=bool(chart_name))
         print(f"Updated {csv_path} for next run.\n")
+
+        if not shutdown.requested() and os.path.isfile(compilation_path) and os.path.getsize(compilation_path) > 0:
+            used_ids = [encoding.video_id_for_clip(piece.raw_clip) for piece in assembly_songs if piece.raw_clip]
+            try:
+                encoding.record_clip_usage(used_ids)
+            except OSError as e:
+                print(f"WARNING - Could not update clip usage tracking: {e}")
+            removed_count, removed_bytes = _cleanup_render_intermediates(clips_dir, assembly_songs)
+            if removed_count:
+                print(
+                    f"Cleaned {removed_count} intermediate clip(s) "
+                    f"({removed_bytes / (1024 * 1024):.1f} MB) in {clips_dir}.\n"
+                )
     elif surviving:
         reasons = []
         if trim_mismatches:

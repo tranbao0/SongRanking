@@ -24,6 +24,9 @@ Usage:
 
   python run.py clean-db                  # back up and clean the local registry
 
+  python run.py clean-cache               # preview rebuildable cache, unused clips, and backup cleanup (dry run)
+  python run.py clean-cache --apply       # delete planned items and seed untracked raw clips
+
   python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs
   python run.py merge-versions --genre kpop  # one genre only
 
@@ -193,6 +196,52 @@ def main():
                        help="Output JPEG path (default: assets/clips/<chart>/thumbnail.jpg)")
     thumb.add_argument("--no-remote", action="store_true",
                        help="Skip fetching the official YouTube thumbnail and use local clips only")
+
+    clean_cache = commands.add_parser("clean-cache")
+    clean_cache_mode = clean_cache.add_mutually_exclusive_group()
+    clean_cache_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview deletion candidates and sizes without modifying disk (default)",
+    )
+    clean_cache_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="Delete planned items and seed untracked raw clips",
+    )
+    clean_cache.add_argument(
+        "--unused-days",
+        type=int,
+        default=config.DEFAULT_UNUSED_CLIP_DAYS,
+        help=f"Prune unprotected raw clips unused for at least N days (default: {config.DEFAULT_UNUSED_CLIP_DAYS})",
+    )
+    clean_cache.add_argument(
+        "--keep-db-backups",
+        type=int,
+        default=config.DEFAULT_KEEP_DB_BACKUPS,
+        help=f"Number of newest pre-*.db backups to keep (default: {config.DEFAULT_KEEP_DB_BACKUPS})",
+    )
+    clean_cache.add_argument(
+        "--include-finals",
+        action="store_true",
+        help="Include final_compilation.mp4 files in deletion candidates",
+    )
+    clean_cache.add_argument(
+        "--temp-dir",
+        action="append",
+        metavar="PATH",
+        help="Disposable temp directory to scan (repeatable)",
+    )
+    clean_cache.add_argument(
+        "--seed-usage",
+        action="store_true",
+        help="Record today's date in .clip_usage.json for untracked raw clips",
+    )
+    clean_cache.add_argument(
+        "--json",
+        action="store_true",
+        help="Output plan/result as JSON",
+    )
 
     upload = commands.add_parser("upload")
     upload.add_argument("video", metavar="MP4", help="Video file path")
@@ -384,6 +433,32 @@ def main():
         print("Publishing the local working copy's current state to the data repo...")
         db.push_from_local()
         print("  Done.")
+        return
+
+    if args.command == "clean-cache":
+        from shared import cache_cleanup
+
+        if args.dry_run and args.seed_usage:
+            clean_cache.error("--dry-run cannot be combined with --seed-usage")
+        temp_dirs = [Path(p) for p in args.temp_dir] if args.temp_dir else None
+        try:
+            plan = cache_cleanup.plan_cleanup(
+                unused_days=args.unused_days,
+                keep_db_backups=args.keep_db_backups,
+                include_finals=args.include_finals,
+                temp_dirs=temp_dirs,
+            )
+        except ValueError as e:
+            clean_cache.error(str(e))
+        result = cache_cleanup.apply_cleanup(
+            plan,
+            dry_run=not args.apply,
+            seed_usage=args.seed_usage,
+        )
+        if args.json:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print(cache_cleanup.format_plan_report(plan, result))
         return
 
     offline = args.command == "csv" and args.offline

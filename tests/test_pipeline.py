@@ -1461,5 +1461,146 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         self.assertEqual(self.last_save_calls, [])
 
 
+class PipelinePostRenderCleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.clips_root = self.root / "clips"
+        self.clips_dir = self.clips_root / "songs"
+        self.raw_dir = self.clips_root / "raw"
+        self.clips_dir.mkdir(parents=True)
+        self.raw_dir.mkdir(parents=True)
+        self.csv_path = self.root / "songs.csv"
+        rows = ["rank,title,artist,views,release_year,url,previous_rank,previous_views,badge,has_charted"]
+        for rank in (1, 2):
+            vid = f"vid0000000{rank}"
+            rows.append(f"{rank},Song {rank},Artist {rank},1000,2026,https://www.youtube.com/watch?v={vid},,,,")
+        self.csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    def _run_with_real_files(self, *, concat_behavior="ok", remove_side_effect=None):
+        raw_1 = self.raw_dir / "vid00000001_1080p.mp4"
+        raw_2 = self.raw_dir / "vid00000002_1080p.mp4"
+        raw_1.write_bytes(b"raw-1")
+        raw_2.write_bytes(b"raw-2")
+
+        stale_seg = self.clips_dir / "seg_99_stale.mp4"
+        stale_trans = self.clips_dir / "trans_99_98.mp4"
+        thumb = self.clips_dir / "thumbnail.jpg"
+        stale_seg.write_bytes(b"stale-seg")
+        stale_trans.write_bytes(b"stale-trans")
+        thumb.write_bytes(b"thumb")
+
+        stop_state = {"requested": False}
+
+        def fake_download(rank, url, *args, **kwargs):
+            return str(raw_1 if str(rank) == "1" else raw_2)
+
+        def fake_encode(style, raw_clip, **kwargs):
+            rank = str(kwargs["rank"])
+            p = self.clips_dir / f"seg_{rank}_song.mp4"
+            p.write_bytes(b"segment-data")
+            return str(p)
+
+        def fake_transition(raw_a, raw_b, *args, **kwargs):
+            p = self.clips_dir / "trans_2_1.mp4"
+            p.write_bytes(b"transition-data")
+            return str(p)
+
+        def fake_concat(pieces, **kwargs):
+            out = Path(kwargs["output_path"])
+            if concat_behavior == "ok":
+                out.write_bytes(b"compiled-video-bytes")
+            elif concat_behavior == "empty":
+                out.write_bytes(b"")
+            elif concat_behavior == "fail":
+                raise RuntimeError("concat exploded")
+            elif concat_behavior == "shutdown":
+                out.write_bytes(b"partial-before-stop")
+                stop_state["requested"] = True
+
+        stdout_buf = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_root)))
+            stack.enter_context(mock.patch.object(pipeline.encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 0.6},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline.song_section, "is_valid_song_clip", return_value=True))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch.object(pipeline.shutdown, "requested", side_effect=lambda: stop_state["requested"]))
+            if remove_side_effect is not None:
+                stack.enter_context(mock.patch.object(pipeline.os, "remove", side_effect=remove_side_effect))
+            with contextlib.redirect_stdout(stdout_buf):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+        return stdout_buf.getvalue()
+
+    def test_successful_render_records_clip_usage_and_cleans_intermediates(self):
+        from datetime import date
+
+        pipeline.encoding.record_clip_usage(["other000001"], used_date="2026-01-01", raw_cache_dir=self.raw_dir)
+        output = self._run_with_real_files(concat_behavior="ok")
+
+        today_iso = date.today().isoformat()
+        self.assertEqual(
+            pipeline.encoding.read_clip_usage(self.raw_dir),
+            {
+                "other000001": "2026-01-01",
+                "vid00000001": today_iso,
+                "vid00000002": today_iso,
+            },
+        )
+        remaining = {p.name for p in self.clips_dir.iterdir()}
+        self.assertEqual(remaining, {"final_compilation.mp4", "thumbnail.jpg"})
+        self.assertTrue((self.raw_dir / "vid00000001_1080p.mp4").exists())
+        self.assertTrue((self.raw_dir / "vid00000002_1080p.mp4").exists())
+        self.assertIn("Cleaned 5 intermediate clip(s)", output)
+
+    def test_failed_concat_shutdown_or_empty_compilation_skips_usage_and_cleanup(self):
+        usage_file = self.raw_dir / ".clip_usage.json"
+
+        self._run_with_real_files(concat_behavior="empty")
+        self.assertFalse(usage_file.exists())
+        self.assertTrue((self.clips_dir / "seg_1_song.mp4").exists())
+        self.assertTrue((self.clips_dir / "trans_2_1.mp4").exists())
+
+        with self.assertRaisesRegex(RuntimeError, "concat exploded"):
+            self._run_with_real_files(concat_behavior="fail")
+        self.assertFalse(usage_file.exists())
+        self.assertTrue((self.clips_dir / "seg_1_song.mp4").exists())
+
+        self._run_with_real_files(concat_behavior="shutdown")
+        self.assertFalse(usage_file.exists())
+        self.assertTrue((self.clips_dir / "seg_1_song.mp4").exists())
+
+    def test_intermediate_unlink_oserror_warns_and_completes_summary(self):
+        real_remove = os.remove
+
+        def flaky_remove(path):
+            if os.path.basename(path) == "seg_1_song.mp4":
+                raise PermissionError("locked")
+            real_remove(path)
+
+        output = self._run_with_real_files(concat_behavior="ok", remove_side_effect=flaky_remove)
+        self.assertIn("WARNING - Could not remove intermediate", output)
+        self.assertIn("Run summary", output)
+        self.assertTrue((self.clips_dir / "seg_1_song.mp4").exists())
+        self.assertFalse((self.clips_dir / "seg_2_song.mp4").exists())
+        self.assertFalse((self.clips_dir / "trans_2_1.mp4").exists())
+        self.assertTrue((self.clips_dir / "final_compilation.mp4").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
