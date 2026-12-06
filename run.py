@@ -195,7 +195,7 @@ def main():
     thumb.add_argument("--output", metavar="JPG_PATH",
                        help="Output JPEG path (default: assets/clips/<chart>/thumbnail.jpg)")
     thumb.add_argument("--no-remote", action="store_true",
-                       help="Skip fetching the official YouTube thumbnail and use local clips only")
+                       help="Use local cached clips only and skip the YouTube thumbnail fallback")
 
     clean_cache = commands.add_parser("clean-cache")
     clean_cache_mode = clean_cache.add_mutually_exclusive_group()

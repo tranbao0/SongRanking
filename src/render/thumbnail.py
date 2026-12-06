@@ -4,8 +4,8 @@ Automated 1280 x 720 YouTube thumbnail generator for 16:9 SongRanking charts.
 Renders the Broadcast Cobalt Slab + Single Hero MV design: a 4x supersampled
 Royal Cobalt left slab with gold left spine, cyan diagonal edge, micro-dot
 grid, and stacked bold typography paired with one full-height hero panel on the
-right sourced from the chart's #1 highest-profile song (official YouTube
-thumbnail first, local raw clip frame fallback, cinema-bar auto-trimmed).
+right sourced from the chart's #1 highest-profile song (cached local chorus clip
+frame first, official YouTube thumbnail fallback, cinema-bar auto-trimmed).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import requests
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 from render import encoding
 from render.overlay import _resolve_font_path
@@ -74,15 +74,13 @@ _MONTH_FULL = (
     "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
 )
 
-_FRAME_SAMPLE_FRACTIONS_5 = (0.18, 0.34, 0.50, 0.66, 0.82)
+_FRAME_SAMPLE_FRACTIONS_7 = (0.12, 0.24, 0.36, 0.50, 0.64, 0.76, 0.88)
 _FRAME_SAMPLE_FRACTIONS_3 = (0.25, 0.50, 0.75)
-
-_LAPLACIAN_KERNEL = ImageFilter.Kernel(
-    size=(3, 3),
-    kernel=(0, -1, 0, -1, 4, -1, 0, -1, 0),
-    scale=1,
-    offset=128,
-)
+_DENSE_PAIR_TARGET_LONG = 24
+_DENSE_PAIR_TARGET_SHORT = 6
+_SHARP_EVAL_MAX_WIDTH = 1024
+_EXTRACT_MAX_WIDTH = 1280
+_HERO_FOCUS_WINDOW_FRAC = 0.50
 
 
 @dataclass(frozen=True)
@@ -387,14 +385,11 @@ def _row_is_black_bar(row_values: Sequence[int]) -> bool:
     return p95 <= 24
 
 
-def trim_cinema_bars(img: Image.Image) -> Image.Image:
-    """
-    Detect and trim solid black letterbox (top/bottom) and pillarbox
-    (left/right) bars while keeping dark non-letterbox scenes intact.
-    """
+def _cinema_bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
+    """Return the `(x0, y0, x1, y1)` box inside `img` excluding solid black letterbox/pillarbox bars."""
     w, h = img.size
     if w < 16 or h < 16:
-        return img
+        return (0, 0, w, h)
 
     sample_w = min(w, 320)
     gray_rows = img.convert("L").resize((sample_w, h), Image.Resampling.BILINEAR)
@@ -454,17 +449,292 @@ def trim_cinema_bars(img: Image.Image) -> Image.Image:
     if x1 - x0 < int(cw * 0.50):
         x0, x1 = 0, cw
 
-    if x0 > 0 or x1 < cw:
-        return cropped_v.crop((x0, 0, x1, ch))
-    return cropped_v
+    return (x0, y0, x1, y1)
 
 
-def score_frame(img: Image.Image) -> float:
+def trim_cinema_bars(img: Image.Image) -> Image.Image:
     """
-    Score a candidate MV frame for thumbnail quality: prefers sharp, well-lit,
-    vivid frames and heavily penalizes dark/black fade frames or blown-out flashes.
+    Detect and trim solid black letterbox (top/bottom) and pillarbox
+    (left/right) bars while keeping dark non-letterbox scenes intact.
     """
-    trimmed = trim_cinema_bars(img).convert("RGB")
+    w, h = img.size
+    x0, y0, x1, y1 = _cinema_bar_crop_box(img)
+    if x0 > 0 or y0 > 0 or x1 < w or y1 < h:
+        return img.crop((x0, y0, x1, y1))
+    return img
+
+
+@dataclass(frozen=True)
+class _SubjectSalience:
+    sample_w: int
+    edge_col: np.ndarray
+    skin_col: np.ndarray
+    skin_mean: float
+    center_luma: float
+    center_dark_ratio: float
+
+
+def _compute_subject_salience(img: Image.Image) -> _SubjectSalience:
+    """
+    Compute horizontal edge and in-focus YCbCr/RGB skin-tone salience profiles
+    over the upper 70% portrait band where faces and subjects sit.
+    """
+    sample_w, sample_h = 160, 90
+    rgb_img = img.convert("RGB").resize((sample_w, sample_h), Image.Resampling.BILINEAR)
+    rgb = np.asarray(rgb_img, dtype=np.float32)
+    ycbcr = np.asarray(rgb_img.convert("YCbCr"), dtype=np.float32)
+
+    y_start = int(round(sample_h * 0.06))
+    y_end = int(round(sample_h * 0.70))
+    r_chan = rgb[y_start:y_end, :, 0]
+    g_chan = rgb[y_start:y_end, :, 1]
+    b_chan = rgb[y_start:y_end, :, 2]
+    y_chan = ycbcr[y_start:y_end, :, 0]
+    cb_chan = ycbcr[y_start:y_end, :, 1]
+    cr_chan = ycbcr[y_start:y_end, :, 2]
+
+    gx = np.abs(np.diff(y_chan, axis=1, prepend=y_chan[:, :1]))
+    gy = np.abs(np.diff(y_chan, axis=0, prepend=y_chan[:1, :]))
+    grad = np.hypot(gx, gy)
+    grad_clean = np.clip(grad - 6.0, 0.0, 38.0)
+
+    # 7x7 separable local sharpness map separates crisp facial regions from smooth bokeh.
+    k = 7
+    pad = k // 2
+    g_pad = np.pad(grad_clean, ((pad, pad), (pad, pad)), mode="edge")
+    cs_v = np.cumsum(np.pad(g_pad, ((1, 0), (0, 0))), axis=0)
+    v_blur = (cs_v[k:, :] - cs_v[:-k, :]) / float(k)
+    cs_h = np.cumsum(np.pad(v_blur, ((0, 0), (1, 0))), axis=1)
+    local_sharp = (cs_h[:, k:] - cs_h[:, :-k]) / float(k)
+
+    # Combined YCbCr + RGB skin gate excludes crimson/magenta lighting and skies.
+    skin_mask = (
+        (y_chan >= 48.0) & (y_chan <= 235.0)
+        & (cb_chan >= 77.0) & (cb_chan <= 127.0)
+        & (cr_chan >= 133.0) & (cr_chan <= 173.0)
+        & (r_chan >= 60.0) & (r_chan > g_chan)
+        & (g_chan >= r_chan * 0.50)
+        & (r_chan >= b_chan + 8.0)
+        & (g_chan >= b_chan - 10.0)
+    ).astype(np.float32)
+    smooth_skin = skin_mask * np.clip(1.0 - (grad / 45.0), 0.15, 1.0)
+    in_focus_skin = smooth_skin * np.clip(local_sharp / 7.0, 0.0, 1.5)
+
+    # Slight vertical preference for portrait face band over top banners/ceiling lights.
+    vy = np.linspace(0.0, 1.0, y_chan.shape[0], dtype=np.float32)[:, None]
+    v_weight = 0.65 + 0.35 * np.exp(-(((vy - 0.50) / 0.38) ** 2))
+
+    edge_col = (grad_clean * v_weight).mean(axis=0)
+    skin_col = (in_focus_skin * v_weight).mean(axis=0)
+    center_x0 = int(round(sample_w * 0.25))
+    center_x1 = int(round(sample_w * 0.75))
+    center_band = y_chan[:, center_x0:center_x1]
+    center_luma = float(center_band.mean())
+    center_dark_ratio = float((center_band < 18.0).mean())
+    return _SubjectSalience(
+        sample_w=sample_w,
+        edge_col=edge_col,
+        skin_col=skin_col,
+        skin_mean=float(in_focus_skin.mean()),
+        center_luma=center_luma,
+        center_dark_ratio=center_dark_ratio,
+    )
+
+
+def _focus_x_from_salience(salience: _SubjectSalience, target_w_frac: float = 0.64) -> float:
+    edge_col = salience.edge_col
+    skin_col = salience.skin_col
+    sample_w = salience.sample_w
+
+    edge_max = float(edge_col.max())
+    skin_max = float(skin_col.max())
+    if edge_max <= 1e-6 and skin_max <= 1e-6:
+        return 0.5
+
+    e_norm = edge_col / (edge_max + 1e-6)
+    s_norm = skin_col / (skin_max + 1e-6)
+    has_skin = salience.skin_mean > 0.012
+    raw_profile = (0.42 * e_norm + 0.58 * s_norm) if has_skin else e_norm
+
+    u = (np.arange(sample_w, dtype=np.float32) + 0.5) / float(sample_w)
+    prior = 0.45 + 0.55 * np.exp(-(((u - 0.5) / 0.36) ** 2))
+    profile = raw_profile * prior
+
+    win_w = max(12, min(sample_w - 2, int(round(sample_w * max(0.20, min(0.65, target_w_frac))))))
+    # Center-weighted box kernel integrates the target width and centers narrow peaks.
+    kernel = (0.75 + 0.25 * np.hanning(win_w)).astype(np.float32)
+    kernel /= float(kernel.sum())
+    smoothed = np.convolve(profile, kernel, mode="valid")
+    peak = float(smoothed.max())
+    avg = float(smoothed.mean())
+    if peak <= 1e-6 or (avg > 0.0 and peak < avg * 1.04):
+        return 0.5
+
+    peak_indices = np.flatnonzero(smoothed >= peak - 1e-5)
+    best_start = float(peak_indices.mean())
+    center_u = (best_start + (win_w / 2.0)) / float(sample_w)
+    return float(np.clip(center_u, 0.16, 0.84))
+
+
+def _top_fraction_rms(values: np.ndarray, fraction: float = 0.02) -> float:
+    """Return the RMS of the top `fraction` strongest squared values in `values`."""
+    sq = (values * values).ravel()
+    if sq.size == 0:
+        return 0.0
+    k = max(16, int(round(sq.size * fraction)))
+    if k >= sq.size:
+        return float(np.sqrt(np.mean(sq)))
+    top = np.partition(sq, sq.size - k)[-k:]
+    return float(np.sqrt(np.mean(top)))
+
+
+def _directional_region_sharpness(gray_region: np.ndarray) -> float:
+    """
+    Measure upper-tail (top 2%) directional RMS edge energy across horizontal,
+    vertical, and diagonal axes on a near-HD luminance region. Focusing on the
+    strongest edge pixels evaluates crisp facial detail (eyes, hair, eyelashes)
+    without penalizing smooth skin or shallow depth-of-field bokeh, while the
+    weakest-axis term catches directional motion blur at any angle.
+    """
+    if gray_region.shape[0] < 6 or gray_region.shape[1] < 6:
+        return 0.0
+    center = gray_region[1:-1, 1:-1]
+    d2x = 2.0 * center - gray_region[1:-1, :-2] - gray_region[1:-1, 2:]
+    d2y = 2.0 * center - gray_region[:-2, 1:-1] - gray_region[2:, 1:-1]
+    d2d1 = (2.0 * center - gray_region[:-2, :-2] - gray_region[2:, 2:]) * 0.707
+    d2d2 = (2.0 * center - gray_region[:-2, 2:] - gray_region[2:, :-2]) * 0.707
+
+    rms_x = _top_fraction_rms(d2x)
+    rms_y = _top_fraction_rms(d2y)
+    rms_d1 = _top_fraction_rms(d2d1)
+    rms_d2 = _top_fraction_rms(d2d2)
+
+    min_axis = min(rms_x, rms_y, rms_d1, rms_d2)
+    ortho_geom = math.sqrt(max(0.0, rms_x * rms_y))
+    max_ortho = max(rms_x, rms_y, 1e-6)
+    aniso_factor = min(1.0, (min(rms_x, rms_y) / max_ortho) / 0.35)
+    return (0.80 * min_axis + 0.20 * ortho_geom) * aniso_factor
+
+
+def _measure_hd_sharpness(trimmed: Image.Image, focus_x: float) -> tuple[float, float]:
+    """
+    Compute `(full_sharp, subject_sharp)` at near-HD resolution (up to 1024 px
+    wide), evaluating both the entire trimmed frame and the upper/center
+    subject crop around `focus_x`.
+    """
+    eval_w = min(trimmed.width, _SHARP_EVAL_MAX_WIDTH)
+    eval_h = max(8, int(round(trimmed.height * (eval_w / max(1, trimmed.width)))))
+    hd_gray = (
+        trimmed.convert("L")
+        if (trimmed.width == eval_w and trimmed.height == eval_h)
+        else trimmed.convert("L").resize((eval_w, eval_h), Image.Resampling.BILINEAR)
+    )
+    arr = np.asarray(hd_gray, dtype=np.float32)
+
+    full_sharp = _directional_region_sharpness(arr)
+
+    y0 = int(round(eval_h * 0.06))
+    y1 = max(y0 + 8, int(round(eval_h * 0.74)))
+    cx = int(round(eval_w * max(0.16, min(0.84, focus_x))))
+    half_w = max(16, int(round(eval_w * 0.22)))
+    x0 = max(0, min(eval_w - 2 * half_w, cx - half_w))
+    x1 = min(eval_w, x0 + 2 * half_w)
+    subject_sharp = _directional_region_sharpness(arr[y0:y1, x0:x1])
+    return full_sharp, subject_sharp
+
+
+def _measure_interframe_motion(
+    cur_trimmed: Image.Image,
+    nbr_trimmed: Image.Image,
+    focus_x: float,
+) -> tuple[float, float]:
+    """
+    Compare adjacent trimmed frames and return `(motion_stability, motion_penalty)`.
+
+    `motion_stability` is in `[0.0, 1.0]` (1.0 for steady holds, 0.0 for camera
+    whips or scene cuts); `motion_penalty` penalizes high-motion frames and cuts.
+    """
+    w = min(cur_trimmed.width, 320)
+    h = max(8, int(round(cur_trimmed.height * (w / max(1, cur_trimmed.width)))))
+    cur_g = np.asarray(cur_trimmed.convert("L").resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
+    nbr_g = np.asarray(nbr_trimmed.convert("L").resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
+    diff = np.abs(cur_g - nbr_g)
+
+    mean_diff = float(diff.mean())
+    p90_diff = float(np.percentile(diff, 90))
+
+    y0 = int(round(h * 0.06))
+    y1 = max(y0 + 4, int(round(h * 0.74)))
+    cx = int(round(w * max(0.16, min(0.84, focus_x))))
+    half_w = max(12, int(round(w * 0.22)))
+    x0 = max(0, min(w - 2 * half_w, cx - half_w))
+    x1 = min(w, x0 + 2 * half_w)
+    subj_diff = diff[y0:y1, x0:x1]
+    subj_mean_diff = float(subj_diff.mean())
+    subj_p90_diff = float(np.percentile(subj_diff, 90))
+
+    motion_index = max(subj_mean_diff, mean_diff * 0.85) + 0.30 * max(subj_p90_diff, p90_diff * 0.85)
+    is_cut = (mean_diff > 26.0 and p90_diff > 55.0) or (subj_mean_diff > 28.0) or (subj_p90_diff > 65.0)
+    if is_cut:
+        return 0.0, 220.0 + motion_index * 2.0
+
+    motion_stability = float(np.clip(1.0 - max(0.0, motion_index - 8.0) / 26.0, 0.0, 1.0))
+    motion_penalty = max(0.0, motion_index - 8.0) * 4.2
+    return motion_stability, motion_penalty
+
+
+def _resolve_hero_focus_x(
+    trimmed: Image.Image,
+    salience: _SubjectSalience | None = None,
+) -> float:
+    """
+    Resolve the horizontal hero focal center (0..1) shared by frame scoring
+    and hero panel cropping.
+    """
+    resolved_salience = salience if salience is not None else _compute_subject_salience(trimmed)
+    return _focus_x_from_salience(resolved_salience, target_w_frac=_HERO_FOCUS_WINDOW_FRAC)
+
+
+def _hero_panel_geometry() -> tuple[int, int, float]:
+    """Return `(x0, panel_w, subject_dst_x)` for the visible right hero panel."""
+    # Extend 3 px left under the diagonal slab edge so no seam appears at the bottom corner.
+    x0 = HERO_PANEL_LEFT - 3
+    panel_w = THUMB_WIDTH - x0
+    visible_left = slab_right_x(THUMB_HEIGHT * 0.5) + (CYAN_EDGE_WIDTH / 2.0)
+    visible_center_x = (visible_left + THUMB_WIDTH) / 2.0
+    subject_dst_x = visible_center_x - x0
+    return x0, panel_w, subject_dst_x
+
+
+def _hero_panel_clamp_error(src_w: int, src_h: int, focus_x: float) -> float:
+    """
+    Return the horizontal pixel distance between the visible right hero panel
+    center and where `focus_x` lands after `cover_crop_panel` clamps to source bounds.
+    """
+    _, panel_w, subject_dst_x = _hero_panel_geometry()
+    scale = max(panel_w / max(1, src_w), THUMB_HEIGHT / max(1, src_h))
+    scaled_w = max(panel_w, int(round(src_w * scale)))
+    ideal_crop_x = (scaled_w * focus_x) - subject_dst_x
+    clamped_crop_x = max(0.0, min(float(scaled_w - panel_w), ideal_crop_x))
+    actual_dst_x = (scaled_w * focus_x) - clamped_crop_x
+    return abs(actual_dst_x - subject_dst_x)
+
+
+def score_frame(img: Image.Image, *, neighbor_img: Image.Image | None = None) -> float:
+    """
+    Score a candidate MV frame for thumbnail quality: prefers tack-sharp,
+    well-lit, steady frames with an in-focus centered subject and penalizes
+    dark fades, blown-out flashes, motion blur, camera whips, scene cuts,
+    and edge-pinned subjects that clamp off-center in the hero panel.
+    """
+    crop_box = _cinema_bar_crop_box(img)
+    x0, y0, x1, y1 = crop_box
+    trimmed = (
+        img.crop(crop_box).convert("RGB")
+        if (x0 > 0 or y0 > 0 or x1 < img.width or y1 < img.height)
+        else img.convert("RGB")
+    )
+
     thumb_w = min(trimmed.width, 320)
     thumb_h = max(1, int(round(trimmed.height * (thumb_w / max(1, trimmed.width)))))
     small = trimmed.resize((thumb_w, thumb_h), Image.Resampling.BILINEAR)
@@ -481,77 +751,305 @@ def score_frame(img: Image.Image) -> float:
     if mean_luma < 14.0 or dark_ratio > 0.85:
         return -1000.0 + mean_luma
 
-    edges = gray.filter(_LAPLACIAN_KERNEL)
-    sharpness = ImageStat.Stat(edges).stddev[0]
-
     hsv_sat = ImageStat.Stat(small.convert("HSV").getchannel("S")).mean[0]
 
-    # Exposure comfort curve peaks between luma 65 and 185 and drops at extremes.
-    if mean_luma < 55.0:
-        exposure_penalty = (55.0 - mean_luma) * 2.5
+    salience = _compute_subject_salience(trimmed)
+    focus_x = _resolve_hero_focus_x(trimmed, salience=salience)
+
+    full_sharp, subject_sharp = _measure_hd_sharpness(trimmed, focus_x)
+
+    motion_stability = 1.0
+    motion_penalty = 0.0
+    if neighbor_img is not None:
+        aligned_nbr = (
+            neighbor_img
+            if neighbor_img.size == img.size
+            else neighbor_img.resize(img.size, Image.Resampling.BILINEAR)
+        )
+        nbr_trimmed = (
+            aligned_nbr.crop(crop_box).convert("RGB")
+            if (x0 > 0 or y0 > 0 or x1 < img.width or y1 < img.height)
+            else aligned_nbr.convert("RGB")
+        )
+        motion_stability, motion_penalty = _measure_interframe_motion(trimmed, nbr_trimmed, focus_x)
+
+    # Exposure comfort curve uses center portrait brightness for low-key studio shots.
+    effective_luma = max(mean_luma, salience.center_luma * 0.85)
+    if effective_luma < 55.0:
+        exposure_penalty = (55.0 - effective_luma) * 2.5
     elif mean_luma > 210.0:
         exposure_penalty = (mean_luma - 210.0) * 3.0
     else:
         exposure_penalty = 0.0
 
-    dark_penalty = max(0.0, dark_ratio - 0.35) * 180.0
+    effective_dark_ratio = min(dark_ratio, salience.center_dark_ratio)
+    dark_penalty = max(0.0, effective_dark_ratio - 0.45) * 180.0
+
+    u = (np.arange(salience.sample_w, dtype=np.float32) + 0.5) / float(salience.sample_w)
+    center_w = np.exp(-(((u - 0.5) / 0.26) ** 2))
+    center_w_sum = float(center_w.sum())
+
+    center_skin = float((salience.skin_col * center_w).sum() / max(1e-6, center_w_sum))
+    center_edge = float((salience.edge_col * center_w).sum() / max(1e-6, center_w_sum))
+
+    inner_mask = (u >= 0.24) & (u <= 0.76)
+    outer_mask = (u < 0.18) | (u > 0.82)
+    inner_edge = float(salience.edge_col[inner_mask].mean())
+    outer_edge = float(salience.edge_col[outer_mask].mean())
+    outer_skin = float(salience.skin_col[outer_mask].mean())
+
+    # Favor localized centered faces over uniform background tones spilling across the frame.
+    localized_skin = max(0.0, center_skin - 0.60 * outer_skin)
+    effective_center_skin = 0.75 * localized_skin + 0.25 * center_skin
+
+    subject_presence_bonus = min(effective_center_skin, 0.24) * 280.0
+    center_detail_bonus = min(center_edge, 14.0) * 2.0
+
+    focus_center_score = max(0.0, 1.0 - ((abs(focus_x - 0.5) / 0.32) ** 2))
+    subject_strength = min(1.0, (effective_center_skin / 0.05) + (inner_edge / 6.0))
+    center_composition_bonus = 22.0 * focus_center_score * subject_strength
+
+    # Gate subject bonuses by near-HD subject sharpness and inter-frame stability
+    # so motion-blurred close-ups never outrank tack-sharp frames.
+    sharpness_gate = float(np.clip((subject_sharp - 9.0) / 7.0, 0.0, 1.0))
+    subject_gate = sharpness_gate * motion_stability
+    softness_penalty = max(0.0, 12.5 - subject_sharp) * 7.5
+
+    # Penalize frames whose subject sits too near a source edge to center cleanly
+    # after cover_crop_panel clamps to the trimmed frame bounds.
+    clamp_error_px = _hero_panel_clamp_error(trimmed.width, trimmed.height, focus_x)
+    clamp_offset_penalty = max(0.0, clamp_error_px - 20.0) * 0.85
+
+    edge_only_penalty = (
+        min(40.0, (outer_edge - inner_edge) * 4.0)
+        if outer_edge > (inner_edge * 1.5 + 0.8)
+        else 0.0
+    )
+
     return (
-        sharpness * 2.4
-        + min(std_luma, 80.0) * 1.1
-        + hsv_sat * 0.25
+        min(subject_sharp, 24.0) * 4.6
+        + min(full_sharp, 18.0) * 1.2
+        + min(std_luma, 80.0) * 0.85
+        + hsv_sat * 0.20
+        + (subject_presence_bonus + center_composition_bonus) * subject_gate
+        + center_detail_bonus * sharpness_gate
         - exposure_penalty
         - dark_penalty
+        - softness_penalty
+        - motion_penalty
+        - clamp_offset_penalty
+        - edge_only_penalty
     )
 
 
 def _sample_timestamps(duration: float) -> tuple[float, ...]:
     if duration <= 0.5:
         return (0.0,)
-    fracs = _FRAME_SAMPLE_FRACTIONS_3 if duration < 4.0 else _FRAME_SAMPLE_FRACTIONS_5
+    fracs = _FRAME_SAMPLE_FRACTIONS_3 if duration < 4.0 else _FRAME_SAMPLE_FRACTIONS_7
     return tuple(round(max(0.0, min(duration - 0.1, duration * f)), 3) for f in fracs)
 
 
+def _probe_clip_video_info(path_str: str) -> tuple[float, int | None, float] | None:
+    """
+    Return `(duration_sec, nb_frames_or_none, fps)` for the primary video
+    stream via a single bounded ffprobe call, or None when probing times out.
+    """
+    duration: float | None = None
+    nb_frames: int | None = None
+    fps = 30.0
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=r_frame_rate,nb_frames,duration:format=duration",
+        "-of", "default=noprint_wrappers=1",
+        path_str,
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8.0,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return 15.0, None, 30.0
+
+    if result.returncode == 0:
+        for line in result.stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not val or val == "N/A":
+                continue
+            if key == "nb_frames":
+                try:
+                    parsed = int(val)
+                    if parsed > 0:
+                        nb_frames = parsed
+                except ValueError:
+                    pass
+            elif key == "r_frame_rate":
+                try:
+                    if "/" in val:
+                        num, den = val.split("/", 1)
+                        den_f = float(den)
+                        if den_f > 0:
+                            parsed_fps = float(num) / den_f
+                            if 1.0 <= parsed_fps <= 240.0:
+                                fps = parsed_fps
+                    else:
+                        parsed_fps = float(val)
+                        if 1.0 <= parsed_fps <= 240.0:
+                            fps = parsed_fps
+                except ValueError:
+                    pass
+            elif key == "duration" and (duration is None or duration <= 0):
+                try:
+                    parsed_dur = float(val)
+                    if parsed_dur > 0:
+                        duration = parsed_dur
+                except ValueError:
+                    pass
+
+    if duration is None or duration <= 0:
+        duration = 15.0
+    return float(duration), nb_frames, float(fps)
+
+
+def _extract_single_pass_pairs(
+    path_str: str,
+    tmp_dir: str,
+    duration: float,
+    nb_frames: int | None,
+    fps: float,
+) -> tuple[list[tuple[str, str | None]], bool]:
+    """
+    Extract evenly spaced adjacent frame pairs `(frame_n, frame_n+1)` across
+    the interior `[10%..90%]` of a clip in a single ffmpeg pass, downscaling
+    4K sources to at most 1280 px wide.
+
+    Returns `(pairs, failed)` where `failed` is True when ffmpeg errored,
+    timed out, or was unavailable.
+    """
+    if duration <= 0.5:
+        return [], False
+
+    start_s = duration * 0.10
+    span_s = max(0.25, duration * 0.80)
+    est_total = nb_frames if (nb_frames and nb_frames > 0) else int(round(duration * fps))
+    est_interior = max(4, int(round(est_total * 0.80)))
+    target_pairs = _DENSE_PAIR_TARGET_SHORT if duration < 4.0 else _DENSE_PAIR_TARGET_LONG
+    step = max(2, int(round(est_interior / max(1, target_pairs))))
+
+    vf = (
+        f"select=lte(mod(n\\,{step})\\,1),"
+        f"scale=min({_EXTRACT_MAX_WIDTH}\\,iw):-2:flags=lanczos"
+    )
+    out_pattern = os.path.join(tmp_dir, "pair_%04d.jpg")
+    cmd = [
+        "ffmpeg", "-v", "error", "-y",
+        "-ss", f"{start_s:.3f}",
+        "-t", f"{span_s:.3f}",
+        "-i", path_str,
+        "-vf", vf,
+        "-vsync", "vfr",
+        "-q:v", "2",
+        out_pattern,
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return [], True
+    if result.returncode != 0:
+        return [], True
+
+    files = sorted(
+        os.path.join(tmp_dir, name)
+        for name in os.listdir(tmp_dir)
+        if name.startswith("pair_") and name.endswith(".jpg")
+    )
+    if not files:
+        return [], False
+
+    pairs: list[tuple[str, str | None]] = []
+    idx = 0
+    while idx + 1 < len(files):
+        pairs.append((files[idx], files[idx + 1]))
+        idx += 2
+    if not pairs and len(files) == 1:
+        pairs.append((files[0], None))
+    return pairs, False
+
+
 def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
-    """Sample 3-5 frames from a local MP4 clip via ffmpeg and return the sharpest well-lit frame."""
+    """
+    Sample evenly spaced adjacent frame pairs from a local MP4 clip in a single
+    ffmpeg pass and return the sharpest, steadiest centered-subject frame.
+    """
     path_str = str(clip_path)
     if not os.path.isfile(path_str):
         return None
 
-    duration = encoding._cached_duration(path_str)
-    if duration is None or duration <= 0:
-        duration = 15.0
-    timestamps = _sample_timestamps(duration)
-
+    probe_info = _probe_clip_video_info(path_str)
+    if probe_info is None:
+        return None
+    duration, nb_frames, fps = probe_info
     best_img: Image.Image | None = None
     best_score = float("-inf")
 
     with tempfile.TemporaryDirectory(prefix="sr_thumb_") as tmp_dir:
-        for idx, ts in enumerate(timestamps):
-            frame_path = os.path.join(tmp_dir, f"frame_{idx}.png")
-            cmd = [
-                "ffmpeg", "-v", "error", "-y",
-                "-ss", f"{ts:.3f}",
-                "-i", path_str,
-                "-frames:v", "1",
-                frame_path,
-            ]
+        pairs, failed = _extract_single_pass_pairs(path_str, tmp_dir, duration, nb_frames, fps)
+        if failed:
+            return None
+
+        for cur_path, nbr_path in pairs:
             try:
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if result.returncode != 0 or not os.path.isfile(frame_path):
-                continue
-            try:
-                with Image.open(frame_path) as loaded:
+                with Image.open(cur_path) as loaded:
                     frame = loaded.convert("RGB")
             except OSError:
                 continue
-            score = score_frame(frame)
+            neighbor: Image.Image | None = None
+            if nbr_path:
+                try:
+                    with Image.open(nbr_path) as loaded_nbr:
+                        neighbor = loaded_nbr.convert("RGB")
+                except OSError:
+                    neighbor = None
+            score = score_frame(frame, neighbor_img=neighbor)
             if score > best_score:
                 best_score = score
                 best_img = frame
+
+        if best_img is not None:
+            return best_img
+
+        # Single-frame fallback for ultra-short clips where select yields zero frames.
+        mid_ts = 0.0 if duration <= 0.5 else round(duration * 0.5, 3)
+        frame_path = os.path.join(tmp_dir, "frame_single.jpg")
+        cmd = [
+            "ffmpeg", "-v", "error", "-y",
+            "-ss", f"{mid_ts:.3f}",
+            "-i", path_str,
+            "-frames:v", "1",
+            "-vf", f"scale=min({_EXTRACT_MAX_WIDTH}\\,iw):-2:flags=lanczos",
+            "-q:v", "2",
+            frame_path,
+        ]
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode != 0 or not os.path.isfile(frame_path):
+            return None
+        try:
+            with Image.open(frame_path) as loaded:
+                return loaded.convert("RGB")
+        except OSError:
+            return None
 
     return best_img
 
@@ -561,20 +1059,19 @@ def find_local_clip(
     video_id: str | None = None,
     clip_paths: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Locate a local raw MP4 clip for a song via explicit paths, cached_clip, or raw candidates."""
+    """Locate a local raw MP4 clip for a song via explicit paths or raw cache candidates."""
     vid = video_id or (extract_video_id(url) if url else "")
     if clip_paths:
         for key in (vid, url):
             if key and key in clip_paths and os.path.isfile(clip_paths[key]):
                 return clip_paths[key]
 
-    if url:
-        cached = encoding.cached_clip(url)
-        if cached and os.path.isfile(cached):
-            return cached
-
     if vid:
-        for candidate in encoding.list_raw_candidates(vid):
+        try:
+            candidates = encoding.list_raw_candidates(vid)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for candidate in candidates:
             if os.path.isfile(candidate):
                 return candidate
     return None
@@ -617,10 +1114,11 @@ def collect_hero_image(
     """
     Resolve the single hero MV image from the chart's #1 highest-profile song.
 
-    Prefers the official YouTube thumbnail (`maxresdefault.jpg` / `sddefault.jpg`
-    / `hqdefault.jpg`) when `allow_remote` is True, falling back to sampling the
-    sharpest non-black frame from that song's local cached raw clip via ffmpeg.
-    Returns None when the #1 song has neither source available.
+    Prefers a sharp, centered-subject frame from that song's cached local chorus
+    clip via ffmpeg, falling back to the official YouTube thumbnail
+    (`maxresdefault.jpg` / `sddefault.jpg` / `hqdefault.jpg`) when `allow_remote`
+    is True and no local clip frame is available. Returns None when the #1 song
+    has neither source available.
     """
     song = select_hero_song(rows)
     if song is None:
@@ -628,16 +1126,20 @@ def collect_hero_image(
     url = str(song.get("url") or "").strip()
     video_id = song["_video_id"]
 
+    try:
+        local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
+        if local_clip:
+            frame = extract_best_frame(local_clip)
+            if frame is not None:
+                return frame
+    except (OSError, subprocess.SubprocessError):
+        pass
+
     if allow_remote:
         remote_img = fetch_youtube_thumbnail(video_id)
         if remote_img is not None:
             return remote_img
 
-    local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
-    if local_clip:
-        frame = extract_best_frame(local_clip)
-        if frame is not None:
-            return frame
     return None
 
 
@@ -650,75 +1152,7 @@ def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.64) -> fl
     skin-tone mask (Cb in [77, 127], Cr in [133, 173]), and a mild center prior,
     then smooths with a center-weighted window matching the target panel width.
     """
-    sample_w, sample_h = 160, 90
-    rgb = img.convert("RGB").resize((sample_w, sample_h), Image.Resampling.BILINEAR)
-    ycbcr = np.asarray(rgb.convert("YCbCr"), dtype=np.float32)
-
-    y_start = int(round(sample_h * 0.06))
-    y_end = int(round(sample_h * 0.70))
-    y_chan = ycbcr[y_start:y_end, :, 0]
-    cb_chan = ycbcr[y_start:y_end, :, 1]
-    cr_chan = ycbcr[y_start:y_end, :, 2]
-
-    gx = np.abs(np.diff(y_chan, axis=1, prepend=y_chan[:, :1]))
-    gy = np.abs(np.diff(y_chan, axis=0, prepend=y_chan[:1, :]))
-    grad = np.hypot(gx, gy)
-    grad_clean = np.clip(grad - 6.0, 0.0, 38.0)
-
-    # 7x7 separable local sharpness map separates crisp facial regions from smooth bokeh.
-    k = 7
-    pad = k // 2
-    g_pad = np.pad(grad_clean, ((pad, pad), (pad, pad)), mode="edge")
-    cs_v = np.cumsum(np.pad(g_pad, ((1, 0), (0, 0))), axis=0)
-    v_blur = (cs_v[k:, :] - cs_v[:-k, :]) / float(k)
-    cs_h = np.cumsum(np.pad(v_blur, ((0, 0), (1, 0))), axis=1)
-    local_sharp = (cs_h[:, k:] - cs_h[:, :-k]) / float(k)
-
-    # YCbCr skin-tone mask gated by local sharpness and smooth skin interior.
-    skin_mask = (
-        (y_chan >= 48.0) & (y_chan <= 235.0)
-        & (cb_chan >= 77.0) & (cb_chan <= 127.0)
-        & (cr_chan >= 133.0) & (cr_chan <= 173.0)
-    ).astype(np.float32)
-    smooth_skin = skin_mask * np.clip(1.0 - (grad / 45.0), 0.15, 1.0)
-    in_focus_skin = smooth_skin * np.clip(local_sharp / 7.0, 0.0, 1.5)
-
-    # Slight vertical preference for portrait face band over top banners/ceiling lights.
-    vy = np.linspace(0.0, 1.0, y_chan.shape[0], dtype=np.float32)[:, None]
-    v_weight = 0.65 + 0.35 * np.exp(-(((vy - 0.50) / 0.38) ** 2))
-
-    edge_col = (grad_clean * v_weight).mean(axis=0)
-    skin_col = (in_focus_skin * v_weight).mean(axis=0)
-
-    edge_max = float(edge_col.max())
-    skin_max = float(skin_col.max())
-    if edge_max <= 1e-6 and skin_max <= 1e-6:
-        return 0.5
-
-    e_norm = edge_col / (edge_max + 1e-6)
-    s_norm = skin_col / (skin_max + 1e-6)
-    has_skin = float(in_focus_skin.mean()) > 0.012
-    raw_profile = (0.42 * e_norm + 0.58 * s_norm) if has_skin else e_norm
-
-    u = (np.arange(sample_w, dtype=np.float32) + 0.5) / float(sample_w)
-    prior = 0.45 + 0.55 * np.exp(-(((u - 0.5) / 0.36) ** 2))
-    profile = raw_profile * prior
-
-    win_w = max(12, min(sample_w - 2, int(round(sample_w * max(0.20, min(0.65, target_w_frac))))))
-    # Subtle center-weighted box kernel integrates the panel width while centering
-    # narrow subjects cleanly instead of picking the leftmost index of a flat plateau.
-    kernel = (0.75 + 0.25 * np.hanning(win_w)).astype(np.float32)
-    kernel /= float(kernel.sum())
-    smoothed = np.convolve(profile, kernel, mode="valid")
-    peak = float(smoothed.max())
-    avg = float(smoothed.mean())
-    if peak <= 1e-6 or (avg > 0.0 and peak < avg * 1.04):
-        return 0.5
-
-    peak_indices = np.flatnonzero(smoothed >= peak - 1e-5)
-    best_start = float(peak_indices.mean())
-    center_u = (best_start + (win_w / 2.0)) / float(sample_w)
-    return float(np.clip(center_u, 0.16, 0.84))
+    return _focus_x_from_salience(_compute_subject_salience(img), target_w_frac=target_w_frac)
 
 
 def cover_crop_panel(
@@ -745,11 +1179,10 @@ def cover_crop_panel(
     scaled_h = max(target_h, int(round(src_h * scale)))
     resized = cleaned.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
 
-    window_frac = min(0.65, target_w / max(1.0, float(scaled_w)))
     resolved_focus_x = (
         max(0.0, min(1.0, float(focus_x)))
         if focus_x is not None
-        else _detect_subject_focus_x(cleaned, target_w_frac=window_frac)
+        else _resolve_hero_focus_x(cleaned)
     )
 
     dst_cx = (target_w / 2.0) if subject_dst_x is None else float(subject_dst_x)
@@ -819,22 +1252,12 @@ def _render_geometric_fallback(width: int, height: int) -> Image.Image:
 
 def _compose_hero_panel(canvas: Image.Image, hero_image: Image.Image | None) -> None:
     """Paste the single full-height hero MV panel onto the right side (`x = 455..1280`)."""
-    # Extend 3 px left under the diagonal slab edge so no seam can appear at the bottom corner.
-    x0 = HERO_PANEL_LEFT - 3
-    panel_w = THUMB_WIDTH - x0
+    x0, panel_w, subject_dst_x = _hero_panel_geometry()
 
     if hero_image is None:
         fallback = _render_geometric_fallback(panel_w, THUMB_HEIGHT)
         canvas.paste(fallback, (x0, 0))
         return
-
-    # At eye height (y ~ 202), the angled slab covers up to x ~ 506, placing the
-    # visible right panel center at x ~ 893, clear of both the diagonal edge and
-    # YouTube's bottom-right timestamp corner.
-    face_y = THUMB_HEIGHT * 0.28
-    visible_left = slab_right_x(face_y) + (CYAN_EDGE_WIDTH / 2.0)
-    visible_center_x = (visible_left + THUMB_WIDTH) / 2.0
-    subject_dst_x = visible_center_x - x0
 
     cropped = cover_crop_panel(
         hero_image,
