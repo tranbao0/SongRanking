@@ -33,6 +33,12 @@ def _make_pattern_image(w: int, h: int, bg: tuple[int, int, int], accent: tuple[
     return img
 
 
+def _jpeg_bytes(w: int, h: int, color: tuple[int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
 def _make_http_error(status: int, reason: str = "Forbidden", content: bytes = b"{}"):
     from googleapiclient.errors import HttpError
 
@@ -93,9 +99,12 @@ class ThumbnailPresetsAndSelectionTest(unittest.TestCase):
 
         c_year = thumbnail.resolve_chart_copy("kpop_top_year", week_rows, reference_date=ref)
         self.assertEqual(c_year.kicker, "YEARLY CHART")
-        self.assertEqual(c_year.title_lines, ("TOP 100", "THIS", "YEAR"))
+        self.assertEqual(c_year.title_lines, ("TOP 3", "THIS", "YEAR"))
         self.assertEqual(c_year.date_label, "DECEMBER 2026")
         self.assertEqual(c_year.subtitle, "LAST 365 DAYS")
+
+        c_year_100 = thumbnail.resolve_chart_copy("kpop_top_year", big_rows[:105], reference_date=ref)
+        self.assertEqual(c_year_100.title_lines, ("TOP 100", "THIS", "YEAR"))
 
         c_gain = thumbnail.resolve_chart_copy("kpop_weekly_gainers", week_rows, reference_date=ref)
         self.assertEqual(c_gain.kicker, "TRENDING CHART")
@@ -103,27 +112,98 @@ class ThumbnailPresetsAndSelectionTest(unittest.TestCase):
         self.assertEqual(c_gain.date_label, "NOV 29 - DEC 5")
         self.assertEqual(c_gain.subtitle, "3 FASTEST RISING")
 
-        # Generic fallback for other 16:9 chart names.
         c_other = thumbnail.resolve_chart_copy("global_pop_hits", week_rows, reference_date=ref)
         self.assertEqual(c_other.kicker, "MUSIC CHART")
         self.assertEqual(c_other.title_lines, ("GLOBAL", "POP", "HITS"))
         self.assertEqual(c_other.date_label, "DECEMBER 2026")
         self.assertEqual(c_other.subtitle, "3 FEATURED SONGS")
 
-    def test_select_triptych_songs_sorts_by_views_and_deduplicates_video_id(self):
+    def test_select_hero_song_picks_highest_profile_and_deduplicates_video_id(self):
         rows = [
             {"rank": "1", "url": "https://www.youtube.com/watch?v=id111111111", "last_views": "15000"},
             {"rank": "2", "url": "https://www.youtube.com/watch?v=id222222222", "last_views": "9500000"},
             {"rank": "3", "url": "https://youtu.be/id222222222", "last_views": "9400000"},
             {"rank": "4", "url": "https://www.youtube.com/watch?v=id333333333", "last_views": "4200000"},
-            {"rank": "5", "url": "https://www.youtube.com/watch?v=id444444444", "last_views": "800000"},
             {"rank": "", "url": "https://www.youtube.com/watch?v=inactive999", "last_views": "999999999"},
         ]
-        chosen = thumbnail.select_triptych_songs(rows, limit=3)
+        hero = thumbnail.select_hero_song(rows)
+        self.assertIsNotNone(hero)
+        self.assertEqual(hero["_video_id"], "id222222222")
+
+        ordered = thumbnail.select_hero_songs(rows)
         self.assertEqual(
-            [s["_video_id"] for s in chosen],
-            ["id222222222", "id333333333", "id444444444"],
+            [s["_video_id"] for s in ordered],
+            ["id222222222", "id333333333", "id111111111"],
         )
+
+        # Without views, rank 1 wins cleanly.
+        ranked_no_views = [
+            {"rank": "2", "url": "https://www.youtube.com/watch?v=rank2222222"},
+            {"rank": "1", "url": "https://www.youtube.com/watch?v=rank1111111"},
+        ]
+        self.assertEqual(thumbnail.select_hero_song(ranked_no_views)["_video_id"], "rank1111111")
+
+
+class ThumbnailSourcePriorityTest(unittest.TestCase):
+    def test_fetch_youtube_thumbnail_tries_maxres_then_sddefault_then_hqdefault(self):
+        calls = []
+
+        def fake_get(url, timeout=10.0):
+            calls.append(url)
+            if url.endswith("maxresdefault.jpg"):
+                return types.SimpleNamespace(status_code=404, content=b"")
+            if url.endswith("sddefault.jpg"):
+                # Simulate YouTube 120x90 grey placeholder -> must skip.
+                return types.SimpleNamespace(status_code=200, content=_jpeg_bytes(120, 90, (128, 128, 128)))
+            return types.SimpleNamespace(status_code=200, content=_jpeg_bytes(480, 360, (210, 80, 60)))
+
+        with mock.patch.object(thumbnail.requests, "get", side_effect=fake_get):
+            img = thumbnail.fetch_youtube_thumbnail("abc12345678")
+
+        self.assertIsNotNone(img)
+        self.assertEqual(img.size, (480, 360))
+        self.assertEqual(
+            calls,
+            [
+                "https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg",
+                "https://i.ytimg.com/vi/abc12345678/sddefault.jpg",
+                "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg",
+            ],
+        )
+
+        # Non-11-char IDs are rejected without hitting the network.
+        with mock.patch.object(thumbnail.requests, "get", side_effect=AssertionError("should not fetch")):
+            self.assertIsNone(thumbnail.fetch_youtube_thumbnail("short"))
+
+    def test_collect_hero_image_prefers_official_youtube_first_then_local_clip_fallback(self):
+        rows = [
+            {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
+        ]
+        remote_img = Image.new("RGB", (1280, 720), (220, 40, 40))
+        local_img = Image.new("RGB", (1280, 720), (40, 220, 80))
+
+        # 1. Official YouTube thumbnail wins over local clip when allow_remote=True.
+        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock, \
+             mock.patch.object(thumbnail, "find_local_clip", side_effect=AssertionError("local clip should not be checked")):
+            chosen = thumbnail.collect_hero_image(rows, allow_remote=True)
+        self.assertIs(chosen, remote_img)
+        fetch_mock.assert_called_once_with("hero1234567")
+
+        # 2. Falls back to local raw clip when official YouTube thumbnail is unavailable.
+        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=None) as fetch_mock, \
+             mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4"), \
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img) as extract_mock:
+            chosen_fb = thumbnail.collect_hero_image(rows, allow_remote=True)
+        self.assertIs(chosen_fb, local_img)
+        fetch_mock.assert_called_once_with("hero1234567")
+        extract_mock.assert_called_once_with("local.mp4")
+
+        # 3. Respects allow_remote=False (--no-remote) and uses local clip directly.
+        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("remote disabled")), \
+             mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4"), \
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img):
+            chosen_offline = thumbnail.collect_hero_image(rows, allow_remote=False)
+        self.assertIs(chosen_offline, local_img)
 
 
 class ThumbnailImageProcessingTest(unittest.TestCase):
@@ -151,51 +231,46 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
         kept = thumbnail.trim_cinema_bars(black)
         self.assertEqual(kept.size, (640, 360))
 
-    def test_detect_subject_focus_x_tracks_left_and_right_subjects_and_panel1_clears_diagonal(self):
+    def test_detect_subject_focus_x_and_hero_panel_centering_right_of_diagonal(self):
         def _portrait_at(cx_frac: float) -> Image.Image:
-            # Smooth dark bokeh background with a sharp skin-toned portrait subject at cx_frac.
             img = Image.new("RGB", (640, 360), (24, 28, 42))
             draw = ImageDraw.Draw(img)
             cx = int(round(640 * cx_frac))
             cy = 140
-            # Warm human skin-tone oval + crisp dark eye/brow/mouth contrast features.
             draw.ellipse((cx - 48, cy - 60, cx + 48, cy + 60), fill=(215, 165, 138))
             draw.ellipse((cx - 24, cy - 18, cx - 8, cy - 6), fill=(35, 25, 22))
             draw.ellipse((cx + 8, cy - 18, cx + 24, cy - 6), fill=(35, 25, 22))
             draw.rectangle((cx - 18, cy + 18, cx + 18, cy + 28), fill=(150, 65, 65))
             return img
 
-        left_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.26), target_w_frac=0.22)
-        right_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.74), target_w_frac=0.22)
+        left_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.26), target_w_frac=0.35)
+        right_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.74), target_w_frac=0.35)
         flat_fx = thumbnail._detect_subject_focus_x(Image.new("RGB", (640, 360), (90, 95, 110)))
 
         self.assertLess(left_fx, 0.38)
         self.assertGreater(right_fx, 0.62)
         self.assertAlmostEqual(flat_fx, 0.50, delta=0.02)
 
-        # Panel 1 should bias its subject center clear of the angled cyan diagonal edge (~x=619, >58% of strip).
+        # Single right hero panel centers subject around x ~ 893, clear of diagonal edge & timestamp corner.
         marker_img = Image.new("RGB", (1280, 720), (20, 30, 50))
         draw = ImageDraw.Draw(marker_img)
-        # Bright magenta vertical subject stripe with crisp skin-tone portrait right at x=0.50.
         draw.ellipse((640 - 40, 200 - 40, 640 + 40, 200 + 40), fill=(225, 175, 145))
         draw.rectangle((632, 160, 648, 240), fill=(255, 0, 255))
 
         copy = thumbnail.resolve_chart_copy("kpop_new_week", [{"rank": "1", "release_date": "2026.12.01"}])
-        rendered, _ = thumbnail.render_thumbnail_image(copy, [marker_img, marker_img, marker_img])
+        rendered, _ = thumbnail.render_thumbnail_image(copy, marker_img)
 
-        # Locate where the magenta subject marker landed inside Panel 1 (x in 505..731, y=200).
         diag_right = int(round(thumbnail.slab_right_x(200) + thumbnail.CYAN_EDGE_WIDTH / 2.0))
         magenta_xs = [
-            x for x in range(diag_right + 2, 730)
+            x for x in range(diag_right + 2, 1280)
             if rendered.getpixel((x, 200))[0] > 200
             and rendered.getpixel((x, 200))[1] < 60
             and rendered.getpixel((x, 200))[2] > 200
         ]
-        self.assertTrue(magenta_xs, "expected Panel 1 subject marker to be visible right of diagonal edge")
+        self.assertTrue(magenta_xs, "expected hero subject marker to be visible right of diagonal edge")
         subject_center_x = sum(magenta_xs) / len(magenta_xs)
-        # Raw Panel 1 midpoint is (452 + 733) / 2 = 592.5; visible center is ~619 (> 605).
-        self.assertGreater(subject_center_x, 605.0)
-        self.assertLess(subject_center_x, 635.0)
+        self.assertGreater(subject_center_x, 860.0)
+        self.assertLess(subject_center_x, 925.0)
 
     def test_score_frame_prefers_sharp_lit_frame_over_black_or_flat(self):
         black = Image.new("RGB", (640, 360), (4, 4, 4))
@@ -212,7 +287,6 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
     def test_extract_best_frame_skips_black_fades_and_picks_bright_middle(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip_path = Path(tmp) / "sample.mp4"
-            # 1s black -> 2s colorful smptebars -> 1s black.
             subprocess.run(
                 [
                     "ffmpeg", "-v", "error", "-y",
@@ -232,7 +306,7 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
 
 
 class ThumbnailRenderAndLayoutTest(unittest.TestCase):
-    def test_render_dimensions_jpeg_size_and_panel_fallbacks(self):
+    def test_render_dimensions_jpeg_size_single_hero_and_geometric_fallback(self):
         copy = thumbnail.resolve_chart_copy(
             "kpop_new_week",
             [
@@ -241,18 +315,16 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
             ],
             reference_date=date(2026, 12, 5),
         )
-        p1 = _make_pattern_image(1280, 720, (200, 80, 60), (250, 210, 120))
-        p2 = _make_pattern_image(1280, 720, (60, 160, 200), (235, 245, 255))
-        p3 = _make_pattern_image(1280, 720, (90, 180, 110), (245, 230, 140))
+        hero = Image.new("RGB", (1280, 720), (210, 110, 70))
 
         with tempfile.TemporaryDirectory() as tmp:
-            for count, panels in ((0, []), (1, [p1]), (2, [p1, p2]), (3, [p1, p2, p3])):
-                img, boxes = thumbnail.render_thumbnail_image(copy, panels)
+            for label, image in (("fallback", None), ("hero", hero)):
+                img, boxes = thumbnail.render_thumbnail_image(copy, image)
                 self.assertEqual(img.size, (1280, 720))
                 self.assertIn("title_0", boxes)
                 self.assertIn("date_badge", boxes)
 
-                out = Path(tmp) / f"thumb_{count}.jpg"
+                out = Path(tmp) / f"thumb_{label}.jpg"
                 thumbnail.save_thumbnail_jpeg(img, out)
                 size_bytes = out.stat().st_size
                 self.assertGreater(size_bytes, 10_000)
@@ -261,18 +333,11 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
                     self.assertEqual(reopened.format, "JPEG")
                     self.assertEqual(reopened.size, (1280, 720))
 
-                # 3-panel triptych has dark vertical dividers near x=733 and x=1006.
-                if count == 3:
-                    for div_x in (733, 1006):
-                        px = img.getpixel((div_x, 360))
-                        self.assertLess(max(px), 25, f"expected dark divider at x={div_x}, got {px}")
-                elif count == 2:
-                    px = img.getpixel((870, 360))
-                    self.assertLess(max(px), 25)
-                elif count == 1:
-                    # No divider at x=733 when only 1 panel fills the right side.
-                    px = img.getpixel((733, 360))
-                    self.assertGreater(max(px), 40)
+                if label == "hero":
+                    # Single hero panel has no triptych vertical dividers across x=733 or x=1006.
+                    for sample_x in (733, 870, 1006):
+                        r, g, b = img.getpixel((sample_x, 360))
+                        self.assertGreater(r, 180, f"unexpected divider at x={sample_x}: {(r, g, b)}")
 
     def test_long_text_auto_shrinks_strictly_left_of_cyan_diagonal_edge(self):
         long_copy = thumbnail.ThumbnailCopy(
@@ -285,8 +350,8 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
             date_label="NOVEMBER 28 - DECEMBER 4, 2026 SPECIAL",
             subtitle="999 OFFICIAL MUSIC VIDEO RELEASES THIS WEEK",
         )
-        panel = _make_pattern_image(1280, 720, (190, 90, 70), (245, 225, 160))
-        img, boxes = thumbnail.render_thumbnail_image(long_copy, [panel, panel, panel])
+        hero = _make_pattern_image(1280, 720, (190, 90, 70), (245, 225, 160))
+        img, boxes = thumbnail.render_thumbnail_image(long_copy, hero)
 
         for key, (x0, y0, x1, y1) in boxes.items():
             inner_cyan_x = thumbnail.slab_right_x(y1) - (thumbnail.CYAN_EDGE_WIDTH / 2.0)
@@ -297,7 +362,6 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
                 f"{key} box right edge {x1} intruded too close to diagonal cyan edge {inner_cyan_x:.1f}",
             )
 
-        # Spot-check that the cyan diagonal strip remains clean Broadcast Cyan.
         for sample_y in (120, 360, 600):
             cx = int(round(thumbnail.slab_right_x(sample_y)))
             r, g, b = img.getpixel((cx, sample_y))
@@ -306,7 +370,6 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
             self.assertGreater(b, 210)
 
     def test_encode_thumbnail_jpeg_respects_size_ceiling(self):
-        # High-frequency noise image forces JPEG compression to step down when max_bytes is tight.
         noisy = Image.effect_noise((1280, 720), 100).convert("RGB")
         payload = thumbnail.encode_thumbnail_jpeg(noisy, quality=94, max_bytes=350_000)
         self.assertLessEqual(len(payload), 350_000)
@@ -436,7 +499,9 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
             })
             self.assertFalse(thumb_file.exists())
 
-            # 3. Thumbnail failure logs warning without breaking pipeline completion.
+            # 3. Thumbnail failure logs warning, removes stale thumbnail.jpg, and does not break render.
+            thumb_file.parent.mkdir(parents=True, exist_ok=True)
+            thumb_file.write_bytes(b"stale-thumbnail-bytes")
             output = _run_with_style(
                 {
                     "canvas": {"width": 1920, "height": 1080, "fps": 30},
@@ -445,6 +510,110 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                 thumb_side_effect=RuntimeError("simulated disk error"),
             )
             self.assertIn("WARNING - Thumbnail generation failed: simulated disk error", output)
+            self.assertFalse(thumb_file.exists())
+
+    def test_pipeline_passes_surviving_rows_and_allow_remote_matching_offline_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clips_dir = root / "clips"
+            raw_dir = root / "raw"
+            clips_dir.mkdir()
+            raw_dir.mkdir()
+            csv_path = root / "songs.csv"
+            with csv_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=[
+                        "rank", "title", "artist", "url", "peak", "is_new_entry",
+                        "start", "end", "years_on_chart", "release_date",
+                        "last_views", "last_rank", "views_baseline", "views_baseline_at",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow({
+                    "rank": "1",
+                    "title": "Dropped Song",
+                    "artist": "Artist 1",
+                    "url": "https://www.youtube.com/watch?v=drop1234567",
+                    "peak": "1",
+                    "is_new_entry": "false",
+                    "start": "00:01:00",
+                    "end": "00:01:15",
+                    "years_on_chart": "1",
+                    "release_date": "2026.12.02",
+                    "last_views": "9000000",
+                    "last_rank": "1",
+                    "views_baseline": "9000000",
+                    "views_baseline_at": "2026-12-02",
+                })
+                writer.writerow({
+                    "rank": "2",
+                    "title": "Surviving Song",
+                    "artist": "Artist 2",
+                    "url": "https://www.youtube.com/watch?v=keep1234567",
+                    "peak": "2",
+                    "is_new_entry": "false",
+                    "start": "00:01:00",
+                    "end": "00:01:15",
+                    "years_on_chart": "1",
+                    "release_date": "2026.12.01",
+                    "last_views": "500000",
+                    "last_rank": "2",
+                    "views_baseline": "500000",
+                    "views_baseline_at": "2026-12-01",
+                })
+
+            def fake_download(rank, url, start, end, min_height=None):
+                if "drop1234567" in url:
+                    raise RuntimeError("download failed")
+                return "keep_raw.mp4"
+
+            for offline_flag, expected_allow_remote in ((False, True), (True, False)):
+                captured = {}
+
+                def fake_generate(rows, output_path, **kwargs):
+                    captured["rows"] = list(rows)
+                    captured["allow_remote"] = kwargs.get("allow_remote")
+                    return Path(output_path)
+
+                meta = {
+                    "https://www.youtube.com/watch?v=drop1234567": {
+                        "views": 9000000, "release_date": "2026.12.02",
+                        "release_year": 2026, "years_on_chart": 1, "months_on_chart": 1,
+                    },
+                    "https://www.youtube.com/watch?v=keep1234567": {
+                        "views": 500000, "release_date": "2026.12.01",
+                        "release_year": 2026, "years_on_chart": 1, "months_on_chart": 1,
+                    },
+                }
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)))
+                    stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
+                    stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: meta, lambda *a, **k: [])))
+                    stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                        "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                        "transition": {"duration": 1.0},
+                    }))
+                    stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+                    stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+                    stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+                    stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
+                    stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+                    stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_2.mp4"))
+                    stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+                    stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+                    stack.enter_context(mock.patch.object(thumbnail, "generate_chart_thumbnail", side_effect=fake_generate))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        pipeline.run_pipeline(
+                            csv_file=str(csv_path),
+                            offline=offline_flag,
+                            download_workers=1,
+                            encode_workers=1,
+                        )
+
+                self.assertEqual([r["title"] for r in captured["rows"]], ["Surviving Song"])
+                self.assertEqual(captured["allow_remote"], expected_allow_remote)
 
 
 class UploadThumbnailIntegrationTest(unittest.TestCase):
@@ -490,7 +659,6 @@ class UploadThumbnailIntegrationTest(unittest.TestCase):
             self.assertEqual(result["thumbnail_path"], str(thumb))
             self.assertEqual(result["thumbnail_bytes"], thumb.stat().st_size)
 
-            # Verify CLI `--thumbnail` flag wires through cleanly.
             stdout = io.StringIO()
             with mock.patch("sys.argv", [
                 "run.py", "upload", str(video),
@@ -521,7 +689,6 @@ class UploadThumbnailIntegrationTest(unittest.TestCase):
                 service.thumbnails.return_value.set.return_value = thumb_req
                 return service, thumb_req
 
-            # Success case.
             _FakeMediaFileUpload.instances.clear()
             svc_ok, thumb_req_ok = _make_service()
             with mock.patch("googleapiclient.http.MediaFileUpload", _FakeMediaFileUpload), \
@@ -542,7 +709,6 @@ class UploadThumbnailIntegrationTest(unittest.TestCase):
             self.assertTrue(call_kwargs["media_body"].stream().closed)
             thumb_req_ok.execute.assert_called_once()
 
-            # HTTP 403 case: non-fatal warning, video_id/url still returned.
             _FakeMediaFileUpload.instances.clear()
             svc_403, _ = _make_service(thumb_exc=_make_http_error(403, "Forbidden"))
             stderr_buf = io.StringIO()
@@ -561,7 +727,6 @@ class UploadThumbnailIntegrationTest(unittest.TestCase):
             self.assertIn("403", stderr_buf.getvalue())
             self.assertTrue(any("403" in n for n in res_403["notices"]))
 
-            # Non-403 HttpError (e.g. 500) still raises.
             svc_500, _ = _make_service(thumb_exc=_make_http_error(500, "Server Error"))
             with mock.patch("googleapiclient.http.MediaFileUpload", _FakeMediaFileUpload), \
                  contextlib.redirect_stdout(io.StringIO()):

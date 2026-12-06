@@ -1,10 +1,11 @@
 """
 Automated 1280 x 720 YouTube thumbnail generator for 16:9 SongRanking charts.
 
-Renders the Broadcast Cobalt Slab + 3-MV Triptych design: a 4x supersampled
+Renders the Broadcast Cobalt Slab + Single Hero MV design: a 4x supersampled
 Royal Cobalt left slab with gold left spine, cyan diagonal edge, micro-dot
-grid, stacked bold typography, and a 3-panel right MV triptych automatically
-populated from the chart's top songs after cinema-bar trimming.
+grid, and stacked bold typography paired with one full-height hero panel on the
+right sourced from the chart's #1 highest-profile song (official YouTube
+thumbnail first, local raw clip frame fallback, cinema-bar auto-trimmed).
 """
 
 from __future__ import annotations
@@ -13,20 +14,20 @@ import csv
 import io
 import math
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import requests
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 from render import encoding
 from render.overlay import _resolve_font_path
-from shared import config
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
 
@@ -41,8 +42,7 @@ SLAB_BOTTOM_X = 455.0
 CYAN_EDGE_WIDTH = 8.0
 GOLD_SPINE_WIDTH = 12
 MICRO_DOT_STEP = 24
-TRIPTYCH_LEFT = 460
-TRIPTYCH_DIVIDER_WIDTH = 4
+HERO_PANEL_LEFT = 455
 TEXT_LEFT_X = 48
 TEXT_RIGHT_CLEARANCE = 28
 
@@ -59,9 +59,11 @@ DARK_INK = (8, 9, 18)
 SHADOW_RGBA = (8, 9, 18, 215)
 SUBTITLE_SHADOW_RGBA = (8, 9, 18, 175)
 MICRO_DOT_RGBA = (255, 255, 255, 42)
-DIVIDER_SHEEN_RGBA = (255, 255, 255, 68)
 
 DEFAULT_FONT_PATH = "C:/Windows/Fonts/malgunbd.ttf"
+
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_THUMB_VARIANTS = ("maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg")
 
 _MONTH_ABBR = (
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
@@ -97,7 +99,12 @@ def slab_right_x(y: float) -> float:
     return SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (clamped_y / float(THUMB_HEIGHT))
 
 
-def max_text_width_at(y_bottom: float, *, left_x: int = TEXT_LEFT_X, clearance: int = TEXT_RIGHT_CLEARANCE) -> int:
+def max_text_width_at(
+    y_bottom: float,
+    *,
+    left_x: int = TEXT_LEFT_X,
+    clearance: int = TEXT_RIGHT_CLEARANCE,
+) -> int:
     """Return the widest text ink span allowed at y_bottom without touching the cyan edge."""
     inner_cyan_x = slab_right_x(y_bottom) - (CYAN_EDGE_WIDTH / 2.0)
     return max(40, int(math.floor(inner_cyan_x - clearance - left_x)))
@@ -278,7 +285,8 @@ def resolve_chart_copy(
         default_subtitle = "MOST VIEWED ALL-TIME"
     elif name == "kpop_top_year":
         default_kicker = "YEARLY CHART"
-        default_lines = ("TOP 100", "THIS", "YEAR")
+        top_n = count if 0 < count < 100 else 100
+        default_lines = (f"TOP {top_n}", "THIS", "YEAR")
         default_date = _format_month_year(ref_day)
         default_subtitle = "LAST 365 DAYS"
     elif name == "kpop_weekly_gainers":
@@ -337,7 +345,7 @@ def resolve_chart_copy(
     )
 
 
-def select_triptych_songs(rows: Sequence[Mapping], limit: int = 3) -> list[dict]:
+def select_hero_songs(rows: Sequence[Mapping], limit: int = 0) -> list[dict]:
     """
     Order active rows by highest profile (views descending, then chart rank
     ascending) and deduplicate by YouTube video ID.
@@ -360,6 +368,12 @@ def select_triptych_songs(rows: Sequence[Mapping], limit: int = 3) -> list[dict]
         if limit > 0 and len(selected) >= limit:
             break
     return selected
+
+
+def select_hero_song(rows: Sequence[Mapping]) -> dict | None:
+    """Return the chart's #1 highest-profile song, or None if no valid video exists."""
+    candidates = select_hero_songs(rows, limit=1)
+    return candidates[0] if candidates else None
 
 
 def _row_is_black_bar(row_values: Sequence[int]) -> bool:
@@ -443,6 +457,9 @@ def trim_cinema_bars(img: Image.Image) -> Image.Image:
     if x0 > 0 or x1 < cw:
         return cropped_v.crop((x0, 0, x1, ch))
     return cropped_v
+
+
+_trim_cinema_bars = trim_cinema_bars
 
 
 def score_frame(img: Image.Image) -> float:
@@ -567,10 +584,14 @@ def find_local_clip(
 
 
 def fetch_youtube_thumbnail(video_id: str, *, timeout: float = 10.0) -> Image.Image | None:
-    """Fetch maxresdefault.jpg or hqdefault.jpg from YouTube for a video ID."""
-    if not video_id:
+    """
+    Fetch the official YouTube hero thumbnail for `video_id`, trying
+    `maxresdefault.jpg` first and falling back to `sddefault.jpg` and
+    `hqdefault.jpg`.
+    """
+    if not video_id or not _VIDEO_ID_RE.match(video_id):
         return None
-    for variant in ("maxresdefault.jpg", "hqdefault.jpg"):
+    for variant in _YOUTUBE_THUMB_VARIANTS:
         url = f"https://i.ytimg.com/vi/{video_id}/{variant}"
         try:
             response = requests.get(url, timeout=timeout)
@@ -590,46 +611,45 @@ def fetch_youtube_thumbnail(video_id: str, *, timeout: float = 10.0) -> Image.Im
     return None
 
 
-def collect_panel_images(
+def collect_hero_image(
     rows: Sequence[Mapping],
     *,
-    max_panels: int = 3,
     clip_paths: Mapping[str, str] | None = None,
     allow_remote: bool = True,
-) -> list[Image.Image]:
+) -> Image.Image | None:
     """
-    Gather up to `max_panels` MV images from the chart's top songs, preferring
-    local cached raw clips before optional YouTube thumbnail fallback.
+    Resolve the single hero MV image from the chart's #1 highest-profile song.
+
+    Prefers the official YouTube thumbnail (`maxresdefault.jpg` / `sddefault.jpg`
+    / `hqdefault.jpg`) when `allow_remote` is True, falling back to sampling the
+    sharpest non-black frame from the local cached raw clip via ffmpeg.
     """
-    candidates = select_triptych_songs(rows, limit=0)
-    panels: list[Image.Image] = []
+    candidates = select_hero_songs(rows)
     for song in candidates:
-        if len(panels) >= max_panels:
-            break
         url = str(song.get("url") or "").strip()
         video_id = song["_video_id"]
-        frame: Image.Image | None = None
+
+        if allow_remote:
+            remote_img = fetch_youtube_thumbnail(video_id)
+            if remote_img is not None:
+                return remote_img
 
         local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
         if local_clip:
             frame = extract_best_frame(local_clip)
-
-        if frame is None and allow_remote:
-            frame = fetch_youtube_thumbnail(video_id)
-
-        if frame is not None:
-            panels.append(frame)
-    return panels
+            if frame is not None:
+                return frame
+    return None
 
 
-def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.24) -> float:
+def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.64) -> float:
     """
     Detect the horizontal focal center (0..1) of an MV frame over the upper 70%
     where faces and subjects sit.
 
     Combines local luminance gradient sharpness, an in-focus YCbCr human
     skin-tone mask (Cb in [77, 127], Cr in [133, 173]), and a mild center prior,
-    then smooths with a 1D box window matching the target vertical strip width.
+    then smooths with a center-weighted window matching the target panel width.
     """
     sample_w, sample_h = 160, 90
     rgb = img.convert("RGB").resize((sample_w, sample_h), Image.Resampling.BILINEAR)
@@ -641,7 +661,6 @@ def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.24) -> fl
     cb_chan = ycbcr[y_start:y_end, :, 1]
     cr_chan = ycbcr[y_start:y_end, :, 2]
 
-    # Local luminance gradient magnitude (in-focus features vs blurry bokeh).
     gx = np.abs(np.diff(y_chan, axis=1, prepend=y_chan[:, :1]))
     gy = np.abs(np.diff(y_chan, axis=0, prepend=y_chan[:1, :]))
     grad = np.hypot(gx, gy)
@@ -687,7 +706,7 @@ def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.24) -> fl
     profile = raw_profile * prior
 
     win_w = max(12, min(sample_w - 2, int(round(sample_w * max(0.20, min(0.65, target_w_frac))))))
-    # Subtle center-weighted box kernel integrates the full strip width while centering
+    # Subtle center-weighted box kernel integrates the panel width while centering
     # narrow subjects cleanly instead of picking the leftmost index of a flat plateau.
     kernel = (0.75 + 0.25 * np.hanning(win_w)).astype(np.float32)
     kernel /= float(kernel.sum())
@@ -716,9 +735,9 @@ def cover_crop_panel(
     Trim cinema black bars and cover-crop `img` to `(target_w, target_h)`.
 
     When `focus_x` is None, detects the sharpest subject/face band via
-    `_detect_subject_focus_x` so off-center idols stay framed inside the strip.
-    When `subject_dst_x` is provided, places that focal center at `subject_dst_x`
-    inside the output panel (keeping panel 1 subjects clear of the diagonal slab).
+    `_detect_subject_focus_x`. When `subject_dst_x` is provided, places that
+    focal center at `subject_dst_x` inside the panel so subjects stay centered
+    in the visible right area clear of the angled cobalt slab edge.
     """
     cleaned = trim_cinema_bars(img).convert("RGB")
     src_w, src_h = cleaned.size
@@ -745,13 +764,12 @@ def cover_crop_panel(
 
 
 def _render_geometric_fallback(width: int, height: int) -> Image.Image:
-    """Render a flat Royal Cobalt geometric right backdrop when zero MV images exist."""
+    """Render a flat Royal Cobalt geometric right backdrop when no hero MV image exists."""
     ss = SUPERSAMPLE
     w, h = width * ss, height * ss
     layer = Image.new("RGBA", (w, h), (*COBALT_MID, 255))
     draw = ImageDraw.Draw(layer)
 
-    # Subtle 24 px micro-dot grid matching the broadcast slab.
     dot_r = int(round(1.4 * ss))
     step = MICRO_DOT_STEP * ss
     for y in range(step, h, step):
@@ -800,69 +818,33 @@ def _render_geometric_fallback(width: int, height: int) -> Image.Image:
     return layer.resize((width, height), Image.Resampling.BOX).convert("RGB")
 
 
-def _compose_triptych(canvas: Image.Image, panel_images: Sequence[Image.Image]) -> None:
-    """Paste 0, 1, 2, or 3 cropped MV panels onto the right side of the 1280 x 720 canvas."""
-    right_w = THUMB_WIDTH - TRIPTYCH_LEFT
-    n = min(3, len(panel_images))
-    if n == 0:
-        fallback = _render_geometric_fallback(right_w + 12, THUMB_HEIGHT)
-        canvas.paste(fallback, (TRIPTYCH_LEFT - 12, 0))
+def _compose_hero_panel(canvas: Image.Image, hero_image: Image.Image | None) -> None:
+    """Paste the single full-height hero MV panel onto the right side (`x = 455..1280`)."""
+    # Extend 3 px left under the diagonal slab edge so no seam can appear at the bottom corner.
+    x0 = HERO_PANEL_LEFT - 3
+    panel_w = THUMB_WIDTH - x0
+
+    if hero_image is None:
+        fallback = _render_geometric_fallback(panel_w, THUMB_HEIGHT)
+        canvas.paste(fallback, (x0, 0))
         return
 
-    # Extend panel 1 slightly under the bottom of the diagonal slab so zero seam can show.
-    bleed_left = 8
-    span_x0 = TRIPTYCH_LEFT
-    span_w = THUMB_WIDTH - span_x0
-
-    if n == 1:
-        splits = [(span_x0 - bleed_left, THUMB_WIDTH)]
-        divider_xs: tuple[int, ...] = ()
-    elif n == 2:
-        mid = span_x0 + span_w // 2
-        splits = [(span_x0 - bleed_left, mid), (mid, THUMB_WIDTH)]
-        divider_xs = (mid,)
-    else:
-        w1 = span_w // 3
-        w2 = (2 * span_w) // 3
-        d1 = span_x0 + w1
-        d2 = span_x0 + w2
-        splits = [(span_x0 - bleed_left, d1), (d1, d2), (d2, THUMB_WIDTH)]
-        divider_xs = (d1, d2)
-
-    # At eye height (y = 0.28 * 720 ~ 202), the angled cobalt slab covers up to
-    # x ~ 506, placing Panel 1's visible center near ~59% across its raw strip.
+    # At eye height (y ~ 202), the angled slab covers up to x ~ 506, placing the
+    # visible right panel center at x ~ 893, clear of both the diagonal edge and
+    # YouTube's bottom-right timestamp corner.
     face_y = THUMB_HEIGHT * 0.28
-    visible_left_panel1 = slab_right_x(face_y) + (CYAN_EDGE_WIDTH / 2.0)
+    visible_left = slab_right_x(face_y) + (CYAN_EDGE_WIDTH / 2.0)
+    visible_center_x = (visible_left + THUMB_WIDTH) / 2.0
+    subject_dst_x = visible_center_x - x0
 
-    for idx, ((x0, x1), raw_img) in enumerate(zip(splits, panel_images[:n])):
-        panel_w = x1 - x0
-        if idx == 0:
-            vis_center = (visible_left_panel1 + x1) / 2.0
-            subject_dst_x = max(panel_w * 0.58, vis_center - x0)
-        else:
-            subject_dst_x = panel_w / 2.0
-        cropped = cover_crop_panel(
-            raw_img,
-            panel_w,
-            THUMB_HEIGHT,
-            subject_dst_x=subject_dst_x,
-            focus_y=0.35,
-        )
-        canvas.paste(cropped, (x0, 0))
-
-    if divider_xs:
-        overlay = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        half = TRIPTYCH_DIVIDER_WIDTH // 2
-        for dx in divider_xs:
-            left_edge = dx - half
-            right_edge = left_edge + TRIPTYCH_DIVIDER_WIDTH
-            draw.rectangle((left_edge, 0, right_edge - 1, THUMB_HEIGHT - 1), fill=(*DARK_INK, 255))
-            # Crisp 1 px white inner sheen flanking each vertical divider.
-            draw.line((left_edge - 1, 0, left_edge - 1, THUMB_HEIGHT - 1), fill=DIVIDER_SHEEN_RGBA, width=1)
-            draw.line((right_edge, 0, right_edge, THUMB_HEIGHT - 1), fill=DIVIDER_SHEEN_RGBA, width=1)
-        composited = Image.alpha_composite(canvas.convert("RGBA"), overlay)
-        canvas.paste(composited.convert("RGB"), (0, 0))
+    cropped = cover_crop_panel(
+        hero_image,
+        panel_w,
+        THUMB_HEIGHT,
+        subject_dst_x=subject_dst_x,
+        focus_y=0.35,
+    )
+    canvas.paste(cropped, (x0, 0))
 
 
 def _render_slab_overlay() -> Image.Image:
@@ -881,7 +863,6 @@ def _render_slab_overlay() -> Image.Image:
     slab_poly = [(0, 0), (top_x, 0), (bot_x, h), (0, h)]
     draw.polygon(slab_poly, fill=(*COBALT_GROUND, 255))
 
-    # Micro-dot grid clipped strictly inside the cobalt slab interior.
     dot_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dot_draw = ImageDraw.Draw(dot_layer)
     step = MICRO_DOT_STEP * ss
@@ -898,17 +879,14 @@ def _render_slab_overlay() -> Image.Image:
     layer = Image.alpha_composite(layer, dot_layer)
     draw = ImageDraw.Draw(layer)
 
-    # 12 px flat gold left spine.
     draw.rectangle((0, 0, GOLD_SPINE_WIDTH * ss - 1, h - 1), fill=(*GOLD, 255))
 
-    # 8 px Broadcast Cyan diagonal strip along (SLAB_TOP_X, 0) -> (SLAB_BOTTOM_X, 720).
     dx = bot_x - top_x
     dy = float(h)
     length = math.hypot(dx, dy)
     nx = dy / length
     ny = -dx / length
     half_w = (CYAN_EDGE_WIDTH * ss) / 2.0
-    # Extend ends past y=0 and y=h so top and bottom edges clip flush.
     ux = dx / length
     uy = dy / length
     pad = 24.0 * ss
@@ -950,13 +928,12 @@ def _draw_slab_typography(
 ) -> dict[str, tuple[int, int, int, int]]:
     """
     Draw kicker, cyan rule, 3-line stacked title, flat gold date badge, and count
-    subtitle on `canvas`. Returns drawn ink bounding boxes for verification/tests.
+    subtitle on `canvas`. Returns drawn ink bounding boxes for layout checks.
     """
     text_layer = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(text_layer)
     boxes: dict[str, tuple[int, int, int, int]] = {}
 
-    # 1. Mint category kicker + crisp cyan rule.
     kicker_y = 66
     kicker_max_w = max_text_width_at(104)
     kicker_font, kicker_text, _ = _fit_text(
@@ -977,14 +954,15 @@ def _draw_slab_typography(
     draw.rectangle((TEXT_LEFT_X, rule_y, TEXT_LEFT_X + rule_w - 1, rule_y + 3), fill=(*BROADCAST_CYAN, 255))
     boxes["rule"] = (TEXT_LEFT_X, rule_y, TEXT_LEFT_X + rule_w, rule_y + 4)
 
-    # 2. Huge 3-line stacked title (White / Broadcast Cyan / White).
     line_slots_y = (160, 276, 392)
     line_colors = ((*WHITE, 255), (*BROADCAST_CYAN, 255), (*WHITE, 255))
     line_max_ws = [max_text_width_at(slot_y + 92) for slot_y in line_slots_y]
 
-    # Pick a uniform size when all 3 lines fit comfortably (>= 68 px); shrink only
-    # extreme outlier lines individually below that floor so normal presets stay balanced.
-    non_empty = [(i, normalize_text(t).strip()) for i, t in enumerate(copy.title_lines) if normalize_text(t).strip()]
+    non_empty = [
+        (i, normalize_text(t).strip())
+        for i, t in enumerate(copy.title_lines)
+        if normalize_text(t).strip()
+    ]
     uniform_size = 104
     for i, text in non_empty:
         _, _, fitted_sz = _fit_text(
@@ -1001,7 +979,6 @@ def _draw_slab_typography(
         )
         bx0, by0, bx1, by1 = _ink_box(draw, font, text)
         ink_h = by1 - by0
-        # Vertically anchor within each ~88 px title slot so shrunken lines stay balanced.
         target_top = slot_y + max(0, (86 - ink_h) // 2)
         draw_x = TEXT_LEFT_X - bx0
         draw_y = target_top - by0
@@ -1016,7 +993,6 @@ def _draw_slab_typography(
             target_top + ink_h,
         )
 
-    # 3. Flat gold date badge (#FFC72E + #080912 bold text).
     badge_y0 = 526
     badge_h = 60
     badge_y1 = badge_y0 + badge_h
@@ -1040,7 +1016,6 @@ def _draw_slab_typography(
         draw.text((text_x, text_y), date_text, font=date_font, fill=(*DARK_INK, 255))
         boxes["date_badge"] = (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w, badge_y1)
 
-    # 4. Clean count subtitle underneath the date badge.
     sub_y = 616
     sub_max_w = max_text_width_at(sub_y + 34)
     sub_font, sub_text, _ = _fit_text(
@@ -1063,13 +1038,13 @@ def _draw_slab_typography(
 
 def render_thumbnail_image(
     copy: ThumbnailCopy,
-    panel_images: Sequence[Image.Image] = (),
+    hero_image: Image.Image | None = None,
     *,
     font_path: str = DEFAULT_FONT_PATH,
 ) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
     """Compose a 1280 x 720 RGB thumbnail image and return `(image, layout_boxes)`."""
     canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), COBALT_GROUND)
-    _compose_triptych(canvas, panel_images)
+    _compose_hero_panel(canvas, hero_image)
     slab = _render_slab_overlay()
     canvas = Image.alpha_composite(canvas.convert("RGBA"), slab).convert("RGB")
     boxes = _draw_slab_typography(canvas, copy, font_path=font_path)
@@ -1126,7 +1101,7 @@ def generate_chart_thumbnail(
     output_path: str | Path,
     *,
     chart_name: str | None = None,
-    panel_images: Sequence[Image.Image] | None = None,
+    hero_image: Image.Image | None = None,
     clip_paths: Mapping[str, str] | None = None,
     allow_remote: bool = True,
     kicker: str | None = None,
@@ -1147,18 +1122,17 @@ def generate_chart_thumbnail(
         subtitle=subtitle,
         reference_date=reference_date,
     )
-    images = (
-        list(panel_images)
-        if panel_images is not None
-        else collect_panel_images(
+    image = (
+        hero_image
+        if hero_image is not None
+        else collect_hero_image(
             rows,
-            max_panels=3,
             clip_paths=clip_paths,
             allow_remote=allow_remote,
         )
     )
-    img, _ = render_thumbnail_image(copy, images, font_path=font_path)
-    return save_thumbnail_jpeg(img, output_path, quality=quality)
+    rendered, _ = render_thumbnail_image(copy, image, font_path=font_path)
+    return save_thumbnail_jpeg(rendered, output_path, quality=quality)
 
 
 def generate_chart_thumbnail_from_csv(
