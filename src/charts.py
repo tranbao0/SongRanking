@@ -28,7 +28,7 @@ from pathlib import Path
 import yaml
 
 from registry import catalog, db, snapshot, song_grouping
-from shared import config, mv_filter, shutdown, youtube_api
+from shared import config, metadata, mv_filter, shutdown, youtube_api
 from shared.dates import months_since
 
 CHARTS_FILE = config.CHARTS_FILE
@@ -42,6 +42,24 @@ def resolve_style_path(style_name: str | Path | None, default_style: str | Path 
     if candidate.is_absolute() or candidate.is_file():
         return candidate
     return Path(default_style).parent / candidate
+
+
+def parse_target_date(target_date: date | str | None = None) -> date:
+    """Parse an optional YYYY-MM-DD string or date object, defaulting to local today."""
+    if target_date is None:
+        return date.today()
+    if isinstance(target_date, datetime):
+        return target_date.date()
+    if isinstance(target_date, date):
+        return target_date
+    if isinstance(target_date, str):
+        raw = target_date.strip()
+        if len(raw) == 10:
+            try:
+                return date.fromisoformat(raw)
+            except ValueError:
+                pass
+    raise ValueError(f"target_date must be a YYYY-MM-DD date string or date object: {target_date!r}")
 
 
 def _validate_min_unconfirmed_distributor_views(
@@ -82,6 +100,13 @@ def load_definition(name: str) -> dict:
             if out.get("min_unconfirmed_distributor_views") is not None:
                 out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
                     out["min_unconfirmed_distributor_views"], chart_name=name
+                )
+            for flag in ("target_date_only", "empty_slate", "latest_release_date_only"):
+                if out.get(flag) is not None and not isinstance(out[flag], bool):
+                    raise ValueError(f"Chart {name!r} {flag} must be a boolean: {out[flag]!r}")
+            if out.get("target_date_only") and out.get("latest_release_date_only"):
+                raise ValueError(
+                    f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
             return out
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
@@ -214,12 +239,19 @@ def _eligible_groups(
     published_within_days: int | None,
     required_video_kinds: list[str] | None,
     latest_release_date_only: bool,
+    target_date_iso: str | None = None,
 ) -> dict[int, list]:
     groups = _filter_by_video_kinds(
         _filter_by_published_within(_group_videos(rows), published_within_days),
         required_video_kinds,
     )
-    if latest_release_date_only and groups:
+    if target_date_iso is not None:
+        groups = {
+            sid: members
+            for sid, members in groups.items()
+            if _group_published_at(members)[:10] == target_date_iso
+        }
+    elif latest_release_date_only and groups:
         release_dates = {
             sid: _group_published_at(members)[:10]
             for sid, members in groups.items()
@@ -361,6 +393,8 @@ def _candidate_video_ids(
     artist_index=None,
     excluded_index=None,
     verify_live: bool = False,
+    target_date_only: bool = False,
+    target_date: date | str | None = None,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -386,8 +420,13 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
+    target_date_iso = parse_target_date(target_date).isoformat() if target_date_only else None
     groups = _eligible_groups(
-        rows, published_within_days, required_video_kinds, latest_release_date_only=False,
+        rows,
+        published_within_days,
+        required_video_kinds,
+        latest_release_date_only=False,
+        target_date_iso=target_date_iso,
     )
     groups = {
         sid: members
@@ -521,6 +560,8 @@ def _verify_live_entries(
     limit: int,
     views_by_id: dict,
     required_video_kinds: list[str] | set[str] | frozenset[str] | None,
+    *,
+    raise_on_lookup_failure: bool = False,
 ) -> list[dict]:
     """
     Verify candidate representatives against YouTube in packed batches.
@@ -544,9 +585,14 @@ def _verify_live_entries(
             return
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
+        metadata.clear_last_lookup_errors()
         fetched = youtube_api.batch_fetch_metadata(pending)
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
+        if raise_on_lookup_failure:
+            lookup_errors = metadata.get_last_lookup_errors()
+            if lookup_errors:
+                raise RuntimeError(f"Live verification lookup failed: {lookup_errors[0]}")
         for url in pending:
             live_by_url[url] = (
                 (url in fetched)
@@ -606,13 +652,21 @@ def _sort_chart_entries(entries: list[dict], metric: str) -> list[dict]:
     raise ValueError(f"Unknown chart metric: {metric!r}")
 
 
-def compute_chart(name: str, limit: int | None = None, verify_live: bool = False) -> list[dict]:
+def compute_chart(
+    name: str,
+    limit: int | None = None,
+    verify_live: bool = False,
+    target_date: date | str | None = None,
+) -> list[dict]:
     """
     `limit`, when given, overrides the chart definition's own limit (e.g.
     the CLI's --limit) - narrows the candidate-refresh pool and how many
     entries are returned, without touching data/charts.yaml. When
     `verify_live` is True, selected representatives are checked live via
     `youtube_api.batch_fetch_metadata` with sibling failover and backfill.
+    When the chart sets `target_date_only`, eligible songs are restricted
+    strictly to `target_date` (defaulting to local today) without walking
+    backward to older dates.
     """
     definition = _load_definition(name)
     genre                 = definition["genre"]
@@ -621,7 +675,14 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
     window_days           = definition.get("window_days")
     published_within_days = definition.get("published_within_days")
     required_video_kinds  = definition.get("required_video_kinds")
-    latest_release_date_only = definition.get("latest_release_date_only", False)
+    latest_release_date_only = bool(definition.get("latest_release_date_only", False))
+    target_date_only      = bool(definition.get("target_date_only", False))
+    target_day = (
+        parse_target_date(target_date)
+        if (target_date is not None or target_date_only)
+        else None
+    )
+    target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
     min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
         definition.get("min_unconfirmed_distributor_views"), chart_name=name
     )
@@ -649,14 +710,24 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
             artist_index=artist_index,
             excluded_index=excluded_index,
             verify_live=verify_live,
+            target_date_only=target_date_only,
+            target_date=target_day,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
+        metadata.clear_last_lookup_errors()
         snapshot.take_snapshot(video_ids=candidate_ids)
+        if target_date_only and verify_live and candidate_ids:
+            if shutdown.requested():
+                raise RuntimeError("stopped by user (Ctrl+C)")
+            snapshot_errors = metadata.get_last_lookup_errors()
+            if snapshot_errors:
+                raise RuntimeError(f"Live verification lookup failed: {snapshot_errors[0]}")
 
         groups = _eligible_groups(
             _video_rows(conn, genre), published_within_days, required_video_kinds,
             latest_release_date_only=False,
+            target_date_iso=target_date_iso,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the
@@ -705,7 +776,13 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
                 entries = [e for e in entries if e["published_at"][:10] == latest_date]
             entries = _sort_chart_entries(entries, metric)
             selected = (
-                _verify_live_entries(entries, limit, views_by_id, required_video_kinds)
+                _verify_live_entries(
+                    entries,
+                    limit,
+                    views_by_id,
+                    required_video_kinds,
+                    raise_on_lookup_failure=target_date_only,
+                )
                 if verify_live
                 else (entries[:limit] if limit > 0 else [])
             )

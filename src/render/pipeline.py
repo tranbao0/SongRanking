@@ -1,7 +1,9 @@
+import csv
 import inspect
 import os
 import time
 import concurrent.futures
+from datetime import date
 from pathlib import Path
 
 from render import encoding, song_section
@@ -12,7 +14,7 @@ from render.encoding import (
     cached_clip, ensure_raw_quality, read_raw_window, write_raw_window, probe_height,
 )
 from render.chart_state import (
-    DATA_FILE, load_history, songs_from_search, pre_fetch_all,
+    DATA_FILE, FIELDNAMES, load_history, songs_from_search, pre_fetch_all,
     determine_badges, save_run_state, load_songs, clean_csv_titles,
     songs_from_csv,
 )
@@ -213,10 +215,83 @@ def _load_offline(csv_path, limit, label, active_only=False):
     return songs
 
 
+def _empty_csv_date_path(csv_path) -> Path:
+    return Path(f"{csv_path}.empty_date")
+
+
+def _write_empty_chart_csv(
+    csv_path,
+    *,
+    track_title_cleanup: bool = True,
+    target_date: date | None = None,
+) -> None:
+    """Write a header-only chart CSV and record its verified empty target date."""
+    fieldnames = list(FIELDNAMES)
+    if track_title_cleanup and "title_cleaned" not in fieldnames:
+        fieldnames.append("title_cleaned")
+    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+    with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+    date_path = _empty_csv_date_path(csv_path)
+    if target_date is not None:
+        date_path.write_text(target_date.isoformat(), encoding="utf-8")
+    else:
+        date_path.unlink(missing_ok=True)
+
+
+def _read_empty_csv_date(csv_path) -> date | None:
+    date_path = _empty_csv_date_path(csv_path)
+    if not date_path.is_file():
+        return None
+    try:
+        return date.fromisoformat(date_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _csv_has_zero_data_rows(csv_path) -> bool:
+    if not os.path.isfile(csv_path):
+        return False
+    with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "rank" not in reader.fieldnames:
+            return False
+        return next(reader, None) is None
+
+
+def _filter_songs_for_target_date(songs: list[dict], target_day) -> list[dict]:
+    if target_day is None:
+        return songs
+    expected_dot = target_day.strftime("%Y.%m.%d")
+    expected_iso = target_day.isoformat()
+    filtered = []
+    for song in songs:
+        raw = str(
+            song.get("release_date")
+            or song.get("_meta", {}).get("release_date")
+            or ""
+        ).strip()[:10]
+        if raw in (expected_dot, expected_iso):
+            filtered.append(song)
+    return filtered
+
+
+def _resolve_style(style_path, definition):
+    chosen_style = style_path if style_path is not None else (definition.get("style") if definition else None)
+    if chosen_style:
+        from charts import resolve_style_path
+        resolved_style_path = str(resolve_style_path(chosen_style, default_style=STYLE_FILE))
+    else:
+        resolved_style_path = STYLE_FILE
+    return load_style(resolved_style_path)
+
+
 def run_pipeline(search=None, limit=None, no_filter=False,
                   download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False,
-                  style_path=None, clip_duration=None, header_title=None):
+                  style_path=None, clip_duration=None, header_title=None,
+                  target_date=None):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly.
@@ -232,15 +307,18 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     views_delta_days = None
     ranked = True
     definition = None
+    resolved_target_date = None
+    csv_only_rebuild = False
 
     if not chart_name and not search and csv_file:
         matched_chart = _chart_name_for_csv(csv_file)
         if matched_chart:
             chart_name = matched_chart
             offline = True
+            csv_only_rebuild = target_date is None
 
     if chart_name:
-        from charts import compute_chart, load_definition
+        from charts import compute_chart, load_definition, parse_target_date
         from shared.title_cleaner import (
             clean_titles as clean_titles_fn,
             needs_latin_name,
@@ -250,12 +328,85 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         definition = load_definition(chart_name)
         views_delta_days = definition.get("views_delta_days")
         ranked = definition.get("ranked", True)
+        if target_date is not None or definition.get("target_date_only"):
+            resolved_target_date = parse_target_date(target_date)
+
+        def _render_empty_slate_if_configured(slate_date: date | None = None) -> bool:
+            if not definition.get("empty_slate"):
+                return False
+            slate_style = _resolve_style(style_path, definition)
+            if not is_vertical_stack(slate_style):
+                return False
+            from render.zero_release_short import render_zero_release_short
+
+            effective_slate_date = resolved_target_date if slate_date is None else slate_date
+            run_slug = os.path.splitext(os.path.basename(csv_path))[0]
+            clips_dir = os.path.join(CLIPS_DIR, run_slug)
+            os.makedirs(clips_dir, exist_ok=True)
+            compilation_path = os.path.join(clips_dir, "final_compilation.mp4")
+            slate_header_title = (
+                header_title if header_title is not None else definition.get("header_title")
+            )
+            render_zero_release_short(
+                slate_style,
+                compilation_path,
+                target_date=effective_slate_date,
+                header_title=slate_header_title,
+                codec=detect_hw_encoder(),
+                offline=offline,
+            )
+            print(f"Compilation saved -> {compilation_path}\n")
+            if not offline:
+                _write_empty_chart_csv(
+                    csv_path,
+                    track_title_cleanup=True,
+                    target_date=effective_slate_date,
+                )
+                print(f"Updated {csv_path} for next run.\n")
+            return True
+
+        target_date_only = bool(definition.get("target_date_only", False))
+
         if offline:
+            is_empty_header_csv = _csv_has_zero_data_rows(csv_path)
+            if is_empty_header_csv:
+                verified_empty_date = _read_empty_csv_date(csv_path)
+                if csv_only_rebuild:
+                    if _render_empty_slate_if_configured(verified_empty_date or resolved_target_date):
+                        return
+                    print(f"No active songs in {csv_path}. Exiting.")
+                    return
+                if target_date_only:
+                    if verified_empty_date == resolved_target_date and _render_empty_slate_if_configured(verified_empty_date):
+                        return
+                    print(
+                        f"Cached {csv_path} is not verified empty for "
+                        f"{resolved_target_date.isoformat()}. Exiting."
+                    )
+                    return
+                if _render_empty_slate_if_configured():
+                    return
+                print(f"No active songs in {csv_path}. Exiting.")
+                return
             songs = _load_offline(csv_path, limit, "songs", active_only=True)
+            if target_date_only and not csv_only_rebuild:
+                songs = _filter_songs_for_target_date(songs, resolved_target_date)
+                if not songs:
+                    print(
+                        f"Cached {csv_path} has no songs matching "
+                        f"{resolved_target_date.isoformat()}. Exiting."
+                    )
+                    return
+            elif not songs:
+                print(f"No active songs in {csv_path}. Exiting.")
+                return
         else:
             print(f'Computing chart "{chart_name}"...\n')
             try:
-                results = compute_chart(chart_name, limit=limit, verify_live=True)
+                compute_kwargs = {"limit": limit, "verify_live": True}
+                if target_date is not None:
+                    compute_kwargs["target_date"] = resolved_target_date
+                results = compute_chart(chart_name, **compute_kwargs)
             except Exception as e:
                 if shutdown.requested():
                     raise
@@ -272,8 +423,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 print(f"Chart computation failed ({e})")
                 print(f"  Falling back to the last-saved {csv_path} instead of aborting.\n")
                 songs = _load_offline(csv_path, limit, "songs", active_only=True)
+                if target_date_only:
+                    songs = _filter_songs_for_target_date(songs, resolved_target_date)
+                    if not songs:
+                        print(
+                            f"Cached {csv_path} has no songs matching "
+                            f"{resolved_target_date.isoformat()}. Exiting."
+                        )
+                        return
+                elif not songs:
+                    print(f"No active songs in {csv_path}. Exiting.")
+                    return
             else:
                 if not results:
+                    if _render_empty_slate_if_configured():
+                        return
                     print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
                     return
                 history = load_history(csv_path)
@@ -344,13 +508,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 songs = songs[:limit]
                 print(f"  Using top {limit} songs from {csv_path}.\n")
 
-    chosen_style = style_path if style_path is not None else (definition.get("style") if definition else None)
-    if chosen_style:
-        from charts import resolve_style_path
-        resolved_style_path = str(resolve_style_path(chosen_style, default_style=STYLE_FILE))
-    else:
-        resolved_style_path = STYLE_FILE
-    style = load_style(resolved_style_path)
+    style = _resolve_style(style_path, definition)
     vertical_stack = is_vertical_stack(style)
 
     effective_clip_duration = definition.get("clip_duration") if definition else None
@@ -430,7 +588,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     target_video_height = int(style.get("video_frame", {}).get("height", 608)) if vertical_stack else ch
     min_raw_height = max(encoding.MIN_RAW_HEIGHT, target_video_height)
     header_date = (
-        format_header_date([s["_meta"]["release_date"] for s in songs])
+        format_header_date(
+            [s["_meta"]["release_date"] for s in songs],
+            fallback_date=resolved_target_date,
+        )
         if vertical_stack else None
     )
     shorter_output = effective_clip_duration < CLIP_DURATION
@@ -895,6 +1056,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
                        track_title_cleanup=bool(chart_name))
+        _empty_csv_date_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 
         if not shutdown.requested() and os.path.isfile(compilation_path) and os.path.getsize(compilation_path) > 0:

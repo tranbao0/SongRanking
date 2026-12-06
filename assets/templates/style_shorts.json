@@ -22,11 +22,11 @@
   "header": {
     "y":                 365,
     "height":            86,
-    "spine_x":           88,
+    "spine_x":           100,
     "spine_width":       7,
     "spine_alpha":       245,
     "spine_color":       [255, 199, 46],
-    "margin_left":       112,
+    "margin_left":       124,
     "margin_right":      112,
     "bar_color":         [8, 9, 18],
     "opacity":           0.90,
@@ -61,11 +61,11 @@
     "color":             [8, 9, 18],
     "opacity":           0.94,
     "opacity_right":     0.34,
-    "spine_x":           88,
+    "spine_x":           100,
     "spine_width":       7,
     "spine_alpha":       245,
     "spine_color":       [255, 199, 46],
-    "margin_left":       112,
+    "margin_left":       124,
     "right_safe_pad":    215,
     "rail_top_alpha":    180,
     "rail_bottom_alpha": 180
@@ -90,5 +90,14 @@
     "duration":              0.4,
     "overlay_duration":      0.85,
     "overlay_exit_duration": 0.55
+  },
+
+  "empty_slate": {
+    "duration":         7.5,
+    "audio_cache_path": "assets/clips/audio/zero_release_bg.m4a",
+    "audio_url":        "https://www.youtube.com/watch?v=Ri8WF0yGjp8",
+    "audio_start":      0.0,
+    "audio_fade_in":    0.35,
+    "audio_fade_out":   1.0
   }
 }
