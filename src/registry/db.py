@@ -144,6 +144,7 @@ _MIGRATIONS = [
     _ADD_SHARED_FLAG,
     _ADD_REQUIRE_CONFIRMED_ARTIST_FLAG,
     _ADD_OPEN_DISTRIBUTOR_FLAG,
+    "ALTER TABLE channels ADD COLUMN confirmed_artist_digest TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
