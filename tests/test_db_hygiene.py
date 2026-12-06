@@ -248,3 +248,139 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertEqual((row["is_shared"], row["require_confirmed_artist"]), (1, 1))
         self.assertEqual(len(self.backups()), 1)
         self.assertNotIn("Update", self.clean())
+
+    def test_cleanup_refreshes_open_distributor_flag_on_existing_and_legacy_db(self):
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: show-a\n  shared: true\n  open_distributor: true\n",
+            encoding="utf-8",
+        )
+        output = self.clean()
+        self.assertIn("  Update 1 shared channel flag(s).", output)
+        row = self.conn.execute(
+            "SELECT is_shared, require_confirmed_artist, open_distributor FROM channels WHERE channel_id = 'show-a'"
+        ).fetchone()
+        self.assertEqual((row["is_shared"], row["require_confirmed_artist"], row["open_distributor"]), (1, 0, 1))
+        self.assertEqual(len(self.backups()), 1)
+        self.assertNotIn("Update", self.clean())
+
+        # Legacy DB missing the open_distributor column migrates and updates cleanly.
+        legacy_dir = self.enterContext(tempfile.TemporaryDirectory())
+        legacy_path = Path(legacy_dir) / "legacy.db"
+        (Path(legacy_dir) / "kpop_manual.yaml").write_text(
+            "- channel_id: show-a\n  shared: true\n  open_distributor: true\n",
+            encoding="utf-8",
+        )
+        with closing(sqlite3.connect(legacy_path)) as legacy:
+            legacy.executescript("""
+                CREATE TABLE channels (
+                    channel_id TEXT PRIMARY KEY, genre TEXT NOT NULL, display_name TEXT NOT NULL,
+                    source TEXT NOT NULL, source_ref TEXT, added_date TEXT NOT NULL,
+                    is_shared INTEGER NOT NULL DEFAULT 0,
+                    require_confirmed_artist INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE songs (
+                    song_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel_id TEXT NOT NULL, canonical_title TEXT NOT NULL, grouped_at TEXT NOT NULL
+                );
+                CREATE TABLE videos (
+                    video_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, title TEXT NOT NULL,
+                    url TEXT NOT NULL, published_at TEXT NOT NULL, discovered_at TEXT NOT NULL,
+                    song_id INTEGER, tags TEXT
+                );
+                CREATE TABLE view_snapshots (
+                    video_id TEXT NOT NULL, snapshot_date TEXT NOT NULL, views INTEGER NOT NULL,
+                    PRIMARY KEY (video_id, snapshot_date)
+                );
+                CREATE TABLE rejected_videos (
+                    video_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, title TEXT NOT NULL,
+                    checked_at TEXT NOT NULL
+                );
+                INSERT INTO channels VALUES (
+                    'show-a', 'kpop', 'Broadcaster A', 'manual', NULL, '2026-01-01', 1, 0
+                );
+            """)
+            legacy.commit()
+
+        with mock.patch.object(db, "LOCAL_WORKING_DB_PATH", legacy_path), \
+             mock.patch.object(discovery, "CHANNELS_DIR", Path(legacy_dir)), \
+             redirect_stdout(io.StringIO()) as legacy_out:
+            self.assertTrue(db_hygiene.clean_db(assume_yes=True))
+        self.assertIn("  Update 1 shared channel flag(s).", legacy_out.getvalue())
+        with closing(sqlite3.connect(legacy_path)) as legacy:
+            self.assertEqual(
+                legacy.execute(
+                    "SELECT is_shared, require_confirmed_artist, open_distributor "
+                    "FROM channels WHERE channel_id = 'show-a'"
+                ).fetchone(),
+                (1, 0, 1),
+            )
+
+    def test_cleanup_excises_excluded_shared_artists_and_ai_music_markers_while_keeping_controls(self):
+        from shared import config
+
+        # Use the real kpop_exclude_artists.yaml while keeping the temp kpop_manual.yaml isolated.
+        (self.path.parent / "kpop_exclude_artists.yaml").write_text(
+            (config.CHANNELS_DIR / "kpop_exclude_artists.yaml").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        bb = self.add_song("show-a", ("show-a", "[MV] Bancha Bara(반차바라) - Worked on My Machine"))
+        bara = self.add_song("show-a", ("show-a", "BARA - 광명진언 Mantra of Light (Jazz Ver.) Official M/V"))
+        banderous = self.add_song("show-a", ("show-a", "BANDEROUS(밴더러스) - Track Official MV"))
+        sentimental = self.add_song("show-a", ("show-a", "감성단속반 - Track Official MV"))
+        ai_title = self.add_song("show-a", ("show-a", "Act X - Song AI MV"))
+        ai_tagged = self.add_song("alpha", ("alpha", "신동댕동 '왕관 대신 체크' MV"))
+        self.conn.execute(
+            "UPDATE videos SET tags = ? WHERE song_id = ?",
+            ('["Suno", "수노"]', ai_tagged),
+        )
+        keep_bara_bam = self.add_song("show-a", ("show-a", "[MV] OH MY GIRL(오마이걸) _ Bara Bam(바라밤)"))
+        keep_bara_pipe = self.add_song("show-a", ("show-a", "[MV] OH MY GIRL | Bara Bam"))
+        keep_bara_space = self.add_song("show-a", ("show-a", "[MV] OH MY GIRL Bara Bam"))
+        keep_non_shared = self.add_song("alpha", ("alpha", "BARA - Solo Channel MV"))
+        self.conn.execute(
+            "UPDATE videos SET tags = 'not-json' WHERE song_id = ?",
+            (keep_non_shared,),
+        )
+
+        output = self.clean()
+        self.assertIn("  Remove 6 blocked grouped upload(s).", output)
+        remaining_songs = set(r[0] for r in self.conn.execute("SELECT song_id FROM songs"))
+        self.assertEqual(remaining_songs, {keep_bara_bam, keep_bara_pipe, keep_bara_space, keep_non_shared})
+        rejected_ids = {r[0] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertEqual(
+            rejected_ids,
+            {f"{sid}-0" for sid in (bb, bara, banderous, sentimental, ai_title, ai_tagged)},
+        )
+
+        # Verify newly promoted shared channels from kpop_manual.yaml also excise excluded artists in one pass.
+        self.add_channel("newly-shared", "Newly Shared Dist", shared=False)
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: newly-shared\n  shared: true\n",
+            encoding="utf-8",
+        )
+        promoted_excl = self.add_song("newly-shared", ("newly-shared", "BANDEROUS - Track Official MV"))
+        output2 = self.clean()
+        self.assertIn("  Update 1 shared channel flag(s).", output2)
+        self.assertIn("  Remove 1 blocked grouped upload(s).", output2)
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (promoted_excl,)).fetchone()
+        )
+
+    def test_blocked_grouped_uploads_handles_legacy_schema_without_video_tags_or_is_shared(self):
+        with closing(sqlite3.connect(":memory:")) as legacy:
+            legacy.row_factory = sqlite3.Row
+            legacy.executescript("""
+                CREATE TABLE channels (
+                    channel_id TEXT PRIMARY KEY, genre TEXT NOT NULL, display_name TEXT NOT NULL,
+                    source TEXT NOT NULL
+                );
+                CREATE TABLE videos (
+                    video_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, title TEXT NOT NULL,
+                    song_id INTEGER
+                );
+                INSERT INTO channels VALUES ('c1', 'kpop', 'Artist', 'wikidata');
+                INSERT INTO videos VALUES ('v_ok', 'c1', 'Artist - Song Official MV', 1);
+                INSERT INTO videos VALUES ('v_ai', 'c1', 'Artist - Song AI MV', 2);
+            """)
+            blocked = db_hygiene._blocked_grouped_uploads(legacy)
+        self.assertEqual([row["video_id"] for row in blocked], ["v_ai"])

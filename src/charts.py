@@ -21,6 +21,7 @@ non-song uploads never enter `videos` at all; see catalog.py's module
 docstring) - it doesn't belong in a chart until it's grouped.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +42,19 @@ def resolve_style_path(style_name: str | Path | None, default_style: str | Path 
     if candidate.is_absolute() or candidate.is_file():
         return candidate
     return Path(default_style).parent / candidate
+
+
+def _validate_min_unconfirmed_distributor_views(
+    value, *, chart_name: str | None = None
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        label = f"Chart {chart_name!r} " if chart_name else ""
+        raise ValueError(
+            f"{label}min_unconfirmed_distributor_views must be a non-negative integer: {value!r}"
+        )
+    return value
 
 
 def load_definition(name: str) -> dict:
@@ -65,6 +79,10 @@ def load_definition(name: str) -> dict:
                     f"Chart {name!r} playback_order must be 'forward' or 'reverse': {playback_order!r}"
                 )
             out["playback_order"] = playback_order
+            if out.get("min_unconfirmed_distributor_views") is not None:
+                out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
+                    out["min_unconfirmed_distributor_views"], chart_name=name
+                )
             return out
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
 
@@ -76,8 +94,12 @@ _load_definition = load_definition
 def _video_rows(conn, genre: str) -> list:
     return conn.execute(
         """
-        SELECT v.video_id, v.title, v.url, v.published_at, v.song_id,
+        SELECT v.video_id, v.title, v.url, v.published_at, v.song_id, v.tags,
                s.channel_id AS anchor_channel_id,
+               c.is_shared AS channel_is_shared,
+               c.open_distributor AS channel_open_distributor,
+               sc.is_shared AS anchor_is_shared,
+               sc.open_distributor AS anchor_open_distributor,
                CASE WHEN sc.channel_id IS NOT NULL AND sc.is_shared = 0
                     THEN sc.display_name ELSE c.display_name END AS uploader,
                s.canonical_title
@@ -89,6 +111,55 @@ def _video_rows(conn, genre: str) -> list:
         """,
         (genre,),
     ).fetchall()
+
+
+def _parse_tags(raw_tags) -> list[str]:
+    if not raw_tags:
+        return []
+    if isinstance(raw_tags, (list, tuple)):
+        return [t for t in raw_tags if isinstance(t, str)]
+    try:
+        parsed = json.loads(raw_tags)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [t for t in parsed if isinstance(t, str)]
+
+
+def _is_excluded_song_group(members: list, excluded_index) -> bool:
+    for member in members:
+        if mv_filter.contains_ai_music_marker(member["title"], tags=_parse_tags(member["tags"])):
+            return True
+    if not excluded_index:
+        return False
+    if any(m["anchor_is_shared"] == 0 or m["channel_is_shared"] == 0 for m in members):
+        return False
+    texts = [
+        members[0]["canonical_title"],
+        *(m["title"] for m in members),
+    ]
+    for text in texts:
+        if not text:
+            continue
+        if excluded_index.match_performer(text) is not None:
+            return True
+    return False
+
+
+def _is_confirmed_song_group(members: list, artist_index) -> bool:
+    if any(m["anchor_is_shared"] == 0 or m["channel_is_shared"] == 0 for m in members):
+        return True
+    if any(
+        (m["channel_is_shared"] == 1 and m["channel_open_distributor"] == 0)
+        or (m["anchor_is_shared"] == 1 and m["anchor_open_distributor"] == 0)
+        for m in members
+    ):
+        return True
+    if not artist_index:
+        return False
+    titles = [members[0]["canonical_title"], *(m["title"] for m in members)]
+    return any(title and artist_index.match_performer(title) is not None for title in titles)
 
 
 def _display_uploader(members: list, rep, artist_index, artist_channels: dict) -> str:
@@ -260,12 +331,21 @@ _CANDIDATE_RECENT_DAYS = 90  # a viral new release - the "APT." case - is how a 
 _CANDIDATE_BUFFER = 3        # top (limit * buffer) songs by last-known views: the only ones actually close enough to be competitive
 
 _CANDIDATE_ROWS_SQL = """
-    SELECT v.video_id, v.title, v.song_id, v.published_at,
-           (SELECT s.views FROM view_snapshots s
-             WHERE s.video_id = v.video_id
-             ORDER BY s.snapshot_date DESC LIMIT 1) AS last_views
+    SELECT v.video_id, v.title, v.song_id, v.published_at, v.tags,
+           c.is_shared AS channel_is_shared,
+           c.open_distributor AS channel_open_distributor,
+           sc.is_shared AS anchor_is_shared,
+           sc.open_distributor AS anchor_open_distributor,
+           CASE WHEN sc.channel_id IS NOT NULL AND sc.is_shared = 0
+                THEN sc.display_name ELSE c.display_name END AS uploader,
+           s.canonical_title,
+           (SELECT vs.views FROM view_snapshots vs
+             WHERE vs.video_id = v.video_id
+             ORDER BY vs.snapshot_date DESC LIMIT 1) AS last_views
     FROM videos v
     JOIN channels c ON c.channel_id = v.channel_id
+    LEFT JOIN songs s ON s.song_id = v.song_id
+    LEFT JOIN channels sc ON sc.channel_id = s.channel_id
     WHERE c.genre = ? AND v.song_id IS NOT NULL
 """
 
@@ -277,6 +357,10 @@ def _candidate_video_ids(
     published_within_days: int | None = None,
     required_video_kinds: list[str] | None = None,
     latest_release_date_only: bool = False,
+    min_unconfirmed_distributor_views: int | None = None,
+    artist_index=None,
+    excluded_index=None,
+    verify_live: bool = False,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -302,7 +386,39 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
-    groups = _eligible_groups(rows, published_within_days, required_video_kinds, latest_release_date_only)
+    groups = _eligible_groups(
+        rows, published_within_days, required_video_kinds, latest_release_date_only=False,
+    )
+    groups = {
+        sid: members
+        for sid, members in groups.items()
+        if not _is_excluded_song_group(members, excluded_index)
+    }
+    if latest_release_date_only and groups:
+        release_dates = {
+            sid: _group_published_at(members)[:10]
+            for sid, members in groups.items()
+        }
+        eligible_dates = sorted(
+            {
+                release_dates[sid]
+                for sid, members in groups.items()
+                if not min_unconfirmed_distributor_views
+                or _is_confirmed_song_group(members, artist_index)
+                or any(r["last_views"] is None for r in members)
+                or sum(r["last_views"] or 0 for r in members) >= min_unconfirmed_distributor_views
+            },
+            reverse=True,
+        )
+        if eligible_dates:
+            # Live verification can drop every upload on the newest date, so refresh one fallback date too.
+            keep_index = min(1, len(eligible_dates) - 1) if verify_live else 0
+            cutoff_date = eligible_dates[keep_index]
+            groups = {
+                sid: members
+                for sid, members in groups.items()
+                if release_dates[sid] >= cutoff_date
+            }
 
     recent_cutoff = (date.today() - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
@@ -432,7 +548,15 @@ def _verify_live_entries(
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
         for url in pending:
-            live_by_url[url] = url in fetched
+            live_by_url[url] = (
+                (url in fetched)
+                and not bool(fetched[url].get("contains_synthetic_media"))
+                and not mv_filter.contains_ai_music_marker(
+                    "",
+                    tags=fetched[url].get("tags"),
+                    description=fetched[url].get("description"),
+                )
+            )
 
     verified: list[dict] = []
     cursor = 0
@@ -472,6 +596,16 @@ def _verify_live_entries(
     return verified
 
 
+def _sort_chart_entries(entries: list[dict], metric: str) -> list[dict]:
+    if metric == "newest":
+        return sorted(entries, key=lambda e: e["published_at"], reverse=True)
+    if metric == "cumulative":
+        return sorted(entries, key=lambda e: e["cumulative"], reverse=True)
+    if metric == "gained":
+        return sorted(entries, key=lambda e: e["gained"], reverse=True)
+    raise ValueError(f"Unknown chart metric: {metric!r}")
+
+
 def compute_chart(name: str, limit: int | None = None, verify_live: bool = False) -> list[dict]:
     """
     `limit`, when given, overrides the chart definition's own limit (e.g.
@@ -488,6 +622,9 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
     published_within_days = definition.get("published_within_days")
     required_video_kinds  = definition.get("required_video_kinds")
     latest_release_date_only = definition.get("latest_release_date_only", False)
+    min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
+        definition.get("min_unconfirmed_distributor_views"), chart_name=name
+    )
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -495,6 +632,11 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
     # repo; run `python run.py pull` first for the latest pushed state.
     conn = db.get_connection()
     try:
+        patterns_by_genre, channels_by_genre = catalog._confirmed_artists(conn)
+        artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
+        artist_channels = channels_by_genre.get(genre, {})
+        excluded_index = catalog._excluded_artist_index(genre)
+
         # Refresh view_snapshots for the candidate pool before reading it,
         # so a chart run following an incomplete or skipped `sync` still has
         # current view data instead of zero. Narrowed to a candidate pool
@@ -503,13 +645,18 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
         candidate_ids = _candidate_video_ids(
             conn, genre, limit, published_within_days, required_video_kinds,
             latest_release_date_only=latest_release_date_only,
+            min_unconfirmed_distributor_views=min_unconfirmed_distributor_views,
+            artist_index=artist_index,
+            excluded_index=excluded_index,
+            verify_live=verify_live,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
         snapshot.take_snapshot(video_ids=candidate_ids)
 
         groups = _eligible_groups(
-            _video_rows(conn, genre), published_within_days, required_video_kinds, latest_release_date_only,
+            _video_rows(conn, genre), published_within_days, required_video_kinds,
+            latest_release_date_only=False,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the
@@ -525,25 +672,43 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
             if e is not None
         ]
 
-        if metric == "newest":
-            entries.sort(key=lambda e: e["published_at"], reverse=True)
-        elif metric == "cumulative":
-            entries.sort(key=lambda e: e["cumulative"], reverse=True)
-        elif metric == "gained":
-            entries = [e for e in entries if e["gained"] is not None]
-            entries.sort(key=lambda e: e["gained"], reverse=True)
-        else:
+        if metric not in ("newest", "cumulative", "gained"):
             raise ValueError(f"Unknown chart metric: {metric!r}")
 
-        patterns_by_genre, channels_by_genre = catalog._confirmed_artists(conn)
-        artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
-        artist_channels = channels_by_genre.get(genre, {})
+        entries = [
+            e for e in entries
+            if not _is_excluded_song_group(e["members"], excluded_index)
+        ]
+        if min_unconfirmed_distributor_views:
+            entries = [
+                e for e in entries
+                if e["cumulative"] >= min_unconfirmed_distributor_views
+                or _is_confirmed_song_group(e["members"], artist_index)
+            ]
+        if metric == "gained":
+            entries = [e for e in entries if e["gained"] is not None]
 
-        selected = (
-            _verify_live_entries(entries, limit, views_by_id, required_video_kinds)
-            if verify_live
-            else (entries[:limit] if limit > 0 else [])
-        )
+        if latest_release_date_only and verify_live:
+            selected = []
+            if limit > 0 and entries:
+                by_date: dict[str, list[dict]] = {}
+                for entry in entries:
+                    by_date.setdefault(entry["published_at"][:10], []).append(entry)
+                for release_day in sorted(by_date, reverse=True):
+                    date_entries = _sort_chart_entries(by_date[release_day], metric)
+                    selected = _verify_live_entries(date_entries, limit, views_by_id, required_video_kinds)
+                    if selected:
+                        break
+        else:
+            if latest_release_date_only and entries:
+                latest_date = max(e["published_at"][:10] for e in entries)
+                entries = [e for e in entries if e["published_at"][:10] == latest_date]
+            entries = _sort_chart_entries(entries, metric)
+            selected = (
+                _verify_live_entries(entries, limit, views_by_id, required_video_kinds)
+                if verify_live
+                else (entries[:limit] if limit > 0 else [])
+            )
 
         results = []
         for entry in selected:

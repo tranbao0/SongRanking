@@ -175,27 +175,47 @@ class ManualChannelFlagsTest(unittest.TestCase):
             discovery.sync_channels(["kpop"])
 
         rows = {
-            r["channel_id"]: (r["display_name"], r["is_shared"], r["require_confirmed_artist"])
+            r["channel_id"]: (
+                r["display_name"],
+                r["is_shared"],
+                r["require_confirmed_artist"],
+                r["open_distributor"],
+            )
             for r in self.conn.execute(
-                "SELECT channel_id, display_name, is_shared, require_confirmed_artist FROM channels"
+                "SELECT channel_id, display_name, is_shared, require_confirmed_artist, open_distributor "
+                "FROM channels"
             )
         }
 
-        gated_shared = {
+        gated_curated = {
             "UC3IZKseVpdzPSBaWxBxundA": "HYBE LABELS",
             "UC5BMQOsAB8hKUyHu9KI6yig": "KBS WORLD TV",
             "UCesY-UN9tgibpFJ-lw3y_1A": "Music Universe K-909",
             "UCZECMCJJJE47ei170XCXgdA": "FNCEnt",
+        }
+        for cid, name in gated_curated.items():
+            self.assertEqual(rows.get(cid), (name, 1, 1, 0), cid)
+
+        gated_open_distributors = {
             "UCLvhr40dgoBcV4XBlOhauNw": "Warner Music Korea",
             "UCpmctTnUfbeoycGhieZQAmw": "DanalEntertainment",
             "UCnhZuoNcL89qNax7YlWvavQ": "Mirrorball Music",
             "UCNS7BQ7gEJxTbEDsffsGqkg": "POCLANOS",
         }
-        for cid, name in gated_shared.items():
-            self.assertEqual(rows.get(cid), (name, 1, 1), cid)
+        for cid, name in gated_open_distributors.items():
+            self.assertEqual(rows.get(cid), (name, 1, 1, 1), cid)
 
-        open_shared = {
+        open_distributors = {
             "UCweOkPb1wVVH0Q0Tlj4a5Pw": "1theK",
+            "UC_pwIXKXNm5KGhdEVzmY60A": "Stone Music Entertainment",
+            "UCd-OrgPLrnQiQBcq19j5oEQ": "GENIE MUSIC",
+            "UC9PVYlrwFSlqG7w8TDsqRvQ": "SUPER SOUND Bugs!",
+            "UCxOZuUWuWhnsJqnlTcLlSYg": "VLENDING",
+        }
+        for cid, name in open_distributors.items():
+            self.assertEqual(rows.get(cid), (name, 1, 0, 1), cid)
+
+        curated_shared = {
             "UCEf_Bc-KVd7onSeifS3py9g": "SMTOWN",
             "UCaO6TYtlC8U5ttz62hTrZgg": "JYP Entertainment",
             "UCYDmx2Sfpnaxg488yBpZIGg": "Starship Entertainment",
@@ -203,10 +223,6 @@ class ManualChannelFlagsTest(unittest.TestCase):
             "UC3lz95UPhKJW1aS3_za6SuQ": "Cube Entertainment",
             "UCoQIdt0bWPv3-_xuybJvTjQ": "Woollim Entertainment",
             "UCwW6D9G9hegNPKYrQ0zivvQ": "Antenna",
-            "UC_pwIXKXNm5KGhdEVzmY60A": "Stone Music Entertainment",
-            "UCd-OrgPLrnQiQBcq19j5oEQ": "GENIE MUSIC",
-            "UC9PVYlrwFSlqG7w8TDsqRvQ": "SUPER SOUND Bugs!",
-            "UCxOZuUWuWhnsJqnlTcLlSYg": "VLENDING",
             "UCg8ZzloDPTrOiGztK0C9txQ": "THEBLACKLABEL",
             "UCAkWpyeieFjzS7GzSJMArhQ": "Brand New Music",
             "UCprCY6XHC6L0kFJb4zeiCwQ": "AMOEBACULTURE",
@@ -218,10 +234,14 @@ class ManualChannelFlagsTest(unittest.TestCase):
             "UCDXkn3VPpnQzWN6Xx3OgVQQ": "DSPmedia",
             "UCQi67q4kGdmnJaRzX81uK5g": "YG Entertainment",
         }
-        for cid, name in open_shared.items():
-            self.assertEqual(rows.get(cid), (name, 1, 0), cid)
+        for cid, name in curated_shared.items():
+            self.assertEqual(rows.get(cid), (name, 1, 0, 0), cid)
 
-        self.assertEqual(rows.get("UChXC6ok0LaZIpf-50SIFf0Q"), ("ARTMS", 0, 0))
+        expected_open_ids = set(gated_open_distributors) | set(open_distributors)
+        actual_open_ids = {cid for cid, vals in rows.items() if vals[3] == 1}
+        self.assertEqual(actual_open_ids, expected_open_ids)
+
+        self.assertEqual(rows.get("UChXC6ok0LaZIpf-50SIFf0Q"), ("ARTMS", 0, 0, 0))
         self.assertNotIn("UCkN6oIPrS-ovf5AU9BD7KCg", rows)
 
         excluded = discovery._excluded_channel_ids("kpop")
@@ -252,14 +272,55 @@ class ManualChannelFlagsTest(unittest.TestCase):
         changed = discovery.apply_manual_shared_flags(legacy, ["kpop"])
         self.assertEqual(changed, 2)
         flags = {
-            r[0]: (r[1], r[2])
-            for r in legacy.execute("SELECT channel_id, is_shared, require_confirmed_artist FROM channels")
+            r[0]: (r[1], r[2], r[3])
+            for r in legacy.execute(
+                "SELECT channel_id, is_shared, require_confirmed_artist, open_distributor FROM channels"
+            )
         }
         self.assertEqual(flags, {
-            "UC3IZKseVpdzPSBaWxBxundA": (1, 1),
-            "UC_pwIXKXNm5KGhdEVzmY60A": (1, 0),
+            "UC3IZKseVpdzPSBaWxBxundA": (1, 1, 0),
+            "UC_pwIXKXNm5KGhdEVzmY60A": (1, 0, 1),
         })
         self.assertEqual(discovery.apply_manual_shared_flags(legacy, ["kpop"]), 0)
+
+    def test_excluded_artists_loads_kpop_yaml_and_supports_string_and_dict_entries(self):
+        import tempfile
+        from pathlib import Path
+
+        kpop_excluded = discovery.excluded_artists("kpop")
+        for expected in (
+            ("Bancha Bara", ("Bancha Bara", "반차바라")),
+            ("BANDEROUS", ("BANDEROUS", "밴더러스")),
+            ("SENTIMENTAL SQUAD", ("SENTIMENTAL SQUAD", "감성단속반")),
+            ("BARA", ("BARA",)),
+        ):
+            self.assertIn(expected, kpop_excluded)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "testgenre_exclude_artists.yaml").write_text(
+                "- Solo Name\n"
+                "- name: Dict Default\n"
+                "- name: Custom Terms\n"
+                "  match:\n"
+                "    - Custom Terms\n"
+                "    - 커스텀\n"
+                "    - '   '\n"
+                "- '   '\n"
+                "- name: ''\n"
+                "  match:\n"
+                "    - Ignored\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(discovery, "CHANNELS_DIR", tmp):
+                self.assertEqual(
+                    discovery.excluded_artists("testgenre"),
+                    [
+                        ("Solo Name", ("Solo Name",)),
+                        ("Dict Default", ("Dict Default",)),
+                        ("Custom Terms", ("Custom Terms", "커스텀")),
+                    ],
+                )
 
 
 if __name__ == "__main__":

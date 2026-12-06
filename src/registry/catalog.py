@@ -185,22 +185,27 @@ def _list_new_uploads(
 
 def _fetch_video_details(youtube, video_ids: list[str]) -> dict[str, dict]:
     """
-    {video_id: {"duration": seconds, "tags": [...]}} via
-    youtube_api.batch_fetch_metadata - the same chunked, concurrently-
-    fetched call snapshot.py uses for view counts. Sharing it means a
+    {video_id: {"duration": seconds, "tags": [...], "contains_synthetic_media": bool,
+    "description": str}} via youtube_api.batch_fetch_metadata - the same chunked,
+    concurrently-fetched call snapshot.py uses for view counts. Sharing it means a
     chunk turned away by the quota guard falls back to yt-dlp (bot-
     detection-paced - see metadata.py's _throttle) instead of this step
     ending the whole channel loop the moment quota runs out. `youtube` is
     unused because batch_fetch_metadata builds its own per-thread client.
-    Both duration and tags ride along on the same metadata fetch at no
-    extra quota cost.
+    Duration, tags, description, and synthetic-media status ride along on the
+    same metadata fetch at no extra quota cost.
     """
     if not video_ids:
         return {}
     url_by_id = {vid: f"https://www.youtube.com/watch?v={vid}" for vid in video_ids}
     fetched = batch_fetch_metadata(list(url_by_id.values()))
     return {
-        vid: {"duration": fetched[url]["duration"], "tags": fetched[url].get("tags", [])}
+        vid: {
+            "duration": fetched[url]["duration"],
+            "tags": fetched[url].get("tags", []),
+            "contains_synthetic_media": bool(fetched[url].get("contains_synthetic_media")),
+            "description": fetched[url].get("description") or "",
+        }
         for vid, url in url_by_id.items()
         if url in fetched
     }
@@ -335,6 +340,26 @@ def _confirmed_artists(conn):
     return patterns, channels_by_genre
 
 
+def _excluded_artist_index(genre: str):
+    entries = []
+    for raw_name, raw_terms in discovery.excluded_artists(genre):
+        name = normalize_text(raw_name).strip()
+        terms = tuple(
+            term for term in (normalize_text(t).strip() for t in raw_terms) if term
+        )
+        if name and terms:
+            entries.append((name, terms))
+    if not entries:
+        return song_grouping.build_artist_index([])
+    # Mark names as aliases so _ArtistIndex indexes multi-script match_terms for match_performer().
+    patterns = song_grouping.ArtistPatterns(
+        [(name, song_grouping.artist_pattern(name, terms)) for name, terms in entries],
+        aliases={name for name, _ in entries},
+        match_terms={name: terms for name, terms in entries},
+    )
+    return song_grouping.build_artist_index(patterns)
+
+
 def _grouping_context(conn, row, videos, shared_index, artist_channels, own_videos):
     channel_id = row["channel_id"]
     home_ids = artist_channels.get(normalize_text(row["display_name"]).strip(), []) if not row["is_shared"] else []
@@ -449,6 +474,7 @@ def _sync_channel(
     channel_statuses: dict[str, tuple[str | None, int | None]],
     artist_index_by_genre, no_artist_index, channels_by_genre,
     *, published_after: str | None = None, use_ai: bool = True,
+    excluded_artist_index_by_genre=None,
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
@@ -552,6 +578,19 @@ def _sync_channel(
             for upload in new_uploads:
                 (blocked if is_blocked_title(upload["title"], channel_name=channel_name) else candidates).append(upload)
 
+            excluded_index = (
+                (excluded_artist_index_by_genre or {}).get(row["genre"], no_artist_index)
+                if row["is_shared"] else no_artist_index
+            )
+            if row["is_shared"] and excluded_index:
+                kept = []
+                for upload in candidates:
+                    if excluded_index.match_performer(upload["title"]) is not None:
+                        blocked.append(upload)
+                    else:
+                        kept.append(upload)
+                candidates = kept
+
             if row["is_shared"] and row["require_confirmed_artist"]:
                 before = len(candidates)
                 candidates = [v for v in candidates if shared_index.match(v["title"]) is not None]
@@ -562,9 +601,12 @@ def _sync_channel(
             details = _fetch_video_details(youtube, [v["video_id"] for v in candidates])
             new_mvs = [
                 v for v in candidates
-                if is_valid_mv(
+                if not details.get(v["video_id"], {}).get("contains_synthetic_media")
+                and is_valid_mv(
                     v["title"], details.get(v["video_id"], {}).get("duration", 0),
                     channel_name=channel_name,
+                    tags=details.get(v["video_id"], {}).get("tags"),
+                    description=details.get(v["video_id"], {}).get("description"),
                 )
             ]
             new_mv_ids = {v["video_id"] for v in new_mvs}
@@ -695,6 +737,10 @@ def sync_videos(
             genre: song_grouping.build_artist_index(patterns)
             for genre, patterns in artist_patterns.items()
         }
+        excluded_artist_index_by_genre = {
+            genre: _excluded_artist_index(genre)
+            for genre in {row["genre"] for row in rows}
+        }
         no_artist_index = song_grouping.build_artist_index([])
         youtube = get_client()
         upserted = 0
@@ -732,6 +778,7 @@ def sync_videos(
                     conn, youtube, row, progress, manual_video_siblings, channel_statuses,
                     artist_index_by_genre, no_artist_index, channels_by_genre,
                     published_after=published_after, use_ai=use_ai,
+                    excluded_artist_index_by_genre=excluded_artist_index_by_genre,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")

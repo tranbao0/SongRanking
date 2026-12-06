@@ -1,5 +1,6 @@
 """Clean the local registry and keep a copy of its previous state."""
 
+import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -7,7 +8,7 @@ from datetime import datetime
 from itertools import groupby
 
 from registry import catalog, db, discovery, song_grouping
-from shared.mv_filter import is_blocked_title, is_explicitly_blocked_title
+from shared.mv_filter import contains_ai_music_marker, is_blocked_title, is_explicitly_blocked_title
 from shared.text_norm import normalize_text
 
 
@@ -48,19 +49,51 @@ def _legacy_uploads(conn):
     return uploads
 
 
+def _parse_tags(raw_tags) -> list[str]:
+    if not raw_tags:
+        return []
+    if isinstance(raw_tags, (list, tuple)):
+        return [t for t in raw_tags if isinstance(t, str)]
+    try:
+        parsed = json.loads(raw_tags)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [t for t in parsed if isinstance(t, str)]
+
+
 def _blocked_grouped_uploads(conn):
-    rows = conn.execute("""
-        SELECT v.video_id, v.channel_id, v.song_id, v.title, c.display_name
+    video_columns = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
+    channel_columns = {row[1] for row in conn.execute("PRAGMA table_info(channels)")}
+    tags_column = "v.tags" if "tags" in video_columns else "NULL AS tags"
+    shared_column = "c.is_shared" if "is_shared" in channel_columns else "0 AS is_shared"
+    rows = conn.execute(f"""
+        SELECT v.video_id, v.channel_id, v.song_id, v.title, {tags_column},
+               c.display_name, c.genre, {shared_column}
         FROM videos v
         JOIN channels c ON c.channel_id = v.channel_id
         WHERE v.song_id IS NOT NULL AND c.source != 'manual_video'
         ORDER BY v.video_id
     """)
+    excluded_indexes = {}
     uploads = []
     for row in rows:
         title = normalize_text(row["title"])
-        if is_explicitly_blocked_title(title, channel_name=row["display_name"]):
+        tags = _parse_tags(row["tags"])
+        if (
+            is_explicitly_blocked_title(title, channel_name=row["display_name"])
+            or contains_ai_music_marker(title, tags=tags)
+        ):
             uploads.append({**dict(row), "title": title})
+            continue
+        if row["is_shared"]:
+            genre = row["genre"]
+            if genre not in excluded_indexes:
+                excluded_indexes[genre] = catalog._excluded_artist_index(genre)
+            excluded_index = excluded_indexes[genre]
+            if excluded_index and excluded_index.match_performer(title) is not None:
+                uploads.append({**dict(row), "title": title})
     return uploads
 
 
@@ -146,6 +179,8 @@ def _preview_cleanup(conn):
         conn.execute(db._ADD_SHARED_FLAG)
     if "require_confirmed_artist" not in columns:
         conn.execute(db._ADD_REQUIRE_CONFIRMED_ARTIST_FLAG)
+    if "open_distributor" not in columns:
+        conn.execute(db._ADD_OPEN_DISTRIBUTOR_FLAG)
     removed_channels = _purge_excluded_channels(conn)
     blocked_grouped = _blocked_grouped_uploads(conn)
     _excise_blocked_grouped(conn, blocked_grouped, "preview")

@@ -54,6 +54,7 @@ def _manual_channels(genre: str) -> list[dict]:
             "source":                   "manual",
             "is_shared":                int(bool(e.get("shared"))),
             "require_confirmed_artist": int(bool(e.get("require_confirmed_artist"))),
+            "open_distributor":         int(bool(e.get("open_distributor"))),
             "source_ref":               None,
             "added_date":               date.today().isoformat(),
         }
@@ -69,28 +70,34 @@ def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
         (entry["genre"], entry["channel_id"]): (
             entry["is_shared"],
             entry["require_confirmed_artist"],
+            entry["open_distributor"],
         )
         for genre in genres for entry in _manual_channels(genre)
     }
     columns = {row[1] for row in conn.execute("PRAGMA table_info(channels)")}
     has_shared = "is_shared" in columns
     has_require = "require_confirmed_artist" in columns
+    has_open = "open_distributor" in columns
     shared_column = "is_shared" if has_shared else "0"
     require_column = "require_confirmed_artist" if has_require else "0"
+    open_column = "open_distributor" if has_open else "0"
     updates = []
-    for genre, channel_id, shared, require in conn.execute(
-        f"SELECT genre, channel_id, {shared_column}, {require_column} FROM channels"
+    for genre, channel_id, shared, require, open_dist in conn.execute(
+        f"SELECT genre, channel_id, {shared_column}, {require_column}, {open_column} FROM channels"
     ):
-        target = flags.get((genre, channel_id), (shared, require))
-        if target != (shared, require):
-            updates.append((target[0], target[1], channel_id))
+        target = flags.get((genre, channel_id), (shared, require, open_dist))
+        if target != (shared, require, open_dist):
+            updates.append((target[0], target[1], target[2], channel_id))
     if updates and not preview:
         if not has_shared:
             conn.execute(db._ADD_SHARED_FLAG)
         if not has_require:
             conn.execute(db._ADD_REQUIRE_CONFIRMED_ARTIST_FLAG)
+        if not has_open:
+            conn.execute(db._ADD_OPEN_DISTRIBUTOR_FLAG)
         conn.executemany(
-            "UPDATE channels SET is_shared = ?, require_confirmed_artist = ? WHERE channel_id = ?",
+            "UPDATE channels SET is_shared = ?, require_confirmed_artist = ?, open_distributor = ? "
+            "WHERE channel_id = ?",
             updates,
         )
     return len(updates)
@@ -99,6 +106,26 @@ def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
 def _excluded_channel_ids(genre: str) -> set[str]:
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_exclude.yaml")
     return {e["channel_id"] if isinstance(e, dict) else e for e in entries}
+
+
+def excluded_artists(genre: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Return (artist_name, match_terms) tuples from `<genre>_exclude_artists.yaml`."""
+    entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_exclude_artists.yaml")
+    excluded: list[tuple[str, tuple[str, ...]]] = []
+    for raw in entries:
+        if isinstance(raw, dict):
+            name = str(raw.get("name") or "").strip()
+            raw_terms = raw.get("match")
+            if raw_terms is None:
+                terms = (name,) if name else ()
+            else:
+                terms = tuple(str(t).strip() for t in raw_terms if str(t).strip())
+        else:
+            name = str(raw or "").strip()
+            terms = (name,) if name else ()
+        if name and terms:
+            excluded.append((name, terms))
+    return excluded
 
 
 def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -158,6 +185,7 @@ def discover_genre(genre: str) -> list[dict]:
             "source":                   "manual_video",
             "is_shared":                0,
             "require_confirmed_artist": 0,
+            "open_distributor":         0,
             "source_ref":               None,
             "added_date":               date.today().isoformat(),
         })
@@ -167,6 +195,7 @@ def discover_genre(genre: str) -> list[dict]:
             **entry,
             "is_shared": 0,
             "require_confirmed_artist": 0,
+            "open_distributor": 0,
         }
     for entry in _manual_channels(genre):
         merged[entry["channel_id"]] = entry  # manual overrides everything
@@ -261,6 +290,7 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                     **channel,
                     "is_shared": int(bool(channel.get("is_shared"))),
                     "require_confirmed_artist": int(bool(channel.get("require_confirmed_artist"))),
+                    "open_distributor": int(bool(channel.get("open_distributor"))),
                 }
                 for channel in channels
             ]
@@ -268,11 +298,11 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                 """
                 INSERT INTO channels (
                     channel_id, genre, display_name, source, source_ref, added_date,
-                    is_shared, require_confirmed_artist
+                    is_shared, require_confirmed_artist, open_distributor
                 )
                 VALUES (
                     :channel_id, :genre, :display_name, :source, :source_ref, :added_date,
-                    :is_shared, :require_confirmed_artist
+                    :is_shared, :require_confirmed_artist, :open_distributor
                 )
                 ON CONFLICT(channel_id) DO UPDATE SET
                     genre=excluded.genre,
@@ -280,7 +310,8 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                     source=excluded.source,
                     source_ref=excluded.source_ref,
                     is_shared=excluded.is_shared,
-                    require_confirmed_artist=excluded.require_confirmed_artist
+                    require_confirmed_artist=excluded.require_confirmed_artist,
+                    open_distributor=excluded.open_distributor
                 """,
                 rows,
             )

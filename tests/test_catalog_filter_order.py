@@ -377,6 +377,133 @@ class SharedGateAndBoundedSyncTest(unittest.TestCase):
 
         self.assertEqual(added, 1)
 
+    def test_excluded_artists_on_shared_channel_are_rejected_before_duration_fetch(self):
+        uploads = [
+            {
+                "video_id": "excl_en_ko",
+                "title": "[MV] Bancha Bara(반차바라) - Worked on My Machine(내 로컬에선 됐는데)",
+                "published_at": "2026-12-02T03:00:13Z",
+            },
+            {
+                "video_id": "excl_ko",
+                "title": "반차바라 - 새 노래 Official MV",
+                "published_at": "2026-12-02T04:00:00Z",
+            },
+            {
+                "video_id": "excl_banderous",
+                "title": "[MV] BANDEROUS(밴더러스) - Track Official MV",
+                "published_at": "2026-12-02T04:15:00Z",
+            },
+            {
+                "video_id": "excl_banderous_ko",
+                "title": "밴더러스 - 노래 Official MV",
+                "published_at": "2026-12-02T04:20:00Z",
+            },
+            {
+                "video_id": "excl_sentimental",
+                "title": "SENTIMENTAL SQUAD(감성단속반) - Track Official MV",
+                "published_at": "2026-12-02T04:30:00Z",
+            },
+            {
+                "video_id": "excl_sentimental_ko",
+                "title": "감성단속반 - 노래 Official MV",
+                "published_at": "2026-12-02T04:35:00Z",
+            },
+            {
+                "video_id": "excl_bara",
+                "title": "BARA - 광명진언 Mantra of Light (Jazz Ver.) Official M/V",
+                "published_at": "2026-12-02T05:00:00Z",
+            },
+            {
+                "video_id": "keep_bara_bam",
+                "title": "[MV] OH MY GIRL(오마이걸) _ Bara Bam(바라밤)",
+                "published_at": "2026-12-02T05:30:00Z",
+            },
+            {
+                "video_id": "keep_bara_pipe",
+                "title": "[MV] OH MY GIRL | Bara Bam",
+                "published_at": "2026-12-02T05:35:00Z",
+            },
+            {
+                "video_id": "keep_bara_space",
+                "title": "[MV] OH MY GIRL Bara Bam",
+                "published_at": "2026-12-02T05:40:00Z",
+            },
+            {
+                "video_id": "keep_bts",
+                "title": "BTS - Dynamite Official MV",
+                "published_at": "2026-12-02T06:00:00Z",
+            },
+        ]
+        fetched = []
+
+        def _fake_details(youtube, video_ids):
+            fetched.extend(video_ids)
+            return {
+                vid: {"duration": 200, "tags": [], "contains_synthetic_media": False}
+                for vid in video_ids
+            }
+
+        with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses",
+                               return_value={"UC_dist": ("PL_dist", 20)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_dist"], use_ai=False)
+
+        self.assertEqual(added, 4)
+        self.assertEqual(fetched, ["keep_bara_bam", "keep_bara_pipe", "keep_bara_space", "keep_bts"])
+        video_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertEqual(video_ids, {"keep_bara_bam", "keep_bara_pipe", "keep_bara_space", "keep_bts"})
+        rejected_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertEqual(
+            rejected_ids,
+            {
+                "excl_en_ko", "excl_ko", "excl_banderous", "excl_banderous_ko",
+                "excl_sentimental", "excl_sentimental_ko", "excl_bara",
+            },
+        )
+
+    def test_synthetic_media_and_ai_tagged_uploads_are_rejected_into_rejected_videos(self):
+        uploads = [
+            {"video_id": "clean_mv", "title": "BTS - Dynamite Official MV", "published_at": "2026-12-02T00:00:00Z"},
+            {"video_id": "synth_mv", "title": "Act A - Synthetic Official MV", "published_at": "2026-12-02T01:00:00Z"},
+            {"video_id": "suno_tag", "title": "Act B - Tagged Official MV", "published_at": "2026-12-02T02:00:00Z"},
+            {"video_id": "ko_tag", "title": "Act D - Korean Tagged Official MV", "published_at": "2026-12-02T02:30:00Z"},
+            {"video_id": "desc_ai", "title": "Act E - Disclosed Official MV", "published_at": "2026-12-02T02:45:00Z"},
+            {"video_id": "ai_title", "title": "Act C - Song AI MV", "published_at": "2026-12-02T03:00:00Z"},
+        ]
+        fetched = []
+
+        def _fake_details(youtube, video_ids):
+            fetched.extend(video_ids)
+            return {
+                "clean_mv": {"duration": 200, "tags": ["kpop"], "contains_synthetic_media": False, "description": ""},
+                "synth_mv": {"duration": 200, "tags": [], "contains_synthetic_media": True, "description": ""},
+                "suno_tag": {"duration": 200, "tags": ["Suno"], "contains_synthetic_media": False, "description": ""},
+                "ko_tag": {"duration": 200, "tags": ["수노"], "contains_synthetic_media": False, "description": ""},
+                "desc_ai": {
+                    "duration": 200, "tags": [], "contains_synthetic_media": False,
+                    "description": "이 곡은 수노(Suno)로 만들었고 직접 편집했습니다.",
+                },
+            }
+
+        with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses",
+                               return_value={"UC_dist": ("PL_dist", 25)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", side_effect=_fake_details), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+            added = catalog.sync_videos(["UC_dist"], use_ai=False)
+
+        self.assertEqual(added, 1)
+        self.assertEqual(fetched, ["clean_mv", "synth_mv", "suno_tag", "ko_tag", "desc_ai"])
+        video_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertEqual(video_ids, {"clean_mv"})
+        rejected_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertEqual(rejected_ids, {"synth_mv", "suno_tag", "ko_tag", "desc_ai", "ai_title"})
+
 
 if __name__ == "__main__":
     unittest.main()

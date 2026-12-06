@@ -56,6 +56,8 @@ def fetch_metadata(url):
         # docstring for why this rides along rather than costing a
         # separate fetch, and why it's never used to decide a match itself.
         "tags": data.get("tags") or [],
+        "description": data.get("description") or "",
+        "contains_synthetic_media": bool(data.get("contains_synthetic_media")),
     }
 
 
