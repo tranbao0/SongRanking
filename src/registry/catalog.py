@@ -34,12 +34,13 @@ never MV-filtered, and is handled by _sync_manual_video_channel instead -
 see that function's docstring.
 """
 
+import hashlib
 import json
 import re
 from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
-from shared import api_budget, shutdown
+from shared import api_budget, metadata, shutdown
 from shared.mv_filter import is_blocked_title, is_valid_mv
 from shared.text_norm import normalize_text
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
@@ -261,15 +262,29 @@ def _is_quota_error(error) -> bool:
     return any(r in reason for r in _QUOTA_REASONS)
 
 
-def _mark_synced(conn, channel_id: str, video_count: int | None) -> None:
+def _mark_synced(
+    conn,
+    channel_id: str,
+    video_count: int | None,
+    *,
+    confirmed_artist_digest: str | None = None,
+    update_digest: bool = False,
+) -> None:
     """
     Record that this channel is done for now. Storing the count is what
     makes the next run cost one unit for it instead of a full walk.
     """
-    conn.execute(
-        "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
-        (datetime.now().isoformat(), video_count, channel_id),
-    )
+    if update_digest:
+        conn.execute(
+            "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ?, "
+            "confirmed_artist_digest = ? WHERE channel_id = ?",
+            (datetime.now().isoformat(), video_count, confirmed_artist_digest, channel_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
+            (datetime.now().isoformat(), video_count, channel_id),
+        )
     conn.commit()
 
 
@@ -346,6 +361,24 @@ def _confirmed_artists(conn):
         for genre, artists in channels_by_genre.items()
     }
     return patterns, channels_by_genre
+
+
+def _confirmed_artist_digest(patterns) -> str:
+    aliases = getattr(patterns, "aliases", frozenset())
+    performer_only = getattr(patterns, "performer_only_aliases", frozenset())
+    match_terms = getattr(patterns, "match_terms", {})
+    by_name = {}
+    for name, _ in patterns:
+        terms = match_terms.get(name)
+        by_name[name] = (
+            name,
+            name in aliases,
+            name in performer_only,
+            list(terms) if terms else None,
+        )
+    entries = [by_name[name] for name in sorted(by_name)]
+    payload = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _excluded_artist_index(genre: str):
@@ -577,6 +610,8 @@ def _sync_channel(
     artist_index_by_genre, no_artist_index, channels_by_genre,
     *, published_after: str | None = None, use_ai: bool = True,
     excluded_artist_index_by_genre=None,
+    confirmed_artist_digest_by_genre: dict[str, str] | None = None,
+    empty_artist_digest: str | None = None,
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
@@ -616,6 +651,19 @@ def _sync_channel(
             print(f"  {progress} {channel_id}: no uploads playlist (channel deleted/private?), skipping")
             return 0
 
+        is_gated_shared = bool(row["is_shared"] and row["require_confirmed_artist"])
+        current_digest = None
+        if is_gated_shared:
+            if confirmed_artist_digest_by_genre is None:
+                patterns_by_genre, _ = _confirmed_artists(conn)
+                confirmed_artist_digest_by_genre = {
+                    genre: _confirmed_artist_digest(patterns)
+                    for genre, patterns in patterns_by_genre.items()
+                }
+            if empty_artist_digest is None:
+                empty_artist_digest = _confirmed_artist_digest(())
+            current_digest = confirmed_artist_digest_by_genre.get(row["genre"], empty_artist_digest)
+
         if video_count == 0:
             # A channel that has never published anything still
             # reports an uploads playlist ID, but that playlist
@@ -623,7 +671,11 @@ def _sync_channel(
             # the count so the unchanged-channel check below skips
             # it for one unit next time.
             print(f"  {progress} {channel_id}: no uploads yet, skipping")
-            _mark_synced(conn, channel_id, video_count)
+            _mark_synced(
+                conn, channel_id, video_count,
+                confirmed_artist_digest=current_digest,
+                update_digest=(published_after is None and is_gated_shared),
+            )
             return 0
 
         def _sync_overrides() -> int:
@@ -639,7 +691,17 @@ def _sync_channel(
         backfill_shared = bool(
             published_after and row["is_shared"] and not row["require_confirmed_artist"]
         )
-        if not backfill_shared and video_count is not None and video_count == row["last_known_video_count"]:
+        backfill_confirmed_artists = bool(
+            published_after is None
+            and is_gated_shared
+            and row["confirmed_artist_digest"] != current_digest
+        )
+        if (
+            not backfill_shared
+            and not backfill_confirmed_artists
+            and video_count is not None
+            and video_count == row["last_known_video_count"]
+        ):
             pinned_added = _sync_overrides()
             conn.execute(
                 "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
@@ -657,6 +719,8 @@ def _sync_channel(
 
         if backfill_shared and video_count == row["last_known_video_count"]:
             print(f"  {progress} {channel_id}: backfilling shared uploads since {published_after}...")
+        elif backfill_confirmed_artists and video_count == row["last_known_video_count"]:
+            print(f"  {progress} {channel_id}: confirmed-artist roster changed, backfilling uploads...")
         else:
             print(f"  {progress} {channel_id}: video count changed "
                   f"({row['last_known_video_count']} -> {video_count}), walking new uploads...")
@@ -670,7 +734,7 @@ def _sync_channel(
         )
         artist_channels = channels_by_genre.get(row["genre"], {})
 
-        stop_on_known = not backfill_shared
+        stop_on_known = not (backfill_shared or backfill_confirmed_artists)
         if published_after is not None or not stop_on_known:
             new_uploads = _list_new_uploads(
                 youtube, playlist_id, known_ids,
@@ -691,6 +755,7 @@ def _sync_channel(
                 new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]
         new_mvs = []
         rejected = []
+        details_complete = True
         if new_uploads:
             # Every rejection that needs only the title runs before
             # any duration is fetched. Durations cost a quota unit
@@ -729,9 +794,17 @@ def _sync_channel(
                     print(f"    filtered {before - len(candidates)} video(s) not matching a "
                           f"confirmed {row['genre']} artist on the shared channel")
 
+            metadata.clear_last_lookup_errors()
             details = _fetch_video_details(youtube, [v["video_id"] for v in candidates])
+            lookup_incomplete = bool(metadata.get_last_lookup_errors()) or shutdown.requested()
+            unresolved_ids = (
+                {v["video_id"] for v in candidates if v["video_id"] not in details}
+                if lookup_incomplete else set()
+            )
+            details_complete = not lookup_incomplete
+            resolved_candidates = [v for v in candidates if v["video_id"] not in unresolved_ids]
             new_mvs = [
-                v for v in candidates
+                v for v in resolved_candidates
                 if not details.get(v["video_id"], {}).get("contains_synthetic_media")
                 and is_valid_mv(
                     v["title"], details.get(v["video_id"], {}).get("duration", 0),
@@ -741,10 +814,20 @@ def _sync_channel(
                 )
             ]
             new_mv_ids = {v["video_id"] for v in new_mvs}
-            duration_rejected = [v for v in candidates if v["video_id"] not in new_mv_ids]
+            duration_rejected = [v for v in resolved_candidates if v["video_id"] not in new_mv_ids]
 
             # Recording rejected IDs makes them pagination markers for the next sync.
             rejected = blocked + duration_rejected
+            if not details_complete and stop_on_known and unresolved_ids:
+                # Hold back uploads at or newer than the oldest unresolved upload so
+                # incremental pagination reaches it on the next sync.
+                oldest_unresolved_idx = max(
+                    i for i, upload in enumerate(new_uploads)
+                    if upload["video_id"] in unresolved_ids
+                )
+                held_back_ids = {u["video_id"] for u in new_uploads[:oldest_unresolved_idx + 1]}
+                new_mvs = [v for v in new_mvs if v["video_id"] not in held_back_ids]
+                rejected = [v for v in rejected if v["video_id"] not in held_back_ids]
 
         new_video_dicts = [
             {
@@ -773,10 +856,23 @@ def _sync_channel(
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
-        conn.execute(
-            "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
-            (datetime.now().isoformat(), video_count, channel_id),
-        )
+        walk_complete = details_complete and not shutdown.requested()
+        if walk_complete and published_after is None and is_gated_shared:
+            conn.execute(
+                "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ?, "
+                "confirmed_artist_digest = ? WHERE channel_id = ?",
+                (datetime.now().isoformat(), video_count, current_digest, channel_id),
+            )
+        elif walk_complete:
+            conn.execute(
+                "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
+                (datetime.now().isoformat(), video_count, channel_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
+                (datetime.now().isoformat(), channel_id),
+            )
         conn.commit()
         # Run after the normal walk so an older pinned video never stops pagination early.
         pinned_added = _sync_overrides()
@@ -842,7 +938,7 @@ def sync_videos(
     try:
         query = (
             "SELECT channel_id, genre, display_name, source, is_shared, "
-            "require_confirmed_artist, last_known_video_count FROM channels"
+            "require_confirmed_artist, last_known_video_count, confirmed_artist_digest FROM channels"
         )
         clauses: list = []
         params: list = []
@@ -871,6 +967,11 @@ def sync_videos(
             genre: song_grouping.build_artist_index(patterns)
             for genre, patterns in artist_patterns.items()
         }
+        confirmed_artist_digest_by_genre = {
+            genre: _confirmed_artist_digest(patterns)
+            for genre, patterns in artist_patterns.items()
+        }
+        empty_artist_digest = _confirmed_artist_digest(())
         excluded_artist_index_by_genre = {
             genre: _excluded_artist_index(genre)
             for genre in {row["genre"] for row in rows}
@@ -920,6 +1021,8 @@ def sync_videos(
                     artist_index_by_genre, no_artist_index, channels_by_genre,
                     published_after=published_after, use_ai=use_ai,
                     excluded_artist_index_by_genre=excluded_artist_index_by_genre,
+                    confirmed_artist_digest_by_genre=confirmed_artist_digest_by_genre,
+                    empty_artist_digest=empty_artist_digest,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")
