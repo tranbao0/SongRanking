@@ -26,8 +26,55 @@ class ManualVideosParsingTest(unittest.TestCase):
         with mock.patch.object(discovery, "_load_yaml_list", return_value=entries):
             result = discovery.manual_videos("kpop")
         self.assertEqual(result, [
-            {"video_id": "vid1", "channel_id": "UC_studio", "genre": "kpop", "display_name": "Song A"},
-            {"video_id": "vid2", "channel_id": "UC_studio", "genre": "kpop", "display_name": "vid2"},
+            {
+                "video_id": "vid1", "channel_id": "UC_studio", "genre": "kpop", "display_name": "Song A",
+                "artist": None, "anchor_channel_id": None, "channel_display_name": None,
+            },
+            {
+                "video_id": "vid2", "channel_id": "UC_studio", "genre": "kpop", "display_name": "vid2",
+                "artist": None, "anchor_channel_id": None, "channel_display_name": None,
+            },
+        ])
+
+    def test_parses_optional_metadata_and_strips_blanks(self):
+        entries = [
+            {
+                "video_id": "vid1",
+                "channel_id": "UC_collab",
+                "display_name": "Collab Song",
+                "artist": "  Rosé  ",
+                "anchor_channel_id": "  UC_rose  ",
+                "channel_display_name": "  Bruno Mars  ",
+            },
+            {
+                "video_id": "vid2",
+                "channel_id": "UC_collab",
+                "artist": "   ",
+                "anchor_channel_id": "",
+                "channel_display_name": " ",
+            },
+        ]
+        with mock.patch.object(discovery, "_load_yaml_list", return_value=entries):
+            result = discovery.manual_videos("kpop")
+        self.assertEqual(result, [
+            {
+                "video_id": "vid1",
+                "channel_id": "UC_collab",
+                "genre": "kpop",
+                "display_name": "Collab Song",
+                "artist": "Rosé",
+                "anchor_channel_id": "UC_rose",
+                "channel_display_name": "Bruno Mars",
+            },
+            {
+                "video_id": "vid2",
+                "channel_id": "UC_collab",
+                "genre": "kpop",
+                "display_name": "vid2",
+                "artist": None,
+                "anchor_channel_id": None,
+                "channel_display_name": None,
+            },
         ])
 
     def test_no_file_yields_no_entries(self):
@@ -74,6 +121,45 @@ class DiscoverGenrePinnedChannelTest(unittest.TestCase):
              mock.patch.object(discovery, "_excluded_channel_ids", return_value={"UC_studio"}):
             result = discovery.discover_genre("kpop")
         self.assertEqual(result, [])
+
+    def test_explicit_channel_display_name_wins_even_on_later_entry(self):
+        pinned = [
+            {"video_id": "vid1", "channel_id": "UC_studio", "genre": "kpop", "display_name": "HUNTR/X - Golden"},
+            {
+                "video_id": "vid2",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "HUNTR/X - Takedown",
+                "channel_display_name": "Sony Pictures Animation",
+            },
+            {
+                "video_id": "vid3",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "Saja Boys - Soda Pop",
+                "channel_display_name": "Later Override Ignored",
+            },
+        ]
+        with mock.patch.object(discovery, "manual_videos", return_value=pinned), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]), \
+             mock.patch.object(discovery, "_manual_channels", return_value=[]), \
+             mock.patch.object(discovery, "_excluded_channel_ids", return_value=set()):
+            result = discovery.discover_genre("kpop")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["display_name"], "Sony Pictures Animation")
+
+    def test_omitting_channel_display_name_preserves_pinned_video_fallback(self):
+        pinned = [
+            {"video_id": "vid1", "channel_id": "UC_studio", "genre": "kpop", "display_name": "Song A"},
+            {"video_id": "vid2", "channel_id": "UC_studio", "genre": "kpop", "display_name": "Song B"},
+        ]
+        with mock.patch.object(discovery, "manual_videos", return_value=pinned), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]), \
+             mock.patch.object(discovery, "_manual_channels", return_value=[]), \
+             mock.patch.object(discovery, "_excluded_channel_ids", return_value=set()):
+            result = discovery.discover_genre("kpop")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["display_name"], "Song A (pinned video only)")
 
 
 class _FakeVideosResource:
@@ -181,6 +267,218 @@ class SyncManualVideoChannelTest(unittest.TestCase):
 
         self.assertIn("studio_upload", captured["existing_video_ids"])
 
+    def test_bruno_mars_apt_joins_rose_existing_song_in_tier_one(self):
+        add_channel(self.conn, "UCBo1hnzxV9rz3WVsv__Rn1g", "kpop", "Rosé", "wikidata")
+        add_channel(self.conn, "UCoUM-UJ7rirJYP8CQ0EIaHA", "kpop", "Bruno Mars", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (7826, 'UCBo1hnzxV9rz3WVsv__Rn1g', 'ROSÉ & Bruno Mars - APT. (Official Music Video)', '2026-01-01')"
+        )
+        add_video(
+            self.conn, "ekr2nIex040", "UCBo1hnzxV9rz3WVsv__Rn1g",
+            title="ROSÉ & Bruno Mars - APT. (Official Music Video)", song_id=7826,
+        )
+        self.conn.commit()
+
+        for with_artist in (True, False):
+            with self.subTest(with_artist=with_artist):
+                self.conn.execute("DELETE FROM videos WHERE video_id = '8Ebqe2Dbzls'")
+                self.conn.execute("DELETE FROM songs WHERE song_id != 7826")
+                self.conn.commit()
+                entry = {
+                    "video_id": "8Ebqe2Dbzls",
+                    "channel_id": "UCoUM-UJ7rirJYP8CQ0EIaHA",
+                    "genre": "kpop",
+                    "display_name": "ROSÉ & Bruno Mars - APT. (Official Lyric Video)",
+                }
+                if with_artist:
+                    entry["artist"] = "Rosé"
+                youtube = _fake_youtube({
+                    "8Ebqe2Dbzls": {
+                        "title": "ROSÉ & Bruno Mars - APT. (Official Lyric Video)",
+                        "publishedAt": "2024-10-24T23:00:11Z",
+                    }
+                })
+                with self._pinned([entry]), \
+                     mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("must not call Gemini")):
+                    added = catalog._sync_manual_video_channel(
+                        self.conn, youtube, "UCoUM-UJ7rirJYP8CQ0EIaHA", "kpop",
+                        ["UCoUM-UJ7rirJYP8CQ0EIaHA"],
+                    )
+                self.assertEqual(added, 1)
+                row = self.conn.execute(
+                    "SELECT song_id FROM videos WHERE video_id = '8Ebqe2Dbzls'"
+                ).fetchone()
+                self.assertEqual(row["song_id"], 7826)
+                self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+
+    def test_explicit_targets_anchor_collabs_while_standalone_pins_stay_on_manual_channel(self):
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
+        add_channel(self.conn, "UC_idle", "kpop", "(G)I-DLE", "wikidata")
+        add_channel(self.conn, "UC_artist_kr", "kpop", "Multi Act", "wikidata")
+        add_channel(self.conn, "UC_artist_jp", "kpop", "Multi Act", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (50, 'UC_artist_kr', 'Multi Act - Dual Track', '2026-01-01')"
+        )
+        add_video(self.conn, "kr_mv", "UC_artist_kr", title="Multi Act - Dual Track (Official MV)", song_id=50)
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "v_lr",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "Left And Right",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "v_jp_anchor",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "Brand New JP Collab",
+                "artist": "BTS",
+                "anchor_channel_id": "UC_artist_jp",
+            },
+            {
+                "video_id": "v_takedown",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "HUNTR/X - Takedown (feat. TWICE)",
+            },
+            {
+                "video_id": "v_kda",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "K/DA - POP/STARS",
+            },
+        ]
+        youtube = _fake_youtube({
+            "v_lr": {
+                "title": "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]",
+                "publishedAt": "2022-06-24T00:00:00Z",
+            },
+            "v_jp_anchor": {
+                "title": "Western Producer - Brand New Collab",
+                "publishedAt": "2025-03-01T00:00:00Z",
+            },
+            "v_takedown": {
+                "title": "“Takedown” Official Lyric Video feat. Jeongyeon, Jihyo and Chaeyoung from TWICE | KPop Demon Hunters",
+                "publishedAt": "2025-06-20T00:00:00Z",
+            },
+            "v_kda": {
+                "title": "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) | Music Video - League of Legends",
+                "publishedAt": "2018-11-03T00:00:00Z",
+            },
+        })
+
+        captured = {}
+        real_group = song_grouping.group_channel_videos
+
+        def _spy(conn, channel_id, existing_videos, new_videos, **kwargs):
+            captured["existing_video_ids"] = {v["video_id"] for v in existing_videos}
+            return real_group(conn, channel_id, existing_videos, new_videos, **kwargs)
+
+        with self._pinned(pinned), \
+             mock.patch.object(catalog.song_grouping, "group_channel_videos", side_effect=_spy):
+            added = catalog._sync_manual_video_channel(
+                self.conn, youtube, "UC_studio", "kpop", ["UC_studio"], use_ai=False,
+            )
+
+        self.assertEqual(added, 4)
+        self.assertIn("kr_mv", captured["existing_video_ids"])
+        anchors = {
+            r["video_id"]: r["song_channel"]
+            for r in self.conn.execute(
+                "SELECT v.video_id, s.channel_id AS song_channel "
+                "FROM videos v JOIN songs s ON s.song_id = v.song_id"
+            )
+        }
+        self.assertEqual(anchors["v_lr"], "UC_bts")
+        self.assertEqual(anchors["v_jp_anchor"], "UC_artist_jp")
+        self.assertEqual(anchors["v_takedown"], "UC_studio")
+        self.assertEqual(anchors["v_kda"], "UC_studio")
+
+    def test_invalid_anchor_channel_id_falls_back_safely_without_fk_error(self):
+        pinned = [
+            {
+                "video_id": "v_bad_anchor",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "Fallback Song",
+                "anchor_channel_id": "UC_untracked_channel",
+                "artist": "Unknown Act",
+            },
+        ]
+        youtube = _fake_youtube({
+            "v_bad_anchor": {
+                "title": "Studio Act - Fallback Song (Official Video)",
+                "publishedAt": "2025-05-01T00:00:00Z",
+            },
+        })
+        with self._pinned(pinned):
+            added = catalog._sync_manual_video_channel(
+                self.conn, youtube, "UC_studio", "kpop", ["UC_studio"], use_ai=False,
+            )
+        self.assertEqual(added, 1)
+        row = self.conn.execute(
+            "SELECT s.channel_id FROM videos v JOIN songs s ON s.song_id = v.song_id "
+            "WHERE v.video_id = 'v_bad_anchor'"
+        ).fetchone()
+        self.assertEqual(row["channel_id"], "UC_studio")
+
+    def test_multi_home_anchor_channel_id_exposes_sibling_artist_home_to_tier_three(self):
+        add_channel(self.conn, "UC_bts_kr", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_bts_jp", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(90, 'UC_bts_kr', 'BTS - Alternate Romanized Single', '2026-01-01'),"
+            "(91, 'UC_twice', 'TWICE - Unrelated Track', '2026-01-01')"
+        )
+        add_video(self.conn, "bts_kr_mv", "UC_bts_kr", title="BTS - Alternate Romanized Single", song_id=90)
+        add_video(self.conn, "twice_mv", "UC_twice", title="TWICE - Unrelated Track", song_id=91)
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "v_jp_pin",
+                "channel_id": "UC_studio",
+                "genre": "kpop",
+                "display_name": "Alternate Collab",
+                "anchor_channel_id": "UC_bts_jp",
+            },
+        ]
+        youtube = _fake_youtube({
+            "v_jp_pin": {
+                "title": "Western Producer - Stylized Collab Cut",
+                "publishedAt": "2025-04-01T00:00:00Z",
+            },
+        })
+        prompts = []
+
+        def _fake_gemini(prompt, model=None, **kwargs):
+            prompts.append(prompt)
+            return '{"groups":[{"existing_id":90,"members":[1]}],"rejected":[]}'
+
+        with self._pinned(pinned), \
+             mock.patch.object(song_grouping.gemini_client, "is_available", return_value=True), \
+             mock.patch.object(song_grouping, "call_gemini", _fake_gemini):
+            added = catalog._sync_manual_video_channel(
+                self.conn, youtube, "UC_studio", "kpop", ["UC_studio"], use_ai=True,
+            )
+
+        self.assertEqual(added, 1)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("90: BTS - Alternate Romanized Single", prompts[0])
+        self.assertNotIn("91: TWICE - Unrelated Track", prompts[0])
+        row = self.conn.execute(
+            "SELECT song_id FROM videos WHERE video_id = 'v_jp_pin'"
+        ).fetchone()
+        self.assertEqual(row["song_id"], 90)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 2)
+
 
 class SyncVideosSkipsManualVideoChannelsTest(unittest.TestCase):
     """The main sync_videos loop must route "manual_video" rows away from the normal channel walk."""
@@ -216,6 +514,76 @@ class SyncVideosSkipsManualVideoChannelsTest(unittest.TestCase):
             self.conn.execute("SELECT channel_id FROM channels WHERE last_catalog_sync IS NOT NULL")
         }
         self.assertEqual(synced, {"UC_normal", "UC_studio"})
+
+    def test_scoped_sync_videos_pulls_db_manual_video_siblings_and_anchors_to_artist(self):
+        add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+        add_channel(self.conn, "UC_oac", "kpop", "The Weeknd", "manual_video")
+        add_channel(self.conn, "UC_vevo", "kpop", "TheWeekndVEVO", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (10, 'UC_jennie', 'The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls', '2026-01-01')"
+        )
+        add_video(
+            self.conn, "oac_vid", "UC_oac",
+            title="The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)",
+            song_id=10,
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "oac_vid",
+                "channel_id": "UC_oac",
+                "genre": "kpop",
+                "display_name": "One Of The Girls (Audio)",
+            },
+            {
+                "video_id": "vevo_vid",
+                "channel_id": "UC_vevo",
+                "genre": "kpop",
+                "display_name": "One Of The Girls (Video)",
+            },
+        ]
+        youtube = _fake_youtube({
+            "vevo_vid": {
+                "title": "The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Video)",
+                "publishedAt": "2023-07-06T00:00:00Z",
+            },
+        })
+
+        with mock.patch.object(catalog, "get_client", return_value=youtube), \
+             mock.patch.object(api_budget, "record_youtube_units"), \
+             mock.patch.object(discovery, "manual_videos", return_value=pinned):
+            added = catalog.sync_videos(channel_ids=["UC_vevo"], use_ai=False)
+
+        self.assertEqual(added, 1)
+        row = self.conn.execute(
+            "SELECT v.song_id, s.channel_id FROM videos v JOIN songs s ON s.song_id = v.song_id "
+            "WHERE v.video_id = 'vevo_vid'"
+        ).fetchone()
+        self.assertEqual(row["song_id"], 10)
+        self.assertEqual(row["channel_id"], "UC_jennie")
+
+    def test_sync_videos_orders_confirmed_and_shared_channels_before_manual_video(self):
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_a_bruno", "kpop", "Bruno Mars", "manual_video")
+        add_channel(self.conn, "UC_m_label", "kpop", "Shared Label", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_m_label'")
+        add_channel(self.conn, "UC_z_rose", "kpop", "Rosé", "wikidata")
+        self.conn.commit()
+
+        order = []
+
+        def _sync_stub(conn, youtube, row, *args, **kwargs):
+            order.append(row["channel_id"])
+            return 0
+
+        with mock.patch.object(catalog, "get_client", return_value=mock.Mock()), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={}), \
+             mock.patch.object(catalog, "_sync_channel", side_effect=_sync_stub):
+            catalog.sync_videos()
+
+        self.assertEqual(order, ["UC_z_rose", "UC_m_label", "UC_a_bruno"])
 
 
 if __name__ == "__main__":

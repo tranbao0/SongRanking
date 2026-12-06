@@ -404,28 +404,94 @@ def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rej
     return len(rows), sum(row["song_id"] is None for row in rows), len(rejected_uploads)
 
 
+def _manual_video_channel_ids(conn, genre: str) -> list[str]:
+    return [
+        r["channel_id"]
+        for r in conn.execute(
+            "SELECT channel_id FROM channels WHERE genre = ? AND source = 'manual_video' ORDER BY channel_id",
+            (genre,),
+        )
+    ]
+
+
+def _manual_video_targets(conn, genre: str, artist_channels: dict[str, list[str]]) -> dict[str, list[str]]:
+    pinned = discovery.manual_videos(genre)
+    if not pinned:
+        return {}
+    known_channels = {
+        r["channel_id"]
+        for r in conn.execute("SELECT channel_id FROM channels WHERE genre = ?", (genre,))
+    }
+    artist_by_lower = {name.lower(): homes for name, homes in artist_channels.items()}
+    homes_by_channel = {cid: homes for homes in artist_channels.values() for cid in homes}
+    targets: dict[str, list[str]] = {}
+    for entry in pinned:
+        vid = entry["video_id"]
+        anchor_channel_id = (entry.get("anchor_channel_id") or "").strip()
+        if anchor_channel_id and anchor_channel_id in known_channels:
+            if anchor_channel_id in homes_by_channel:
+                targets[vid] = [
+                    anchor_channel_id,
+                    *(cid for cid in homes_by_channel[anchor_channel_id] if cid != anchor_channel_id),
+                ]
+            else:
+                targets[vid] = [anchor_channel_id]
+            continue
+        artist = normalize_text(entry.get("artist") or "").strip()
+        if artist:
+            homes = artist_by_lower.get(artist.lower())
+            if homes:
+                targets[vid] = list(homes)
+    return targets
+
+
+def _manual_video_grouping_context(
+    conn, genre: str, channel_id: str, videos: list[dict],
+    artist_index, artist_channels: dict[str, list[str]], own_videos: list,
+    *, sibling_channel_ids: list[str] | None = None,
+) -> tuple[list, int, dict[str, str], list[str]]:
+    targets = _manual_video_targets(conn, genre, artist_channels)
+    video_anchor_channels = {
+        v["video_id"]: targets[v["video_id"]][0]
+        for v in videos
+        if v["video_id"] in targets
+    }
+    siblings = sorted((set(_manual_video_channel_ids(conn, genre)) | set(sibling_channel_ids or ())) - {channel_id})
+    related_artist_ids: set[str] = set()
+    for video in videos:
+        vid = video["video_id"]
+        if vid in targets:
+            related_artist_ids.update(targets[vid])
+        elif artist_index:
+            # Strict main-performer matching keeps untargeted feat. pins on their upload channel.
+            performer = artist_index.match_performer(video["title"])
+            if performer:
+                related_artist_ids.update(artist_channels.get(performer, ()))
+    related_artist_ids.discard(channel_id)
+    existing = {v["video_id"]: v for v in own_videos}
+    for cid in sorted(set(siblings) | related_artist_ids):
+        for v in _existing_videos(conn, cid):
+            existing.setdefault(v["video_id"], v)
+    return list(existing.values()), len(related_artist_ids), video_anchor_channels, siblings
+
+
 def _sync_manual_video_channel(
-    conn, youtube, channel_id: str, genre: str, sibling_channel_ids: list[str],
-    *, use_ai: bool = True,
+    conn, youtube, channel_id: str, genre: str, sibling_channel_ids: list[str] | None = None,
+    *, use_ai: bool = True, artist_index=None, artist_channels=None,
 ) -> int:
     """
     Fetch only this channel's individually pinned videos (discovery.py's
     manual-videos yaml) - never its upload history, since a "manual_video"
     source channel is typically mostly a different genre (a movie studio,
-    a late-night show) and only one specific upload belongs here.
+    a collaborator channel) and only specific uploads belong here.
 
-    `sibling_channel_ids` are every other "manual_video" channel in this
-    genre, folded into the grouping context alongside this channel's own
-    existing videos. Pinned videos of the same song routinely land on
-    different real channels - a studio's official upload and a talk
-    show's performance clip of it - and group_channel_videos only ever
-    compares videos it's handed together, so without this a per-channel
-    call could never recognize the two as one song. Skips MV title/
-    duration filtering entirely: a pinned video is already a deliberate,
-    one-by-one human choice, unlike a channel walk's mv_filter heuristics.
+    Grouping context folds in sibling "manual_video" channels in `genre`
+    and any confirmed artist home channels resolved via explicit YAML
+    targets or strict main-performer title matching. Skips MV title/
+    duration filtering because each pinned video is curated individually.
     """
     pinned = discovery.manual_videos(genre)
-    own_pinned_ids = {v["video_id"] for v in pinned if v["channel_id"] == channel_id}
+    own_pinned_ids = list(dict.fromkeys(v["video_id"] for v in pinned if v["channel_id"] == channel_id))
     existing = _existing_videos(conn, channel_id)
     known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
     new_ids = [vid for vid in own_pinned_ids if vid not in known_ids]
@@ -453,15 +519,24 @@ def _sync_manual_video_channel(
     if not new_video_dicts:
         return 0
 
-    sibling_existing = []
-    for sibling_id in sibling_channel_ids:
-        if sibling_id != channel_id:
-            sibling_existing.extend(_existing_videos(conn, sibling_id))
+    if artist_index is None or artist_channels is None:
+        patterns_by_genre, channels_by_genre = _confirmed_artists(conn)
+        if artist_index is None:
+            artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
+        if artist_channels is None:
+            artist_channels = channels_by_genre.get(genre, {})
+
+    existing_context, _, video_anchor_channels, siblings = _manual_video_grouping_context(
+        conn, genre, channel_id, new_video_dicts, artist_index, artist_channels, existing,
+        sibling_channel_ids=sibling_channel_ids,
+    )
 
     ai_rejected: set[str] = set()
     song_map = song_grouping.group_channel_videos(
-        conn, channel_id, existing + sibling_existing, new_video_dicts,
-        rejected_out=ai_rejected, use_ai=use_ai,
+        conn, channel_id, existing_context, new_video_dicts,
+        artist_patterns=artist_index, artist_home_channels=artist_channels,
+        rejected_out=ai_rejected, primary_channel_id=channel_id, use_ai=use_ai,
+        video_anchor_channels=video_anchor_channels, extra_candidate_channels=siblings,
     )
     upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
     conn.commit()
@@ -492,8 +567,11 @@ def _sync_channel(
     try:
         if row["source"] == "manual_video":
             added = _sync_manual_video_channel(
-                conn, youtube, channel_id, row["genre"], manual_video_siblings[row["genre"]],
+                conn, youtube, channel_id, row["genre"],
+                manual_video_siblings.get(row["genre"], []),
                 use_ai=use_ai,
+                artist_index=artist_index_by_genre.get(row["genre"], no_artist_index),
+                artist_channels=channels_by_genre.get(row["genre"], {}),
             )
             _mark_synced(conn, channel_id, None)
             print(f"  {progress} {channel_id}: pinned video(s) checked, {added} new upserted")
@@ -722,7 +800,7 @@ def sync_videos(
             params.extend(genres)
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY is_shared, last_catalog_sync ASC NULLS FIRST, channel_id"
+        query += " ORDER BY (source = 'manual_video'), is_shared, last_catalog_sync ASC NULLS FIRST, channel_id"
         rows = conn.execute(query, params).fetchall()
 
         total = len(rows)
@@ -747,9 +825,16 @@ def sync_videos(
         processed = 0
 
         manual_video_siblings: dict[str, list[str]] = {}
-        for row in rows:
-            if row["source"] == "manual_video":
-                manual_video_siblings.setdefault(row["genre"], []).append(row["channel_id"])
+        row_genres = sorted({row["genre"] for row in rows})
+        if row_genres:
+            placeholders = ",".join("?" for _ in row_genres)
+            for sibling in conn.execute(
+                f"SELECT genre, channel_id FROM channels "
+                f"WHERE source = 'manual_video' AND genre IN ({placeholders}) "
+                f"ORDER BY channel_id",
+                row_genres,
+            ):
+                manual_video_siblings.setdefault(sibling["genre"], []).append(sibling["channel_id"])
 
         status_channel_ids = [row["channel_id"] for row in rows if row["source"] != "manual_video"]
         try:

@@ -1,11 +1,14 @@
 # Individually pinned kpop videos - for a song that sits on a channel
-# which is mostly a *different* genre (a movie studio, a late-night talk
-# show), where adding the whole channel to kpop_manual.yaml would also
+# which is mostly a *different* genre (a movie studio, a collaborator
+# channel), where adding the whole channel to kpop_manual.yaml would also
 # pull in everything else that channel has ever posted.
 #
 # - video_id: xxxxxxxxxxx
 #   channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
+#   channel_display_name: Optional channel name shown on the placeholder channel row
 #   display_name: Free-text label, for readability only (not matched against anything)
+#   artist: Optional confirmed artist display name to group and anchor this pin with
+#   anchor_channel_id: Optional tracked channel ID to anchor this pin to directly
 #
 # Unlike kpop_manual.yaml, catalog.py never walks this channel's upload
 # history - it fetches only the video_id(s) pinned to it here, and skips
@@ -16,22 +19,35 @@
 # Sony Pictures Animation's channel (not otherwise kpop).
 - video_id: yebNIHKAC4A
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Golden
 - video_id: 983bBbJx0Mk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Soda Pop
 - video_id: QGsevnbItdU
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - How It's Done
 - video_id: l8Dr7vzMSVE
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Takedown (feat. TWICE)
 - video_id: cWppAbqm9I8
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Your Idol
 - video_id: TbMEMCvFbZk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - What It Sounds Like
+
+# Official K-pop collaborations hosted on collaborator channels.
+- video_id: 8Ebqe2Dbzls
+  channel_id: UCoUM-UJ7rirJYP8CQ0EIaHA
+  channel_display_name: Bruno Mars
+  display_name: ROSÉ & Bruno Mars - APT. (Official Lyric Video)
+  artist: Rosé
 
 # Deliberately no talk-show/awards-show performance clips here (Tonight
 # Show, Kimmel, Oscars, etc. all exist for "Golden"). No other song in

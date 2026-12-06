@@ -20,12 +20,14 @@ producer-collab title like "WORK Pt.2 - ATEEZ X Don Diablo") are left for
 an AI-assisted or manual pass.
 """
 
+from collections import Counter
 import shutil
 from datetime import datetime
 from pathlib import Path
 
 from registry import db, discovery, song_grouping
-from registry.catalog import _confirmed_artists
+from registry.catalog import _confirmed_artists, _manual_video_targets
+from shared.text_norm import normalize_text
 
 
 def _write_backup() -> Path:
@@ -60,7 +62,7 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     no_index = song_grouping.build_artist_index([])
 
     query = (
-        "SELECT s.song_id, s.channel_id, s.canonical_title, c.genre, c.is_shared "
+        "SELECT s.song_id, s.channel_id, s.canonical_title, c.genre, c.is_shared, c.source "
         "FROM songs s JOIN channels c ON c.channel_id = s.channel_id"
     )
     params: list = []
@@ -72,12 +74,22 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
         return []
 
     song_ids = {row["song_id"] for row in songs}
+    manual_video_channels = {
+        row["channel_id"]
+        for row in conn.execute("SELECT channel_id FROM channels WHERE source = 'manual_video'")
+    }
     titles_by_song: dict[int, list[str]] = {row["song_id"]: [row["canonical_title"]] for row in songs}
-    for row in conn.execute("SELECT song_id, title FROM videos WHERE song_id IS NOT NULL"):
+    video_ids_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
+    manual_video_titles_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
+    for row in conn.execute("SELECT song_id, video_id, channel_id, title FROM videos WHERE song_id IS NOT NULL"):
         if row["song_id"] in song_ids:
             titles_by_song[row["song_id"]].append(row["title"])
+            video_ids_by_song[row["song_id"]].append(row["video_id"])
+            if row["channel_id"] in manual_video_channels:
+                manual_video_titles_by_song[row["song_id"]].append(row["title"])
 
     parent: dict[int, int] = {}
+    root_artist: dict[int, str | None] = {}
 
     def _find(x: int) -> int:
         while parent.get(x, x) != x:
@@ -87,20 +99,61 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
 
     def _union(a: int, b: int) -> None:
         ra, rb = _find(a), _find(b)
-        if ra != rb:
-            if ra < rb:
-                parent[rb] = ra
-            else:
-                parent[ra] = rb
+        if ra == rb:
+            return
+        aa = root_artist.get(ra)
+        ab = root_artist.get(rb)
+        if aa is not None and ab is not None and aa != ab:
+            return
+        if ra < rb:
+            parent[rb] = ra
+            root_artist[ra] = aa or ab
+        else:
+            parent[ra] = rb
+            root_artist[rb] = aa or ab
 
+    targets_by_genre: dict[str, dict[str, list[str]]] = {}
     first_seen: dict[tuple, int] = {}
+    manual_video_title_groups: dict[tuple[str, str], set[int]] = {}
+
+    def _register(scoped_key: tuple, sid: int) -> None:
+        existing = first_seen.get(scoped_key)
+        if existing is not None:
+            _union(existing, sid)
+        else:
+            first_seen[scoped_key] = sid
+
     for row in songs:
         sid = row["song_id"]
         titles = titles_by_song[sid]
         song_genre = row["genre"]
         index = index_by_genre.get(song_genre, no_index)
-        if row["is_shared"]:
-            homes_by_artist = channels_by_genre.get(song_genre, {})
+        homes_by_artist = channels_by_genre.get(song_genre, {})
+        resolved_artist: str | None = None
+        if row["source"] == "manual_video":
+            if song_genre not in targets_by_genre:
+                targets_by_genre[song_genre] = _manual_video_targets(conn, song_genre, homes_by_artist)
+            targets = targets_by_genre[song_genre]
+            target_homes = next((targets[vid] for vid in video_ids_by_song[sid] if vid in targets), None)
+            if target_homes:
+                resolved_artist = primary_by_channel.get(target_homes[0], target_homes[0])
+                bucket = resolved_artist
+                key_index = no_index
+            else:
+                matched_homes = None
+                for title in titles:
+                    artist = index.match_performer(title)
+                    if artist and artist in homes_by_artist:
+                        matched_homes = homes_by_artist[artist]
+                        break
+                if matched_homes:
+                    resolved_artist = primary_by_channel.get(matched_homes[0], matched_homes[0])
+                    bucket = resolved_artist
+                    key_index = no_index
+                else:
+                    bucket = ("manual_video", song_genre)
+                    key_index = index
+        elif row["is_shared"]:
             matched_homes = None
             for title in titles:
                 artist = index.match_performer(title)
@@ -108,25 +161,45 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
                     matched_homes = homes_by_artist[artist]
                     break
             if matched_homes:
-                bucket = matched_homes[0]
+                resolved_artist = primary_by_channel.get(matched_homes[0], matched_homes[0])
+                bucket = resolved_artist
                 key_index = no_index
             else:
                 bucket = row["channel_id"]
                 key_index = index
         else:
-            bucket = primary_by_channel.get(row["channel_id"], row["channel_id"])
+            resolved_artist = primary_by_channel.get(row["channel_id"], row["channel_id"])
+            bucket = resolved_artist
             key_index = no_index
+
+        root_artist[sid] = resolved_artist
 
         for title in titles:
             key = song_grouping._match_key(title, key_index)
-            if key is None:
-                continue
-            scoped_key = (bucket, key)
-            existing = first_seen.get(scoped_key)
-            if existing is not None:
-                _union(existing, sid)
-            else:
-                first_seen[scoped_key] = sid
+            if key is not None:
+                _register((bucket, key), sid)
+
+        manual_titles = titles if row["source"] == "manual_video" else manual_video_titles_by_song[sid]
+        for title in manual_titles:
+            title_key = song_grouping._match_key(title, no_index)
+            if title_key is not None:
+                manual_video_title_groups.setdefault((song_genre, title_key), set()).add(sid)
+
+    # Only bridge manual_video title groups when at most one resolved artist is present.
+    for _, group_sids in sorted(manual_video_title_groups.items()):
+        ordered_sids = sorted(group_sids)
+        if len(ordered_sids) < 2:
+            continue
+        artists = {
+            root_artist.get(_find(sid))
+            for sid in ordered_sids
+            if root_artist.get(_find(sid)) is not None
+        }
+        if len(artists) > 1:
+            continue
+        anchor_sid = ordered_sids[0]
+        for sid in ordered_sids[1:]:
+            _union(anchor_sid, sid)
 
     grouped: dict[int, list[int]] = {}
     for row in songs:
@@ -221,6 +294,8 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> bool:
         print(f"  [merge_versions] Backup written to {backup.name}")
 
         discovery.apply_manual_shared_flags(conn, genres)
+        index_by_genre, channels_by_genre, _ = _artist_scope(conn)
+        targets_by_genre: dict[str, dict[str, list[str]]] = {}
         removed = 0
         for song_ids in clusters:
             survivor = min(song_ids)
@@ -228,18 +303,65 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> bool:
             placeholders = ",".join("?" * len(others))
             all_placeholders = ",".join("?" * len(song_ids))
 
-            non_shared = conn.execute(
-                f"SELECT s.channel_id FROM songs s JOIN channels c ON c.channel_id = s.channel_id "
-                f"WHERE s.song_id IN ({all_placeholders}) AND c.is_shared = 0 "
-                f"ORDER BY s.song_id ASC LIMIT 1",
+            survivor_row = conn.execute(
+                "SELECT s.channel_id, c.genre, c.source, c.is_shared "
+                "FROM songs s JOIN channels c ON c.channel_id = s.channel_id "
+                "WHERE s.song_id = ?",
+                (survivor,),
+            ).fetchone()
+            best = conn.execute(
+                f"SELECT s.channel_id, c.source, c.is_shared "
+                f"FROM songs s JOIN channels c ON c.channel_id = s.channel_id "
+                f"WHERE s.song_id IN ({all_placeholders}) "
+                f"ORDER BY CASE "
+                f"             WHEN c.is_shared = 0 AND c.source IN ('wikidata', 'manual') THEN 0 "
+                f"             WHEN c.source = 'manual_video' THEN 1 "
+                f"             ELSE 2 "
+                f"         END ASC, "
+                f"         s.song_id ASC "
+                f"LIMIT 1",
                 song_ids,
             ).fetchone()
-            if non_shared:
-                conn.execute(
-                    "UPDATE songs SET channel_id = ? WHERE song_id = ? AND channel_id IN "
-                    "(SELECT channel_id FROM channels WHERE is_shared = 1)",
-                    (non_shared["channel_id"], survivor),
-                )
+            if survivor_row and best:
+                if not best["is_shared"] and best["source"] in ("wikidata", "manual"):
+                    desired_anchor = best["channel_id"]
+                else:
+                    cluster_genre = survivor_row["genre"]
+                    homes_by_artist = channels_by_genre.get(cluster_genre, {})
+                    if cluster_genre not in targets_by_genre:
+                        targets_by_genre[cluster_genre] = _manual_video_targets(conn, cluster_genre, homes_by_artist)
+                    targets = targets_by_genre[cluster_genre]
+                    cluster_videos = conn.execute(
+                        f"SELECT video_id, title FROM videos WHERE song_id IN ({all_placeholders})",
+                        song_ids,
+                    ).fetchall()
+                    target_votes = Counter(
+                        tuple(targets[v["video_id"]]) for v in cluster_videos if v["video_id"] in targets
+                    )
+                    if target_votes:
+                        desired_anchor = min(target_votes, key=lambda h: (-target_votes[h], h[0]))[0]
+                    else:
+                        index = index_by_genre.get(cluster_genre)
+                        votes = Counter(
+                            index.match_performer(normalize_text(v["title"]))
+                            for v in cluster_videos
+                        ) if index else Counter()
+                        votes.pop(None, None)
+                        matched_votes = {a: c for a, c in votes.items() if a in homes_by_artist}
+                        if matched_votes:
+                            artist = min(matched_votes, key=lambda name: (-matched_votes[name], -len(name), name))
+                            desired_anchor = homes_by_artist[artist][0]
+                        else:
+                            desired_anchor = best["channel_id"]
+
+                if (
+                    (survivor_row["is_shared"] or survivor_row["source"] == "manual_video")
+                    and desired_anchor != survivor_row["channel_id"]
+                ):
+                    conn.execute(
+                        "UPDATE songs SET channel_id = ? WHERE song_id = ?",
+                        (desired_anchor, survivor),
+                    )
 
             conn.execute(
                 f"UPDATE videos SET song_id = ? WHERE song_id IN ({placeholders})",

@@ -203,6 +203,366 @@ class MergeVersionsTest(unittest.TestCase):
         clusters = merge_versions.find_clusters(self.conn, genre="kpop")
         self.assertNotIn([30, 31], [sorted(c) for c in clusters])
 
+    def test_merges_manual_video_and_wikidata_song_reanchoring_to_artist_in_either_id_order(self):
+        add_channel(self.conn, "UC_rose", "kpop", "Rosé", "wikidata")
+        add_channel(self.conn, "UC_bruno", "kpop", "Bruno Mars", "manual_video")
+
+        for manual_first in (False, True):
+            with self.subTest(manual_first=manual_first):
+                self.conn.execute("DELETE FROM videos WHERE video_id IN ('apt_r', 'apt_b')")
+                self.conn.execute("DELETE FROM songs WHERE song_id IN (40, 41)")
+                if manual_first:
+                    self.conn.execute(
+                        "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+                        "(40, 'UC_bruno', 'ROSÉ & Bruno Mars - APT. (Official Lyric Video)', '2026-01-01'),"
+                        "(41, 'UC_rose', 'ROSÉ & Bruno Mars - APT. (Official Music Video)', '2026-01-01')"
+                    )
+                    add_video(self.conn, "apt_b", "UC_bruno", title="ROSÉ & Bruno Mars - APT. (Official Lyric Video)", song_id=40)
+                    add_video(self.conn, "apt_r", "UC_rose", title="ROSÉ & Bruno Mars - APT. (Official Music Video)", song_id=41)
+                else:
+                    self.conn.execute(
+                        "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+                        "(40, 'UC_rose', 'ROSÉ & Bruno Mars - APT. (Official Music Video)', '2026-01-01'),"
+                        "(41, 'UC_bruno', 'ROSÉ & Bruno Mars - APT. (Official Lyric Video)', '2026-01-01')"
+                    )
+                    add_video(self.conn, "apt_r", "UC_rose", title="ROSÉ & Bruno Mars - APT. (Official Music Video)", song_id=40)
+                    add_video(self.conn, "apt_b", "UC_bruno", title="ROSÉ & Bruno Mars - APT. (Official Lyric Video)", song_id=41)
+                self.conn.commit()
+
+                with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+                    clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+                    self.assertIn([40, 41], [sorted(c) for c in clusters])
+                    merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+                anchor = self.conn.execute(
+                    "SELECT channel_id FROM songs WHERE song_id = 40"
+                ).fetchone()["channel_id"]
+                self.assertEqual(anchor, "UC_rose")
+                self.assertIsNone(
+                    self.conn.execute("SELECT 1 FROM songs WHERE song_id = 41").fetchone()
+                )
+
+    def test_merges_two_manual_video_songs_and_reanchors_to_confirmed_artist(self):
+        add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+        add_channel(self.conn, "UC_weeknd", "kpop", "The Weeknd", "manual_video")
+        add_channel(self.conn, "UC_weeknd_vevo", "kpop", "TheWeekndVEVO", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(50, 'UC_weeknd', 'The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)', '2026-01-01'),"
+            "(51, 'UC_weeknd_vevo', 'The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Video)', '2026-01-01')"
+        )
+        add_video(
+            self.conn, "ootg1", "UC_weeknd",
+            title="The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)", song_id=50,
+        )
+        add_video(
+            self.conn, "ootg2", "UC_weeknd_vevo",
+            title="The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Video)", song_id=51,
+        )
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+            self.assertIn([50, 51], [sorted(c) for c in clusters])
+            merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+        anchor = self.conn.execute("SELECT channel_id FROM songs WHERE song_id = 50").fetchone()["channel_id"]
+        self.assertEqual(anchor, "UC_jennie")
+
+    def test_merges_standalone_manual_video_pair_without_merging_untargeted_feat_into_guest(self):
+        add_channel(self.conn, "UC_ultra", "kpop", "Ultra Records", "manual_video")
+        add_channel(self.conn, "UC_aoki", "kpop", "Steve Aoki", "manual_video")
+        add_channel(self.conn, "UC_idle", "kpop", "(G)I-DLE", "wikidata")
+        add_channel(self.conn, "UC_riot", "kpop", "League of Legends", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(60, 'UC_ultra', 'Steve Aoki - Waste It On Me feat. BTS (Official Video)', '2026-01-01'),"
+            "(61, 'UC_aoki', 'Steve Aoki - Waste It On Me feat. BTS (Lyric Video)', '2026-01-01'),"
+            "(62, 'UC_riot', 'K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)', '2026-01-01'),"
+            "(63, 'UC_idle', 'K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) Live', '2026-01-01')"
+        )
+        add_video(self.conn, "w_u", "UC_ultra", title="Steve Aoki - Waste It On Me feat. BTS (Official Video)", song_id=60)
+        add_video(self.conn, "w_a", "UC_aoki", title="Steve Aoki - Waste It On Me feat. BTS (Lyric Video)", song_id=61)
+        add_video(
+            self.conn, "kda_r", "UC_riot",
+            title="K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", song_id=62,
+        )
+        add_video(
+            self.conn, "kda_i", "UC_idle",
+            title="K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) Live", song_id=63,
+        )
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+            sorted_clusters = [sorted(c) for c in clusters]
+            self.assertIn([60, 61], sorted_clusters)
+            self.assertNotIn([62, 63], sorted_clusters)
+            merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+        self.assertEqual(
+            self.conn.execute("SELECT channel_id FROM songs WHERE song_id = 60").fetchone()["channel_id"],
+            "UC_ultra",
+        )
+        self.assertIsNotNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = 62").fetchone())
+        self.assertIsNotNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = 63").fetchone())
+
+    def test_merges_explicit_yaml_targeted_feat_song_with_target_artist(self):
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_charlie", "kpop", "Charlie Puth", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(70, 'UC_charlie', 'Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]', '2026-01-01'),"
+            "(71, 'UC_bts', 'Charlie Puth - Left And Right (feat. Jung Kook of BTS) (Live)', '2026-01-01')"
+        )
+        add_video(
+            self.conn, "lr_c", "UC_charlie",
+            title="Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]", song_id=70,
+        )
+        add_video(
+            self.conn, "lr_b", "UC_bts",
+            title="Charlie Puth - Left And Right (feat. Jung Kook of BTS) (Live)", song_id=71,
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "lr_c",
+                "channel_id": "UC_charlie",
+                "genre": "kpop",
+                "display_name": "Left And Right",
+                "artist": "BTS",
+            },
+        ]
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=pinned):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+            self.assertIn([70, 71], [sorted(c) for c in clusters])
+            merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+        anchor = self.conn.execute("SELECT channel_id FROM songs WHERE song_id = 70").fetchone()["channel_id"]
+        self.assertEqual(anchor, "UC_bts")
+
+    def test_merges_sibling_manual_video_pins_when_only_one_names_artist_and_reanchors(self):
+        cases = [
+            ("targeted_lower_id", "UC_ultra", "UC_aoki"),
+            ("untargeted_lower_id", "UC_aoki", "UC_ultra"),
+            ("targeted_already_on_artist_anchor", "UC_bts", "UC_aoki"),
+        ]
+        for label, first_anchor, second_anchor in cases:
+            with self.subTest(case=label):
+                self.conn.execute("DELETE FROM videos")
+                self.conn.execute("DELETE FROM songs")
+                self.conn.execute("DELETE FROM channels")
+                add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+                add_channel(self.conn, "UC_ultra", "kpop", "Ultra Records", "manual_video")
+                add_channel(self.conn, "UC_aoki", "kpop", "Steve Aoki", "manual_video")
+                first_video_channel = "UC_ultra" if first_anchor in ("UC_ultra", "UC_bts") else "UC_aoki"
+                second_video_channel = "UC_aoki" if first_video_channel == "UC_ultra" else "UC_ultra"
+                first_vid = "w_u" if first_video_channel == "UC_ultra" else "w_a"
+                second_vid = "w_a" if first_vid == "w_u" else "w_u"
+                self.conn.execute(
+                    "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+                    "(80, ?, 'Steve Aoki - Waste It On Me feat. BTS (Official Video)', '2026-01-01'),"
+                    "(81, ?, 'Steve Aoki - Waste It On Me feat. BTS (Lyric Video)', '2026-01-01')",
+                    (first_anchor, second_anchor),
+                )
+                add_video(
+                    self.conn, first_vid, first_video_channel,
+                    title="Steve Aoki - Waste It On Me feat. BTS (Official Video)", song_id=80,
+                )
+                add_video(
+                    self.conn, second_vid, second_video_channel,
+                    title="Steve Aoki - Waste It On Me feat. BTS (Lyric Video)", song_id=81,
+                )
+                self.conn.commit()
+
+                pinned = [
+                    {
+                        "video_id": "w_u",
+                        "channel_id": "UC_ultra",
+                        "genre": "kpop",
+                        "display_name": "Waste It On Me (Official Video)",
+                        "artist": "BTS",
+                    },
+                    {
+                        "video_id": "w_a",
+                        "channel_id": "UC_aoki",
+                        "genre": "kpop",
+                        "display_name": "Waste It On Me (Lyric Video)",
+                    },
+                ]
+                with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=pinned):
+                    clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+                    self.assertEqual([sorted(c) for c in clusters], [[80, 81]])
+                    changed = merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+                self.assertTrue(changed)
+                rows = self.conn.execute("SELECT song_id, channel_id FROM songs").fetchall()
+                self.assertEqual([(r["song_id"], r["channel_id"]) for r in rows], [(80, "UC_bts")])
+                vids = self.conn.execute("SELECT video_id, song_id FROM videos ORDER BY video_id").fetchall()
+                self.assertEqual([(r["video_id"], r["song_id"]) for r in vids], [("w_a", 80), ("w_u", 80)])
+
+    def test_manual_video_title_matching_keeps_different_artists_and_untargeted_wikidata_separate(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+        add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+        add_channel(self.conn, "UC_idle", "kpop", "(G)I-DLE", "wikidata")
+        add_channel(self.conn, "UC_riot", "kpop", "League of Legends", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(90, 'UC_ch1', 'Artist A - Closer (Official Video)', '2026-01-01'),"
+            "(91, 'UC_ch2', 'Artist B - Closer (Lyric Video)', '2026-01-01'),"
+            "(92, 'UC_riot', 'K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)', '2026-01-01'),"
+            "(93, 'UC_idle', 'K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) Live', '2026-01-01')"
+        )
+        add_video(self.conn, "c_a", "UC_ch1", title="Artist A - Closer (Official Video)", song_id=90)
+        add_video(self.conn, "c_b", "UC_ch2", title="Artist B - Closer (Lyric Video)", song_id=91)
+        add_video(
+            self.conn, "kda_r", "UC_riot",
+            title="K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", song_id=92,
+        )
+        add_video(
+            self.conn, "kda_i", "UC_idle",
+            title="K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) Live", song_id=93,
+        )
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+        self.assertEqual(clusters, [])
+
+    def test_manual_video_title_matching_keeps_conflicting_resolved_artists_separate(self):
+        cases = [
+            ("manual_video_yaml_targets", "UC_ch1", "UC_ch2"),
+            ("already_reanchored_artist_channels", "UC_bts", "UC_jennie"),
+        ]
+        pinned = [
+            {
+                "video_id": "cl_bts",
+                "channel_id": "UC_ch1",
+                "genre": "kpop",
+                "display_name": "Closer (BTS)",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "cl_jennie",
+                "channel_id": "UC_ch2",
+                "genre": "kpop",
+                "display_name": "Closer (Jennie)",
+                "artist": "Jennie",
+            },
+        ]
+        for label, anchor_bts, anchor_jennie in cases:
+            with self.subTest(case=label):
+                self.conn.execute("DELETE FROM videos")
+                self.conn.execute("DELETE FROM songs")
+                self.conn.execute("DELETE FROM channels")
+                add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+                add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+                add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+                add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+                self.conn.execute(
+                    "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+                    "(100, ?, 'Closer (Official Video)', '2026-01-01'),"
+                    "(101, ?, 'Closer (Lyric Video)', '2026-01-01')",
+                    (anchor_bts, anchor_jennie),
+                )
+                add_video(self.conn, "cl_bts", "UC_ch1", title="Closer (Official Video)", song_id=100)
+                add_video(self.conn, "cl_jennie", "UC_ch2", title="Closer (Lyric Video)", song_id=101)
+                self.conn.commit()
+
+                with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=pinned):
+                    clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+                self.assertEqual(clusters, [])
+
+    def test_manual_video_title_matching_keeps_conflicting_performer_matches_separate(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+        add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+        add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(105, 'UC_ch1', 'Closer (Official Video)', '2026-01-01'),"
+            "(106, 'UC_ch2', 'Closer (Lyric Video)', '2026-01-01')"
+        )
+        add_video(self.conn, "cl_b1", "UC_ch1", title="Closer (Official Video)", song_id=105)
+        add_video(self.conn, "cl_b2", "UC_ch1", title="BTS - Closer (Official MV)", song_id=105)
+        add_video(self.conn, "cl_j1", "UC_ch2", title="Closer (Lyric Video)", song_id=106)
+        add_video(self.conn, "cl_j2", "UC_ch2", title="JENNIE - Closer (Official MV)", song_id=106)
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+        self.assertEqual(clusters, [])
+
+    def test_manual_video_title_matching_leaves_ambiguous_three_song_group_separate_in_any_order(self):
+        pinned = [
+            {
+                "video_id": "cl_bts",
+                "channel_id": "UC_ch1",
+                "genre": "kpop",
+                "display_name": "Closer (BTS)",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "cl_jennie",
+                "channel_id": "UC_ch2",
+                "genre": "kpop",
+                "display_name": "Closer (Jennie)",
+                "artist": "Jennie",
+            },
+            {
+                "video_id": "cl_untargeted",
+                "channel_id": "UC_ch3",
+                "genre": "kpop",
+                "display_name": "Closer (Audio)",
+            },
+        ]
+        orderings = [
+            ("untargeted_first_manual_anchors", [
+                (110, "UC_ch3", "cl_untargeted", "UC_ch3", "Closer (Official Audio)"),
+                (111, "UC_ch1", "cl_bts", "UC_ch1", "Closer (Official Video)"),
+                (112, "UC_ch2", "cl_jennie", "UC_ch2", "Closer (Lyric Video)"),
+            ]),
+            ("untargeted_middle_manual_anchors", [
+                (110, "UC_ch1", "cl_bts", "UC_ch1", "Closer (Official Video)"),
+                (111, "UC_ch3", "cl_untargeted", "UC_ch3", "Closer (Official Audio)"),
+                (112, "UC_ch2", "cl_jennie", "UC_ch2", "Closer (Lyric Video)"),
+            ]),
+            ("untargeted_last_reanchored", [
+                (110, "UC_bts", "cl_bts", "UC_ch1", "Closer (Official Video)"),
+                (111, "UC_jennie", "cl_jennie", "UC_ch2", "Closer (Lyric Video)"),
+                (112, "UC_ch3", "cl_untargeted", "UC_ch3", "Closer (Official Audio)"),
+            ]),
+        ]
+        for label, entries in orderings:
+            with self.subTest(case=label):
+                self.conn.execute("DELETE FROM videos")
+                self.conn.execute("DELETE FROM songs")
+                self.conn.execute("DELETE FROM channels")
+                add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+                add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+                add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+                add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+                add_channel(self.conn, "UC_ch3", "kpop", "Label Three", "manual_video")
+                for song_id, song_anchor, video_id, video_channel, title in entries:
+                    self.conn.execute(
+                        "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                        "VALUES (?, ?, ?, '2026-01-01')",
+                        (song_id, song_anchor, title),
+                    )
+                    add_video(self.conn, video_id, video_channel, title=title, song_id=song_id)
+                self.conn.commit()
+
+                with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=pinned):
+                    clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+                self.assertEqual(clusters, [])
+
 
 if __name__ == "__main__":
     unittest.main()

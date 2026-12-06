@@ -248,6 +248,40 @@ class ManualChannelFlagsTest(unittest.TestCase):
         for cid in ("UCpoVBgMggBOwAe9SDo4S_Og", "UCTv63hdYuhVyORy6r4HdEEw", "UCqq-ovGE01ErlXakPihhKDA"):
             self.assertIn(cid, excluded)
 
+    def test_kpop_manual_videos_yaml_syncs_channel_display_names_and_bruno_mars_pin(self):
+        with mock.patch.object(db, "get_connection", return_value=self.conn), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]):
+            discovery.sync_channels(["kpop"])
+
+        rows = {
+            r["channel_id"]: (
+                r["display_name"],
+                r["source"],
+                r["is_shared"],
+                r["require_confirmed_artist"],
+                r["open_distributor"],
+            )
+            for r in self.conn.execute(
+                "SELECT channel_id, display_name, source, is_shared, require_confirmed_artist, open_distributor "
+                "FROM channels"
+            )
+        }
+        self.assertEqual(
+            rows.get("UCnLuLSV-Oi0ctqjxGgxFlmg"),
+            ("Sony Pictures Animation", "manual_video", 0, 0, 0),
+        )
+        self.assertEqual(
+            rows.get("UCoUM-UJ7rirJYP8CQ0EIaHA"),
+            ("Bruno Mars", "manual_video", 0, 0, 0),
+        )
+
+        pinned_by_id = {entry["video_id"]: entry for entry in discovery.manual_videos("kpop")}
+        self.assertIn("8Ebqe2Dbzls", pinned_by_id)
+        bruno = pinned_by_id["8Ebqe2Dbzls"]
+        self.assertEqual(bruno["channel_id"], "UCoUM-UJ7rirJYP8CQ0EIaHA")
+        self.assertEqual(bruno["channel_display_name"], "Bruno Mars")
+        self.assertEqual(bruno["artist"], "Rosé")
+
     def test_apply_manual_shared_flags_updates_require_confirmed_artist_and_migrates_legacy_db(self):
         import sqlite3
 

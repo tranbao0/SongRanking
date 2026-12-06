@@ -157,10 +157,19 @@ def manual_videos(genre: str) -> list[dict]:
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual_videos.yaml")
     return [
         {
-            "video_id":     e["video_id"],
-            "channel_id":   e["channel_id"],
-            "genre":        genre,
-            "display_name": e.get("display_name", e["video_id"]),
+            "video_id":             e["video_id"],
+            "channel_id":           e["channel_id"],
+            "genre":                genre,
+            "display_name":         e.get("display_name", e["video_id"]),
+            "artist":               str(e["artist"]).strip() or None if e.get("artist") is not None else None,
+            "anchor_channel_id":    (
+                str(e["anchor_channel_id"]).strip() or None
+                if e.get("anchor_channel_id") is not None else None
+            ),
+            "channel_display_name": (
+                str(e["channel_display_name"]).strip() or None
+                if e.get("channel_display_name") is not None else None
+            ),
         }
         for e in entries
     ]
@@ -172,23 +181,32 @@ def discover_genre(genre: str) -> list[dict]:
     de-duplicated, exclude-filtered channel list (not yet persisted).
     """
     merged: dict[str, dict] = {}
+    explicit_display_name: set[str] = set()
 
     # Lowest priority: a placeholder so a pinned video's channel has
-    # somewhere to live (see module docstring). setdefault, not
-    # assignment - a channel that's also tracked in full below keeps that
-    # fuller entry, since its normal walk already reaches the pinned video.
+    # somewhere to live (see module docstring). Full channel entries below
+    # overwrite this placeholder, since their normal walk already reaches
+    # the pinned video.
     for video in manual_videos(genre):
-        merged.setdefault(video["channel_id"], {
-            "channel_id":               video["channel_id"],
-            "genre":                    genre,
-            "display_name":             f"{video['display_name']} (pinned video only)",
-            "source":                   "manual_video",
-            "is_shared":                0,
-            "require_confirmed_artist": 0,
-            "open_distributor":         0,
-            "source_ref":               None,
-            "added_date":               date.today().isoformat(),
-        })
+        cid = video["channel_id"]
+        chan_name = (video.get("channel_display_name") or "").strip() or None
+        if cid not in merged:
+            merged[cid] = {
+                "channel_id":               cid,
+                "genre":                    genre,
+                "display_name":             chan_name if chan_name else f"{video['display_name']} (pinned video only)",
+                "source":                   "manual_video",
+                "is_shared":                0,
+                "require_confirmed_artist": 0,
+                "open_distributor":         0,
+                "source_ref":               None,
+                "added_date":               date.today().isoformat(),
+            }
+            if chan_name:
+                explicit_display_name.add(cid)
+        elif chan_name and cid not in explicit_display_name:
+            merged[cid]["display_name"] = chan_name
+            explicit_display_name.add(cid)
 
     for entry in wikidata.discover_channels(genre):
         merged[entry["channel_id"]] = {
@@ -212,7 +230,10 @@ _BEST_SONG_HOST = """
     JOIN channels ON channels.channel_id = videos.channel_id
     WHERE videos.song_id = songs.song_id
     GROUP BY channels.channel_id
-    ORDER BY (channels.is_shared = 0) DESC, COUNT(*) DESC, channels.channel_id
+    ORDER BY (channels.is_shared = 0 AND channels.source IN ('wikidata', 'manual')) DESC,
+             (channels.is_shared = 0) DESC,
+             COUNT(*) DESC,
+             channels.channel_id
     LIMIT 1
 """
 

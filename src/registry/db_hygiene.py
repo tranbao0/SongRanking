@@ -38,7 +38,7 @@ def _legacy_uploads(conn):
                EXISTS(SELECT 1 FROM view_snapshots s WHERE s.video_id = v.video_id) AS has_snapshots
         FROM videos v
         LEFT JOIN channels c ON c.channel_id = v.channel_id
-        WHERE v.song_id IS NULL
+        WHERE v.song_id IS NULL AND COALESCE(c.source, '') != 'manual_video'
         ORDER BY v.video_id
     """)
     uploads = []
@@ -123,48 +123,78 @@ def _purge_excluded_channels(conn):
 
 def _anchor_updates(conn):
     rows = conn.execute("""
-        SELECT songs.song_id, songs.channel_id, anchor.genre, anchor.is_shared, video.title
+        SELECT songs.song_id, songs.channel_id, anchor.genre, anchor.is_shared,
+               anchor.source AS anchor_source, video.video_id,
+               video.channel_id AS video_channel_id, video.title
         FROM songs
         JOIN channels anchor ON anchor.channel_id = songs.channel_id
         JOIN videos video ON video.song_id = songs.song_id
-        WHERE anchor.is_shared = 1 OR NOT EXISTS (
-            SELECT 1 FROM videos hosted
-            WHERE hosted.song_id = songs.song_id AND hosted.channel_id = songs.channel_id
-        )
+        WHERE anchor.is_shared = 1
+           OR anchor.source = 'manual_video'
+           OR NOT EXISTS (
+               SELECT 1 FROM videos hosted
+               WHERE hosted.song_id = songs.song_id AND hosted.channel_id = songs.channel_id
+           )
         ORDER BY songs.song_id
     """)
     patterns, channels_by_genre = catalog._confirmed_artists(conn)
     indexes = {}
+    targets_by_genre = {}
     updates = []
     for song_id, videos in groupby(rows, key=lambda row: row["song_id"]):
         videos = list(videos)
         genre = videos[0]["genre"]
         current = videos[0]["channel_id"]
         is_shared_anchor = bool(videos[0]["is_shared"])
-        if genre not in indexes:
-            indexes[genre] = song_grouping.build_artist_index(patterns.get(genre, ()))
-        index = indexes[genre]
-        votes = Counter(
-            index.match_performer(normalize_text(video["title"]))
-            for video in videos
+        is_manual_video_anchor = videos[0]["anchor_source"] == "manual_video"
+        if genre not in targets_by_genre:
+            targets_by_genre[genre] = catalog._manual_video_targets(
+                conn, genre, channels_by_genre.get(genre, {}),
+            )
+        targets = targets_by_genre[genre]
+        target_votes = Counter(
+            tuple(targets[video["video_id"]]) for video in videos if video["video_id"] in targets
         )
-        votes.pop(None, None)
-        if votes:
-            artist = min(votes, key=lambda name: (-votes[name], -len(name), name))
-            homes = channels_by_genre[genre][artist]
+        if target_votes:
+            homes = min(target_votes, key=lambda h: (-target_votes[h], h[0]))
             anchor = current if current in homes else homes[0]
         else:
-            host = conn.execute(
-                f"SELECT ({discovery._BEST_SONG_HOST}) FROM songs WHERE song_id = ?",
-                (song_id,),
-            ).fetchone()[0]
-            if is_shared_anchor:
-                host_shared = conn.execute(
-                    "SELECT is_shared FROM channels WHERE channel_id = ?", (host,),
-                ).fetchone()
-                anchor = host if host_shared and not host_shared["is_shared"] else current
+            if genre not in indexes:
+                indexes[genre] = song_grouping.build_artist_index(patterns.get(genre, ()))
+            index = indexes[genre]
+            votes = Counter(
+                index.match_performer(normalize_text(video["title"]))
+                for video in videos
+            )
+            votes.pop(None, None)
+            if votes:
+                artist = min(votes, key=lambda name: (-votes[name], -len(name), name))
+                homes = channels_by_genre[genre][artist]
+                anchor = current if current in homes else homes[0]
             else:
-                anchor = host
+                host = conn.execute(
+                    f"SELECT ({discovery._BEST_SONG_HOST}) FROM songs WHERE song_id = ?",
+                    (song_id,),
+                ).fetchone()[0]
+                host_row = conn.execute(
+                    "SELECT is_shared, source FROM channels WHERE channel_id = ?", (host,),
+                ).fetchone()
+                if is_shared_anchor:
+                    anchor = host if host_row and not host_row["is_shared"] else current
+                elif is_manual_video_anchor:
+                    if any(video["video_channel_id"] == current for video in videos):
+                        if (
+                            host_row
+                            and not host_row["is_shared"]
+                            and host_row["source"] in ("wikidata", "manual")
+                        ):
+                            anchor = host
+                        else:
+                            anchor = current
+                    else:
+                        anchor = host
+                else:
+                    anchor = host
         if anchor != current:
             updates.append((anchor, song_id))
     return updates
