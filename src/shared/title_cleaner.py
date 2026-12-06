@@ -11,11 +11,15 @@ doesn't lose the whole batch.
 """
 
 import concurrent.futures
+import functools
 import json
 import re
 import unicodedata
+from pathlib import Path
 
-from shared import gemini_client
+import yaml
+
+from shared import config, gemini_client
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
 from shared.text_norm import normalize_text
 
@@ -38,20 +42,31 @@ _PROMPT_TEMPLATE = """\
 You clean up YouTube video metadata for a K-pop song ranking overlay.
 Rules:
 - Song title: keep the song name and its featuring, producer, and version tags. \
-Remove suffixes like "Official MV", \
+Remove leading video-tag brackets like "[MV]", "[M/V]", "[CHOREOGRAPHY]", \
+"[BANGTAN BOMB]", and "[STATION]". Remove suffixes like "Official MV", \
 "M/V", "Official Music Video", "Official Video", "Official Lyric Video", \
-"Lyric Video", "Performance Video", "Dance Practice", "Stage Clip", "Live Clip", \
-"Special Performance", "Visualizer", "Official Audio", and anything after a "|" pipe.
-- Artist name: keep only the group or artist name. Remove label prefixes/suffixes \
-like "HYBE LABELS", "HYBE LABELS and", "JYP Entertainment", "SM Entertainment", \
-"YG Entertainment", "Big Hit Music", and similar. Remove "Official" or "and X more".
-- Distributor and label uploader channels: when the artist field is a distributor or \
-label channel name (such as "1theK", "Stone Music Entertainment", "GENIE MUSIC", \
-"SUPER SOUND Bugs!", "VLENDING", "THEBLACKLABEL", "Brand New Music", "SMTOWN", \
-"Starship Entertainment", "AMOEBACULTURE", "AOMG", "Mystic Story", "BPM Entertainment", \
-"HIGH UP Entertainment", "RBW", "DSPmedia", "FNCEnt", "Warner Music Korea", \
-"DanalEntertainment", "Mirrorball Music", or "POCLANOS"), extract the performing \
-artist from the video title so the artist field names the performer.
+"Lyric Video", "Official Song Clip", "Performance Video", "Dance Practice", \
+"Stage Cam", "Stage Clip", "Live Clip", "Special Performance", "Visualizer", \
+"Official Audio", and any soundtrack or studio suffixes after a "|" pipe \
+(such as "| KPop Demon Hunters | Sony Animation").
+- Artist name: keep only the actual performing group or artist name (keep fictional \
+group names such as "HUNTR/X" or "Saja Boys"). Remove "(pinned video only)" and \
+any song title prefix from artist/uploader strings (such as \
+"HUNTR/X - Golden (pinned video only)"). Remove studio, distributor, or label \
+prefixes/suffixes like "HYBE LABELS", "HYBE LABELS and", "JYP Entertainment", \
+"SM Entertainment", "YG Entertainment", "Big Hit Music", "Sony Animation", \
+"Sony Pictures Animation", and similar. Remove "Official" or "and X more".
+- Distributor, label, and studio uploader channels: when the artist field is a \
+distributor, label, or studio channel name (such as "1theK", "HYBE LABELS", \
+"Stone Music Entertainment", "GENIE MUSIC", "SUPER SOUND Bugs!", "VLENDING", \
+"THEBLACKLABEL", "Brand New Music", "SMTOWN", "Starship Entertainment", \
+"Cube Entertainment", "KQ ENTERTAINMENT", "Woollim Entertainment", "Antenna", \
+"KBS WORLD TV", "Music Universe K-909", "AMOEBACULTURE", "AOMG", \
+"Mystic Story", "BPM Entertainment", "HIGH UP Entertainment", "RBW", \
+"DSPmedia", "FNCEnt", "Warner Music Korea", "DanalEntertainment", \
+"Mirrorball Music", "POCLANOS", "Sony Animation", or "Sony Pictures Animation"), \
+extract the performing artist from the video title so the artist field names \
+the performer.
 - If you cannot determine a clean title, use the original title for the next step.
 - Keep the cleaned title and artist in their original script. Add the official English name \
 in parentheses when the song name or artist name has letters but no Latin letters. \
@@ -85,6 +100,85 @@ _TITLE_TAG = re.compile(
     r"^(?:feat|ft|with|prod)(?:\.|\s)|(?:^|\s)(?:ver\.?|version|remix)$",
     re.IGNORECASE,
 )
+
+_UNCLEANED_TITLE_RE = re.compile(
+    r"^\s*\[(?:MV|M/V|CHOREOGRAPHY|BANGTAN\s+BOMB|STATION)\]"
+    r"|\|"
+    r"|\b(?:Official\s+(?:M/?V|Music\s+Video|Video|Lyric(?:s)?\s+Video|Audio|Song\s+Clip)"
+    r"|Lyric(?:s)?\s+Video"
+    r"|Dance\s+Practice(?:\s+Video)?"
+    r"|(?:Dance\s+|Exclusive\s+|Special\s+)?Performance\s+Video"
+    r"|Stage\s+(?:Video|Cam|Clip)"
+    r"|Live\s+Clip)\b"
+    r"|(?<![A-Za-z])M/V(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+_SUPPLEMENTAL_LABEL_UPLOADERS = (
+    "big hit music",
+    "bighit music",
+    "sony animation",
+    "sony pictures animation",
+    "netflix",
+    "super sound bugs",
+    "1thek originals",
+    "sony music korea",
+    "universal music korea",
+)
+
+
+@functools.cache
+def _load_shared_label_uploaders(channels_dir: Path) -> tuple[str, ...]:
+    """Load shared distributor/label uploader names from manual channel lists."""
+    labels = set(_SUPPLEMENTAL_LABEL_UPLOADERS)
+    try:
+        paths = sorted(channels_dir.glob("*_manual.yaml"))
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            entries = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("shared") and entry.get("display_name"):
+                name = normalize_text(str(entry["display_name"]).strip()).lower()
+                if name:
+                    labels.add(name)
+    return tuple(sorted(labels, key=len, reverse=True))
+
+
+@functools.cache
+def _uncleaned_artist_re(channels_dir: Path) -> re.Pattern[str]:
+    labels = _load_shared_label_uploaders(channels_dir)
+    return re.compile(
+        r"\(\s*pinned\s+video\s+only\s*\)"
+        r"|(?:^|(?<![A-Za-z0-9]))(?:"
+        + "|".join(re.escape(label) for label in labels)
+        + r")(?:$|(?![A-Za-z0-9]))",
+        re.IGNORECASE,
+    )
+
+
+def has_uncleaned_metadata(title: str, artist: str) -> bool:
+    """Return whether title or artist still carries raw video tags or label uploader names."""
+    norm_title = normalize_text(title or "")
+    norm_artist = normalize_text(artist or "")
+    return bool(
+        _UNCLEANED_TITLE_RE.search(norm_title)
+        or _uncleaned_artist_re(Path(config.CHANNELS_DIR)).search(norm_artist)
+    )
+
+
+def needs_title_cleanup(title: str, artist: str) -> bool:
+    """Return whether a title/artist pair needs Latin naming or metadata cleanup."""
+    return (
+        needs_latin_name(title)
+        or needs_latin_name(artist, is_title=False)
+        or has_uncleaned_metadata(title, artist)
+    )
 
 
 def _title_before_tags(title: str) -> str:
@@ -151,16 +245,23 @@ def _clean_chunk(songs: list[dict]) -> None:
         return
 
     for song, item in zip(songs, cleaned):
-        title_cleaned = False
-        artist_cleaned = False
-        if item.get("title"):
-            song["title"] = normalize_text(item["title"].strip())
-            title_cleaned = bool(song["title"]) and not needs_latin_name(song["title"])
-        if item.get("artist"):
-            song["artist"] = normalize_text(item["artist"].strip())
-            artist_cleaned = bool(song["artist"]) and not needs_latin_name(song["artist"], is_title=False)
+        raw_title = item.get("title") if isinstance(item, dict) else None
+        raw_artist = item.get("artist") if isinstance(item, dict) else None
+        cand_title = normalize_text(raw_title.strip()) if isinstance(raw_title, str) else ""
+        cand_artist = normalize_text(raw_artist.strip()) if isinstance(raw_artist, str) else ""
+        if not cand_title or not cand_artist or has_uncleaned_metadata(cand_title, cand_artist):
+            if song.get("title_cleaned") == "true":
+                song["title_cleaned"] = "false"
+            continue
+
+        song["title"] = cand_title
+        song["artist"] = cand_artist
+        title_cleaned = not needs_latin_name(cand_title)
+        artist_cleaned = not needs_latin_name(cand_artist, is_title=False)
         if title_cleaned and artist_cleaned:
             song["title_cleaned"] = "true"
+        elif song.get("title_cleaned") == "true":
+            song["title_cleaned"] = "false"
 
 
 def clean_titles(songs: list[dict]) -> list[dict]:

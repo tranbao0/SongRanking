@@ -197,3 +197,238 @@ class ChartTitleCleanupTest(unittest.TestCase):
         rows, _ = self.run_chart()
         self.gemini.assert_called_once()
         self.assertEqual(rows, [("널 (Neol)", "이소라 (Lee Sora)", "true"), ("Shadows", "WENDY", "true")])
+
+    def test_dirty_cached_rows_use_fresh_representative_metadata_for_cleanup(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=hmE9f-TEutc",
+                "title": "BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV",
+                "uploader": "BTS",
+                "views": 300,
+                "release_year": 2016,
+                "release_date": "2016.10.09",
+                "years_on_chart": 11,
+                "months_on_chart": 120,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
+                "title": '"Soda Pop" Official Song Clip | KPop Demon Hunters',
+                "uploader": "Sony Animation",
+                "views": 200,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official MV | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                    writer = csv.writer(state)
+                    headers = ("rank", "title", "artist", "url", "peak")
+                    cleaned = () if legacy else ("true",)
+                    writer.writerow(headers if legacy else (*headers, "title_cleaned"))
+                    writer.writerow((
+                        "1",
+                        "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+                        "HYBE LABELS",
+                        fresh_results[0]["url"],
+                        "1",
+                        *cleaned,
+                    ))
+                    writer.writerow((
+                        "2",
+                        '"Soda Pop" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+                        "HUNTR/X - Golden (pinned video only)",
+                        fresh_results[1]["url"],
+                        "2",
+                        *cleaned,
+                    ))
+                    writer.writerow((
+                        "3",
+                        "Golden",
+                        "HUNTR/X",
+                        fresh_results[2]["url"],
+                        "3",
+                        *cleaned,
+                    ))
+
+                self.gemini.reset_mock(side_effect=True)
+                self.gemini.return_value = json.dumps([
+                    {"title": "피 땀 눈물 (Blood Sweat & Tears)", "artist": "BTS (방탄소년단)"},
+                    {"title": "Soda Pop", "artist": "Saja Boys"},
+                ])
+
+                rows, _ = self.run_chart()
+
+                self.gemini.assert_called_once()
+                entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+                self.assertIn(
+                    "title: BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV | artist: BTS",
+                    entries_text,
+                )
+                self.assertIn(
+                    'title: "Soda Pop" Official Song Clip | KPop Demon Hunters | artist: Sony Animation',
+                    entries_text,
+                )
+                self.assertNotIn("[CHOREOGRAPHY]", entries_text)
+                self.assertNotIn("HYBE LABELS", entries_text)
+                self.assertNotIn("(pinned video only)", entries_text)
+                self.assertNotIn("Golden", entries_text)
+                self.assertEqual(
+                    rows,
+                    [
+                        ("피 땀 눈물 (Blood Sweat & Tears)", "BTS (방탄소년단)", "true"),
+                        ("Soda Pop", "Saja Boys", "true"),
+                        ("Golden", "HUNTR/X", "true"),
+                    ],
+                )
+
+    def test_dirty_cached_row_keeps_fresh_representative_when_cleanup_fails_or_stays_dirty(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=hmE9f-TEutc",
+                "title": "BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV",
+                "uploader": "BTS",
+                "views": 300,
+                "release_year": 2016,
+                "release_date": "2016.10.09",
+                "years_on_chart": 11,
+                "months_on_chart": 120,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official MV | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+
+        cases = (
+            ("gemini_unavailable", False, None),
+            ("gemini_empty_reply", True, None),
+            (
+                "gemini_dirty_reply",
+                True,
+                json.dumps([{"title": "피 땀 눈물 (Blood Sweat & Tears) Official MV", "artist": "HYBE LABELS"}]),
+            ),
+            (
+                "gemini_shared_label_reply",
+                True,
+                json.dumps([{"title": "피 땀 눈물 (Blood Sweat & Tears)", "artist": "Cube Entertainment"}]),
+            ),
+            (
+                "gemini_studio_label_reply",
+                True,
+                json.dumps([{"title": "Golden", "artist": "Sony Pictures Animation"}]),
+            ),
+        )
+        for label, available, reply in cases:
+            with self.subTest(case=label):
+                with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                    writer = csv.writer(state)
+                    writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+                    writer.writerow((
+                        "1",
+                        "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+                        "HYBE LABELS",
+                        fresh_results[0]["url"],
+                        "1",
+                        "true",
+                    ))
+                    writer.writerow(("2", "Golden", "HUNTR/X", fresh_results[1]["url"], "2", "true"))
+
+                self.available.return_value = available
+                self.gemini.reset_mock(side_effect=True)
+                self.gemini.return_value = reply
+
+                rows, output = self.run_chart()
+
+                self.assertEqual(
+                    rows,
+                    [
+                        ("BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV", "BTS", "false"),
+                        ("Golden", "HUNTR/X", "true"),
+                    ],
+                )
+                self.assert_raw_title_warning(output, 1)
+
+    def test_cached_row_with_shared_label_uploader_is_not_reused(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=crybaby0001",
+                "title": "신지훈 (Shin Ji Hoon) - 울보 (Crybaby) Official MV",
+                "uploader": "Cube Entertainment",
+                "views": 300,
+                "release_year": 2014,
+                "release_date": "2014.05.22",
+                "years_on_chart": 13,
+                "months_on_chart": 150,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Pictures Animation",
+                "views": 200,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
+                "title": '"Soda Pop" Official Song Clip | KPop Demon Hunters',
+                "uploader": "Sony Pictures Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "울보 (Crybaby)", "Cube Entertainment", fresh_results[0]["url"], "1", "true"))
+            writer.writerow(("2", "Golden", "Sony Pictures Animation", fresh_results[1]["url"], "2", "true"))
+            writer.writerow(("3", "Soda Pop", "Saja Boys", fresh_results[2]["url"], "3", "true"))
+
+        self.gemini.reset_mock(side_effect=True)
+        self.gemini.return_value = json.dumps([
+            {"title": "울보 (Crybaby)", "artist": "신지훈 (Shin Ji Hoon)"},
+            {"title": "Golden", "artist": "HUNTR/X"},
+        ])
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_called_once()
+        entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+        self.assertIn("신지훈 (Shin Ji Hoon) - 울보 (Crybaby) Official MV", entries_text)
+        self.assertIn('"Golden" Official Lyric Video | KPop Demon Hunters | Sony Animation', entries_text)
+        self.assertNotIn("Soda Pop", entries_text)
+        self.assertEqual(
+            rows,
+            [
+                ("울보 (Crybaby)", "신지훈 (Shin Ji Hoon)", "true"),
+                ("Golden", "HUNTR/X", "true"),
+                ("Soda Pop", "Saja Boys", "true"),
+            ],
+        )

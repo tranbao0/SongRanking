@@ -1,11 +1,13 @@
 import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from . import context
 
-from shared import gemini_client, title_cleaner
+from shared import config, gemini_client, title_cleaner
 
 
 class CleanTitlesTest(unittest.TestCase):
@@ -139,3 +141,198 @@ class CleanTitlesTest(unittest.TestCase):
             "Brand New Music",
         ):
             self.assertIn(channel, title_cleaner._PROMPT_TEMPLATE)
+
+    def test_has_uncleaned_metadata_detects_dirty_titles_and_artists(self):
+        dirty_titles = (
+            "[MV] Song",
+            "[M/V] Song",
+            "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+            "[BANGTAN BOMB] Song",
+            "[STATION] Song",
+            '"Soda Pop" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+            '"Soda Pop" ｜ KPop Demon Hunters ｜ Sony Animation',
+            "Song Official MV",
+            "Song Official M/V",
+            "Song Official Music Video",
+            "Song Official Video",
+            "Song Official Lyric Video",
+            "Song Official Lyrics Video",
+            "Song Official Audio",
+            "Song Official Song Clip",
+            "Song Lyric Video",
+            "Song Lyrics Video",
+            "Song Dance Practice",
+            "Song Dance Practice Video",
+            "Song Performance Video",
+            "Song Dance Performance Video",
+            "Song Exclusive Performance Video",
+            "Song Special Performance Video",
+            "Song Stage Video",
+            "Song Stage Cam",
+            "Song Stage Clip",
+            "Song Live Clip",
+            "BLACKPINK - 'Shut Down' M/V",
+            "Song 𝑶𝒇𝒇𝒊𝒄𝒊𝒂𝒍 𝑴𝑽",
+        )
+        for title in dirty_titles:
+            with self.subTest(title=title):
+                self.assertTrue(title_cleaner.has_uncleaned_metadata(title, "Artist"))
+                self.assertTrue(title_cleaner.needs_title_cleanup(title, "Artist"))
+
+        dirty_artists = (
+            "Artist (pinned video only)",
+            "HUNTR/X - Golden (pinned video only)",
+            "HYBE LABELS",
+            "HYBE LABELS and BIGHIT MUSIC",
+            "BIGHIT MUSIC",
+            "1theK (원더케이)",
+            "1theK Originals",
+            "SUPER SOUND Bugs!",
+            "Sony Animation",
+            "Sony Pictures Animation",
+            "Netflix",
+            "Sony Music Korea",
+            "Universal Music Korea",
+            "Cube Entertainment",
+            "KQ ENTERTAINMENT",
+            "Woollim Entertainment",
+            "Antenna",
+            "KBS WORLD TV",
+            "Music Universe K-909",
+            "FNCEnt",
+            "𝑯𝒀𝑩𝑬 𝑳𝑨𝑩𝑬𝑳𝑺",
+            "RBW",
+            "AOMG",
+            "SMTOWN",
+        )
+        for artist in dirty_artists:
+            with self.subTest(artist=artist):
+                self.assertTrue(title_cleaner.has_uncleaned_metadata("Golden", artist))
+                self.assertTrue(title_cleaner.needs_title_cleanup("Golden", artist))
+
+    def test_shared_label_uploaders_load_from_manual_yaml_and_fail_soft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            channels_dir = Path(tmp)
+            (channels_dir / "jpop_manual.yaml").write_bytes(
+                "- channel_id: UC_utf16\n  display_name: Bad Encoding\n  shared: true\n".encode("utf-16")
+            )
+            (channels_dir / "kpop_manual.yaml").write_text(
+                "- channel_id: UC_shared\n"
+                "  display_name: Custom Label Hub\n"
+                "  shared: true\n"
+                "- channel_id: UC_artist\n"
+                "  display_name: Solo Artist Official\n"
+                "  shared: false\n",
+                encoding="utf-8",
+            )
+            (channels_dir / "broken_manual.yaml").write_text(":::bad yaml:::\n  [\n", encoding="utf-8")
+
+            with mock.patch.object(config, "CHANNELS_DIR", channels_dir):
+                self.assertTrue(title_cleaner.has_uncleaned_metadata("Song", "Custom Label Hub"))
+                self.assertFalse(title_cleaner.has_uncleaned_metadata("Song", "Solo Artist Official"))
+                self.assertTrue(title_cleaner.has_uncleaned_metadata("Song", "Sony Animation"))
+                self.assertTrue(title_cleaner.has_uncleaned_metadata("Song", "Sony Pictures Animation"))
+
+        missing_dir = Path(tmp) / "does_not_exist"
+        with mock.patch.object(config, "CHANNELS_DIR", missing_dir):
+            self.assertTrue(title_cleaner.has_uncleaned_metadata("Song", "Sony Animation"))
+            self.assertTrue(title_cleaner.has_uncleaned_metadata("Song", "Sony Pictures Animation"))
+            self.assertFalse(title_cleaner.has_uncleaned_metadata("Golden", "HUNTR/X"))
+
+    def test_has_uncleaned_metadata_avoids_false_positives_on_clean_rows(self):
+        clean_pairs = (
+            ("Golden", "HUNTR/X"),
+            ("Soda Pop", "Saja Boys"),
+            ("피 땀 눈물 (Blood Sweat & Tears)", "BTS (방탄소년단)"),
+            ("작은 것들을 위한 시 (Boy With Luv) (feat. Halsey)", "BTS (방탄소년단)"),
+            ("MIC Drop (Steve Aoki Remix)", "BTS (방탄소년단)"),
+            ("첫 눈 (Cheot Nun) (Orchestra Ver.)", "EXO"),
+            ("알고있나요 (Do You Know) (2026 ver.)", "SOMEDAY (썸데이)"),
+            ("APT.", "ROSÉ & Bruno Mars"),
+            ("Live", "Artist"),
+            ("Stage", "Artist"),
+            ("Performance", "Artist"),
+            ("Song", "Arbwz"),
+            ("Song", "Caomg"),
+        )
+        for title, artist in clean_pairs:
+            with self.subTest(title=title, artist=artist):
+                self.assertFalse(title_cleaner.has_uncleaned_metadata(title, artist))
+                self.assertFalse(title_cleaner.needs_title_cleanup(title, artist))
+
+        self.assertTrue(title_cleaner.needs_title_cleanup("널", "Artist"))
+        self.assertTrue(title_cleaner.needs_title_cleanup("Golden", "이소라"))
+
+    def test_cleanup_rejects_dirty_output_and_clears_stale_title_cleaned_flag(self):
+        dirty_cases = (
+            (
+                "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+                "HYBE LABELS",
+            ),
+            (
+                '"Soda Pop" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+                "HUNTR/X - Golden (pinned video only)",
+            ),
+            ("Golden", "Sony Animation"),
+            ("Golden", "Sony Pictures Animation"),
+            ("Crybaby", "Cube Entertainment"),
+            ("", "BTS"),
+            ("Golden", ""),
+        )
+        for title, artist in dirty_cases:
+            with self.subTest(title=title, artist=artist, stale=False):
+                songs = [{"title": "Fresh Title", "artist": "Fresh Artist"}]
+                response = json.dumps([{"title": title, "artist": artist}])
+                with mock.patch.object(gemini_client, "is_available", return_value=True), \
+                     mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+                    title_cleaner.clean_titles(songs)
+                self.assertEqual(songs[0], {"title": "Fresh Title", "artist": "Fresh Artist"})
+
+            with self.subTest(title=title, artist=artist, stale=True):
+                songs = [{"title": "Fresh Title", "artist": "Fresh Artist", "title_cleaned": "true"}]
+                response = json.dumps([{"title": title, "artist": artist}])
+                with mock.patch.object(gemini_client, "is_available", return_value=True), \
+                     mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+                    title_cleaner.clean_titles(songs)
+                self.assertEqual(
+                    songs[0],
+                    {"title": "Fresh Title", "artist": "Fresh Artist", "title_cleaned": "false"},
+                )
+
+        with self.subTest(case="missing_latin_clears_stale_flag"):
+            songs = [{"title": "Raw Title", "artist": "Raw Artist", "title_cleaned": "true"}]
+            response = json.dumps([{"title": "널", "artist": "이소라 (Lee Sora)"}])
+            with mock.patch.object(gemini_client, "is_available", return_value=True), \
+                 mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+                title_cleaner.clean_titles(songs)
+            self.assertEqual(
+                songs[0],
+                {"title": "널", "artist": "이소라 (Lee Sora)", "title_cleaned": "false"},
+            )
+
+        songs = [{"title": "Golden Official MV | Sony Animation", "artist": "Sony Animation"}]
+        response = json.dumps([{"title": "Golden", "artist": "HUNTR/X"}])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(songs)
+        self.assertEqual(songs, [{"title": "Golden", "artist": "HUNTR/X", "title_cleaned": "true"}])
+
+    def test_prompt_template_covers_pinned_video_only_and_soundtrack_pipe_stripping(self):
+        prompt = title_cleaner._PROMPT_TEMPLATE
+        for phrase in (
+            "(pinned video only)",
+            "Sony Animation",
+            "Sony Pictures Animation",
+            "Official Song Clip",
+            "Stage Cam",
+            "[CHOREOGRAPHY]",
+            "Cube Entertainment",
+            "KQ ENTERTAINMENT",
+            "Woollim Entertainment",
+            "Antenna",
+            "KBS WORLD TV",
+            "Music Universe K-909",
+            "FNCEnt",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)

@@ -174,8 +174,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     if chart_name:
         from charts import compute_chart, load_definition
-        from shared.title_cleaner import clean_titles as clean_titles_fn
-        from shared.title_cleaner import needs_latin_name
+        from shared.title_cleaner import (
+            clean_titles as clean_titles_fn,
+            has_uncleaned_metadata,
+            needs_latin_name,
+        )
         csv_path = config.CHARTS_DIR / f"{chart_name}.csv"
         os.makedirs(os.path.dirname(csv_path), exist_ok=True)
         definition = load_definition(chart_name)
@@ -218,16 +221,18 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 for song in songs:
                     cached = cached_rows.get(song["url"])
                     if cached:
-                        missing_name = (
-                            needs_latin_name(cached["title"])
-                            or needs_latin_name(cached["artist"], is_title=False)
-                        )
-                        was_cleaned = cached["title_cleaned"] == "true"
-                        if was_cleaned or missing_name:
-                            song["title"], song["artist"] = cached["title"], cached["artist"]
-                        if was_cleaned and not missing_name:
-                            song["title_cleaned"] = "true"
-                            continue
+                        dirty_metadata = has_uncleaned_metadata(cached["title"], cached["artist"])
+                        if not dirty_metadata:
+                            missing_name = (
+                                needs_latin_name(cached["title"])
+                                or needs_latin_name(cached["artist"], is_title=False)
+                            )
+                            was_cleaned = cached["title_cleaned"] == "true"
+                            if was_cleaned or missing_name:
+                                song["title"], song["artist"] = cached["title"], cached["artist"]
+                            if was_cleaned and not missing_name:
+                                song["title_cleaned"] = "true"
+                                continue
                     pending_cleanup.append(song)
 
                 if pending_cleanup:

@@ -97,7 +97,7 @@ def _display_uploader(members: list, rep, artist_index, artist_channels: dict) -
     anchor = rep["anchor_channel_id"]
     if not artist_index or not anchor:
         return uploader
-    titles = [rep["canonical_title"], *(v["title"] for v in members)]
+    titles = [rep["title"], rep["canonical_title"], *(v["title"] for v in members)]
     for title in titles:
         if not title:
             continue
@@ -551,7 +551,7 @@ def compute_chart(name: str, limit: int | None = None, verify_live: bool = False
             release_date = datetime.strptime(entry["published_at"][:10], "%Y-%m-%d").date()
             results.append({
                 "id":              rep["video_id"],
-                "title":           rep["canonical_title"] or rep["title"],
+                "title":           rep["title"] or rep["canonical_title"],
                 "uploader":        _display_uploader(entry["members"], rep, artist_index, artist_channels),
                 "views":           entry["cumulative"],
                 "upload_date":     release_date.strftime("%Y%m%d"),

@@ -62,7 +62,7 @@ class ComputeChartTest(unittest.TestCase):
             results = charts.compute_chart("t")
 
         self.assertEqual([(r["title"], r["views"]) for r in results],
-                         [("Grouped Song", 1000), ("Ungrouped Song", 900)])
+                         [("Grouped Song (Official MV)", 1000), ("Ungrouped Song", 900)])
 
     def test_representative_is_the_highest_viewed_member(self):
         """It supplies the url that actually gets downloaded."""
@@ -233,10 +233,10 @@ class ComputeChartTest(unittest.TestCase):
             "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
             "VALUES (2, 'UC_a', 'Fresh Song', '2026-01-01')"
         )
-        add_video(self.conn, "old_mv", "UC_a", published_at=self._published(400), song_id=1)
-        add_video(self.conn, "old_dance", "UC_a", published_at=self._published(5), song_id=1)
-        add_video(self.conn, "new_mv", "UC_a", published_at=self._published(20), song_id=2)
-        add_video(self.conn, "new_dance", "UC_a", published_at=self._published(10), song_id=2)
+        add_video(self.conn, "old_mv", "UC_a", title="Old Hit", published_at=self._published(400), song_id=1)
+        add_video(self.conn, "old_dance", "UC_a", title="Old Hit", published_at=self._published(5), song_id=1)
+        add_video(self.conn, "new_mv", "UC_a", title="Fresh Song", published_at=self._published(20), song_id=2)
+        add_video(self.conn, "new_dance", "UC_a", title="Fresh Song", published_at=self._published(10), song_id=2)
         self._snapshot("old_mv", 0, 5000)
         self._snapshot("old_dance", 0, 100)
         self._snapshot("new_mv", 0, 400)
@@ -296,13 +296,13 @@ class ComputeChartTest(unittest.TestCase):
                 (sid, title),
             )
         # Song 1: MV 28 days ago, higher-viewed dance practice 1 day ago.
-        add_video(self.conn, "s1_mv", "UC_a", published_at=self._published(28), song_id=1)
-        add_video(self.conn, "s1_dance", "UC_a", published_at=self._published(1), song_id=1)
+        add_video(self.conn, "s1_mv", "UC_a", title="Older With Extra", published_at=self._published(28), song_id=1)
+        add_video(self.conn, "s1_dance", "UC_a", title="Older With Extra", published_at=self._published(1), song_id=1)
         # Song 2: MV 3 days ago.
-        add_video(self.conn, "s2_mv", "UC_a", published_at=self._published(3), song_id=2)
+        add_video(self.conn, "s2_mv", "UC_a", title="Newer MV", published_at=self._published(3), song_id=2)
         # Song 3: MV 400 days ago, extra upload 2 days ago.
-        add_video(self.conn, "s3_mv", "UC_a", published_at=self._published(400), song_id=3)
-        add_video(self.conn, "s3_extra", "UC_a", published_at=self._published(2), song_id=3)
+        add_video(self.conn, "s3_mv", "UC_a", title="Catalog With Extra", published_at=self._published(400), song_id=3)
+        add_video(self.conn, "s3_extra", "UC_a", title="Catalog With Extra", published_at=self._published(2), song_id=3)
 
         for vid, views in (("s1_mv", 100), ("s1_dance", 500), ("s2_mv", 200),
                            ("s3_mv", 1000), ("s3_extra", 100)):
@@ -1047,6 +1047,74 @@ class ComputeChartTest(unittest.TestCase):
              mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=RuntimeError("network unreachable")):
             with self.assertRaisesRegex(RuntimeError, "network unreachable"):
                 charts.compute_chart("t", verify_live=True)
+
+    def test_emits_representative_video_title_with_failover_and_empty_title_fallback(self):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_a', 'Song MV (JP Ver.)', '2026-01-01')"
+        )
+        add_video(self.conn, "jp_ver", "UC_a", title="Song MV (JP Ver.)", song_id=1)
+        add_video(self.conn, "main_mv", "UC_a", title="Song M/V", song_id=1)
+        add_video(self.conn, "live_clip", "UC_a", title="Song Live Clip", song_id=1)
+        self._snapshot("jp_ver", 0, 100)
+        self._snapshot("main_mv", 0, 500)
+        self._snapshot("live_clip", 0, 300)
+
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (2, 'UC_a', 'Fallback Canonical', '2026-01-01')"
+        )
+        add_video(self.conn, "blank_title", "UC_a", song_id=2)
+        self.conn.execute("UPDATE videos SET title = '' WHERE video_id = 'blank_title'")
+        self._snapshot("blank_title", 0, 200)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["id"], r["title"]) for r in results],
+            [("main_mv", "Song M/V"), ("blank_title", "Fallback Canonical")],
+        )
+
+        live_urls = {
+            "https://www.youtube.com/watch?v=live_clip",
+            "https://www.youtube.com/watch?v=blank_title",
+        }
+        with self._define(metric="cumulative", limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch(
+                 "charts.youtube_api.batch_fetch_metadata",
+                 side_effect=lambda urls: {u: {"views": 1} for u in urls if u in live_urls},
+             ):
+            verified = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual(
+            [(r["id"], r["title"]) for r in verified],
+            [("live_clip", "Song Live Clip"), ("blank_title", "Fallback Canonical")],
+        )
+
+    def test_display_uploader_checks_representative_title_before_canonical_title(self):
+        add_channel(self.conn, "UC_twice", "kpop", "Twice", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (101, 'UC_twice', 'TWICE \"POP!\" MV (JP Ver.)', '2026-01-01')"
+        )
+        add_video(self.conn, "jp_ver", "UC_twice", title='TWICE "POP!" MV (JP Ver.)', song_id=101)
+        add_video(self.conn, "solo_mv", "UC_twice", title='NAYEON "POP!" M/V', song_id=101)
+        self._snapshot("jp_ver", 0, 100)
+        self._snapshot("solo_mv", 0, 5000)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["id"], r["title"], r["uploader"]) for r in results],
+            [("solo_mv", 'NAYEON "POP!" M/V', "NAYEON")],
+        )
 
 
 class LoadDefinitionRankedTest(unittest.TestCase):
