@@ -192,7 +192,7 @@ def main():
     thumb.add_argument("--output", metavar="JPG_PATH",
                        help="Output JPEG path (default: assets/clips/<chart>/thumbnail.jpg)")
     thumb.add_argument("--no-remote", action="store_true",
-                       help="Skip YouTube thumbnail fallback when local clips are missing")
+                       help="Skip fetching the official YouTube thumbnail and use local clips only")
 
     upload = commands.add_parser("upload")
     upload.add_argument("video", metavar="MP4", help="Video file path")

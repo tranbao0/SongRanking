@@ -459,9 +459,6 @@ def trim_cinema_bars(img: Image.Image) -> Image.Image:
     return cropped_v
 
 
-_trim_cinema_bars = trim_cinema_bars
-
-
 def score_frame(img: Image.Image) -> float:
     """
     Score a candidate MV frame for thumbnail quality: prefers sharp, well-lit,
@@ -622,23 +619,25 @@ def collect_hero_image(
 
     Prefers the official YouTube thumbnail (`maxresdefault.jpg` / `sddefault.jpg`
     / `hqdefault.jpg`) when `allow_remote` is True, falling back to sampling the
-    sharpest non-black frame from the local cached raw clip via ffmpeg.
+    sharpest non-black frame from that song's local cached raw clip via ffmpeg.
+    Returns None when the #1 song has neither source available.
     """
-    candidates = select_hero_songs(rows)
-    for song in candidates:
-        url = str(song.get("url") or "").strip()
-        video_id = song["_video_id"]
+    song = select_hero_song(rows)
+    if song is None:
+        return None
+    url = str(song.get("url") or "").strip()
+    video_id = song["_video_id"]
 
-        if allow_remote:
-            remote_img = fetch_youtube_thumbnail(video_id)
-            if remote_img is not None:
-                return remote_img
+    if allow_remote:
+        remote_img = fetch_youtube_thumbnail(video_id)
+        if remote_img is not None:
+            return remote_img
 
-        local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
-        if local_clip:
-            frame = extract_best_frame(local_clip)
-            if frame is not None:
-                return frame
+    local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
+    if local_clip:
+        frame = extract_best_frame(local_clip)
+        if frame is not None:
+            return frame
     return None
 
 

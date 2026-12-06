@@ -205,6 +205,27 @@ class ThumbnailSourcePriorityTest(unittest.TestCase):
             chosen_offline = thumbnail.collect_hero_image(rows, allow_remote=False)
         self.assertIs(chosen_offline, local_img)
 
+        # 4. Returns None when #1 has neither remote thumbnail nor local clip (never substitutes #2/#3).
+        multi_rows = [
+            {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
+            {"rank": "2", "url": "https://www.youtube.com/watch?v=second22222", "last_views": "5000000"},
+            {"rank": "3", "url": "https://www.youtube.com/watch?v=third333333", "last_views": "2000000"},
+        ]
+
+        def fetch_only_runner_up(video_id):
+            return remote_img if video_id != "hero1234567" else None
+
+        def find_only_runner_up(url, video_id=None, clip_paths=None):
+            return "runner_up.mp4" if video_id != "hero1234567" else None
+
+        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=fetch_only_runner_up) as fetch_mock, \
+             mock.patch.object(thumbnail, "find_local_clip", side_effect=find_only_runner_up) as find_mock, \
+             mock.patch.object(thumbnail, "extract_best_frame", side_effect=AssertionError("should not extract #2/#3")):
+            chosen_none = thumbnail.collect_hero_image(multi_rows, allow_remote=True)
+        self.assertIsNone(chosen_none)
+        fetch_mock.assert_called_once_with("hero1234567")
+        find_mock.assert_called_once()
+
 
 class ThumbnailImageProcessingTest(unittest.TestCase):
     def test_trim_cinema_bars_removes_letterbox_and_pillarbox(self):
@@ -334,7 +355,7 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
                     self.assertEqual(reopened.size, (1280, 720))
 
                 if label == "hero":
-                    # Single hero panel has no triptych vertical dividers across x=733 or x=1006.
+                    # Single hero panel fills the right side continuously without vertical seams.
                     for sample_x in (733, 870, 1006):
                         r, g, b = img.getpixel((sample_x, 360))
                         self.assertGreater(r, 180, f"unexpected divider at x={sample_x}: {(r, g, b)}")
