@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
+import numpy as np
 import requests
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
@@ -621,57 +622,85 @@ def collect_panel_images(
     return panels
 
 
-def _estimate_focus_x(img: Image.Image, window_fraction: float = 0.30) -> float:
+def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.24) -> float:
     """
-    Estimate the horizontal focal center (0..1) of an MV frame by finding the
-    vertical band with the highest in-focus edge energy in the upper-middle
-    face zone, lightly weighted toward the frame center to ignore corner logos.
+    Detect the horizontal focal center (0..1) of an MV frame over the upper 70%
+    where faces and subjects sit.
+
+    Combines local luminance gradient sharpness, an in-focus YCbCr human
+    skin-tone mask (Cb in [77, 127], Cr in [133, 173]), and a mild center prior,
+    then smooths with a 1D box window matching the target vertical strip width.
     """
     sample_w, sample_h = 160, 90
-    small = img.convert("L").resize((sample_w, sample_h), Image.Resampling.BILINEAR)
-    edges = small.filter(ImageFilter.FIND_EDGES)
-    raw = edges.tobytes()
+    rgb = img.convert("RGB").resize((sample_w, sample_h), Image.Resampling.BILINEAR)
+    ycbcr = np.asarray(rgb.convert("YCbCr"), dtype=np.float32)
 
-    y0 = int(sample_h * 0.12)
-    y1 = int(sample_h * 0.78)
-    col_scores = [0.0] * sample_w
-    for y in range(y0, y1):
-        row_off = y * sample_w
-        for x in range(sample_w):
-            v = raw[row_off + x]
-            # Suppress faint bokeh noise while emphasizing crisp facial/subject edges.
-            if v > 18:
-                col_scores[x] += float(v - 18)
+    y_start = int(round(sample_h * 0.06))
+    y_end = int(round(sample_h * 0.70))
+    y_chan = ycbcr[y_start:y_end, :, 0]
+    cb_chan = ycbcr[y_start:y_end, :, 1]
+    cr_chan = ycbcr[y_start:y_end, :, 2]
 
-    total_energy = sum(col_scores)
-    if total_energy <= 1.0:
+    # Local luminance gradient magnitude (in-focus features vs blurry bokeh).
+    gx = np.abs(np.diff(y_chan, axis=1, prepend=y_chan[:, :1]))
+    gy = np.abs(np.diff(y_chan, axis=0, prepend=y_chan[:1, :]))
+    grad = np.hypot(gx, gy)
+    grad_clean = np.clip(grad - 6.0, 0.0, 38.0)
+
+    # 7x7 separable local sharpness map separates crisp facial regions from smooth bokeh.
+    k = 7
+    pad = k // 2
+    g_pad = np.pad(grad_clean, ((pad, pad), (pad, pad)), mode="edge")
+    cs_v = np.cumsum(np.pad(g_pad, ((1, 0), (0, 0))), axis=0)
+    v_blur = (cs_v[k:, :] - cs_v[:-k, :]) / float(k)
+    cs_h = np.cumsum(np.pad(v_blur, ((0, 0), (1, 0))), axis=1)
+    local_sharp = (cs_h[:, k:] - cs_h[:, :-k]) / float(k)
+
+    # YCbCr skin-tone mask gated by local sharpness and smooth skin interior.
+    skin_mask = (
+        (y_chan >= 48.0) & (y_chan <= 235.0)
+        & (cb_chan >= 77.0) & (cb_chan <= 127.0)
+        & (cr_chan >= 133.0) & (cr_chan <= 173.0)
+    ).astype(np.float32)
+    smooth_skin = skin_mask * np.clip(1.0 - (grad / 45.0), 0.15, 1.0)
+    in_focus_skin = smooth_skin * np.clip(local_sharp / 7.0, 0.0, 1.5)
+
+    # Slight vertical preference for portrait face band over top banners/ceiling lights.
+    vy = np.linspace(0.0, 1.0, y_chan.shape[0], dtype=np.float32)[:, None]
+    v_weight = 0.65 + 0.35 * np.exp(-(((vy - 0.50) / 0.38) ** 2))
+
+    edge_col = (grad_clean * v_weight).mean(axis=0)
+    skin_col = (in_focus_skin * v_weight).mean(axis=0)
+
+    edge_max = float(edge_col.max())
+    skin_max = float(skin_col.max())
+    if edge_max <= 1e-6 and skin_max <= 1e-6:
         return 0.5
 
-    # Gentle center prior suppresses corner channel watermarks without overriding off-center subjects.
-    weighted = []
-    for x, score in enumerate(col_scores):
-        u = (x + 0.5) / sample_w
-        prior = 0.45 + 0.55 * math.exp(-(((u - 0.5) / 0.34) ** 2))
-        weighted.append(score * prior)
+    e_norm = edge_col / (edge_max + 1e-6)
+    s_norm = skin_col / (skin_max + 1e-6)
+    has_skin = float(in_focus_skin.mean()) > 0.012
+    raw_profile = (0.42 * e_norm + 0.58 * s_norm) if has_skin else e_norm
 
-    win_w = max(12, min(sample_w - 2, int(round(sample_w * max(0.32, min(0.65, window_fraction))))))
-    running = sum(weighted[:win_w])
-    best_sum = running
-    best_start = 0
-    for start in range(1, sample_w - win_w + 1):
-        running += weighted[start + win_w - 1] - weighted[start - 1]
-        if running > best_sum:
-            best_sum = running
-            best_start = start
+    u = (np.arange(sample_w, dtype=np.float32) + 0.5) / float(sample_w)
+    prior = 0.45 + 0.55 * np.exp(-(((u - 0.5) / 0.36) ** 2))
+    profile = raw_profile * prior
 
-    # If the best window barely beats the average window, stay centered.
-    avg_win = sum(weighted) * (win_w / sample_w)
-    if avg_win > 0 and best_sum < avg_win * 1.08:
+    win_w = max(12, min(sample_w - 2, int(round(sample_w * max(0.20, min(0.65, target_w_frac))))))
+    # Subtle center-weighted box kernel integrates the full strip width while centering
+    # narrow subjects cleanly instead of picking the leftmost index of a flat plateau.
+    kernel = (0.75 + 0.25 * np.hanning(win_w)).astype(np.float32)
+    kernel /= float(kernel.sum())
+    smoothed = np.convolve(profile, kernel, mode="valid")
+    peak = float(smoothed.max())
+    avg = float(smoothed.mean())
+    if peak <= 1e-6 or (avg > 0.0 and peak < avg * 1.04):
         return 0.5
 
-    raw_center_u = (best_start + (win_w / 2.0)) / sample_w
-    blended_u = 0.5 + 0.70 * (raw_center_u - 0.5)
-    return max(0.32, min(0.68, blended_u))
+    peak_indices = np.flatnonzero(smoothed >= peak - 1e-5)
+    best_start = float(peak_indices.mean())
+    center_u = (best_start + (win_w / 2.0)) / float(sample_w)
+    return float(np.clip(center_u, 0.16, 0.84))
 
 
 def cover_crop_panel(
@@ -686,9 +715,9 @@ def cover_crop_panel(
     """
     Trim cinema black bars and cover-crop `img` to `(target_w, target_h)`.
 
-    When `focus_x` is None, estimates the sharpest horizontal subject band so
-    off-center soloists framed against bokeh backgrounds stay inside the strip.
-    When `subject_dst_x` is provided, aligns that focal center to `subject_dst_x`
+    When `focus_x` is None, detects the sharpest subject/face band via
+    `_detect_subject_focus_x` so off-center idols stay framed inside the strip.
+    When `subject_dst_x` is provided, places that focal center at `subject_dst_x`
     inside the output panel (keeping panel 1 subjects clear of the diagonal slab).
     """
     cleaned = trim_cinema_bars(img).convert("RGB")
@@ -702,7 +731,7 @@ def cover_crop_panel(
     resolved_focus_x = (
         max(0.0, min(1.0, float(focus_x)))
         if focus_x is not None
-        else _estimate_focus_x(cleaned, window_fraction=window_frac)
+        else _detect_subject_focus_x(cleaned, target_w_frac=window_frac)
     )
 
     dst_cx = (target_w / 2.0) if subject_dst_x is None else float(subject_dst_x)
@@ -800,15 +829,16 @@ def _compose_triptych(canvas: Image.Image, panel_images: Sequence[Image.Image]) 
         splits = [(span_x0 - bleed_left, d1), (d1, d2), (d2, THUMB_WIDTH)]
         divider_xs = (d1, d2)
 
-    # At upper-third face height (y = 0.35 * 720), panel 1 is clipped on the left by the diagonal slab.
-    face_y = THUMB_HEIGHT * 0.35
+    # At eye height (y = 0.28 * 720 ~ 202), the angled cobalt slab covers up to
+    # x ~ 506, placing Panel 1's visible center near ~59% across its raw strip.
+    face_y = THUMB_HEIGHT * 0.28
     visible_left_panel1 = slab_right_x(face_y) + (CYAN_EDGE_WIDTH / 2.0)
 
     for idx, ((x0, x1), raw_img) in enumerate(zip(splits, panel_images[:n])):
         panel_w = x1 - x0
         if idx == 0:
             vis_center = (visible_left_panel1 + x1) / 2.0
-            subject_dst_x = vis_center - x0
+            subject_dst_x = max(panel_w * 0.58, vis_center - x0)
         else:
             subject_dst_x = panel_w / 2.0
         cropped = cover_crop_panel(

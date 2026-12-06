@@ -151,6 +151,52 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
         kept = thumbnail.trim_cinema_bars(black)
         self.assertEqual(kept.size, (640, 360))
 
+    def test_detect_subject_focus_x_tracks_left_and_right_subjects_and_panel1_clears_diagonal(self):
+        def _portrait_at(cx_frac: float) -> Image.Image:
+            # Smooth dark bokeh background with a sharp skin-toned portrait subject at cx_frac.
+            img = Image.new("RGB", (640, 360), (24, 28, 42))
+            draw = ImageDraw.Draw(img)
+            cx = int(round(640 * cx_frac))
+            cy = 140
+            # Warm human skin-tone oval + crisp dark eye/brow/mouth contrast features.
+            draw.ellipse((cx - 48, cy - 60, cx + 48, cy + 60), fill=(215, 165, 138))
+            draw.ellipse((cx - 24, cy - 18, cx - 8, cy - 6), fill=(35, 25, 22))
+            draw.ellipse((cx + 8, cy - 18, cx + 24, cy - 6), fill=(35, 25, 22))
+            draw.rectangle((cx - 18, cy + 18, cx + 18, cy + 28), fill=(150, 65, 65))
+            return img
+
+        left_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.26), target_w_frac=0.22)
+        right_fx = thumbnail._detect_subject_focus_x(_portrait_at(0.74), target_w_frac=0.22)
+        flat_fx = thumbnail._detect_subject_focus_x(Image.new("RGB", (640, 360), (90, 95, 110)))
+
+        self.assertLess(left_fx, 0.38)
+        self.assertGreater(right_fx, 0.62)
+        self.assertAlmostEqual(flat_fx, 0.50, delta=0.02)
+
+        # Panel 1 should bias its subject center clear of the angled cyan diagonal edge (~x=619, >58% of strip).
+        marker_img = Image.new("RGB", (1280, 720), (20, 30, 50))
+        draw = ImageDraw.Draw(marker_img)
+        # Bright magenta vertical subject stripe with crisp skin-tone portrait right at x=0.50.
+        draw.ellipse((640 - 40, 200 - 40, 640 + 40, 200 + 40), fill=(225, 175, 145))
+        draw.rectangle((632, 160, 648, 240), fill=(255, 0, 255))
+
+        copy = thumbnail.resolve_chart_copy("kpop_new_week", [{"rank": "1", "release_date": "2026.12.01"}])
+        rendered, _ = thumbnail.render_thumbnail_image(copy, [marker_img, marker_img, marker_img])
+
+        # Locate where the magenta subject marker landed inside Panel 1 (x in 505..731, y=200).
+        diag_right = int(round(thumbnail.slab_right_x(200) + thumbnail.CYAN_EDGE_WIDTH / 2.0))
+        magenta_xs = [
+            x for x in range(diag_right + 2, 730)
+            if rendered.getpixel((x, 200))[0] > 200
+            and rendered.getpixel((x, 200))[1] < 60
+            and rendered.getpixel((x, 200))[2] > 200
+        ]
+        self.assertTrue(magenta_xs, "expected Panel 1 subject marker to be visible right of diagonal edge")
+        subject_center_x = sum(magenta_xs) / len(magenta_xs)
+        # Raw Panel 1 midpoint is (452 + 733) / 2 = 592.5; visible center is ~619 (> 605).
+        self.assertGreater(subject_center_x, 605.0)
+        self.assertLess(subject_center_x, 635.0)
+
     def test_score_frame_prefers_sharp_lit_frame_over_black_or_flat(self):
         black = Image.new("RGB", (640, 360), (4, 4, 4))
         flat_mid = Image.new("RGB", (640, 360), (120, 120, 120))
