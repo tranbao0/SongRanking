@@ -647,6 +647,140 @@ class BlockedTitleTest(unittest.TestCase):
                 self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
                 self.assertTrue(is_valid_mv(title, 200, tags=[title], description=safe_desc))
 
+    def test_non_song_promo_formats_and_instrumental_solos_are_blocked(self):
+        blocked = (
+            "강다니엘(KANGDANIEL) - [Glow to Haze] Audio Guide",
+            "정재형 Jung Jae Hyung 'Avec Piano'|AUDIO GUIDE",
+            'DAY6 - "Like a flowing wind(마치 흘러가는 바람처럼)" WONPIL Guide Audio',
+            'DAY6 - "Afraid" SUNGJIN Guide Audio',
+            "Artist - Album Voice Guide | Official Audio",
+            "Artist - Album Listening Guide | Official Audio",
+            "Artist - Album Guide | Official Audio",
+            "Artist - Track Guide | Official Audio",
+            "Artist - Song Guide Video | Official Audio",
+            "Artist - Song Guide Track | Official Audio",
+            "Artist - Song Guide Ver. | Official Audio",
+            "Artist - Song Guide Version | Official Audio",
+            "아티스트 - 앨범 오디오 가이드 Official Audio",
+            "아티스트 - 앨범 오디오가이드 Official Audio",
+            "아티스트 - 노래 가이드 영상 Official Audio",
+            "HENRY - JOURNEY [Audio Highlights]",
+            "QI.X jiGook 'Song' Performance Highlight Clips",
+            "ONEWE '點 : The Quiver' HIGHLIGHT LYRICS BOOK",
+            "ONEWE '面 : Unknown Atlas' HIGHLIGHT LYRICS BOOK",
+            "LEE CHAE YEON WATERBOMB BUSAN 2024 Stage Highlights",
+            "Artist - Album Highlights Official Audio",
+            "Artist - Track Highlights Official Audio",
+            "Artist - Song Highlights Official Audio",
+            "Artist - Concert Highlights Stage",
+            'TWICE "ONE SPARK" Lyrics Behind+Snippet',
+            "Artist - Song Lyric Behind | Lyric Video",
+            "Artist - Song Snippet Official Audio",
+            "Artist - Song Audio Preview",
+            "Artist - Song Audio Teaser",
+            "Artist - Song Audio Trailer",
+            "Artist - Song Audio Spoiler",
+            "Artist - Song Audio Sampler",
+            "Artist - Song Audio Snippet",
+            'GOT7 "NANANA" [LYRIC ASMR]',
+            "SUPER JUNIOR-K.R.Y. 'When We Were Us' Lyric ASMR",
+            "TREASURE 'JIKJIN' LYRIC ASMR",
+            "Ha Hyun Sang 'Song' Lyric Asmr",
+            "DONGHAE 'California Love' Lyric Calligraphy ASMR",
+            "TEEN TOP 'To You' ASMR ver. | Dance Practice Video",
+            "Artist 'Song' (ASMR Version) Official Audio",
+            "이진아 ‘냠냠냠’ Piano Solo • Lee Jin Ah ‘Yum Yum Yum’ / Live Performance",
+            "Artist 'Song' Violin Solo | Live Clip",
+            "Artist 'Song' Cello Solo | Official Audio",
+            "Artist 'Song' Flute Solo | Official Audio",
+            "Artist 'Song' Harp Solo | Official Audio",
+            "Artist 'Song' Saxophone Solo | Official Audio",
+            "Artist 'Song' Sax Solo | Official Audio",
+            "Artist 'Song' Guitar Solo | Live Clip",
+            "Artist 'Song' Drum Solo | Stage",
+            "Artist 'Song' Bass Solo | Live Clip",
+            "Artist 'Song' Organ Solo | Official Audio",
+            "Artist 'Song' Trumpet Solo | Live Clip",
+            "Artist 'Song' Clarinet Solo | Official Audio",
+            "공원소녀(GWSN) - Puzzle Moon(퍼즐문) Point Dance Tutorial",
+            "Artist 'Song' Dance Tutorial | Choreography",
+            "Artist 'Song' Choreography Tutorial | Dance Practice",
+            "Artist 'Song' 𝐀𝐮𝐝𝐢𝐨 𝐆𝐮𝐢𝐝𝐞",
+            "Artist 'Song'_Audio_Highlights",
+            "Artist 'Song' 𝐋𝐲𝐫𝐢𝐜 𝐀𝐒𝐌𝐑",
+            "Artist 'Song' 𝑷𝒊𝒂𝒏𝒐 𝑺𝒐𝒍𝒐 | Live Performance",
+            "Artist_Song_Point_Dance_Tutorial",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+                self.assertEqual(mv_filter.video_kind(title), "other")
+
+    def test_highlight_solo_and_acoustic_vocal_lookalikes_are_kept(self):
+        allowed = (
+            "Highlight - Alone (Official MV)",
+            "[MV] SEVENTEEN(세븐틴) _ HIGHLIGHT",
+            "[MV] Blue Smile(블루 스마일) - Highlight",
+            "QWER '불꽃놀이(Make Our Highlight)' STAGE CAM | 'MANITO' SHOWCASE",
+            "[WE : Dream Chaser] ONEWE(원위) '별 헤는 밤 (The Starry Night)' │Highlight LIVE CLIP",
+            'Twitch Highlights "중앙대 행사, 노래방" Live Performance At CAU, Karaoke, Etc',
+            "JENNIE 'SOLO' M/V",
+            "선우정아 (swja) - ‘포옹 (Solo Ver.)’ with 425 hugs [Lyric Video]",
+            "BARA - 광명진언 Mantra of Light (Jazz Ver.) Official M/V",
+            "JENNIE - ‘You & Me (Jazz ver.)’ LIVE CLIP",
+            "치즈 (CHEEZE) - Room #501 (JAZZ Rmx) [Official Audio]",
+            "[MV] 10CM _ Follow Your Steps(춤) (Feat. BIBI(비비)) (Piano ver.) (Live Clip)",
+            "로이킴 (Roy Kim) - 달리 표현할 수 없어요 (No Words Can Say) Live Clip (Piano ver.)",
+            "선우정아 (swja) - 뒹굴뒹굴 (Piano Trio ver) [Audio Visualizer]",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(is_blocked_title(title))
+                self.assertTrue(is_valid_mv(title, 200))
+                self.assertNotEqual(mv_filter.video_kind(title), "other")
+
+    def test_non_vocal_tags_reject_ensemble_and_karaoke_uploads_while_keeping_vocal_tags(self):
+        jazz_mv = "[STATION] 요한킴 X 황호규 '우리들의 맹세 (The Promise of H.O.T.) (Jazz Ver.)' MV"
+        self.assertFalse(is_blocked_title(jazz_mv))
+        self.assertTrue(is_valid_mv(jazz_mv, 210))
+        self.assertTrue(mv_filter.contains_non_vocal_tag(["SM Classics", "STATION"]))
+        self.assertFalse(is_valid_mv(jazz_mv, 210, tags=["SM Classics", "STATION"]))
+
+        blocked_tags = (
+            "SM Classics",
+            "SM_Classics",
+            "𝐒𝐌 𝐂𝐥𝐚𝐬𝐬𝐢𝐜𝐬",
+            "SM Jazz Trio",
+            "서울시향",
+            "서울시립교향악단",
+            "코리안 필하모닉",
+            "off-vocal",
+            "Off Vocal",
+            "Karaoke Ver.",
+            "Karaoke Version",
+            "노래방 버전",
+            "노래방버전",
+        )
+        for tag in blocked_tags:
+            with self.subTest(blocked_tag=tag):
+                self.assertTrue(mv_filter.contains_non_vocal_tag([tag]))
+                self.assertFalse(is_valid_mv(jazz_mv, 210, tags=[tag]))
+
+        vocal_cases = (
+            ("[MV] 케이시(Kassy) _ '행복하니(Are you fine)'", ["케이시", "inst", "발라드"]),
+            ("JENNIE - ‘You & Me (Jazz ver.)’ LIVE CLIP", ["JENNIE", "jazz"]),
+            ("BTS - Dynamite (Official MV)", None),
+            ("BTS - Dynamite (Official MV)", []),
+            ("BTS - Dynamite (Official MV)", ()),
+        )
+        for title, tags in vocal_cases:
+            with self.subTest(title=title, tags=tags):
+                self.assertFalse(mv_filter.contains_non_vocal_tag(tags))
+                self.assertTrue(is_valid_mv(title, 200, tags=tags))
+
 
 if __name__ == "__main__":
     unittest.main()

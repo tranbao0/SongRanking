@@ -46,7 +46,7 @@ BLOCKLIST = re.compile(
     # genuine OST/single titles) and a bare match would drop them. Add new
     # shapes here rather than loosening the anchor. The filler between
     # anchor and "behind" allows quote marks too (e.g. "'Live Clip' Behind").
-    r"|(?:mv|m/v|music\s+video|lyric\s+video|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?)"
+    r"|(?:mv|m/v|music\s+video|lyrics?(?:\s+video)?|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?)"
     r"[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
     r"|behind\s+(?:the\s+)?(?:[\w']+\s+){0,2}?(?:stage|cut)\b"
     r"|mv\s*making|m/v\s*making|making\s+video|making\s+movie"
@@ -54,14 +54,18 @@ BLOCKLIST = re.compile(
     r"|shooting\s+sketch|shoot\s+sketch|mv\s+sketch"
     r"|(?:mv|m/v|music\s+video)\s*[\(\[]\s*(?:[\w'-]+\s+){0,2}?sketch\b"
     r"|(?:mv|m/v|music\s+video)\s+(?:shoot(?:ing)?|set|short\s+film|film\s+dialogue)\b"
-    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저|패러디|번외편"
+    r"|(?:audio|voice|listening|album|track)\s+guide|guide\s+(?:audio|video|track|ver\.?|version)"
+    r"|snippet|audio\s+(?:preview|teaser|trailer|spoiler|sampler|snippet)"
+    r"|lyrics?\s+(?:[\w'-]+\s+){0,2}?asmr|asmr\s+(?:ver\.?|version)"
+    r"|(?:point\s+)?(?:dance|choreography)\s+tutorial"
+    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저|패러디|번외편|오디오\s*가이드|가이드\s*영상"
 
     # Phrase-anchored on purpose: "Highlight" is itself a K-pop group, so a
     # bare word match here would reject that artist's entire catalogue.
     # Same reasoning keeps "making" tied to film/of rather than standing
     # alone, which would catch a song like "Making Love".
-    r"|highlight\s+(?:clip|medley|video|reel)"
-    r"|(?:mv|m/v|music\s+video)\s+highlight"
+    r"|highlight\s+(?:clips?|medley|video|reel|lyrics?\s+book)"
+    r"|(?:mv|m/v|music\s+video|audio|album|track|song|stage|concert)\s+highlights?"
     r"|(?:m\s*/\s*v|mv)\s+out\s+now"
     r")\b"
     r"|#shorts\b"
@@ -141,7 +145,13 @@ _NON_VOCAL_UNCONDITIONAL_RE = re.compile(
     r"|\binst\.(?=\s|[\)\]|]|$)"
     r"|\boff[\s-]vocal\b"
     r"|\bkaraoke\s+ver(?:sion)?\b|노래방\s*버전"
-    r"|[\(\[]\s*mr\s*[\)\]]|\bmr\s+(?:ver(?:sion)?|버전)\b|\bmr(?=\s*\||$)",
+    r"|[\(\[]\s*mr\s*[\)\]]|\bmr\s+(?:ver(?:sion)?|버전)\b|\bmr(?=\s*\||$)"
+    r"|\b(?:piano|violin|cello|flute|harp|sax(?:ophone)?|guitar|drum|bass|organ|trumpet|clarinet)\s+solo\b",
+    re.IGNORECASE,
+)
+_NON_VOCAL_TAG_RE = re.compile(
+    r"(?:\bsm\s+classics\b|\bsm\s+jazz\s+trio\b|서울시향|교향악단|필하모닉"
+    r"|\boff[\s-]vocal\b|\bkaraoke\s+ver(?:sion)?\b|노래방\s*버전)",
     re.IGNORECASE,
 )
 _CLASSICAL_ENSEMBLE = (
@@ -298,6 +308,16 @@ def _is_non_vocal_rendition(norm_spaced: str) -> bool:
     )
 
 
+def contains_non_vocal_tag(tags: list[str] | tuple[str, ...] | None) -> bool:
+    """Return True when tags mark a non-vocal ensemble or backing-track upload."""
+    if not tags:
+        return False
+    for tag in tags:
+        if isinstance(tag, str) and _NON_VOCAL_TAG_RE.search(normalize_text(tag).replace("_", " ")):
+            return True
+    return False
+
+
 def contains_ai_music_marker(
     title: str,
     tags: list[str] | tuple[str, ...] | None = None,
@@ -412,6 +432,8 @@ def is_valid_mv(
     if is_blocked_title(title, channel_name=channel_name):
         return False
     if contains_ai_music_marker(title, tags=tags, description=description):
+        return False
+    if contains_non_vocal_tag(tags):
         return False
     return True
 
