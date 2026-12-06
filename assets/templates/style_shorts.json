@@ -22,10 +22,12 @@
   "header": {
     "y":                 365,
     "height":            86,
-    "margin_left":       52,
+    "spine_x":           88,
     "spine_width":       7,
     "spine_alpha":       245,
     "spine_color":       [255, 199, 46],
+    "margin_left":       112,
+    "margin_right":      112,
     "bar_color":         [8, 9, 18],
     "opacity":           0.90,
     "opacity_right":     0.40,
@@ -33,8 +35,10 @@
     "rail_bottom_alpha": 160,
     "fontsize":          34,
     "date_fontsize":     32,
+    "counter_fontsize":  30,
     "color":             [255, 255, 255],
-    "date_color":        [255, 199, 46]
+    "date_color":        [255, 199, 46],
+    "counter_color":     [220, 223, 235]
   },
 
   "divider": {
@@ -57,11 +61,12 @@
     "color":             [8, 9, 18],
     "opacity":           0.94,
     "opacity_right":     0.34,
-    "margin_left":       52,
-    "right_safe_pad":    175,
+    "spine_x":           88,
     "spine_width":       7,
     "spine_alpha":       245,
     "spine_color":       [255, 199, 46],
+    "margin_left":       112,
+    "right_safe_pad":    215,
     "rail_top_alpha":    180,
     "rail_bottom_alpha": 180
   },
@@ -77,8 +82,7 @@
 
   "meta": {
     "fontsize":      28,
-    "date_color":    [255, 199, 46],
-    "counter_color": [220, 223, 235]
+    "date_color":    [255, 199, 46]
   },
 
   "transition": {
