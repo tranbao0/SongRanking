@@ -12,7 +12,8 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
+import numpy as np
 
 from . import context  # noqa: F401
 import run
@@ -175,37 +176,55 @@ class ThumbnailSourcePriorityTest(unittest.TestCase):
         with mock.patch.object(thumbnail.requests, "get", side_effect=AssertionError("should not fetch")):
             self.assertIsNone(thumbnail.fetch_youtube_thumbnail("short"))
 
-    def test_collect_hero_image_prefers_official_youtube_first_then_local_clip_fallback(self):
+    def test_collect_hero_image_prefers_local_chorus_clip_first_then_youtube_fallback(self):
         rows = [
             {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
         ]
         remote_img = Image.new("RGB", (1280, 720), (220, 40, 40))
         local_img = Image.new("RGB", (1280, 720), (40, 220, 80))
 
-        # 1. Official YouTube thumbnail wins over local clip when allow_remote=True.
-        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock, \
-             mock.patch.object(thumbnail, "find_local_clip", side_effect=AssertionError("local clip should not be checked")):
+        # 1. Local chorus clip wins over official YouTube thumbnail even when allow_remote=True,
+        # without calling fetch_youtube_thumbnail.
+        with mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4") as find_mock, \
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img) as extract_mock, \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("remote thumbnail should not be fetched")):
             chosen = thumbnail.collect_hero_image(rows, allow_remote=True)
-        self.assertIs(chosen, remote_img)
-        fetch_mock.assert_called_once_with("hero1234567")
-
-        # 2. Falls back to local raw clip when official YouTube thumbnail is unavailable.
-        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=None) as fetch_mock, \
-             mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4"), \
-             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img) as extract_mock:
-            chosen_fb = thumbnail.collect_hero_image(rows, allow_remote=True)
-        self.assertIs(chosen_fb, local_img)
-        fetch_mock.assert_called_once_with("hero1234567")
+        self.assertIs(chosen, local_img)
+        find_mock.assert_called_once()
         extract_mock.assert_called_once_with("local.mp4")
 
-        # 3. Respects allow_remote=False (--no-remote) and uses local clip directly.
-        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("remote disabled")), \
-             mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4"), \
-             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img):
+        # 2. Falls back to official YouTube thumbnail when #1 has no local clip and allow_remote=True.
+        with mock.patch.object(thumbnail, "find_local_clip", return_value=None) as find_mock, \
+             mock.patch.object(thumbnail, "extract_best_frame", side_effect=AssertionError("no local clip to extract")), \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock:
+            chosen_fb = thumbnail.collect_hero_image(rows, allow_remote=True)
+        self.assertIs(chosen_fb, remote_img)
+        find_mock.assert_called_once()
+        fetch_mock.assert_called_once_with("hero1234567")
+
+        # 3. Falls back to official YouTube thumbnail when local frame extraction returns None.
+        with mock.patch.object(thumbnail, "find_local_clip", return_value="broken.mp4") as find_mock, \
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=None) as extract_mock, \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock:
+            chosen_extract_fb = thumbnail.collect_hero_image(rows, allow_remote=True)
+        self.assertIs(chosen_extract_fb, remote_img)
+        find_mock.assert_called_once()
+        extract_mock.assert_called_once_with("broken.mp4")
+        fetch_mock.assert_called_once_with("hero1234567")
+
+        # 4. Respects allow_remote=False (--no-remote): uses local clip if present, None if missing.
+        with mock.patch.object(thumbnail, "find_local_clip", return_value="local.mp4"), \
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img), \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("remote disabled")):
             chosen_offline = thumbnail.collect_hero_image(rows, allow_remote=False)
         self.assertIs(chosen_offline, local_img)
 
-        # 4. Returns None when #1 has neither remote thumbnail nor local clip (never substitutes #2/#3).
+        with mock.patch.object(thumbnail, "find_local_clip", return_value=None), \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("remote disabled")):
+            chosen_offline_none = thumbnail.collect_hero_image(rows, allow_remote=False)
+        self.assertIsNone(chosen_offline_none)
+
+        # 5. Returns None when #1 has neither local clip nor remote thumbnail (never substitutes #2/#3).
         multi_rows = [
             {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
             {"rank": "2", "url": "https://www.youtube.com/watch?v=second22222", "last_views": "5000000"},
@@ -218,13 +237,96 @@ class ThumbnailSourcePriorityTest(unittest.TestCase):
         def find_only_runner_up(url, video_id=None, clip_paths=None):
             return "runner_up.mp4" if video_id != "hero1234567" else None
 
-        with mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=fetch_only_runner_up) as fetch_mock, \
-             mock.patch.object(thumbnail, "find_local_clip", side_effect=find_only_runner_up) as find_mock, \
-             mock.patch.object(thumbnail, "extract_best_frame", side_effect=AssertionError("should not extract #2/#3")):
+        with mock.patch.object(thumbnail, "find_local_clip", side_effect=find_only_runner_up) as find_mock, \
+             mock.patch.object(thumbnail, "extract_best_frame", side_effect=AssertionError("should not extract #2/#3")), \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=fetch_only_runner_up) as fetch_mock:
             chosen_none = thumbnail.collect_hero_image(multi_rows, allow_remote=True)
         self.assertIsNone(chosen_none)
-        fetch_mock.assert_called_once_with("hero1234567")
         find_mock.assert_called_once()
+        fetch_mock.assert_called_once_with("hero1234567")
+
+    def test_collect_hero_image_falls_back_to_youtube_when_ffprobe_missing_or_extract_errors(self):
+        rows = [
+            {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
+        ]
+        remote_img = Image.new("RGB", (1280, 720), (220, 40, 40))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_dir = Path(tmp)
+            cached = raw_dir / "hero1234567_1080p.mp4"
+            cached.write_bytes(b"fake-mp4-data")
+
+            # Missing ffprobe and ffmpeg must not crash; falls back cleanly to #1 YouTube thumbnail.
+            def raise_missing_binary(cmd, *args, **kwargs):
+                raise FileNotFoundError(cmd[0])
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)), \
+                 mock.patch.object(encoding, "_duration_cache", {}), \
+                 mock.patch.object(encoding.subprocess, "run", side_effect=raise_missing_binary), \
+                 mock.patch.object(thumbnail.subprocess, "run", side_effect=raise_missing_binary), \
+                 mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock:
+                chosen = thumbnail.collect_hero_image(rows, allow_remote=True)
+            self.assertIs(chosen, remote_img)
+            fetch_mock.assert_called_once_with("hero1234567")
+
+            # When ffprobe is missing but ffmpeg works, local clip extraction still succeeds.
+            frame_rgb = Image.new("RGB", (640, 360), (90, 140, 200))
+
+            def ffprobe_missing_ffmpeg_ok(cmd, *args, **kwargs):
+                if cmd[0] == "ffprobe":
+                    raise FileNotFoundError("ffprobe")
+                out_pat = cmd[-1]
+                for idx in (1, 2):
+                    frame_rgb.save(out_pat % idx, format="JPEG")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)), \
+                 mock.patch.object(encoding, "_duration_cache", {}), \
+                 mock.patch.object(encoding.subprocess, "run", side_effect=ffprobe_missing_ffmpeg_ok), \
+                 mock.patch.object(thumbnail.subprocess, "run", side_effect=ffprobe_missing_ffmpeg_ok), \
+                 mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=AssertionError("local clip should win")):
+                chosen_local = thumbnail.collect_hero_image(rows, allow_remote=True)
+            self.assertIsNotNone(chosen_local)
+            self.assertEqual(chosen_local.size, (640, 360))
+
+    def test_find_local_clip_rejects_nonstandard_filenames_and_ffprobe_timeout_falls_back(self):
+        rows = [
+            {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
+        ]
+        remote_img = Image.new("RGB", (1280, 720), (220, 40, 40))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_dir = Path(tmp)
+            # Non-standard cache names must be ignored by find_local_clip.
+            (raw_dir / "hero1234567_weird.mp4").write_bytes(b"not-a-valid-cache-name")
+            (raw_dir / "hero1234567.download.tmp.mp4").write_bytes(b"staging")
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)), \
+                 mock.patch.object(encoding, "cached_clip", side_effect=AssertionError("must not call unbounded cached_clip")):
+                found_bad = thumbnail.find_local_clip(rows[0]["url"], video_id="hero1234567")
+            self.assertIsNone(found_bad)
+
+            # A hanging/timing-out ffprobe must be bounded, skip ffmpeg, and fall back to #1 YouTube thumbnail.
+            (raw_dir / "hero1234567_1080p.mp4").write_bytes(b"fake-mp4-data")
+            seen_timeouts = []
+
+            def hang_ffprobe(cmd, *args, **kwargs):
+                if cmd[0] == "ffprobe":
+                    seen_timeouts.append(kwargs.get("timeout"))
+                    raise subprocess.TimeoutExpired(cmd, timeout=kwargs.get("timeout") or 8.0)
+                raise AssertionError("ffmpeg must not run after ffprobe timeout")
+
+            with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)), \
+                 mock.patch.object(encoding, "cached_clip", side_effect=AssertionError("must not call unbounded cached_clip")), \
+                 mock.patch.object(encoding, "_cached_duration", side_effect=AssertionError("must not call unbounded _cached_duration")), \
+                 mock.patch.object(thumbnail.subprocess, "run", side_effect=hang_ffprobe), \
+                 mock.patch.object(thumbnail, "fetch_youtube_thumbnail", return_value=remote_img) as fetch_mock:
+                chosen = thumbnail.collect_hero_image(rows, allow_remote=True)
+            self.assertIs(chosen, remote_img)
+            fetch_mock.assert_called_once_with("hero1234567")
+            self.assertEqual(len(seen_timeouts), 1)
+            self.assertIsNotNone(seen_timeouts[0])
+            self.assertLessEqual(seen_timeouts[0], 10.0)
 
 
 class ThumbnailImageProcessingTest(unittest.TestCase):
@@ -303,6 +405,231 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
         s_sharp = thumbnail.score_frame(sharp)
         self.assertGreater(s_sharp, s_flat)
         self.assertGreater(s_flat, s_black)
+
+    def test_score_frame_prefers_sharp_centered_subject_over_dark_blurry_or_edge_only(self):
+        def _portrait(cx: int, bg=(42, 52, 84)) -> Image.Image:
+            img = Image.new("RGB", (640, 360), bg)
+            draw = ImageDraw.Draw(img)
+            cy = 148
+            # Hair/shoulders silhouette + well-lit facial features.
+            draw.ellipse((cx - 72, cy - 78, cx + 72, cy + 120), fill=(32, 24, 38))
+            draw.ellipse((cx - 52, cy - 64, cx + 52, cy + 62), fill=(220, 172, 146))
+            draw.ellipse((cx - 26, cy - 16, cx - 10, cy - 4), fill=(32, 22, 20))
+            draw.ellipse((cx + 10, cy - 16, cx + 26, cy - 4), fill=(32, 22, 20))
+            draw.rectangle((cx - 18, cy + 20, cx + 18, cy + 30), fill=(176, 72, 78))
+            draw.rectangle((cx - 64, cy + 66, cx + 64, 359), fill=(215, 72, 118))
+            return img
+
+        centered = _portrait(320)
+        blurry = centered.filter(ImageFilter.GaussianBlur(radius=7))
+        dark = _portrait(320, bg=(8, 10, 14)).point(lambda p: int(p * 0.22))
+
+        # Identical subject detail pushed to the extreme far edge while center is empty.
+        edge_only = Image.new("RGB", (640, 360), (42, 52, 84))
+        edge_draw = ImageDraw.Draw(edge_only)
+        for y in range(20, 340, 24):
+            edge_draw.rectangle((8, y, 52, y + 12), fill=(220, 172, 146))
+            edge_draw.rectangle((588, y, 632, y + 12), fill=(220, 172, 146))
+
+        # Off-center portrait pushed to the far left edge.
+        edge_portrait = _portrait(56)
+
+        # Crimson sky/backdrop with bright streaks and no human skin subject.
+        crimson_scene = Image.new("RGB", (640, 360), (140, 28, 42))
+        crimson_draw = ImageDraw.Draw(crimson_scene)
+        for x in range(40, 600, 60):
+            crimson_draw.line((x, 20, x + 30, 320), fill=(215, 72, 88), width=6)
+
+        s_centered = thumbnail.score_frame(centered)
+        s_blurry = thumbnail.score_frame(blurry)
+        s_dark = thumbnail.score_frame(dark)
+        s_edge = thumbnail.score_frame(edge_only)
+        s_edge_portrait = thumbnail.score_frame(edge_portrait)
+        s_crimson = thumbnail.score_frame(crimson_scene)
+
+        self.assertGreater(s_centered, s_blurry)
+        self.assertGreater(s_centered, s_dark)
+        self.assertGreater(s_centered, s_edge)
+        self.assertGreater(s_centered, s_edge_portrait)
+        self.assertGreater(s_centered, s_crimson)
+
+    @staticmethod
+    def _make_hd_portrait(scale: float = 1.0, shift_x: int = 0) -> Image.Image:
+        img = Image.new("RGB", (1280, 720), (38, 44, 72))
+        draw = ImageDraw.Draw(img)
+        cx, cy = 640 + shift_x, 290
+        r = int(110 * scale)
+        for x in range(0, 1280, 64):
+            draw.rectangle((x, 0, x + 32, 720), fill=(44, 52, 82))
+        draw.ellipse((cx - int(1.35 * r), cy - int(1.25 * r), cx + int(1.35 * r), cy + int(1.6 * r)), fill=(28, 22, 34))
+        draw.ellipse((cx - r, cy - int(1.1 * r), cx + r, cy + int(1.05 * r)), fill=(222, 174, 148))
+        for dx in range(-r + 12, r - 12, 8):
+            draw.line((cx + dx, cy - int(1.05 * r), cx + dx - 4, cy - int(0.45 * r)), fill=(24, 18, 26), width=2)
+        for side in (-1, 1):
+            ex = cx + side * int(0.42 * r)
+            ey = cy - int(0.14 * r)
+            draw.ellipse((ex - 20, ey - 10, ex + 20, ey + 10), fill=(245, 245, 248))
+            draw.ellipse((ex - 9, ey - 9, ex + 9, ey + 9), fill=(36, 24, 22))
+            draw.ellipse((ex - 3, ey - 4, ex + 1, ey), fill=(255, 255, 255))
+            draw.line((ex - 22, ey - 10, ex + 22, ey - 10), fill=(18, 14, 16), width=3)
+            draw.line((ex - 24, ey - 20, ex + 24, ey - 22), fill=(32, 22, 22), width=4)
+        draw.line((cx, cy - 4, cx - 4, cy + 26, cx + 6, cy + 28), fill=(165, 118, 96), width=2)
+        draw.ellipse((cx - 26, cy + int(0.42 * r), cx + 26, cy + int(0.62 * r)), fill=(178, 72, 78))
+        draw.line((cx - 22, cy + int(0.52 * r), cx + 22, cy + int(0.52 * r)), fill=(245, 240, 238), width=3)
+        draw.rectangle((cx - int(1.5 * r), cy + int(1.1 * r), cx + int(1.5 * r), 719), fill=(24, 24, 30))
+        for k in range(-3, 4):
+            draw.line((cx + k * 36, cy + int(1.15 * r), cx + k * 42, 719), fill=(195, 200, 215), width=2)
+        return img
+
+    def test_score_frame_sharp_portrait_decisively_beats_hd_motion_blurred_closeup(self):
+        def _motion_blur_h(img: Image.Image, ksize: int = 15) -> Image.Image:
+            arr = np.asarray(img, dtype=np.float32)
+            pad = ksize // 2
+            padded = np.pad(arr, ((0, 0), (pad, pad), (0, 0)), mode="edge")
+            cs = np.cumsum(np.pad(padded, ((0, 0), (1, 0), (0, 0))), axis=1)
+            out = (cs[:, ksize:, :] - cs[:, :-ksize, :]) / float(ksize)
+            return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
+
+        sharp_medium = self._make_hd_portrait(scale=0.65)
+        smudge_closeup = _motion_blur_h(self._make_hd_portrait(scale=1.15), ksize=15)
+
+        s_sharp_med = thumbnail.score_frame(sharp_medium)
+        s_smudge_cu = thumbnail.score_frame(smudge_closeup)
+        self.assertGreater(
+            s_sharp_med,
+            s_smudge_cu + 15.0,
+            f"sharp portrait ({s_sharp_med:.1f}) must decisively beat motion-blurred close-up ({s_smudge_cu:.1f})",
+        )
+
+    def test_score_frame_penalizes_interframe_motion_whip_and_cut(self):
+        steady_a = self._make_hd_portrait(scale=1.0, shift_x=0)
+        steady_b = self._make_hd_portrait(scale=1.0, shift_x=2)
+        whip_b = self._make_hd_portrait(scale=1.0, shift_x=110)
+
+        s_steady = thumbnail.score_frame(steady_a, neighbor_img=steady_b)
+        s_whip = thumbnail.score_frame(steady_a, neighbor_img=whip_b)
+        self.assertGreater(
+            s_steady,
+            s_whip + 35.0,
+            f"steady pair ({s_steady:.1f}) must beat camera-whip pair ({s_whip:.1f})",
+        )
+
+    def test_score_frame_penalizes_edge_pinned_subject_that_clamps_off_center(self):
+        # Verify post-clamp centering geometry helper exists and detects off-center clamping.
+        self.assertEqual(thumbnail._hero_panel_clamp_error(1280, 720, 0.50), 0.0)
+        self.assertGreater(thumbnail._hero_panel_clamp_error(1280, 720, 0.82), 120.0)
+        self.assertGreater(thumbnail._hero_panel_clamp_error(1280, 720, 0.18), 150.0)
+
+        # Two equally sharp non-skin figures (e.g. stage-lit idol): centered vs pinned near x=0.80.
+        def _stage_figure(cx: int) -> Image.Image:
+            img = Image.new("RGB", (1280, 720), (18, 26, 46))
+            draw = ImageDraw.Draw(img)
+            draw.rectangle((0, 480, 1280, 720), fill=(36, 48, 68))
+            draw.ellipse((cx - 48, 120, cx + 48, 224), fill=(195, 210, 235))
+            draw.ellipse((cx - 20, 155, cx - 8, 167), fill=(20, 24, 38))
+            draw.ellipse((cx + 8, 155, cx + 20, 167), fill=(20, 24, 38))
+            draw.rectangle((cx - 56, 226, cx + 56, 520), fill=(215, 42, 76))
+            for dy in range(240, 510, 18):
+                draw.line((cx - 44, dy, cx + 44, dy + 8), fill=(250, 220, 225), width=2)
+            return img
+
+        centered = _stage_figure(640)
+        edge_pinned = _stage_figure(1024)
+
+        s_centered = thumbnail.score_frame(centered)
+        s_edge_pinned = thumbnail.score_frame(edge_pinned)
+        self.assertGreater(
+            s_centered,
+            s_edge_pinned + 50.0,
+            f"centered figure ({s_centered:.1f}) must strongly beat edge-pinned figure ({s_edge_pinned:.1f})",
+        )
+
+    def test_score_frame_and_cover_crop_panel_share_identical_focus_and_center_within_12px(self):
+        # Portrait shifted within the zero-clamp-error band (cx = 820 / 1280 = 0.641).
+        img = self._make_hd_portrait(scale=1.0, shift_x=180)
+        draw = ImageDraw.Draw(img)
+        # Bright magenta centerline marker at x = 820 (the true subject center).
+        draw.rectangle((816, 230, 824, 330), fill=(255, 0, 255))
+
+        resolved_fx = thumbnail._resolve_hero_focus_x(img)
+        self.assertEqual(thumbnail._hero_panel_clamp_error(1280, 720, resolved_fx), 0.0)
+
+        x0, panel_w, subject_dst_x = thumbnail._hero_panel_geometry()
+        target_visible_center_x = x0 + subject_dst_x
+        self.assertAlmostEqual(target_visible_center_x, 885.75, delta=2.0)
+
+        cropped = thumbnail.cover_crop_panel(
+            img,
+            panel_w,
+            thumbnail.THUMB_HEIGHT,
+            subject_dst_x=subject_dst_x,
+            focus_y=0.35,
+        )
+        magenta_xs = [
+            x for x in range(panel_w)
+            if cropped.getpixel((x, 280))[0] > 200
+            and cropped.getpixel((x, 280))[1] < 60
+            and cropped.getpixel((x, 280))[2] > 200
+        ]
+        self.assertTrue(magenta_xs, "expected subject marker in cropped hero panel")
+        rendered_center_x = x0 + (sum(magenta_xs) / len(magenta_xs))
+        self.assertLessEqual(
+            abs(rendered_center_x - target_visible_center_x),
+            12.0,
+            f"rendered subject center {rendered_center_x:.1f} drifted >12px from target {target_visible_center_x:.1f}",
+        )
+
+    def test_extract_best_frame_single_pass_invocation_count_and_no_timeout_fanout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_path = Path(tmp) / "clip.mp4"
+            clip_path.write_bytes(b"fake-mp4")
+
+            # 1. Timeout in single-pass ffmpeg must return None immediately with exactly 1 ffmpeg call.
+            ffmpeg_calls = []
+
+            def fake_timeout(cmd, *args, **kwargs):
+                if cmd[0] == "ffprobe":
+                    return types.SimpleNamespace(returncode=0, stdout="r_frame_rate=30/1\nnb_frames=450\nduration=15.0\n", stderr="")
+                ffmpeg_calls.append(cmd)
+                raise subprocess.TimeoutExpired(cmd, timeout=45)
+
+            with mock.patch.object(encoding, "_cached_duration", return_value=15.0), \
+                 mock.patch.object(thumbnail.subprocess, "run", side_effect=fake_timeout):
+                res = thumbnail.extract_best_frame(clip_path)
+            self.assertIsNone(res)
+            self.assertEqual(len(ffmpeg_calls), 1, f"expected exactly 1 ffmpeg call on timeout, got {len(ffmpeg_calls)}")
+
+            # 2. Normal single-pass success invokes ffmpeg exactly once.
+            ffmpeg_calls.clear()
+            sample = self._make_hd_portrait(scale=1.0, shift_x=0)
+
+            def fake_ok(cmd, *args, **kwargs):
+                if cmd[0] == "ffprobe":
+                    return types.SimpleNamespace(returncode=0, stdout="r_frame_rate=30/1\nnb_frames=450\nduration=15.0\n", stderr="")
+                ffmpeg_calls.append(cmd)
+                out_pat = cmd[-1]
+                for idx in (1, 2, 3, 4):
+                    sample.save(out_pat % idx, format="JPEG")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(encoding, "_cached_duration", return_value=15.0), \
+                 mock.patch.object(thumbnail.subprocess, "run", side_effect=fake_ok):
+                ok_frame = thumbnail.extract_best_frame(clip_path)
+            self.assertIsNotNone(ok_frame)
+            self.assertEqual(len(ffmpeg_calls), 1, f"expected exactly 1 ffmpeg call on success, got {len(ffmpeg_calls)}")
+
+    def test_sample_timestamps_uses_seven_points_for_long_clips_and_three_for_short(self):
+        ts_15 = thumbnail._sample_timestamps(15.0)
+        self.assertEqual(len(ts_15), 7)
+        self.assertGreater(ts_15[0], 1.0)
+        self.assertLess(ts_15[-1], 14.0)
+        self.assertEqual(list(ts_15), sorted(ts_15))
+
+        ts_4 = thumbnail._sample_timestamps(4.0)
+        self.assertEqual(len(ts_4), 7)
+
+        ts_short = thumbnail._sample_timestamps(3.0)
+        self.assertEqual(len(ts_short), 3)
 
     @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg is required for frame extraction test")
     def test_extract_best_frame_skips_black_fades_and_picks_bright_middle(self):
