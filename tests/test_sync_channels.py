@@ -15,7 +15,7 @@ import requests
 
 from .context import make_db
 
-from registry import db, discovery
+from registry import catalog, db, discovery
 
 
 class SyncChannelsResilienceTest(unittest.TestCase):
@@ -247,6 +247,102 @@ class ManualChannelFlagsTest(unittest.TestCase):
         excluded = discovery._excluded_channel_ids("kpop")
         for cid in ("UCpoVBgMggBOwAe9SDo4S_Og", "UCTv63hdYuhVyORy6r4HdEEw", "UCqq-ovGE01ErlXakPihhKDA"):
             self.assertIn(cid, excluded)
+
+    def test_kpop_manual_videos_yaml_syncs_channel_display_names_and_bruno_mars_pin(self):
+        with mock.patch.object(db, "get_connection", return_value=self.conn), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]):
+            discovery.sync_channels(["kpop"])
+
+        rows = {
+            r["channel_id"]: (
+                r["display_name"],
+                r["source"],
+                r["is_shared"],
+                r["require_confirmed_artist"],
+                r["open_distributor"],
+            )
+            for r in self.conn.execute(
+                "SELECT channel_id, display_name, source, is_shared, require_confirmed_artist, open_distributor "
+                "FROM channels"
+            )
+        }
+        self.assertEqual(
+            rows.get("UCnLuLSV-Oi0ctqjxGgxFlmg"),
+            ("Sony Pictures Animation", "manual_video", 0, 0, 0),
+        )
+        self.assertEqual(
+            rows.get("UCoUM-UJ7rirJYP8CQ0EIaHA"),
+            ("Bruno Mars", "manual_video", 0, 0, 0),
+        )
+
+        pinned_by_id = {entry["video_id"]: entry for entry in discovery.manual_videos("kpop")}
+        self.assertIn("8Ebqe2Dbzls", pinned_by_id)
+        bruno = pinned_by_id["8Ebqe2Dbzls"]
+        self.assertEqual(bruno["channel_id"], "UCoUM-UJ7rirJYP8CQ0EIaHA")
+        self.assertEqual(bruno["channel_display_name"], "Bruno Mars")
+        self.assertEqual(bruno["artist"], "Rosé")
+
+    def test_kpop_manual_and_manual_videos_sync_collaborator_channels_and_preserve_bts_wikidata(self):
+        wikidata_rows = [
+            {
+                "channel_id": "UCLkAepWjdylmXSltofFvsYQ",
+                "genre": "kpop",
+                "display_name": "BTS",
+                "source": "wikidata",
+                "source_ref": "Q13580495",
+                "added_date": "2026-01-01",
+            },
+            {
+                "channel_id": "UC35HKvKYPkri4Grd5KXl3wQ",
+                "genre": "kpop",
+                "display_name": "Lisa",
+                "source": "wikidata",
+                "source_ref": "Q26707663",
+                "added_date": "2026-01-01",
+            },
+        ]
+        with mock.patch.object(db, "get_connection", return_value=self.conn), \
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=wikidata_rows):
+            discovery.sync_channels(["kpop"])
+
+        rows = {
+            r["channel_id"]: (
+                r["display_name"],
+                r["source"],
+                r["is_shared"],
+                r["require_confirmed_artist"],
+                r["open_distributor"],
+            )
+            for r in self.conn.execute(
+                "SELECT channel_id, display_name, source, is_shared, require_confirmed_artist, open_distributor "
+                "FROM channels"
+            )
+        }
+
+        self.assertEqual(rows.get("UC6-BgjsBa5R3PZQ_kZ8hKPg"), ("Lisa", "manual", 0, 0, 0))
+        self.assertEqual(rows.get("UClOZoLNwJVdNzkEhzeevBSA"), ("ZICO", "manual", 0, 0, 0))
+        self.assertEqual(rows.get("UCTk7wEWFxDGd1p1BUnUBINg"), ("KOZ Entertainment", "manual", 1, 0, 0))
+        self.assertEqual(rows.get("UCLkAepWjdylmXSltofFvsYQ"), ("BTS", "wikidata", 0, 0, 0))
+
+        expected_manual_video_channels = {
+            "UC0WP5P-ufpRfjbNrmOWwLBQ": "The Weeknd",
+            "UCF_fDSgPpBQuh1MsUTgIARQ": "TheWeekndVEVO",
+            "UC2t5bjwHdUX4vM2g8TRDq5g": "League of Legends",
+            "UCpcTrCXblq78GZrTUTLWeBw": "FIFA",
+            "UCwppdrjsBPAZg5_cUwQjfMQ": "Charlie Puth",
+            "UCDPM_n1atn2ijUwHd0NNRQw": "Coldplay",
+            "UC-J-KZfRV8c13fOCkhXdLiQ": "Dua Lipa",
+            "UC1oPBUWifc0QOOY8DEKhLuQ": "avex",
+            "UCGkSXL5saM8y3VvJD_PdMFQ": "DJSnakeVEVO",
+        }
+        for cid, name in expected_manual_video_channels.items():
+            self.assertEqual(rows.get(cid), (name, "manual_video", 0, 0, 0), cid)
+
+        _, channels_by_genre = catalog._confirmed_artists(self.conn)
+        self.assertEqual(
+            set(channels_by_genre["kpop"]["Lisa"]),
+            {"UC35HKvKYPkri4Grd5KXl3wQ", "UC6-BgjsBa5R3PZQ_kZ8hKPg"},
+        )
 
     def test_apply_manual_shared_flags_updates_require_confirmed_artist_and_migrates_legacy_db(self):
         import sqlite3

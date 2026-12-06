@@ -874,10 +874,11 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
 class ArtistPatterns(list):
     """List of (name, pattern) pairs carrying member aliases and explicit match phrases."""
 
-    def __init__(self, items, aliases=(), match_terms=None):
+    def __init__(self, items, aliases=(), match_terms=None, performer_only_aliases=()):
         super().__init__(items)
         self.aliases = frozenset(aliases)
         self.match_terms = dict(match_terms or {})
+        self.performer_only_aliases = frozenset(performer_only_aliases)
 
 
 class _ArtistIndex:
@@ -900,10 +901,15 @@ class _ArtistIndex:
     At the same position, longer names win, then alphabetical order breaks ties.
     """
 
-    def __init__(self, patterns, aliases=None, match_terms=None):
+    def __init__(self, patterns, aliases=None, match_terms=None, performer_only_aliases=None):
         self._patterns = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
         resolved_aliases = getattr(patterns, "aliases", ()) if aliases is None else aliases
-        self._aliases = frozenset(resolved_aliases)
+        resolved_performer_only = (
+            getattr(patterns, "performer_only_aliases", ())
+            if performer_only_aliases is None else performer_only_aliases
+        )
+        self._performer_only_aliases = frozenset(resolved_performer_only)
+        self._aliases = frozenset(resolved_aliases) | self._performer_only_aliases
         resolved_terms = getattr(patterns, "match_terms", None) if match_terms is None else match_terms
         self._match_terms = dict(resolved_terms or {})
         self._any_memo: dict[str, str | None] = {}
@@ -913,16 +919,19 @@ class _ArtistIndex:
         self._alias_space: dict[str, str] = {}
         self._alias_compact: dict[str, str] = {}
         self._build_performer_tables()
+        self._regex_patterns = [
+            item for item in self._patterns if item[0] not in self._performer_only_aliases
+        ]
         self._prefilter = (
             re.compile(
                 _ARTIST_PREFIX
                 + "(?:"
-                + "|".join(_pattern_body(n, p) for n, p in self._patterns)
+                + "|".join(_pattern_body(n, p) for n, p in self._regex_patterns)
                 + ")"
                 + _ARTIST_SUFFIX,
                 re.IGNORECASE,
             )
-            if self._patterns else None
+            if self._regex_patterns else None
         )
 
     def _build_performer_tables(self) -> None:
@@ -1046,10 +1055,10 @@ class _ArtistIndex:
         except KeyError:
             pass
         result = None
-        first_hit = self._prefilter.search(title)
+        best = None
+        first_hit = self._prefilter.search(title) if self._prefilter else None
         if first_hit:
-            best = None
-            for name, pattern in self._patterns:
+            for name, pattern in self._regex_patterns:
                 is_alias = name in self._aliases
                 classified = _classify_artist_mention(name, title, pattern, is_alias=is_alias)
                 if classified is None:
@@ -1061,6 +1070,10 @@ class _ArtistIndex:
                     result = name
                 if mention is _Mention.MAIN and not is_alias and position == first_hit.start():
                     break
+        if self._performer_only_aliases and (best is None or best[0]):
+            performer = self.match_performer(title)
+            if performer in self._performer_only_aliases:
+                result = performer
         self._any_memo[title] = result
         return result
 
@@ -1196,7 +1209,11 @@ def home_channels(home: list[str] | str | None) -> list[str]:
     return [home] if isinstance(home, str) else home or []
 
 
-def _scoped_candidates(chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id):
+def _scoped_candidates(
+    chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id,
+    video_anchor_channels: dict[str, str] | None = None,
+    extra_candidate_channels: list[str] | set[str] | tuple[str, ...] | None = None,
+):
     """
     Narrow the candidate list sent with one chunk to songs a title in that
     chunk could actually be.
@@ -1224,17 +1241,30 @@ def _scoped_candidates(chunk, existing_songs, song_anchors, artist_index, artist
     if not artist_index or not song_anchors:
         return existing_songs
 
+    homes_by_channel: dict[str, set[str]] = {}
+    if video_anchor_channels and artist_home_channels:
+        for chs in artist_home_channels.values():
+            group = home_channels(chs)
+            for cid in group:
+                homes_by_channel.setdefault(cid, set()).update(group)
+
     homes = set()
     for v in chunk:
         artist = artist_index.match(v["title"])
         home = artist_home_channels.get(artist) if artist else None
         homes.update(home_channels(home))
+        vid = _row_get(v, "video_id")
+        if video_anchor_channels and vid in video_anchor_channels:
+            anchor_cid = video_anchor_channels[vid]
+            homes.update(homes_by_channel.get(anchor_cid, (anchor_cid,)))
     if not homes:
         return existing_songs
 
     # Songs anchored here too: this channel's own back catalogue is
     # relevant to anything uploaded to it, whatever the title says.
     homes.add(channel_id)
+    if extra_candidate_channels:
+        homes.update(extra_candidate_channels)
     scoped = {
         song_id: title
         for song_id, title in existing_songs.items()
@@ -1342,6 +1372,8 @@ def group_channel_videos(
     artist_patterns=(), artist_home_channels: dict[str, list[str] | str] | None = None,
     use_ai: bool = True, rejected_out: set[str] | None = None,
     primary_channel_id: str | None = None,
+    video_anchor_channels: dict[str, str] | None = None,
+    extra_candidate_channels: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> dict[str, int]:
     """
     Assign each of `new_videos` a song_id, additively - `existing_videos`'
@@ -1372,6 +1404,7 @@ def group_channel_videos(
 
     artist_home_channels = artist_home_channels or {}
     primary_channel_id = primary_channel_id or channel_id
+    video_anchor_channels = video_anchor_channels or {}
     # Callers that match artists on more than one channel should build the
     # index once and pass it in (see build_artist_index), so its per-title
     # memo and compiled prefilter are shared rather than rebuilt per call.
@@ -1468,9 +1501,16 @@ def group_channel_videos(
     def assign(groups):
         for song_id, members in groups:
             if song_id is None:
-                artist = artist_index.match_performer(members[0]["title"])
-                homes = home_channels(artist_home_channels.get(artist))
-                anchor = homes[0] if homes else primary_channel_id
+                override_anchor = next(
+                    (video_anchor_channels[m["video_id"]] for m in members if m["video_id"] in video_anchor_channels),
+                    None,
+                )
+                if override_anchor is not None:
+                    anchor = override_anchor
+                else:
+                    artist = artist_index.match_performer(members[0]["title"])
+                    homes = home_channels(artist_home_channels.get(artist))
+                    anchor = homes[0] if homes else primary_channel_id
                 title = normalize_text(min(members, key=lambda v: len(v["title"]))["title"])
                 song_id = conn.execute(
                     "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, ?, ?)",
@@ -1489,6 +1529,8 @@ def group_channel_videos(
         processed += 1
         candidates = _scoped_candidates(
             chunk, existing_songs, song_anchors, artist_index, artist_home_channels, channel_id,
+            video_anchor_channels=video_anchor_channels,
+            extra_candidate_channels=extra_candidate_channels,
         )
         anchors = {song_anchors[sid] for sid in candidates if sid in song_anchors}
         try:

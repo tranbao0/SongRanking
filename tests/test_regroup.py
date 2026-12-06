@@ -148,6 +148,120 @@ class RegroupAllTest(unittest.TestCase):
             regroup.regroup_all()
         call_gemini.assert_not_called()
 
+    def test_manual_video_channels_run_after_artist_and_shared_channels_and_join_rose_apt(self):
+        add_channel(self.conn, "UC_a_bruno", "kpop", "Bruno Mars", "manual_video")
+        add_channel(self.conn, "UC_m_label", "kpop", "Shared Label", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_m_label'")
+        add_channel(self.conn, "UC_z_rose", "kpop", "Rosé", "wikidata")
+        add_video(self.conn, "rose_mv", "UC_z_rose", title="ROSÉ & Bruno Mars - APT. (Official Music Video)")
+        add_video(self.conn, "label_live", "UC_m_label", title="ROSÉ & Bruno Mars - APT. (Live)")
+        add_video(self.conn, "bruno_lyric", "UC_a_bruno", title="ROSÉ & Bruno Mars - APT. (Official Lyric Video)")
+        self.conn.commit()
+
+        with mock.patch.object(regroup.discovery, "manual_videos", return_value=[]):
+            changed = regroup.regroup_all(genre="kpop", use_ai=False)
+
+        self.assertTrue(changed)
+        song_ids = self._song_ids()
+        self.assertIsNotNone(song_ids["rose_mv"])
+        self.assertEqual(song_ids["rose_mv"], song_ids["label_live"])
+        self.assertEqual(song_ids["rose_mv"], song_ids["bruno_lyric"])
+        anchor = self.conn.execute(
+            "SELECT channel_id FROM songs WHERE song_id = ?", (song_ids["rose_mv"],)
+        ).fetchone()["channel_id"]
+        self.assertEqual(anchor, "UC_z_rose")
+
+    def test_regroup_merges_multi_channel_manual_video_pairs_with_and_without_tracked_artist(self):
+        add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+        add_channel(self.conn, "UC_weeknd", "kpop", "The Weeknd", "manual_video")
+        add_channel(self.conn, "UC_weeknd_vevo", "kpop", "TheWeekndVEVO", "manual_video")
+        add_channel(self.conn, "UC_aoki", "kpop", "Steve Aoki", "manual_video")
+        add_channel(self.conn, "UC_ultra", "kpop", "Ultra Records", "manual_video")
+        add_video(
+            self.conn, "ootg_audio", "UC_weeknd",
+            title="The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)",
+        )
+        add_video(
+            self.conn, "ootg_mv", "UC_weeknd_vevo",
+            title="The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Video)",
+        )
+        add_video(
+            self.conn, "waste_mv", "UC_ultra",
+            title="Steve Aoki - Waste It On Me feat. BTS (Official Video)",
+        )
+        add_video(
+            self.conn, "waste_lyric", "UC_aoki",
+            title="Steve Aoki - Waste It On Me feat. BTS (Lyric Video)",
+        )
+        self.conn.commit()
+
+        with mock.patch.object(regroup.discovery, "manual_videos", return_value=[]):
+            regroup.regroup_all(genre="kpop", use_ai=False)
+
+        song_ids = self._song_ids()
+        self.assertEqual(song_ids["ootg_audio"], song_ids["ootg_mv"])
+        ootg_anchor = self.conn.execute(
+            "SELECT channel_id FROM songs WHERE song_id = ?", (song_ids["ootg_audio"],)
+        ).fetchone()["channel_id"]
+        self.assertEqual(ootg_anchor, "UC_jennie")
+
+        self.assertEqual(song_ids["waste_mv"], song_ids["waste_lyric"])
+        waste_anchor = self.conn.execute(
+            "SELECT channel_id FROM songs WHERE song_id = ?", (song_ids["waste_mv"],)
+        ).fetchone()["channel_id"]
+        self.assertEqual(waste_anchor, "UC_aoki")
+
+    def test_regroup_honors_explicit_yaml_artist_and_keeps_standalone_pins_anchored(self):
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
+        add_channel(self.conn, "UC_charlie", "kpop", "Charlie Puth", "manual_video")
+        add_channel(self.conn, "UC_sony", "kpop", "Sony Pictures Animation", "manual_video")
+        add_video(
+            self.conn, "v_lr", "UC_charlie",
+            title="Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]",
+        )
+        add_video(self.conn, "v_golden", "UC_sony", title="HUNTR/X - Golden Official Lyric Video")
+        add_video(
+            self.conn, "v_takedown", "UC_sony",
+            title="“Takedown” Official Lyric Video feat. Jeongyeon, Jihyo and Chaeyoung from TWICE | KPop Demon Hunters",
+        )
+        self.conn.commit()
+
+        pinned = [
+            {
+                "video_id": "v_lr",
+                "channel_id": "UC_charlie",
+                "genre": "kpop",
+                "display_name": "Left And Right",
+                "artist": "BTS",
+            },
+            {
+                "video_id": "v_golden",
+                "channel_id": "UC_sony",
+                "genre": "kpop",
+                "display_name": "HUNTR/X - Golden",
+            },
+            {
+                "video_id": "v_takedown",
+                "channel_id": "UC_sony",
+                "genre": "kpop",
+                "display_name": "HUNTR/X - Takedown (feat. TWICE)",
+            },
+        ]
+        with mock.patch.object(regroup.discovery, "manual_videos", return_value=pinned):
+            regroup.regroup_all(genre="kpop", use_ai=False)
+
+        anchors = {
+            r["video_id"]: r["song_channel"]
+            for r in self.conn.execute(
+                "SELECT v.video_id, s.channel_id AS song_channel "
+                "FROM videos v JOIN songs s ON s.song_id = v.song_id"
+            )
+        }
+        self.assertEqual(anchors["v_lr"], "UC_bts")
+        self.assertEqual(anchors["v_golden"], "UC_sony")
+        self.assertEqual(anchors["v_takedown"], "UC_sony")
+
 
 if __name__ == "__main__":
     unittest.main()

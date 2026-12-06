@@ -4,6 +4,8 @@
 # and tracked artist names always take precedence over aliases in titles.
 # Stage names that are also common English words specify explicit `match`
 # phrases (such as bilingual glosses) so they never match ordinary words.
+# Single-character or ambiguous-substring stage names set `performer_only: true`
+# so they match only in performer slots and stay out of full-title scans.
 
 - artist: Twice
   aliases:
@@ -65,6 +67,18 @@
 - artist: BTS
   aliases:
     - RM
+    - name: j-hope
+      match: ["j-hope", "제이홉"]
+    - name: Jung Kook
+      match: ["Jung Kook", "Jungkook", "정국"]
+    - name: Jimin
+      match: ["지민 (Jimin)", "지민(Jimin)", "Jimin (지민)", "Jimin(지민)"]
+    - name: SUGA
+      match: ["SUGA", "슈가"]
+    - Agust D
+    - name: V
+      performer_only: true
+      match: ["V", "뷔"]
 - artist: SISTAR
   aliases:
     - SISTAR19
@@ -100,3 +114,6 @@
 - artist: Seventeen
   aliases:
     - SVT
+- artist: ZICO
+  aliases:
+    - 지코

@@ -1,11 +1,14 @@
 # Individually pinned kpop videos - for a song that sits on a channel
-# which is mostly a *different* genre (a movie studio, a late-night talk
-# show), where adding the whole channel to kpop_manual.yaml would also
+# which is mostly a *different* genre (a movie studio, a collaborator
+# channel), where adding the whole channel to kpop_manual.yaml would also
 # pull in everything else that channel has ever posted.
 #
 # - video_id: xxxxxxxxxxx
 #   channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
+#   channel_display_name: Optional channel name shown on the placeholder channel row
 #   display_name: Free-text label, for readability only (not matched against anything)
+#   artist: Optional confirmed artist display name to group and anchor this pin with
+#   anchor_channel_id: Optional tracked channel ID to anchor this pin to directly
 #
 # Unlike kpop_manual.yaml, catalog.py never walks this channel's upload
 # history - it fetches only the video_id(s) pinned to it here, and skips
@@ -16,22 +19,171 @@
 # Sony Pictures Animation's channel (not otherwise kpop).
 - video_id: yebNIHKAC4A
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Golden
 - video_id: 983bBbJx0Mk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Soda Pop
 - video_id: QGsevnbItdU
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - How It's Done
 - video_id: l8Dr7vzMSVE
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Takedown (feat. TWICE)
 - video_id: cWppAbqm9I8
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Your Idol
 - video_id: TbMEMCvFbZk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+  channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - What It Sounds Like
+
+# Official K-pop collaborations hosted on collaborator channels.
+- video_id: 8Ebqe2Dbzls
+  channel_id: UCoUM-UJ7rirJYP8CQ0EIaHA
+  channel_display_name: Bruno Mars
+  display_name: ROSÉ & Bruno Mars - APT. (Official Lyric Video)
+  artist: Rosé
+- video_id: f1r0XZLNlGQ
+  channel_id: UC0WP5P-ufpRfjbNrmOWwLBQ
+  channel_display_name: The Weeknd
+  display_name: The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)
+  artist: Jennie
+- video_id: Mx92lTYxrJQ
+  channel_id: UCF_fDSgPpBQuh1MsUTgIARQ
+  channel_display_name: TheWeekndVEVO
+  display_name: The Weeknd, JENNIE, Lily-Rose Depp - One Of The Girls (Official Video)
+  artist: Jennie
+- video_id: 9B_Fbnx6Ewg
+  channel_id: UC0WP5P-ufpRfjbNrmOWwLBQ
+  channel_display_name: The Weeknd
+  display_name: The Weeknd & JENNIE - One Of The Girls (Live in Seoul, South Korea)
+  artist: Jennie
+- video_id: UOxkGD8qRB4
+  channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
+  channel_display_name: League of Legends
+  display_name: K/DA - POP/STARS (Official Music Video)
+- video_id: p9oDlvOV3qs
+  channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
+  channel_display_name: League of Legends
+  display_name: K/DA - POP/STARS (2018 World Championship Opening Ceremony)
+- video_id: 3VTkBuxU4yk
+  channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
+  channel_display_name: League of Legends
+  display_name: K/DA - MORE (Official Music Video)
+- video_id: IwzkfMmNMpM
+  channel_id: UCpcTrCXblq78GZrTUTLWeBw
+  channel_display_name: FIFA
+  display_name: Jung Kook (of BTS) feat. Fahad Al Kubaisi - Dreamers (FIFA World Cup 2022 Soundtrack)
+  artist: BTS
+- video_id: Jm29kLeWqDA
+  channel_id: UCpcTrCXblq78GZrTUTLWeBw
+  channel_display_name: FIFA
+  display_name: Jung Kook (of BTS) - Dreamers (FIFA World Cup Opening Ceremony)
+  artist: BTS
+- video_id: jEdfjuG0Fx4
+  channel_id: UCLkAepWjdylmXSltofFvsYQ
+  display_name: Jung Kook - Dreamers @ FIFA World Cup Qatar 2022 Opening Ceremony
+  artist: BTS
+- video_id: a7GITgqwDVg
+  channel_id: UCwppdrjsBPAZg5_cUwQjfMQ
+  channel_display_name: Charlie Puth
+  display_name: Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]
+  artist: BTS
+- video_id: 6_tpVzBhIII
+  channel_id: UCwppdrjsBPAZg5_cUwQjfMQ
+  channel_display_name: Charlie Puth
+  display_name: Charlie Puth - Left And Right (Live from The TODAY Show)
+  artist: BTS
+- video_id: aJ3_PzuU_jY
+  channel_id: UCwppdrjsBPAZg5_cUwQjfMQ
+  channel_display_name: Charlie Puth
+  display_name: Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Sam Feldt Remix]
+  artist: BTS
+- video_id: WNQketqy7cE
+  channel_id: UCwppdrjsBPAZg5_cUwQjfMQ
+  channel_display_name: Charlie Puth
+  display_name: Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Galantis Remix]
+  artist: BTS
+- video_id: 3YqPKLZF_WU
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Official Video)
+  artist: BTS
+- video_id: bZYPI4mYwhw
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Official Lyric Video)
+  artist: BTS
+- video_id: 9L3aw9PfDpw
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Live at the AMAs)
+  artist: BTS
+- video_id: fQQsvUGXEY4
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Live at The Earthshot Prize 2021)
+  artist: BTS
+- video_id: HwRozlhZeIU
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (SUGA's Remix) (Official Lyric Video)
+  artist: BTS
+- video_id: 0mTgbA-B0VI
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Live at the Apollo Theater)
+  artist: BTS
+- video_id: f1mKf7mjLgo
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (David Guetta Remix) [Official Audio]
+  artist: BTS
+- video_id: AnBP4sqp5MM
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Galantis Remix) [Official Audio]
+  artist: BTS
+- video_id: THpDRLWaL-I
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Official Acoustic Version)
+  artist: BTS
+- video_id: S4_cMv5UcYg
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (SUPERNOVA 7 MIX)
+  artist: BTS
+- video_id: O32dCVY15oo
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Live on The Graham Norton Show)
+  artist: BTS
+- video_id: 8W8NIGKpGoQ
+  channel_id: UCDPM_n1atn2ijUwHd0NNRQw
+  channel_display_name: Coldplay
+  display_name: Coldplay X BTS - My Universe (Live on NBC The Voice Live Finale)
+  artist: BTS
+- video_id: AX3Bsiq-13k
+  channel_id: UC-J-KZfRV8c13fOCkhXdLiQ
+  channel_display_name: Dua Lipa
+  display_name: Dua Lipa & BLACKPINK - Kiss and Make Up (Official Audio)
+  artist: Blackpink
+- video_id: jubpICnlc-Q
+  channel_id: UC1oPBUWifc0QOOY8DEKhLuQ
+  channel_display_name: avex
+  display_name: BLACKPINK - Kiss and Make Up (Arena Tour 2018 Kyocera Dome Osaka)
+  artist: Blackpink
+- video_id: tJXPfNDVF4I
+  channel_id: UCGkSXL5saM8y3VvJD_PdMFQ
+  channel_display_name: DJSnakeVEVO
+  display_name: DJ Snake, Ozuna, Megan Thee Stallion, LISA of BLACKPINK - SG (Official Music Video)
+  artist: Lisa
 
 # Deliberately no talk-show/awards-show performance clips here (Tonight
 # Show, Kimmel, Oscars, etc. all exist for "Golden"). No other song in

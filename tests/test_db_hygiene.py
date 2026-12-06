@@ -384,3 +384,137 @@ class CleanDbAnchorsTest(unittest.TestCase):
             """)
             blocked = db_hygiene._blocked_grouped_uploads(legacy)
         self.assertEqual([row["video_id"] for row in blocked], ["v_ai"])
+
+    def test_legacy_uploads_preserves_ungrouped_manual_video_with_blocked_title_or_snapshots(self):
+        grouped_song = self.add_song("alpha", ("alpha", "NiziU - Current MV"))
+        add_video(self.conn, "pin-blocked", "pinned", "Behind The Scenes Making Film", song_id=None)
+        add_video(self.conn, "pin-snapped", "pinned", "Pinned Soundtrack Clip", song_id=None)
+        add_video(self.conn, "alpha-blocked", "alpha", "Behind The Scenes Making Film", song_id=None)
+        self.conn.execute(
+            "INSERT INTO view_snapshots (video_id, snapshot_date, views) VALUES "
+            "(?, '2026-01-02', 1000), ('pin-snapped', '2026-01-01', 500)",
+            (f"{grouped_song}-0",),
+        )
+        self.conn.commit()
+
+        output = self.clean()
+        self.assertIn("  Move 1 legacy upload(s) to rejected videos.", output)
+        remaining = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        rejected = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertIn("pin-blocked", remaining)
+        self.assertIn("pin-snapped", remaining)
+        self.assertEqual(rejected, {"alpha-blocked"})
+
+    def test_clean_db_honors_yaml_target_and_match_performer_on_manual_video_anchors(self):
+        self.add_channel("UC_bts", "BTS")
+        self.add_channel("UC_rose", "Rosé")
+        self.add_channel("UC_charlie", "Charlie Puth", source="manual_video")
+        self.add_channel("UC_bruno", "Bruno Mars", source="manual_video")
+
+        lr_anchored = self.add_song(
+            "UC_bts",
+            ("UC_charlie", "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]"),
+        )
+        lr_on_charlie = self.add_song(
+            "UC_charlie",
+            ("UC_charlie", "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Lyric Video]"),
+        )
+        apt_on_bruno = self.add_song(
+            "UC_bruno",
+            ("UC_bruno", "ROSÉ & Bruno Mars - APT. (Official Lyric Video)"),
+        )
+        (self.path.parent / "kpop_manual_videos.yaml").write_text(
+            f"- video_id: {lr_anchored}-0\n"
+            f"  channel_id: UC_charlie\n"
+            f"  artist: BTS\n"
+            f"- video_id: {lr_on_charlie}-0\n"
+            f"  channel_id: UC_charlie\n"
+            f"  artist: BTS\n",
+            encoding="utf-8",
+        )
+
+        output = self.clean()
+        self.assertIn("  Re-anchor 2 song(s) to the channel of their artist.", output)
+        self.assertEqual(self.anchors(self.conn), {
+            lr_anchored: "UC_bts",
+            lr_on_charlie: "UC_bts",
+            apt_on_bruno: "UC_rose",
+        })
+        self.assertIn("  Re-anchor 0 song(s) to the channel of their artist.", self.clean())
+
+    def test_clean_db_leaves_hosted_standalone_manual_video_songs_anchored(self):
+        self.add_channel("UC_twice", "TWICE")
+        self.add_channel("UC_sony", "Sony Pictures Animation", source="manual_video")
+        self.add_channel("UC_partner", "Partner Studio", source="manual_video")
+
+        takedown = self.add_song(
+            "UC_sony",
+            ("UC_sony", "“Takedown” Official Lyric Video feat. Jeongyeon, Jihyo and Chaeyoung from TWICE | KPop Demon Hunters"),
+        )
+        multi_host = self.add_song(
+            "UC_sony",
+            ("UC_sony", "HUNTR/X - Golden Official Lyric Video"),
+            ("UC_partner", "HUNTR/X - Golden Official Audio"),
+            ("UC_partner", "HUNTR/X - Golden Visualizer"),
+        )
+        confirmed_beats_manual = self.add_song(
+            "show-a",
+            ("pinned", "Unmatched Collab Cut 1"),
+            ("pinned", "Unmatched Collab Cut 2"),
+            ("alpha", "Unmatched Collab Cut 3"),
+        )
+
+        output = self.clean()
+        self.assertIn("  Re-anchor 1 song(s) to the channel of their artist.", output)
+        self.assertEqual(self.anchors(self.conn), {
+            takedown: "UC_sony",
+            multi_host: "UC_sony",
+            confirmed_beats_manual: "alpha",
+        })
+
+    def test_clean_db_preserves_pinned_override_on_tracked_channel_in_legacy_and_blocked_grouped(self):
+        bts_cid = "UCLkAepWjdylmXSltofFvsYQ"
+        self.add_channel(bts_cid, "BTS", source="wikidata")
+        (self.path.parent / "kpop_manual_videos.yaml").write_text(
+            "- video_id: jEdfjuG0Fx4\n"
+            f"  channel_id: {bts_cid}\n"
+            "  artist: BTS\n"
+            "- video_id: pinned-grouped-mix\n"
+            f"  channel_id: {bts_cid}\n"
+            "  artist: BTS\n",
+            encoding="utf-8",
+        )
+
+        # Ungrouped pinned override with blocked title + snapshot must survive _legacy_uploads,
+        # while a non-pinned ungrouped blocked video on the same tracked channel is moved.
+        grouped_song = self.add_song(bts_cid, (bts_cid, "BTS - Dynamite Official MV"))
+        add_video(self.conn, "jEdfjuG0Fx4", bts_cid, "Behind The Scenes Making Film", song_id=None)
+        add_video(self.conn, "bts-unpinned-blocked", bts_cid, "Behind The Scenes Making Film", song_id=None)
+        self.conn.execute(
+            "INSERT INTO view_snapshots (video_id, snapshot_date, views) VALUES "
+            "(?, '2026-01-02', 1000), ('jEdfjuG0Fx4', '2026-01-01', 500)",
+            (f"{grouped_song}-0",),
+        )
+
+        # Grouped pinned override with an explicitly blocked title must survive _blocked_grouped_uploads,
+        # while a non-pinned grouped explicitly blocked video on the same channel is excised.
+        pinned_song_id = self.conn.execute(
+            "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES (?, 'Pinned Mix Song', 'today')",
+            (bts_cid,),
+        ).lastrowid
+        add_video(
+            self.conn, "pinned-grouped-mix", bts_cid,
+            "BTS - Pinned Track (SUPERNOVA 7 MIX)", song_id=pinned_song_id,
+        )
+        unpinned_blocked_song = self.add_song(bts_cid, (bts_cid, "BTS - Track AI MV"))
+        self.conn.commit()
+
+        output = self.clean()
+        self.assertIn("  Remove 1 blocked grouped upload(s).", output)
+        self.assertIn("  Move 1 legacy upload(s) to rejected videos.", output)
+
+        remaining = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        rejected = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertIn("jEdfjuG0Fx4", remaining)
+        self.assertIn("pinned-grouped-mix", remaining)
+        self.assertEqual(rejected, {"bts-unpinned-blocked", f"{unpinned_blocked_song}-0"})

@@ -5,7 +5,7 @@ from unittest import mock
 
 from .context import make_db, add_channel, fake_gemini_assign_singles
 
-from registry import song_grouping
+from registry import catalog, discovery, song_grouping
 from registry.song_grouping import normalize_title
 
 
@@ -444,6 +444,128 @@ class ArtistIndexTest(unittest.TestCase):
         )
         self.assertEqual(
             index.match("[MV] Kwon Jin-Ah(권진아) _ Behind the page"), "Kwon Jin Ah",
+        )
+
+    def test_performer_only_alias_matches_performer_slot_without_full_title_false_positives(self):
+        patterns = song_grouping.ArtistPatterns(
+            [
+                ("BTS", song_grouping.artist_pattern("BTS")),
+                ("CNBLUE", song_grouping.artist_pattern("CNBLUE")),
+                ("Park Hyo Shin", song_grouping.artist_pattern("Park Hyo Shin")),
+                ("V", song_grouping.artist_pattern("V", ("V", "뷔"))),
+            ],
+            aliases={"V"},
+            match_terms={"V": ("V", "뷔")},
+            performer_only_aliases={"V"},
+        )
+        index = song_grouping.build_artist_index(patterns)
+
+        for title in (
+            "V 'Slow Dancing' Official MV",
+            "V ‘FRI(END)S’ Official MV",
+            "V 'Winter Ahead (with PARK HYO SHIN)' Official MV",
+            "[MV] V(뷔) _ Sweet Night",
+            "[MV] V _ Christmas Tree",
+        ):
+            with self.subTest(v_title=title):
+                self.assertEqual(index.match(title), "V")
+                self.assertEqual(index.match_performer(title), "V")
+
+        self.assertEqual(index.match("CNBLUE - I'm Sorry M/V"), "CNBLUE")
+        self.assertEqual(index.match("BTS (방탄소년단) 'Dynamite' Official MV"), "BTS")
+        self.assertIsNone(index.match("Unknown Artist - Symphony V Official MV"))
+        self.assertIsNone(index.match_performer("Unknown Artist - Symphony V Official MV"))
+
+    def test_artist_aliases_parses_performer_only_and_confirmed_artists_accepts_three_or_four_tuples(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "testgenre_aliases.yaml").write_text(
+                "- artist: BTS\n"
+                "  aliases:\n"
+                "    - RM\n"
+                "    - name: V\n"
+                "      performer_only: true\n"
+                "      match: ['V', '뷔']\n"
+                "    - name: X\n"
+                "      performer_only: true\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(discovery, "CHANNELS_DIR", tmp):
+                parsed = discovery.artist_aliases("testgenre")
+        self.assertEqual(
+            parsed,
+            [
+                ("RM", "BTS", ("RM",), False),
+                ("V", "BTS", ("V", "뷔"), True),
+                ("X", "BTS", ("X",), True),
+            ],
+        )
+
+        conn = make_db()
+        self.addCleanup(conn.close)
+        add_channel(conn, "UC_bts", genre="kpop", display_name="BTS", source="wikidata")
+        conn.commit()
+        mixed_aliases = [
+            ("RM", "BTS", ("RM",)),
+            ("Q", "BTS", ("Q",), False),
+            ("V", "BTS", ("V", "뷔"), True),
+        ]
+        with mock.patch.object(discovery, "artist_aliases", return_value=mixed_aliases):
+            patterns, homes = catalog._confirmed_artists(conn)
+        self.assertIn("RM", homes["kpop"])
+        self.assertNotIn("Q", homes["kpop"])
+        self.assertEqual(homes["kpop"]["V"], ["UC_bts"])
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        self.assertEqual(index.match("V 'Love Me Again' Official MV"), "V")
+        self.assertIsNone(index.match("Unknown Artist - Symphony V Official MV"))
+
+    def test_real_kpop_aliases_yaml_maps_bts_soloists_and_zico_without_false_positives(self):
+        conn = make_db()
+        self.addCleanup(conn.close)
+        add_channel(conn, "UCLkAepWjdylmXSltofFvsYQ", genre="kpop", display_name="BTS", source="wikidata")
+        add_channel(conn, "UClOZoLNwJVdNzkEhzeevBSA", genre="kpop", display_name="ZICO", source="manual")
+        add_channel(conn, "UC_idle", genre="kpop", display_name="(G)I-DLE", source="wikidata")
+        add_channel(conn, "UC_phs", genre="kpop", display_name="Park Hyo Shin", source="wikidata")
+        conn.commit()
+
+        patterns, homes = catalog._confirmed_artists(conn)
+        kpop_homes = homes["kpop"]
+        for alias in ("RM", "j-hope", "Jung Kook", "Jimin", "SUGA", "Agust D", "V"):
+            with self.subTest(bts_alias=alias):
+                self.assertEqual(kpop_homes.get(alias), ["UCLkAepWjdylmXSltofFvsYQ"])
+        self.assertNotIn("Jin", kpop_homes)
+        self.assertEqual(kpop_homes.get("지코"), ["UClOZoLNwJVdNzkEhzeevBSA"])
+
+        index = song_grouping.build_artist_index(patterns["kpop"])
+        positive = (
+            ("j-hope 'MONA LISA' Official MV", "j-hope"),
+            ("정국 (Jung Kook) 'Seven (feat. Latto)' Official MV", "Jung Kook"),
+            ("지민 (Jimin) 'Like Crazy' Official MV", "Jimin"),
+            ("SUGA 'Haegeum' Official MV", "SUGA"),
+            ("Agust D '대취타' MV", "Agust D"),
+            ("V 'Winter Ahead (with PARK HYO SHIN)' Official MV", "V"),
+            ("지코 (ZICO) - 아무노래 (Any song) Official MV", "ZICO"),
+        )
+        for title, expected in positive:
+            with self.subTest(positive=title):
+                self.assertEqual(index.match(title), expected)
+                self.assertEqual(index.match_performer(title), expected)
+
+        for title in (
+            "[MV] JIMIN (AOA) (지민 (AOA)) _ Hey",
+            'Jimin Park "Stay Beautiful" M/V',
+            "지코바 치킨 Official MV",
+            "Unknown Artist - Symphony V Official MV",
+        ):
+            with self.subTest(negative=title):
+                self.assertIsNone(index.match(title))
+                self.assertIsNone(index.match_performer(title))
+
+        self.assertIsNone(
+            index.match_performer("K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)")
         )
 
 
@@ -1080,6 +1202,140 @@ class GroupChannelVideosTest(unittest.TestCase):
             artist_patterns=song_grouping.build_artist_index(patterns), use_ai=False,
         )
         self.assertEqual(set(from_list), set(from_index))
+
+    def test_video_anchor_channels_overrides_match_performer_and_primary_channel(self):
+        add_channel(self.conn, "UC_bts", display_name="BTS")
+        add_channel(self.conn, "UC_twice", display_name="TWICE")
+        self.conn.commit()
+        index = song_grouping.build_artist_index(_compile(["BTS", "TWICE"]))
+        new = [
+            {"video_id": "v_feat", "title": "Charlie Puth - Left And Right (feat. Jung Kook of BTS)"},
+            {"video_id": "v_override", "title": "TWICE - Special Collab"},
+            {"video_id": "v_plain", "title": "Standalone Soundtrack Cut"},
+        ]
+        result = song_grouping.group_channel_videos(
+            self.conn, "UC_a", [], new,
+            artist_patterns=index,
+            artist_home_channels={"BTS": ["UC_bts"], "TWICE": ["UC_twice"]},
+            primary_channel_id="UC_a",
+            video_anchor_channels={"v_feat": "UC_bts", "v_override": "UC_bts"},
+            use_ai=False,
+        )
+        anchors = {
+            vid: self.conn.execute("SELECT channel_id FROM songs WHERE song_id = ?", (sid,)).fetchone()["channel_id"]
+            for vid, sid in result.items()
+        }
+        self.assertEqual(anchors, {"v_feat": "UC_bts", "v_override": "UC_bts", "v_plain": "UC_a"})
+
+    def test_scoped_candidates_retains_video_anchor_and_extra_candidate_channels(self):
+        index = song_grouping.build_artist_index(_compile(["BTS", "TWICE"]))
+        existing_songs = {
+            1: "BTS Existing Song",
+            2: "Sibling Pinned Song",
+            3: "Self Channel Song",
+            4: "TWICE Unrelated Song",
+        }
+        song_anchors = {
+            1: "UC_bts",
+            2: "UC_sibling",
+            3: "UC_a",
+            4: "UC_twice",
+        }
+        chunk = [{"video_id": "v_feat", "title": "Charlie Puth - Left And Right (feat. Jung Kook of BTS)"}]
+        scoped = song_grouping._scoped_candidates(
+            chunk, existing_songs, song_anchors, index,
+            {"BTS": ["UC_bts"], "TWICE": ["UC_twice"]},
+            "UC_a",
+            video_anchor_channels={"v_feat": "UC_bts"},
+            extra_candidate_channels=["UC_sibling"],
+        )
+        self.assertEqual(set(scoped), {1, 2, 3})
+        self.assertNotIn(4, scoped)
+
+        prompts = []
+        existing_rows = [
+            {"video_id": "e1", "title": "BTS Existing Song", "song_id": 1, "song_channel_id": "UC_bts"},
+            {"video_id": "e2", "title": "Sibling Pinned Song", "song_id": 2, "song_channel_id": "UC_sibling"},
+            {"video_id": "e4", "title": "TWICE Unrelated Song", "song_id": 4, "song_channel_id": "UC_twice"},
+        ]
+
+        def _fake(prompt, model=None, **kwargs):
+            prompts.append(prompt)
+            return '{"groups":[{"existing_id":1,"members":[1]}],"rejected":[]}'
+
+        with mock.patch.object(song_grouping, "call_gemini", _fake):
+            result = song_grouping.group_channel_videos(
+                self.conn, "UC_a", existing_rows, chunk,
+                artist_patterns=index,
+                artist_home_channels={"BTS": ["UC_bts"], "TWICE": ["UC_twice"]},
+                video_anchor_channels={"v_feat": "UC_bts"},
+                extra_candidate_channels=["UC_sibling"],
+            )
+        self.assertEqual(result, {"v_feat": 1})
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("1: BTS Existing Song", prompts[0])
+        self.assertIn("2: Sibling Pinned Song", prompts[0])
+        self.assertNotIn("4: TWICE Unrelated Song", prompts[0])
+
+    def test_scoped_candidates_expands_video_anchor_channel_to_all_artist_home_channels(self):
+        index = song_grouping.build_artist_index(_compile(["BTS", "TWICE"]))
+        existing_songs = {
+            1: "BTS Korean Home Song",
+            2: "BTS Japanese Home Song",
+            3: "TWICE Unrelated Song",
+            4: "Unmapped Anchor Song",
+        }
+        song_anchors = {
+            1: "UC_bts_kr",
+            2: "UC_bts_jp",
+            3: "UC_twice",
+            4: "UC_other_anchor",
+        }
+        artist_homes = {
+            "BTS": ["UC_bts_kr", "UC_bts_jp"],
+            "TWICE": ["UC_twice"],
+        }
+        chunk = [{"video_id": "v_pin", "title": "Western Producer - Stylized Collab Title"}]
+        scoped = song_grouping._scoped_candidates(
+            chunk, existing_songs, song_anchors, index,
+            artist_homes,
+            "UC_a",
+            video_anchor_channels={"v_pin": "UC_bts_jp"},
+        )
+        self.assertEqual(set(scoped), {1, 2})
+        self.assertNotIn(3, scoped)
+
+        scoped_unmapped = song_grouping._scoped_candidates(
+            chunk, existing_songs, song_anchors, index,
+            artist_homes,
+            "UC_a",
+            video_anchor_channels={"v_pin": "UC_other_anchor"},
+        )
+        self.assertEqual(set(scoped_unmapped), {4})
+
+        prompts = []
+        existing_rows = [
+            {"video_id": "e1", "title": "BTS Korean Home Song", "song_id": 1, "song_channel_id": "UC_bts_kr"},
+            {"video_id": "e2", "title": "BTS Japanese Home Song", "song_id": 2, "song_channel_id": "UC_bts_jp"},
+            {"video_id": "e3", "title": "TWICE Unrelated Song", "song_id": 3, "song_channel_id": "UC_twice"},
+        ]
+
+        def _fake(prompt, model=None, **kwargs):
+            prompts.append(prompt)
+            return '{"groups":[{"existing_id":1,"members":[1]}],"rejected":[]}'
+
+        with mock.patch.object(song_grouping, "call_gemini", _fake):
+            result = song_grouping.group_channel_videos(
+                self.conn, "UC_a", existing_rows, chunk,
+                artist_patterns=index,
+                artist_home_channels=artist_homes,
+                video_anchor_channels={"v_pin": "UC_bts_jp"},
+            )
+        self.assertEqual(result, {"v_pin": 1})
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("1: BTS Korean Home Song", prompts[0])
+        self.assertIn("2: BTS Japanese Home Song", prompts[0])
+        self.assertNotIn("3: TWICE Unrelated Song", prompts[0])
 
 
 if __name__ == "__main__":

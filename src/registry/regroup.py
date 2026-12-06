@@ -15,12 +15,14 @@ selected, so an interrupted run can resume from the local registry.
 from datetime import datetime
 
 from registry import db, discovery, grouping_audit, song_grouping
-from registry.catalog import _confirmed_artists, _existing_videos, _grouping_context
+from registry.catalog import (
+    _confirmed_artists, _existing_videos, _grouping_context, _manual_video_grouping_context,
+)
 
 
 def _channels_with_ungrouped_videos(conn, genre: str | None):
     query = """
-        SELECT DISTINCT c.channel_id, c.genre, c.display_name, c.is_shared
+        SELECT DISTINCT c.channel_id, c.genre, c.display_name, c.is_shared, c.source
         FROM channels c
         JOIN videos v ON v.channel_id = c.channel_id
         WHERE v.song_id IS NULL
@@ -29,8 +31,8 @@ def _channels_with_ungrouped_videos(conn, genre: str | None):
     if genre is not None:
         query += " AND c.genre = ?"
         params.append(genre)
-    # Populate artist catalogues before matching uploads on shared channels.
-    query += " ORDER BY c.is_shared, c.channel_id"
+    # Populate confirmed artist and shared catalogues before manual_video pins.
+    query += " ORDER BY (c.source = 'manual_video'), c.is_shared, c.channel_id"
     return conn.execute(query, params).fetchall()
 
 
@@ -73,15 +75,25 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
                 (channel_id,),
             ).fetchall()
             new_video_dicts = [dict(r) for r in new_rows]
-            shared_index = (
-                artist_index_by_genre.get(row["genre"], no_artist_index)
-                if row["is_shared"] else no_artist_index
-            )
             artist_channels = channels_by_genre.get(row["genre"], {})
-            existing, related_count, primary = _grouping_context(
-                conn, row, new_video_dicts, shared_index, artist_channels,
-                _existing_videos(conn, channel_id),
-            )
+            video_anchors = None
+            extra_candidates = None
+            if row["source"] == "manual_video":
+                shared_index = artist_index_by_genre.get(row["genre"], no_artist_index)
+                existing, related_count, video_anchors, extra_candidates = _manual_video_grouping_context(
+                    conn, row["genre"], channel_id, new_video_dicts,
+                    shared_index, artist_channels, _existing_videos(conn, channel_id),
+                )
+                primary = channel_id
+            else:
+                shared_index = (
+                    artist_index_by_genre.get(row["genre"], no_artist_index)
+                    if row["is_shared"] else no_artist_index
+                )
+                existing, related_count, primary = _grouping_context(
+                    conn, row, new_video_dicts, shared_index, artist_channels,
+                    _existing_videos(conn, channel_id),
+                )
             extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
             print(f"  {progress} {channel_id}: grouping {len(new_video_dicts)} video(s)...{extra}")
             ai_rejected: set[str] = set()
@@ -89,6 +101,7 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
                 conn, channel_id, existing, new_video_dicts,
                 artist_patterns=shared_index, artist_home_channels=artist_channels,
                 use_ai=use_ai, rejected_out=ai_rejected, primary_channel_id=primary,
+                video_anchor_channels=video_anchors, extra_candidate_channels=extra_candidates,
             )
             if song_map:
                 conn.executemany(
