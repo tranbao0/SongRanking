@@ -9,6 +9,8 @@
 # required_video_kinds: optional list of video kinds (mv, live_clip, audio,
 #   performance, dance_practice, stage, lyric, visualizer, other); keep only
 #   songs that have at least one upload of an admitted kind.
+# min_unconfirmed_distributor_views: optional non-negative integer; drop unconfirmed
+#   open-distributor songs whose cumulative views are below this floor.
 # views_delta_days: how long the CSV keeps a fixed views baseline for the
 #   overlay "views gained" delta. null = rewrite the baseline every chart run
 #   (default). 30 = monthly: gained accumulates against the same baseline
@@ -47,6 +49,7 @@
   ranked: false
   description_links: true
   required_video_kinds: [mv, live_clip]
+  min_unconfirmed_distributor_views: 5000
   limit: 100
 
 - name: kpop_released_today
@@ -57,6 +60,7 @@
   ranked: false
   description_links: true
   required_video_kinds: [mv, live_clip]
+  min_unconfirmed_distributor_views: 2000
   limit: 6
   style: style_shorts.json
   clip_duration: 9.0

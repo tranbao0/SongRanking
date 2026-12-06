@@ -4,9 +4,9 @@ youtube_api.batch_fetch_metadata - the same chunked/concurrent fetch
 snapshot.py uses for view counts - so a quota-blocked chunk falls back to
 yt-dlp instead of ending the sync.
 
-This only pins the delegation (video_id<->url mapping, duration/tags
-extraction, missing-result handling); batch_fetch_metadata's own chunking
-and yt-dlp fallback are already covered where that function lives.
+This only pins the delegation (video_id<->url mapping, duration/tags/
+synthetic-media extraction, missing-result handling); batch_fetch_metadata's
+own chunking and yt-dlp fallback are already covered where that function lives.
 
 No test reaches the network.
 """
@@ -29,13 +29,25 @@ class FetchVideoDetailsTest(unittest.TestCase):
         details, fetch = self._fetch(
             ["v1", "v2"],
             {
-                "https://www.youtube.com/watch?v=v1": {"duration": 210, "tags": ["a", "b"]},
+                "https://www.youtube.com/watch?v=v1": {
+                    "duration": 210, "tags": ["a", "b"], "contains_synthetic_media": True,
+                    "description": "Official MV description",
+                },
                 "https://www.youtube.com/watch?v=v2": {"duration": 95, "tags": []},
             },
         )
         self.assertEqual(
             details,
-            {"v1": {"duration": 210, "tags": ["a", "b"]}, "v2": {"duration": 95, "tags": []}},
+            {
+                "v1": {
+                    "duration": 210, "tags": ["a", "b"], "contains_synthetic_media": True,
+                    "description": "Official MV description",
+                },
+                "v2": {
+                    "duration": 95, "tags": [], "contains_synthetic_media": False,
+                    "description": "",
+                },
+            },
         )
         requested = fetch.call_args[0][0]
         self.assertEqual(
@@ -48,7 +60,10 @@ class FetchVideoDetailsTest(unittest.TestCase):
         raise - see _video_tags_label's own tolerance for the same case
         downstream in song_grouping."""
         details, _ = self._fetch(["v1"], {"https://www.youtube.com/watch?v=v1": {"duration": 210}})
-        self.assertEqual(details, {"v1": {"duration": 210, "tags": []}})
+        self.assertEqual(
+            details,
+            {"v1": {"duration": 210, "tags": [], "contains_synthetic_media": False, "description": ""}},
+        )
 
     def test_a_video_missing_from_the_fetch_is_omitted_not_defaulted(self):
         """
@@ -60,7 +75,10 @@ class FetchVideoDetailsTest(unittest.TestCase):
         details, _ = self._fetch(
             ["v1", "v2"], {"https://www.youtube.com/watch?v=v1": {"duration": 210, "tags": []}}
         )
-        self.assertEqual(details, {"v1": {"duration": 210, "tags": []}})
+        self.assertEqual(
+            details,
+            {"v1": {"duration": 210, "tags": [], "contains_synthetic_media": False, "description": ""}},
+        )
         self.assertNotIn("v2", details)
 
     def test_empty_video_ids_short_circuits_without_calling_the_fetch(self):

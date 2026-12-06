@@ -15,13 +15,22 @@ from shared import api_budget, youtube_api
 
 
 def _video(video_id, views=1000, published="2024-03-05T00:00:00Z",
-           title="Artist - Song (Official MV)", duration="PT3M30S"):
-    return {
+           title="Artist - Song (Official MV)", duration="PT3M30S",
+           tags=None, synthetic_media=None, description=None):
+    snippet = {"publishedAt": published, "title": title, "channelTitle": "Artist"}
+    if tags is not None:
+        snippet["tags"] = tags
+    if description is not None:
+        snippet["description"] = description
+    item = {
         "id": video_id,
         "statistics": {"viewCount": str(views)},
-        "snippet": {"publishedAt": published, "title": title, "channelTitle": "Artist"},
+        "snippet": snippet,
         "contentDetails": {"duration": duration},
     }
+    if synthetic_media is not None:
+        item["status"] = {"containsSyntheticMedia": synthetic_media}
+    return item
 
 
 class ParsingTest(unittest.TestCase):
@@ -54,6 +63,31 @@ class ParsingTest(unittest.TestCase):
         """A usable video shouldn't be discarded over a presentational field."""
         meta = youtube_api._meta_from_item(_video("x", published=""))
         self.assertEqual(meta["release_year"], date.today().year)
+
+    def test_contains_synthetic_media_flag_and_yt_dlp_parity(self):
+        from shared import metadata
+
+        meta_a = youtube_api._meta_from_item(_video("a", synthetic_media=True, description="Made with Suno AI"))
+        meta_b = youtube_api._meta_from_item(_video("b", synthetic_media=False))
+        meta_c = youtube_api._meta_from_item(_video("c"))
+        self.assertIs(meta_a["contains_synthetic_media"], True)
+        self.assertEqual(meta_a["description"], "Made with Suno AI")
+        self.assertIs(meta_b["contains_synthetic_media"], False)
+        self.assertEqual(meta_b["description"], "")
+        self.assertIs(meta_c["contains_synthetic_media"], False)
+        self.assertEqual(meta_c["description"], "")
+
+        fake_proc = mock.Mock(stdout=json.dumps({
+            "view_count": 123,
+            "duration": 200,
+            "upload_date": "20260102",
+            "tags": ["kpop"],
+            "description": "Official MV description",
+        }))
+        with mock.patch.object(metadata, "run_ytdlp", return_value=fake_proc):
+            yt_meta = metadata.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+        self.assertIs(yt_meta["contains_synthetic_media"], False)
+        self.assertEqual(yt_meta["description"], "Official MV description")
 
 
 class BatchFetchMetadataTest(unittest.TestCase):
@@ -151,6 +185,29 @@ class BatchFetchMetadataTest(unittest.TestCase):
         self.assertTrue(result, "results fetched before the limit must survive")
         ytdlp_fallback.assert_called_once()  # the quota-blocked chunks, retried via yt-dlp
 
+    def test_batch_fetch_requests_status_part_at_same_quota_cost(self):
+        parts = []
+
+        def _list(part, id):
+            parts.append(part)
+            return mock.Mock(execute=lambda: {
+                "items": [
+                    _video("aaaaaaaaaaa", synthetic_media=True),
+                    _video("bbbbbbbbbbb", synthetic_media=False),
+                ]
+            })
+
+        client = mock.Mock()
+        client.videos.return_value.list.side_effect = _list
+        urls = ["https://youtu.be/aaaaaaaaaaa", "https://youtu.be/bbbbbbbbbbb"]
+        with mock.patch.object(youtube_api, "get_client", return_value=client):
+            result = youtube_api.batch_fetch_metadata(urls, max_workers=1)
+
+        self.assertEqual(parts, ["statistics,snippet,contentDetails,status"])
+        self.assertEqual(self.recorded, [youtube_api.UNITS_PER_LIST])
+        self.assertIs(result[urls[0]]["contains_synthetic_media"], True)
+        self.assertIs(result[urls[1]]["contains_synthetic_media"], False)
+
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
@@ -203,8 +260,29 @@ class SearchTest(unittest.TestCase):
                                return_value=self._client([_video("aaaaaaaaaaa")])):
             song = youtube_api.search_kpop("kpop", filter_mv=False)[0]
         for field in ["id", "title", "uploader", "views", "upload_date", "duration",
-                      "release_year", "release_date", "years_on_chart", "months_on_chart", "url"]:
+                      "release_year", "release_date", "years_on_chart", "months_on_chart",
+                      "url", "contains_synthetic_media", "description"]:
             self.assertIn(field, song)
+
+    def test_search_requests_status_part_and_filters_synthetic_media_and_ai_tags(self):
+        items = [
+            _video("aaaaaaaaaaa", title="Artist - Clean Song (Official MV)"),
+            _video("bbbbbbbbbbb", title="Artist - Synthetic Song (Official MV)", synthetic_media=True),
+            _video("ccccccccccc", title="Artist - Tagged Song (Official MV)", tags=["Suno"]),
+            _video(
+                "ddddddddddd",
+                title="Artist - Described Song (Official MV)",
+                description="이 곡은 수노(Suno)로 만들었고 영상도 직접 제작했습니다.",
+            ),
+        ]
+        client = self._client(items)
+        with mock.patch.object(youtube_api, "get_client", return_value=client):
+            songs = youtube_api.search_kpop("kpop", filter_mv=True)
+
+        self.assertEqual([s["id"] for s in songs], ["aaaaaaaaaaa"])
+        list_kwargs = client.videos.return_value.list.call_args.kwargs
+        self.assertEqual(list_kwargs["part"], "statistics,snippet,contentDetails,status")
+        self.assertEqual(self.recorded, [youtube_api.UNITS_PER_SEARCH, youtube_api.UNITS_PER_LIST])
 
 
 if __name__ == "__main__":

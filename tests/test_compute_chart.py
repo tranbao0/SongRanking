@@ -1116,6 +1116,393 @@ class ComputeChartTest(unittest.TestCase):
             [("solo_mv", 'NAYEON "POP!" M/V', "NAYEON")],
         )
 
+    def test_min_unconfirmed_distributor_views_filters_and_promotes_on_growth(self):
+        add_channel(self.conn, "UC_dist", "kpop", "SUPER SOUND Bugs!", "manual")
+        add_channel(self.conn, "UC_label", "kpop", "Brand New Music", "manual")
+        add_channel(self.conn, "UC_artist", "kpop", "Confirmed Artist", "wikidata")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, open_distributor = 1 WHERE channel_id = 'UC_dist'"
+        )
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, open_distributor = 0 WHERE channel_id = 'UC_label'"
+        )
+
+        # 1. Unconfirmed open-distributor song below floor -> filtered initially, kept in DB.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_dist', 'Unknown Act - Low Views MV', '2026-01-01')"
+        )
+        add_video(self.conn, "unconf_low", "UC_dist", title="Unknown Act - Low Views MV",
+                  published_at=self._published(2), song_id=1)
+        self._snapshot("unconf_low", 1, 818)
+
+        # 2. Unconfirmed open-distributor song at floor -> kept.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (2, 'UC_dist', 'Unknown Act - Hit MV', '2026-01-01')"
+        )
+        add_video(self.conn, "unconf_high", "UC_dist", title="Unknown Act - Hit MV",
+                  published_at=self._published(2), song_id=2)
+        self._snapshot("unconf_high", 0, 5000)
+
+        # 3. Confirmed artist-channel song below floor -> kept.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (3, 'UC_artist', 'Confirmed Artist - Own Channel MV', '2026-01-01')"
+        )
+        add_video(self.conn, "artist_low", "UC_artist", title="Confirmed Artist - Own Channel MV",
+                  published_at=self._published(2), song_id=3)
+        self._snapshot("artist_low", 0, 400)
+
+        # 4. Curated-label song below floor -> kept.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (4, 'UC_label', 'Label Act - Curated MV', '2026-01-01')"
+        )
+        add_video(self.conn, "label_low", "UC_label", title="Label Act - Curated MV",
+                  published_at=self._published(2), song_id=4)
+        self._snapshot("label_low", 0, 900)
+
+        # 5. Multi-member song anchored to open distributor with a curated-label sibling -> kept.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (5, 'UC_dist', 'Verbal Jint - Collab MV', '2026-01-01')"
+        )
+        add_video(self.conn, "multi_dist", "UC_dist", title="Verbal Jint - Collab MV",
+                  published_at=self._published(2), song_id=5)
+        add_video(self.conn, "multi_label", "UC_label", title="Verbal Jint - Collab Official MV",
+                  published_at=self._published(2), song_id=5)
+        self._snapshot("multi_dist", 0, 2000)
+        self._snapshot("multi_label", 0, 1196)
+
+        # 6. Open-distributor song matching a confirmed artist in artist_index -> kept.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (6, 'UC_dist', 'Confirmed Artist - Distributor MV', '2026-01-01')"
+        )
+        add_video(self.conn, "artist_on_dist", "UC_dist", title="Confirmed Artist - Distributor MV",
+                  published_at=self._published(2), song_id=6)
+        self._snapshot("artist_on_dist", 0, 614)
+        self.conn.commit()
+
+        captured_candidates = []
+        with self._define(
+            metric="cumulative",
+            published_within_days=7,
+            required_video_kinds=["mv", "live_clip"],
+            min_unconfirmed_distributor_views=5000,
+        ), mock.patch.object(
+            charts.snapshot,
+            "take_snapshot",
+            side_effect=lambda video_ids=None: captured_candidates.extend(video_ids or []),
+        ):
+            initial = charts.compute_chart("t")
+
+        self.assertEqual(
+            {r["id"] for r in initial},
+            {"unconf_high", "artist_low", "label_low", "multi_dist", "artist_on_dist"},
+        )
+        # Filtered song remains in DB and candidate refresh pool.
+        self.assertIn("unconf_low", captured_candidates)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM videos WHERE video_id = 'unconf_low'").fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM songs WHERE song_id = 1").fetchone()[0],
+            1,
+        )
+
+        # Crossing the threshold promotes the song automatically on the next computation.
+        self._snapshot("unconf_low", 0, 5200)
+        self.conn.commit()
+        with self._define(
+            metric="cumulative",
+            published_within_days=7,
+            required_video_kinds=["mv", "live_clip"],
+            min_unconfirmed_distributor_views=5000,
+        ), mock.patch.object(charts.snapshot, "take_snapshot"):
+            promoted = charts.compute_chart("t")
+
+        self.assertIn("unconf_low", {r["id"] for r in promoted})
+
+    def test_compute_chart_omits_excluded_artists_and_ai_tagged_videos(self):
+        add_channel(self.conn, "UC_dist", "kpop", "SUPER SOUND Bugs!", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, open_distributor = 1 WHERE channel_id = 'UC_dist'"
+        )
+        rows = [
+            (1, "UC_dist", "v_bb1", "[MV] Bancha Bara(반차바라) - Worked on My Machine(내 로컬에선 됐는데)", "[]"),
+            (2, "UC_dist", "v_bb2", "반차바라 - 새 노래 Official MV", "[]"),
+            (3, "UC_dist", "v_banderous", "BANDEROUS(밴더러스) - Track Official MV", "[]"),
+            (4, "UC_dist", "v_banderous_ko", "밴더러스 - 노래 Official MV", "[]"),
+            (5, "UC_dist", "v_sentimental", "SENTIMENTAL SQUAD - Track Official MV", "[]"),
+            (6, "UC_dist", "v_sentimental_ko", "감성단속반 - 노래 Official MV", "[]"),
+            (7, "UC_dist", "v_bara", "BARA - 광명진언 Mantra of Light (Jazz Ver.) Official M/V", "[]"),
+            (8, "UC_dist", "v_suno", "신동댕동 '왕관 대신 체크' MV", '["Suno"]'),
+            (9, "UC_dist", "v_suno_ko", "다른 아티스트 '노래' MV", '["수노"]'),
+            (10, "UC_dist", "v_clean", "[MV] OH MY GIRL(오마이걸) _ Bara Bam(바라밤)", '["kpop"]'),
+            (11, "UC_dist", "v_clean_pipe", "[MV] OH MY GIRL | Bara Bam", '["kpop"]'),
+            (12, "UC_dist", "v_clean_space", "[MV] OH MY GIRL Bara Bam", '["kpop"]'),
+            (13, "UC_a", "v_artist_bara", "Artist A - Bara Bam Official MV", '["kpop"]'),
+            (14, "UC_a", "v_artist_own", "BARA - Own Channel Official MV", '["kpop"]'),
+        ]
+        for sid, cid, vid, title, tags in rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, vid, cid, title=title, published_at=self._published(1), song_id=sid)
+            self.conn.execute("UPDATE videos SET tags = ? WHERE video_id = ?", (tags, vid))
+            self._snapshot(vid, 0, 10000)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            {r["id"] for r in results},
+            {"v_clean", "v_clean_pipe", "v_clean_space", "v_artist_bara", "v_artist_own"},
+        )
+
+    def test_latest_release_date_only_skips_ineligible_same_day_uploads_and_keeps_eligible_today(self):
+        add_channel(self.conn, "UC_dist", "kpop", "SUPER SOUND Bugs!", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, open_distributor = 1 WHERE channel_id = 'UC_dist'"
+        )
+        # Confirmed release yesterday + below-floor unconfirmed distributor upload today + excluded today.
+        for sid, cid, title in (
+            (1, "UC_a", "Artist A - Yesterday Official MV"),
+            (2, "UC_dist", "Unknown Act - Low Today MV"),
+            (3, "UC_dist", "[MV] Bancha Bara(반차바라) - Worked on My Machine"),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+        add_video(self.conn, "yest_ok", "UC_a", title="Artist A - Yesterday Official MV",
+                  published_at=self._published(1), song_id=1)
+        add_video(self.conn, "today_low", "UC_dist", title="Unknown Act - Low Today MV",
+                  published_at=self._published(0), song_id=2)
+        add_video(self.conn, "today_excl", "UC_dist",
+                  title="[MV] Bancha Bara(반차바라) - Worked on My Machine",
+                  published_at=self._published(0), song_id=3)
+        self._snapshot("yest_ok", 0, 800)
+        self._snapshot("today_low", 0, 1500)
+        self._snapshot("today_excl", 0, 50000)
+        self.conn.commit()
+
+        captured = []
+        with mock.patch.object(
+            charts.snapshot,
+            "take_snapshot",
+            side_effect=lambda video_ids=None: captured.extend(video_ids or []),
+        ):
+            results = charts.compute_chart("kpop_released_today")
+
+        self.assertEqual([r["id"] for r in results], ["yest_ok"])
+        self.assertIn("yest_ok", captured)
+        self.assertIn("today_low", captured)
+        self.assertNotIn("today_excl", captured)
+
+        # Adding an eligible confirmed release today switches both refresh and chart output to today.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (4, 'UC_a', 'Artist A - Today Official MV', '2026-01-01')"
+        )
+        add_video(self.conn, "today_ok", "UC_a", title="Artist A - Today Official MV",
+                  published_at=self._published(0), song_id=4)
+        self._snapshot("today_ok", 0, 900)
+        self.conn.commit()
+
+        captured.clear()
+        with mock.patch.object(
+            charts.snapshot,
+            "take_snapshot",
+            side_effect=lambda video_ids=None: captured.extend(video_ids or []),
+        ):
+            results_today = charts.compute_chart("kpop_released_today")
+
+        self.assertEqual([r["id"] for r in results_today], ["today_ok"])
+        self.assertNotIn("yest_ok", captured)
+        self.assertIn("today_ok", captured)
+
+    def test_latest_release_date_only_verify_live_falls_back_to_previous_date_and_stops_on_first_live_date(self):
+        for sid, title in (
+            (1, "Today Synthetic"),
+            (2, "Today Desc AI"),
+            (3, "Yesterday Valid"),
+            (4, "Older Valid"),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+
+        add_video(self.conn, "today_synth", "UC_a", title="Today Synthetic (Official MV)",
+                  published_at=self._published(0), song_id=1)
+        add_video(self.conn, "today_desc", "UC_a", title="Today Desc AI (Official MV)",
+                  published_at=self._published(0), song_id=2)
+        add_video(self.conn, "yest_live", "UC_a", title="Yesterday Valid (Official MV)",
+                  published_at=self._published(1), song_id=3)
+        add_video(self.conn, "older_live", "UC_a", title="Older Valid (Official MV)",
+                  published_at=self._published(2), song_id=4)
+        self._snapshot("today_synth", 0, 5000)
+        self._snapshot("today_desc", 0, 4000)
+        self._snapshot("yest_live", 0, 3000)
+        self._snapshot("older_live", 0, 9000)
+        self.conn.commit()
+
+        responses = {
+            "https://www.youtube.com/watch?v=today_synth": {
+                "views": 5000, "contains_synthetic_media": True, "tags": [], "description": "",
+            },
+            "https://www.youtube.com/watch?v=today_desc": {
+                "views": 4000,
+                "contains_synthetic_media": False,
+                "tags": [],
+                "description": "이 곡은 수노(Suno)로 만들었고 직접 편집했습니다.",
+            },
+            "https://www.youtube.com/watch?v=yest_live": {
+                "views": 3000, "contains_synthetic_media": False, "tags": [], "description": "",
+            },
+            "https://www.youtube.com/watch?v=older_live": {
+                "views": 9000, "contains_synthetic_media": False, "tags": [], "description": "",
+            },
+        }
+        refreshed = []
+        verified_calls = []
+
+        def fake_fetch(urls):
+            verified_calls.append(list(urls))
+            return {u: responses[u] for u in urls if u in responses}
+
+        with mock.patch.object(
+            charts.snapshot,
+            "take_snapshot",
+            side_effect=lambda video_ids=None: refreshed.extend(video_ids or []),
+        ), mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results = charts.compute_chart("kpop_released_today", verify_live=True)
+
+        self.assertEqual([r["id"] for r in results], ["yest_live"])
+        self.assertIn("yest_live", refreshed)
+        self.assertNotIn("older_live", refreshed)
+        self.assertEqual(
+            verified_calls,
+            [
+                [
+                    "https://www.youtube.com/watch?v=today_synth",
+                    "https://www.youtube.com/watch?v=today_desc",
+                ],
+                ["https://www.youtube.com/watch?v=yest_live"],
+            ],
+        )
+
+        # When the newest date already has a valid live release, older dates make zero verification calls.
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (5, 'UC_a', 'Today Clean', '2026-01-01')"
+        )
+        add_video(self.conn, "today_clean", "UC_a", title="Today Clean (Official MV)",
+                  published_at=self._published(0), song_id=5)
+        self._snapshot("today_clean", 0, 2500)
+        self.conn.commit()
+        responses["https://www.youtube.com/watch?v=today_clean"] = {
+            "views": 2500, "contains_synthetic_media": False, "tags": [], "description": "",
+        }
+        verified_calls.clear()
+
+        with mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
+            results_today = charts.compute_chart("kpop_released_today", verify_live=True)
+
+        self.assertEqual([r["id"] for r in results_today], ["today_clean"])
+        self.assertEqual(
+            verified_calls,
+            [[
+                "https://www.youtube.com/watch?v=today_synth",
+                "https://www.youtube.com/watch?v=today_desc",
+                "https://www.youtube.com/watch?v=today_clean",
+            ]],
+        )
+
+    def test_latest_release_date_only_gained_skips_newest_date_without_baseline(self):
+        add_video(self.conn, "today_no_base", "UC_a", title="Today New (Official MV)",
+                  published_at=self._published(0), song_id=1)
+        add_video(self.conn, "yest_gained", "UC_a", title="Yesterday Gained (Official MV)",
+                  published_at=self._published(1), song_id=2)
+        self._snapshot("today_no_base", 0, 5000)
+        self._snapshot("yest_gained", 10, 1000)
+        self._snapshot("yest_gained", 0, 3500)
+        self.conn.commit()
+
+        with self._define(
+            metric="gained", window_days=7, latest_release_date_only=True, limit=5,
+        ), mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["id"] for r in results], ["yest_gained"])
+
+    def test_verify_live_treats_synthetic_media_as_ineligible_with_failover_and_backfill(self):
+        for sid, title in (
+            (1, "Group Failover"),
+            (2, "Synthetic Singleton"),
+            (3, "Desc Disclosed"),
+            (4, "Clean Backfill"),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')",
+                (sid, title),
+            )
+
+        add_video(self.conn, "g1_mv", "UC_a", title="Group Failover (Official MV)", song_id=1)
+        add_video(self.conn, "g1_lc", "UC_a", title="Group Failover Live Clip", song_id=1)
+        add_video(self.conn, "g2_mv", "UC_a", title="Synthetic Singleton (Official MV)", song_id=2)
+        add_video(self.conn, "g3_mv", "UC_a", title="Desc Disclosed (Official MV)", song_id=3)
+        add_video(self.conn, "g4_mv", "UC_a", title="Clean Backfill (Official MV)", song_id=4)
+        self._snapshot("g1_mv", 0, 5000)
+        self._snapshot("g1_lc", 0, 1000)
+        self._snapshot("g2_mv", 0, 4000)
+        self._snapshot("g3_mv", 0, 3000)
+        self._snapshot("g4_mv", 0, 2000)
+        self.conn.commit()
+
+        responses = {
+            "https://www.youtube.com/watch?v=g1_mv": {
+                "views": 5000, "contains_synthetic_media": True, "tags": [], "description": "",
+            },
+            "https://www.youtube.com/watch?v=g1_lc": {
+                "views": 1000, "contains_synthetic_media": False, "tags": [], "description": "",
+            },
+            "https://www.youtube.com/watch?v=g2_mv": {
+                "views": 4000, "contains_synthetic_media": True, "tags": [], "description": "",
+            },
+            "https://www.youtube.com/watch?v=g3_mv": {
+                "views": 3000,
+                "contains_synthetic_media": False,
+                "tags": [],
+                "description": "이 곡은 수노(Suno)로 만들었고 직접 편집했습니다.",
+            },
+            "https://www.youtube.com/watch?v=g4_mv": {
+                "views": 2000, "contains_synthetic_media": False, "tags": [], "description": "",
+            },
+        }
+
+        with self._define(metric="cumulative", limit=2, required_video_kinds=["mv", "live_clip"]), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch(
+                 "charts.youtube_api.batch_fetch_metadata",
+                 side_effect=lambda urls: {u: responses[u] for u in urls if u in responses},
+             ):
+            results = charts.compute_chart("t", verify_live=True)
+
+        self.assertEqual([(r["id"], r["views"]) for r in results], [("g1_lc", 6000), ("g4_mv", 2000)])
+
 
 class LoadDefinitionRankedTest(unittest.TestCase):
     def test_ranked_defaults_to_true_when_omitted(self):
@@ -1124,6 +1511,32 @@ class LoadDefinitionRankedTest(unittest.TestCase):
 
     def test_kpop_new_week_loads_ranked_false(self):
         self.assertIs(charts.load_definition("kpop_new_week")["ranked"], False)
+
+    def test_min_unconfirmed_distributor_views_defaults_and_validation(self):
+        import tempfile
+        from pathlib import Path
+
+        self.assertEqual(charts.load_definition("kpop_new_week").get("min_unconfirmed_distributor_views"), 5000)
+        self.assertEqual(
+            charts.load_definition("kpop_released_today").get("min_unconfirmed_distributor_views"), 2000
+        )
+        self.assertIsNone(charts.load_definition("kpop_alltime").get("min_unconfirmed_distributor_views"))
+        self.assertIsNone(charts.load_definition("kpop_top_year").get("min_unconfirmed_distributor_views"))
+
+        for bad in ("-1", '"5000"', "true", "false"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmpdir:
+                chart_file = Path(tmpdir) / "charts.yaml"
+                chart_file.write_text(
+                    "- name: bad_chart\n"
+                    "  genre: kpop\n"
+                    "  metric: cumulative\n"
+                    "  window_days: null\n"
+                    "  limit: 10\n"
+                    f"  min_unconfirmed_distributor_views: {bad}\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.object(charts, "CHARTS_FILE", chart_file), self.assertRaises(ValueError):
+                    charts.load_definition("bad_chart")
 
 
 if __name__ == "__main__":

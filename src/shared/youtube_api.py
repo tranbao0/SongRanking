@@ -135,8 +135,10 @@ def _meta_from_item(item: dict) -> dict:
         "release_year":    release_date.year,
         "release_date":    release_date.strftime("%Y.%m.%d"),
         "years_on_chart":  max(1, date.today().year - release_date.year + 1),
-        "months_on_chart": months_since(release_date),
-        "tags":            item.get("snippet", {}).get("tags", []),
+        "months_on_chart":          months_since(release_date),
+        "tags":                     item.get("snippet", {}).get("tags", []),
+        "description":              item.get("snippet", {}).get("description", ""),
+        "contains_synthetic_media": bool(item.get("status", {}).get("containsSyntheticMedia")),
     }
 
 
@@ -202,7 +204,7 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
         try:
             api_budget.record_youtube_units(UNITS_PER_LIST)
             response = get_client().videos().list(
-                part="statistics,snippet,contentDetails", id=",".join(chunk),
+                part="statistics,snippet,contentDetails,status", id=",".join(chunk),
             ).execute()
         except (api_budget.QuotaExceededError, EnvironmentError):
             api_blocked.set()
@@ -292,13 +294,21 @@ def _search_with_api(query, limit, filter_mv):
 
     api_budget.record_youtube_units(UNITS_PER_LIST)
     details = youtube.videos().list(
-        part="statistics,snippet,contentDetails", id=",".join(video_ids),
+        part="statistics,snippet,contentDetails,status", id=",".join(video_ids),
     ).execute()
 
     songs = [_search_result_from_item(item) for item in details.get("items", [])]
 
     if filter_mv:
-        kept = [s for s in songs if is_valid_mv(s["title"], s["duration"])]
+        kept = [
+            s for s in songs
+            if not s.get("contains_synthetic_media")
+            and is_valid_mv(
+                s["title"], s["duration"],
+                tags=s.get("tags"),
+                description=s.get("description"),
+            )
+        ]
         if len(kept) != len(songs):
             print(f"  Filtered out {len(songs) - len(kept)} non-MV result(s) via YouTube API.")
         songs = kept

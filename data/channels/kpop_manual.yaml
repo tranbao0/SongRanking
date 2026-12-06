@@ -15,6 +15,7 @@
 - channel_id: UCweOkPb1wVVH0Q0Tlj4a5Pw
   display_name: 1theK
   shared: true
+  open_distributor: true
 - channel_id: UC3IZKseVpdzPSBaWxBxundA
   display_name: HYBE LABELS
   shared: true
@@ -57,15 +58,19 @@
 - channel_id: UC_pwIXKXNm5KGhdEVzmY60A
   display_name: Stone Music Entertainment
   shared: true
+  open_distributor: true
 - channel_id: UCd-OrgPLrnQiQBcq19j5oEQ
   display_name: GENIE MUSIC
   shared: true
+  open_distributor: true
 - channel_id: UC9PVYlrwFSlqG7w8TDsqRvQ
   display_name: SUPER SOUND Bugs!
   shared: true
+  open_distributor: true
 - channel_id: UCxOZuUWuWhnsJqnlTcLlSYg
   display_name: VLENDING
   shared: true
+  open_distributor: true
 - channel_id: UCg8ZzloDPTrOiGztK0C9txQ
   display_name: THEBLACKLABEL
   shared: true
@@ -104,18 +109,22 @@
   display_name: Warner Music Korea
   shared: true
   require_confirmed_artist: true
+  open_distributor: true
 - channel_id: UCpmctTnUfbeoycGhieZQAmw
   display_name: DanalEntertainment
   shared: true
   require_confirmed_artist: true
+  open_distributor: true
 - channel_id: UCnhZuoNcL89qNax7YlWvavQ
   display_name: Mirrorball Music
   shared: true
   require_confirmed_artist: true
+  open_distributor: true
 - channel_id: UCNS7BQ7gEJxTbEDsffsGqkg
   display_name: POCLANOS
   shared: true
   require_confirmed_artist: true
+  open_distributor: true
 - channel_id: UC7VgaZyvs5a-6-HuvT-1s7A
   display_name: 2F
 - channel_id: UCV8LP6-H0jouKE8a1AHwm-w

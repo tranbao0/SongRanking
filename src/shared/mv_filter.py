@@ -165,6 +165,16 @@ _BILLING_END_RE = re.compile(rf"{_QUOTED_TITLE.pattern}|\s+[-–|]\s+")
 _BILLING_SEPARATOR_RE = re.compile(r"\s+x\s+|,\s+", re.IGNORECASE)
 # The Seoul Philharmonic's SM STATION releases credit Inyoung Park for orchestral arrangement.
 _ORCHESTRA_ARRANGER_BILLING_RE = re.compile(r"(?:\[station\]\s*)?서울시향\s+x\s+박인영", re.IGNORECASE)
+_AI_MUSIC_MARKER_RE = re.compile(
+    r"(?:\b(?:suno|udio)\b|\bai\s+(?:m\s*/\s*v|mv|music(?:\s+video)?)\b"
+    r"|\bai\s*(?:뮤직비디오|뮤비|음악)|생성형\s*ai|(?<![가-힣])수노(?![가-힣]))",
+    re.IGNORECASE,
+)
+_AI_MUSIC_DESC_RE = re.compile(
+    r"(?:\b(?:made\s+with\s+(?:suno|udio)|generated\s+(?:with|by)\s+(?:suno|udio)"
+    r"|suno\.com|suno\s+ai|udio\s+ai)\b|수노\s*\(\s*suno\s*\)|suno\s*(?:으로|로)\s*만든)",
+    re.IGNORECASE,
+)
 
 
 # Official MV duration window: 90 s (short singles) -> 720 s (extended cuts).
@@ -288,6 +298,23 @@ def _is_non_vocal_rendition(norm_spaced: str) -> bool:
     )
 
 
+def contains_ai_music_marker(
+    title: str,
+    tags: list[str] | tuple[str, ...] | None = None,
+    description: str | None = None,
+) -> bool:
+    """Return True when title, tags, or description mark synthetic music or an AI MV."""
+    if title and _AI_MUSIC_MARKER_RE.search(normalize_text(title).replace("_", " ")):
+        return True
+    if tags:
+        for tag in tags:
+            if isinstance(tag, str) and _AI_MUSIC_MARKER_RE.search(normalize_text(tag).replace("_", " ")):
+                return True
+    if description and _AI_MUSIC_DESC_RE.search(normalize_text(description)):
+        return True
+    return False
+
+
 def _is_meta_title(norm: str, format_text: str) -> bool:
     norm_spaced = norm.replace("_", " ")
     format_spaced = format_text.replace("_", " ")
@@ -296,6 +323,7 @@ def _is_meta_title(norm: str, format_text: str) -> bool:
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
         or _is_non_vocal_rendition(norm_spaced)
+        or _AI_MUSIC_MARKER_RE.search(norm_spaced)
     )
 
 
@@ -371,11 +399,19 @@ def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
     return is_explicitly_blocked_title(normalized, channel_name=channel_name) or not ALLOWED_TYPES.search(normalized)
 
 
-def is_valid_mv(title: str, duration: int, channel_name: str | None = None) -> bool:
+def is_valid_mv(
+    title: str,
+    duration: int,
+    channel_name: str | None = None,
+    tags: list[str] | tuple[str, ...] | None = None,
+    description: str | None = None,
+) -> bool:
     """Return True if the video is likely an official single/MV."""
     if duration < MIN_DURATION or duration > MAX_DURATION:
         return False
     if is_blocked_title(title, channel_name=channel_name):
+        return False
+    if contains_ai_music_marker(title, tags=tags, description=description):
         return False
     return True
 

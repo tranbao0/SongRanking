@@ -1,0 +1,24 @@
+# Artists excluded from shared-channel ingestion and charts for kpop.
+# - name: Artist Name
+#   match:
+#     - Primary Name
+#     - Alternate Name
+
+- name: Bancha Bara
+  match:
+    - Bancha Bara
+    - 반차바라
+
+- name: BANDEROUS
+  match:
+    - BANDEROUS
+    - 밴더러스
+
+- name: SENTIMENTAL SQUAD
+  match:
+    - SENTIMENTAL SQUAD
+    - 감성단속반
+
+- name: BARA
+  match:
+    - BARA
