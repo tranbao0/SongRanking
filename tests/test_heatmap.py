@@ -296,3 +296,159 @@ class HeatmapTest(unittest.TestCase):
         )
         self.assertAlmostEqual(start2, 90.0, places=2)
         self.assertAlmostEqual(end2, 105.0, places=2)
+
+    def test_pick_clip_merges_sponsorblock_offtopic_exclusions_with_and_without_probe(self):
+        import array
+        import os
+        import shutil
+        import tempfile
+        from tests.test_song_section import _tone_segment, _write_mp4_from_samples
+
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg is required")
+
+        url = "https://www.youtube.com/watch?v=sb012345678"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            samples = array.array("h")
+            samples.extend(_tone_segment(120.0, -10.0))
+            samples.extend(_tone_segment(30.0, -25.0))
+            probe_path = _write_mp4_from_samples(samples, os.path.join(tmpdir, "sb_track.mp4"))
+
+            fake_heatmap = [
+                {"start_time": 30.0, "end_time": 34.0, "value": 1.0},
+                {"start_time": 80.0, "end_time": 84.0, "value": 0.90},
+            ]
+            self.extract.return_value = {"heatmap": fake_heatmap, "duration": 150.0, "chapters": []}
+
+            with (
+                mock.patch.object(heatmap, "_fetch_probe_audio", return_value=probe_path),
+                mock.patch.object(
+                    heatmap.sponsorblock,
+                    "fetch_offtopic_segments",
+                    return_value=[(0.0, 65.0)],
+                ) as sb_mock,
+            ):
+                start, end = heatmap.pick_clip(url)
+
+            sb_mock.assert_called_once_with(url, duration=150.0)
+            self.assertAlmostEqual(end - start, 15.0, places=2)
+            self.assertGreaterEqual(start, 65.0)
+            self.assertLessEqual(end, 120.0)
+
+        # Probe-less fallback must also skip a mid-MV SponsorBlock interlude.
+        fallback_heatmap = [
+            {"start_time": 90.0, "end_time": 95.0, "value": 1.0},
+            {"start_time": 125.0, "end_time": 130.0, "value": 0.88},
+        ]
+        self.extract.return_value = {"heatmap": fallback_heatmap, "duration": 200.0, "chapters": []}
+        with (
+            mock.patch.object(heatmap, "_fetch_probe_audio", return_value=None),
+            mock.patch.object(
+                heatmap.sponsorblock,
+                "fetch_offtopic_segments",
+                return_value=[(80.0, 115.0)],
+            ) as sb_mock,
+        ):
+            fb_start, fb_end = heatmap.pick_clip(url)
+
+        sb_mock.assert_called_once_with(url, duration=200.0)
+        self.assertAlmostEqual(fb_start, 124.0, places=2)
+        self.assertAlmostEqual(fb_end, 139.0, places=2)
+
+    def test_expanded_heat_alignment_offsets_step_past_3s_intro_transition(self):
+        import array
+        from render import song_section
+        from tests.test_song_section import _tone_segment
+
+        self.assertEqual(heatmap._HEAT_ALIGNMENT_OFFSETS, (-1.0, 0.0, 1.0, 2.0, 3.0, 4.0))
+
+        # 0..43s quiet intro breath/SFX, 43..62s chorus (-12 dB), 62..85s louder section (-10 dB).
+        samples = array.array("h")
+        samples.extend(_tone_segment(43.0, -40.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(19.0, -12.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(23.0, -10.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(15.0, -40.0, sample_rate=song_section.SAMPLE_RATE))
+        profile = song_section.analyze_samples(samples)
+
+        fake_heatmap = [{"start_time": 40.0, "end_time": 44.0, "value": 1.0}]
+        picked = heatmap._pick_from_audio(
+            profile,
+            fake_heatmap,
+            clip_duration=15.0,
+            min_start=3.0,
+            usable_end=85.0,
+            full_end=100.0,
+            excluded=(),
+        )
+
+        self.assertIsNotNone(picked)
+        start, end = picked
+        self.assertAlmostEqual(end - start, 15.0, places=2)
+        self.assertGreaterEqual(start, 43.0)
+        self.assertLessEqual(start, 44.0)
+
+    def test_pick_from_audio_tier2_relaxes_vocal_floor_while_rejecting_movie_sfx(self):
+        import array
+        from render import audio_classifier, song_section
+        from tests.test_song_section import _tone_segment, _uniform_semantic_profile
+
+        # 0..25s clean low-vocal music (-12 dB) with a hot marker at 10s,
+        # 25..42s clean low-vocal music (-10 dB), 42..75s louder movie/SFX (-8 dB)
+        # with the highest hot marker at 50s, 75..90s quiet outro.
+        samples = array.array("h")
+        samples.extend(_tone_segment(25.0, -12.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(17.0, -10.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(33.0, -8.0, sample_rate=song_section.SAMPLE_RATE))
+        samples.extend(_tone_segment(15.0, -38.0, sample_rate=song_section.SAMPLE_RATE))
+
+        n_frames = audio_classifier.complete_frame_count(len(samples))
+        sfx_start_frame = int(round(42.0 / audio_classifier.FRAME_HOP_S))
+        overrides = {
+            f: {"music": 0.20, "vocal": 0.001, "speech": 0.65, "sfx": 0.70}
+            for f in range(sfx_start_frame, n_frames)
+        }
+        sem = _uniform_semantic_profile(
+            90.0,
+            music=0.92,
+            vocal=0.002,
+            speech=0.01,
+            sfx=0.01,
+            overrides=overrides,
+            track_vocal_p90=0.045,
+        )
+        profile = song_section.analyze_samples(samples, semantic=sem)
+
+        fake_heatmap = [
+            {"start_time": 10.0, "end_time": 14.0, "value": 0.90},
+            {"start_time": 50.0, "end_time": 54.0, "value": 1.00},
+        ]
+        picked = heatmap._pick_from_audio(
+            profile,
+            fake_heatmap,
+            clip_duration=15.0,
+            min_start=3.0,
+            usable_end=75.0,
+            full_end=90.0,
+            excluded=(),
+        )
+
+        self.assertIsNotNone(picked)
+        start, end = picked
+        self.assertAlmostEqual(end - start, 15.0, places=2)
+        self.assertGreaterEqual(start, 9.0)
+        self.assertLessEqual(start, 14.0)
+        self.assertLessEqual(end, 42.0)
+
+        picked_no_hm = heatmap._pick_from_audio(
+            profile,
+            None,
+            clip_duration=15.0,
+            min_start=3.0,
+            usable_end=75.0,
+            full_end=90.0,
+            excluded=(),
+        )
+        self.assertIsNotNone(picked_no_hm)
+        start2, end2 = picked_no_hm
+        self.assertGreaterEqual(start2, 3.0)
+        self.assertLessEqual(end2, 42.0)

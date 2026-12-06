@@ -7,3 +7,4 @@ python-dotenv
 Pillow
 requests
 PyYAML
+onnxruntime>=1.20.0

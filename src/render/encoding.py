@@ -403,6 +403,24 @@ def _remove_raw_variant(path: str) -> None:
             pass
 
 
+def remove_orphaned_raw_sidecars(path: str) -> None:
+    """Remove video-level cache sidecars once no raw clip variant remains."""
+    video_id = video_id_from_raw_path(path)
+    if not video_id or list_raw_candidates(video_id):
+        return
+    targets = (
+        raw_window_path_for_id(video_id),
+        f"{legacy_raw_path(video_id)}.window",
+        os.path.join(RAW_CACHE_DIR, f"{video_id}.quality.json"),
+    )
+    for target in targets:
+        try:
+            if os.path.isfile(target) or os.path.islink(target):
+                os.remove(target)
+        except OSError:
+            pass
+
+
 def commit_raw_clip(src_path: str, video_id: str) -> str:
     """
     Move `src_path` to `{video_id}_{height}p.mp4` and drop other variants for
@@ -415,6 +433,16 @@ def commit_raw_clip(src_path: str, video_id: str) -> str:
         dest = raw_named_path(video_id, height)
 
     if os.path.abspath(src_path) != os.path.abspath(dest):
+        legacy_beside = f"{src_path}.window"
+        if os.path.isfile(legacy_beside):
+            if not os.path.exists(raw_window_path_for_id(video_id)):
+                saved = read_raw_window(src_path)
+                if saved is not None:
+                    write_raw_window(src_path, saved[0], saved[1])
+            try:
+                os.remove(legacy_beside)
+            except OSError:
+                pass
         # Drop an existing dest first so os.replace can't fail on Windows
         # when replacing across "same name already taken by another handle"
         # edge cases after a prior partial upgrade.

@@ -369,6 +369,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         start = song.get("start") or _DEFAULT_START
         end   = song.get("end")   or _DEFAULT_END
         is_default_window = (start == _DEFAULT_START and end == _DEFAULT_END)
+        excluded_windows: list[tuple[float, float]] = []
 
         cached = cached_clip(song["url"])
         if cached:
@@ -427,9 +428,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 f"  [rank {song['rank']}] Cached clip failed song-section check "
                 f"({failure_reason}) - re-picking..."
             )
+            saved_window = read_raw_window(cached)
+            failed_window = _parse_window_range(*saved_window) if saved_window else None
+            if failed_window is not None and failed_window not in excluded_windows:
+                excluded_windows.append(failed_window)
             if os.path.isfile(cached):
                 encoding._remove_raw_variant(cached)
-            picked_start, picked_end = _call_pick_clip(song["url"])
+                encoding.remove_orphaned_raw_sidecars(cached)
+            picked_start, picked_end = _call_pick_clip(song["url"], extra_excluded=excluded_windows)
             start = f"{picked_start:.2f}"
             end = f"{picked_end:.2f}"
             song["start"] = start
@@ -465,9 +471,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             reason_text = str(download_error) if download_error is not None else failure_reason
             if raw_clip is not None:
                 encoding._remove_raw_variant(raw_clip)
+                encoding.remove_orphaned_raw_sidecars(raw_clip)
             failed_window = _parse_window_range(start, end)
-            extra_excluded = (failed_window,) if failed_window else ()
-            picked_start, picked_end = _call_pick_clip(song["url"], extra_excluded=extra_excluded)
+            if failed_window is not None and failed_window not in excluded_windows:
+                excluded_windows.append(failed_window)
+            picked_start, picked_end = _call_pick_clip(song["url"], extra_excluded=excluded_windows)
             new_start = f"{picked_start:.2f}"
             new_end = f"{picked_end:.2f}"
             if download_error is not None and _parse_window_range(new_start, new_end) == failed_window:
@@ -486,6 +494,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             final_reason = _clip_failure_reason(raw_clip)
             if final_reason is not None:
                 encoding._remove_raw_variant(raw_clip)
+                encoding.remove_orphaned_raw_sidecars(raw_clip)
                 raise RuntimeError(f"clip failed song-section check ({final_reason})")
         if shorter_output:
             raw_start, raw_end = read_raw_window(raw_clip) or (start, end)

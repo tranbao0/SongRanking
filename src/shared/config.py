@@ -123,3 +123,14 @@ def youtube_client_secret_path() -> Path:
 
 def youtube_token_path() -> Path:
     return user_config_dir() / "youtube_token.json"
+
+
+def user_cache_dir() -> Path:
+    raw = os.environ.get("SONGRANKING_CACHE_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".cache" / "SongRanking"
+
+
+def yamnet_model_path() -> Path:
+    return user_cache_dir() / "models" / "yamnet.onnx"
