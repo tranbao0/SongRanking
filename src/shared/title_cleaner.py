@@ -68,16 +68,25 @@ distributor, label, or studio channel name (such as "1theK", "HYBE LABELS", \
 extract the performing artist from the video title so the artist field names \
 the performer.
 - If you cannot determine a clean title, use the original title for the next step.
-- Keep the cleaned title and artist in their original script. Add the official English name \
-in parentheses when the song name or artist name has letters but no Latin letters. \
-Use a standard romanization if there is no official English name. For a title, put the \
-Latin name immediately after the song name, before any tags such as (feat. X), (ft. X), \
-(with X), (Prod. X), (Orchestra Ver.), (Acoustic Version), or (Dance Remix). \
-Ignore any letters in those tags when deciding if the song name needs a Latin name. \
-Keep an existing Latin name in parentheses in place. Keep names with Latin letters or \
-with no letters unchanged at this step. \
-Examples: 널 becomes 널 (Neol), 아이유 becomes 아이유 (IU), and \
-딴소리 (feat. 안신애) becomes 딴소리 (Ttansori) (feat. 안신애).
+- Bilingual format: format every bilingual song title and artist name as \
+"English / Romanized (Hangul)" with a single space before "(". Apply this to \
+both newly romanized Hangul-only names and existing YouTube bilingual pairs. \
+When a song name or artist name has letters with no Latin letters, use the \
+official English name or a standard romanization before "(Hangul)". Keep \
+pure-English names (such as "Renegade", "IVE", "Shadows", "Wendy") plain \
+without adding Hangul, and keep names with no letters unchanged. Keep \
+version, collaboration, and year tags such as (feat. X), (ft. X), (with X), \
+(Prod. X), (2026 ver.), (Orchestra Ver.), (Acoustic Version), (Dance Remix), \
+and (2027) at the end, after "(Hangul)", and ignore letters inside those tags \
+when deciding whether a song name needs a Latin name. For a Hangul-only solo \
+member followed by a "(Group)" tag, romanize the member before "(Hangul)" and \
+keep "(Group)" at the end. \
+Examples: 널 -> Neol (널), 이소라 -> Lee So-ra (이소라), \
+At Last, Love(비로소 사랑) -> At Last, Love (비로소 사랑), \
+J_ust(그_냥) -> J_ust (그_냥), \
+딴소리 (feat. 안신애) -> Ttansori (딴소리) (feat. 안신애), \
+알고있나요 (Do You Know) (2026 ver.) -> Do You Know (알고있나요) (2026 ver.), \
+and 서다현 (tripleS) -> Seo Dahyun (서다현) (tripleS).
 - Be particularly careful with upload channel name versus artist name; if the artist is fictional, KEEP THE ARTIST NAME
 Return one object per input row, in the same order, with cleaned title and artist.
 
@@ -97,9 +106,161 @@ _CLEAN_RESPONSE_SCHEMA = {
 
 
 _TITLE_TAG = re.compile(
-    r"^(?:feat|ft|with|prod)(?:\.|\s)|(?:^|\s)(?:ver\.?|version|remix)$",
+    r"^(?:feat|ft|with|prod)(?:\.|\s)|(?:^|\s)(?:ver\.?|version|remix)$|^(?:19|20)\d{2}$",
     re.IGNORECASE,
 )
+
+_PAREN_SPACE_RE = re.compile(r"(?<=[^\s(\['\"‘“])\(")
+_SPACE_CONNECTORS = frozenset({"&", "+", "/", "-", "–", "|"})
+
+_KNOWN_GROUP_KOREAN_NAMES: dict[str, frozenset[str]] = {
+    "bts": frozenset({"방탄소년단"}),
+    "triples": frozenset({"트리플에스"}),
+    "young posse": frozenset({"영파씨"}),
+    "blackpink": frozenset({"블랙핑크"}),
+    "twice": frozenset({"트와이스"}),
+    "exo": frozenset({"엑소"}),
+    "shinee": frozenset({"샤이니"}),
+    "red velvet": frozenset({"레드벨벳"}),
+    "nct": frozenset({"엔시티"}),
+    "nct 127": frozenset({"엔시티127"}),
+    "nct dream": frozenset({"엔시티드림"}),
+    "nct wish": frozenset({"엔시티위시"}),
+    "nct u": frozenset({"엔시티유"}),
+    "wayv": frozenset({"웨이션브이"}),
+    "seventeen": frozenset({"세븐틴"}),
+    "svt": frozenset({"세븐틴"}),
+    "stray kids": frozenset({"스트레이키즈"}),
+    "itzy": frozenset({"있지"}),
+    "nmixx": frozenset({"엔믹스"}),
+    "ive": frozenset({"아이브"}),
+    "aespa": frozenset({"에스파"}),
+    "newjeans": frozenset({"뉴진스"}),
+    "le sserafim": frozenset({"르세라핌"}),
+    "enhypen": frozenset({"엔하이픈"}),
+    "txt": frozenset({"투모로우바이투게더"}),
+    "tomorrow x together": frozenset({"투모로우바이투게더"}),
+    "ateez": frozenset({"에이티즈"}),
+    "monsta x": frozenset({"몬스타엑스"}),
+    "got7": frozenset({"갓세븐"}),
+    "bigbang": frozenset({"빅뱅"}),
+    "2ne1": frozenset({"투애니원"}),
+    "girls' generation": frozenset({"소녀시대"}),
+    "snsd": frozenset({"소녀시대"}),
+    "wjsn": frozenset({"우주소녀"}),
+    "oh my girl": frozenset({"오마이걸"}),
+    "(g)i-dle": frozenset({"(여자)아이들", "여자아이들"}),
+    "i-dle": frozenset({"아이들", "(여자)아이들", "여자아이들"}),
+    "mamamoo": frozenset({"마마무"}),
+    "gfriend": frozenset({"여자친구"}),
+    "viviz": frozenset({"비비지"}),
+    "stayc": frozenset({"스테이씨"}),
+    "kep1er": frozenset({"케플러"}),
+    "zerobaseone": frozenset({"제로베이스원"}),
+    "zb1": frozenset({"제로베이스원"}),
+    "riize": frozenset({"라이즈"}),
+    "boynextdoor": frozenset({"보이넥스트도어"}),
+    "tws": frozenset({"투어스"}),
+    "plave": frozenset({"플레이브"}),
+    "illit": frozenset({"아일릿"}),
+    "kiss of life": frozenset({"키스오브라이프"}),
+    "babymonster": frozenset({"베이비몬스터"}),
+    "meovv": frozenset({"미야오"}),
+    "onewe": frozenset({"원위"}),
+    "oneus": frozenset({"원어스"}),
+    "one pact": frozenset({"원팩트"}),
+    "btob": frozenset({"비투비"}),
+    "infinite": frozenset({"인피니트"}),
+    "sistar": frozenset({"씨스타"}),
+    "super junior": frozenset({"슈퍼주니어"}),
+    "tvxq": frozenset({"동방신기"}),
+    "tvxq!": frozenset({"동방신기"}),
+    "day6": frozenset({"데이식스"}),
+    "the boyz": frozenset({"더보이즈"}),
+    "fromis_9": frozenset({"프로미스나인"}),
+    "dreamcatcher": frozenset({"드림캐쳐"}),
+    "apink": frozenset({"에이핑크"}),
+    "a.c.e": frozenset({"에이스"}),
+    "postmen": frozenset({"포스트맨"}),
+    "gavy nj": frozenset({"가비엔제이"}),
+    "rescene": frozenset({"리센느"}),
+    "fifty fifty": frozenset({"피프티피프티"}),
+    "artms": frozenset({"아르테미스"}),
+    "loona": frozenset({"이달의소녀"}),
+    "billlie": frozenset({"빌리"}),
+    "purple kiss": frozenset({"퍼플키스"}),
+    "everglow": frozenset({"에버글로우"}),
+    "niziu": frozenset({"니쥬"}),
+    "&team": frozenset({"앤팀"}),
+    "xikers": frozenset({"싸이커스"}),
+    "cravity": frozenset({"크래비티"}),
+    "p1harmony": frozenset({"피원하모니"}),
+    "sf9": frozenset({"에스에프나인"}),
+    "pentagon": frozenset({"펜타곤"}),
+    "astro": frozenset({"아스트로"}),
+    "vixx": frozenset({"빅스"}),
+    "akmu": frozenset({"악뮤", "악동뮤지션"}),
+    "bol4": frozenset({"볼빨간사춘기"}),
+    "davichi": frozenset({"다비치"}),
+    "winner": frozenset({"위너"}),
+    "ikon": frozenset({"아이콘"}),
+    "treasure": frozenset({"트레저"}),
+    "qwer": frozenset({"큐더블유이알"}),
+    "katseye": frozenset({"캣츠아이"}),
+    "hearts2hearts": frozenset({"하츠투하츠"}),
+    "kiiikiii": frozenset({"키키"}),
+    "kickflip": frozenset({"킥플립"}),
+    "izna": frozenset({"이즈나"}),
+    "unis": frozenset({"유니스"}),
+    "highlight": frozenset({"하이라이트"}),
+    "cnblue": frozenset({"씨엔블루"}),
+    "ftisland": frozenset({"에프티아일랜드"}),
+    "n.flying": frozenset({"엔플라잉"}),
+    "xdinary heroes": frozenset({"엑스디너리히어로즈"}),
+    "2pm": frozenset({"투피엠"}),
+    "2am": frozenset({"투에이엠"}),
+    "exid": frozenset({"이엑스아이디"}),
+    "aoa": frozenset({"에이오에이"}),
+    "kara": frozenset({"카라"}),
+    "t-ara": frozenset({"티아라"}),
+    "bbgirls": frozenset({"브브걸"}),
+    "h.o.t.": frozenset({"에이치오티"}),
+    "huntr/x": frozenset({"헌트릭스"}),
+    "saja boys": frozenset({"사자보이즈"}),
+}
+
+# Indexed by Unicode Hangul syllable choseong order: ㄱ ㄲ ㄴ ㄷ ㄸ ㄹ ㅁ ㅂ ㅃ ㅅ ㅆ ㅇ ㅈ ㅉ ㅊ ㅋ ㅌ ㅍ ㅎ.
+_CHOSEONG_LATIN: tuple[frozenset[str], ...] = (
+    frozenset({"g", "k"}),
+    frozenset({"k", "g"}),
+    frozenset({"n"}),
+    frozenset({"d", "t"}),
+    frozenset({"t", "d"}),
+    frozenset({"r", "l"}),
+    frozenset({"m"}),
+    frozenset({"b", "p", "v", "w"}),
+    frozenset({"p", "b"}),
+    frozenset({"s"}),
+    frozenset({"s", "c"}),
+    frozenset({"a", "e", "i", "o", "u", "y", "w"}),
+    frozenset({"j", "z", "c", "g"}),
+    frozenset({"j", "z", "c"}),
+    frozenset({"c"}),
+    frozenset({"k", "c", "q"}),
+    frozenset({"t"}),
+    frozenset({"p", "f"}),
+    frozenset({"h"}),
+)
+
+_SURNAME_LATIN_EXCEPTIONS: dict[str, frozenset[str]] = {
+    "이": frozenset({"l", "r"}),
+    "임": frozenset({"l"}),
+    "유": frozenset({"r", "l"}),
+    "양": frozenset({"r", "l"}),
+    "노": frozenset({"r"}),
+    "나": frozenset({"r"}),
+    "황": frozenset({"w"}),
+}
 
 _UNCLEANED_TITLE_RE = re.compile(
     r"^\s*\[(?:MV|M/V|CHOREOGRAPHY|BANGTAN\s+BOMB|STATION)\]"
@@ -181,25 +342,25 @@ def needs_title_cleanup(title: str, artist: str) -> bool:
     )
 
 
-def _title_before_tags(title: str) -> str:
-    depth = 0
-    start = 0
-    for index, char in enumerate(title):
-        if char == "(":
-            if depth == 0:
-                start = index
-            depth += 1
-        elif char == ")" and depth:
-            depth -= 1
-            if depth == 0 and _TITLE_TAG.search(title[start + 1:index].strip()):
-                return title[:start]
-    return title
+def _has_hangul(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if (0xAC00 <= code <= 0xD7A3) or (0x3130 <= code <= 0x318F) or (0x1100 <= code <= 0x11FF):
+            return True
+    return False
 
 
-def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
-    """Return whether the name contains letters and none are Latin."""
-    if is_title:
-        text = _title_before_tags(text)
+def _has_latin(text: str) -> bool:
+    for char in text:
+        if not char.isalpha():
+            continue
+        for letter in unicodedata.normalize("NFKC", char):
+            if "LATIN" in unicodedata.name(letter, "").split():
+                return True
+    return False
+
+
+def _has_letters_without_latin(text: str) -> bool:
     has_letters = False
     for char in text:
         if not char.isalpha():
@@ -209,6 +370,242 @@ def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
             if "LATIN" in unicodedata.name(letter, "").split():
                 return False
     return has_letters
+
+
+def _normalize_key(text: str) -> str:
+    return re.sub(r"\s+", " ", normalize_text(text).strip()).lower()
+
+
+def _normalize_paren_spacing(text: str) -> str:
+    cleaned = normalize_text(text or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = _PAREN_SPACE_RE.sub(" (", cleaned)
+    return re.sub(r" {2,}", " ", cleaned)
+
+
+@functools.cache
+def _load_known_groups() -> frozenset[str]:
+    groups = set(_KNOWN_GROUP_KOREAN_NAMES.keys())
+    aliases_path = config.CHANNELS_DIR / "kpop_aliases.yaml"
+    if aliases_path.is_file():
+        try:
+            entries = yaml.safe_load(aliases_path.read_text(encoding="utf-8")) or []
+        except (OSError, UnicodeError, yaml.YAMLError):
+            entries = []
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("artist"):
+                    groups.add(_normalize_key(str(entry["artist"])))
+    manual_path = config.CHANNELS_DIR / "kpop_manual.yaml"
+    if manual_path.is_file():
+        try:
+            entries = yaml.safe_load(manual_path.read_text(encoding="utf-8")) or []
+        except (OSError, UnicodeError, yaml.YAMLError):
+            entries = []
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and not entry.get("shared") and entry.get("display_name"):
+                    groups.add(_normalize_key(str(entry["display_name"])))
+    return frozenset(groups)
+
+
+def _syllable_latin_initials(syllable: str) -> frozenset[str]:
+    choseong_idx = (ord(syllable) - 0xAC00) // 588
+    initials = _CHOSEONG_LATIN[choseong_idx]
+    extra = _SURNAME_LATIN_EXCEPTIONS.get(syllable)
+    return initials | extra if extra else initials
+
+
+def _first_latin_letter(word: str) -> str | None:
+    for ch in word:
+        if not ch.isalpha():
+            continue
+        for letter in unicodedata.normalize("NFKC", ch):
+            if "LATIN" in unicodedata.name(letter, "").split():
+                return unicodedata.normalize("NFD", letter)[0].lower()
+    return None
+
+
+def _hangul_matches_latin_artist(hangul: str, latin: str) -> bool:
+    syllables = [ch for ch in hangul if 0xAC00 <= ord(ch) <= 0xD7A3]
+    words = [letter for token in latin.split() if (letter := _first_latin_letter(token))]
+    if not syllables or not words:
+        return False
+    if words[0] in _syllable_latin_initials(syllables[0]):
+        return True
+    # Accept Western given-name-first order for multi-word artist names.
+    if (
+        len(words) >= 2
+        and len(syllables) >= 2
+        and words[-1] in _syllable_latin_initials(syllables[0])
+        and words[0] in _syllable_latin_initials(syllables[1])
+    ):
+        return True
+    return False
+
+
+def _is_group_affiliation_tag(outer: str, inner: str) -> bool:
+    if not _has_latin(inner) or _has_hangul(inner):
+        return False
+    inner_key = re.sub(r"\s+", " ", inner.strip()).lower()
+    outer_compact = re.sub(r"\s+", "", outer.strip())
+    if inner_key in _load_known_groups():
+        known_korean = _KNOWN_GROUP_KOREAN_NAMES.get(inner_key)
+        if known_korean:
+            return outer_compact not in known_korean
+        if _has_hangul(outer) and not _has_latin(outer):
+            return not _hangul_matches_latin_artist(outer, inner)
+        return False
+    if _has_hangul(outer) and not _has_latin(outer):
+        return not _hangul_matches_latin_artist(outer, inner)
+    return False
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        elif char == "," and depth == 0:
+            part = text[start:index].strip()
+            if part:
+                parts.append(part)
+            start = index + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_trailing_paren(text: str) -> tuple[str, str, str] | None:
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    open_idx = -1
+    for index in range(len(text) - 1, -1, -1):
+        char = text[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            depth -= 1
+            if depth == 0:
+                open_idx = index
+                break
+    if open_idx <= 0:
+        return None
+    outer = text[:open_idx].strip()
+    inner = text[open_idx + 1:-1].strip()
+    if not outer or not inner:
+        return None
+    return outer, inner, f"({inner})"
+
+
+def _extract_title_tags(text: str) -> tuple[str, list[str]]:
+    matched: list[tuple[int, int, str]] = []
+    open_char = ""
+    close_char = ""
+    depth = 0
+    start = 0
+    for index, char in enumerate(text):
+        if depth == 0:
+            if char == "(":
+                open_char, close_char = "(", ")"
+                depth = 1
+                start = index
+            elif char == "[":
+                open_char, close_char = "[", "]"
+                depth = 1
+                start = index
+        elif char == open_char:
+            depth += 1
+        elif char == close_char:
+            depth -= 1
+            if depth == 0:
+                inner = text[start + 1:index].strip()
+                if inner and _TITLE_TAG.search(inner):
+                    matched.append((start, index + 1, f"{open_char}{inner}{close_char}"))
+    if not matched:
+        return text, []
+    parts: list[str] = []
+    cursor = 0
+    for start, end, _ in matched:
+        parts.append(text[cursor:start])
+        cursor = end
+    parts.append(text[cursor:])
+    core = re.sub(r" {2,}", " ", " ".join(parts)).strip()
+    if not core:
+        return text, []
+    return core, [tag for _, _, tag in matched]
+
+
+def _peel_group_tags(text: str) -> tuple[str, list[str]]:
+    core = text
+    tags: list[str] = []
+    while True:
+        split = _split_trailing_paren(core)
+        if not split:
+            break
+        outer, inner, tag = split
+        if not _is_group_affiliation_tag(outer, inner):
+            break
+        tags.append(tag)
+        core = outer
+    tags.reverse()
+    return core, tags
+
+
+def _format_single_segment(text: str, *, is_title: bool) -> str:
+    core, tags = _extract_title_tags(text) if is_title else _peel_group_tags(text)
+    split = _split_trailing_paren(core)
+    if split:
+        outer, inner, _ = split
+        if _has_hangul(outer) and not _has_latin(outer) and _has_latin(inner) and not _has_hangul(inner):
+            core = f"{inner} ({outer})"
+    elif "(" not in core and ")" not in core and _has_hangul(core) and _has_latin(core):
+        tokens = core.split()
+        for index in range(1, len(tokens)):
+            left = " ".join(tokens[:index]).rstrip(",").strip()
+            right = " ".join(tokens[index:]).strip()
+            if not left or not right:
+                continue
+            if tokens[index - 1] in _SPACE_CONNECTORS or tokens[index] in _SPACE_CONNECTORS:
+                continue
+            if _has_hangul(left) and not _has_latin(left) and _has_latin(right) and not _has_hangul(right):
+                if is_title or not _is_group_affiliation_tag(left, right):
+                    core = f"{right} ({left})"
+                break
+    return f"{core} {' '.join(tags)}" if tags else core
+
+
+def format_bilingual_name(text: str, *, is_title: bool = True) -> str:
+    """Format bilingual Korean/Latin titles and artists as English / Romanized (Hangul)."""
+    cleaned = _normalize_paren_spacing(text)
+    if not cleaned:
+        return ""
+    if not is_title:
+        segments = _split_top_level_commas(cleaned)
+        if len(segments) > 1:
+            return ", ".join(_format_single_segment(segment, is_title=False) for segment in segments)
+    return _format_single_segment(cleaned, is_title=is_title)
+
+
+def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
+    """Return whether the name contains letters and none are Latin."""
+    cleaned = _normalize_paren_spacing(text)
+    if is_title:
+        core, _ = _extract_title_tags(cleaned)
+        return _has_letters_without_latin(core)
+    segments = _split_top_level_commas(cleaned)
+    for segment in segments:
+        core, _ = _peel_group_tags(segment)
+        if _has_letters_without_latin(core):
+            return True
+    return False
 
 
 def _clean_chunk(songs: list[dict]) -> None:
@@ -254,10 +651,12 @@ def _clean_chunk(songs: list[dict]) -> None:
                 song["title_cleaned"] = "false"
             continue
 
-        song["title"] = cand_title
-        song["artist"] = cand_artist
-        title_cleaned = not needs_latin_name(cand_title)
-        artist_cleaned = not needs_latin_name(cand_artist, is_title=False)
+        formatted_title = format_bilingual_name(cand_title, is_title=True)
+        formatted_artist = format_bilingual_name(cand_artist, is_title=False)
+        song["title"] = formatted_title
+        song["artist"] = formatted_artist
+        title_cleaned = not needs_latin_name(formatted_title)
+        artist_cleaned = not needs_latin_name(formatted_artist, is_title=False)
         if title_cleaned and artist_cleaned:
             song["title_cleaned"] = "true"
         elif song.get("title_cleaned") == "true":

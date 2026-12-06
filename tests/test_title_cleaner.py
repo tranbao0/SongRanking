@@ -21,7 +21,12 @@ class CleanTitlesTest(unittest.TestCase):
             ("BLACKPINK 블랙핑크", False),
             ("딴소리 (feat. 안신애)", True),
             ("딴소리 (Ttansori) (feat. 안신애)", False),
-            ("딴소리 (feat. 안신애) (Ttansori)", True),
+            ("딴소리 (feat. 안신애) (Ttansori)", False),
+            ("흰눈 [feat. Halsey]", True),
+            ("[2027] 흰눈", True),
+            ("(2027) 흰눈", True),
+            ("[2027] 흰눈 (White Snow)", False),
+            ("(2027) 흰눈 (White Snow)", False),
             ("첫 눈 (Orchestra Ver.)", True),
             ("첫 눈 (Cheot Nun) (Orchestra Ver.)", False),
             ("첫 눈 (Orchestra Version)", True),
@@ -40,12 +45,12 @@ class CleanTitlesTest(unittest.TestCase):
 
     def test_cleanup_requires_latin_names_for_title_and_artist(self):
         for title, artist, complete in (
-            ("널", "이소라 (Lee Sora)", False),
-            ("널 (Neol)", "이소라", False),
-            ("널 (Neol)", "이소라 (Lee Sora)", True),
+            ("널", "Lee Sora (이소라)", False),
+            ("Neol (널)", "이소라", False),
+            ("Neol (널)", "Lee Sora (이소라)", True),
             ("딴소리 (feat. 안신애)", "Artist", False),
-            ("딴소리 (Ttansori) (feat. 안신애)", "Artist", True),
-            ("2002", "이소라 (Lee Sora)", True),
+            ("Ttansori (딴소리) (feat. 안신애)", "Artist", True),
+            ("2002", "Lee Sora (이소라)", True),
         ):
             with self.subTest(title=title, artist=artist):
                 songs = [{"title": "널", "artist": "이소라"}]
@@ -60,7 +65,7 @@ class CleanTitlesTest(unittest.TestCase):
                 self.assertIn("standard romanization", clean.call_args.args[0])
 
     def test_cleanup_prompt_places_the_latin_name_before_tags(self):
-        songs = [{"title": "딴소리 (Ttansori) (feat. 안신애)", "artist": "Artist"}]
+        songs = [{"title": "Ttansori (딴소리) (feat. 안신애)", "artist": "Artist"}]
         response = json.dumps(songs)
 
         with mock.patch.object(gemini_client, "is_available", return_value=True), \
@@ -68,9 +73,19 @@ class CleanTitlesTest(unittest.TestCase):
             title_cleaner.clean_titles(songs)
 
         prompt = clean.call_args.args[0]
-        self.assertIn("before any tags", prompt)
-        self.assertIn("Keep an existing Latin name in parentheses", prompt)
-        self.assertEqual(songs[0]["title"], "딴소리 (Ttansori) (feat. 안신애)")
+        for expected in (
+            "English / Romanized (Hangul)",
+            "Neol (널)",
+            "Lee So-ra (이소라)",
+            "At Last, Love (비로소 사랑)",
+            "J_ust (그_냥)",
+            "Ttansori (딴소리) (feat. 안신애)",
+            "Do You Know (알고있나요) (2026 ver.)",
+            "Seo Dahyun (서다현) (tripleS)",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, prompt)
+        self.assertEqual(songs[0]["title"], "Ttansori (딴소리) (feat. 안신애)")
 
     def test_cut_off_chunk_is_cleaned_in_two_halves(self):
         songs = [{"title": f"Song {i} Official MV", "artist": "Artist Official"} for i in range(120)]
@@ -307,7 +322,7 @@ class CleanTitlesTest(unittest.TestCase):
                 title_cleaner.clean_titles(songs)
             self.assertEqual(
                 songs[0],
-                {"title": "널", "artist": "이소라 (Lee Sora)", "title_cleaned": "false"},
+                {"title": "널", "artist": "Lee Sora (이소라)", "title_cleaned": "false"},
             )
 
         songs = [{"title": "Golden Official MV | Sony Animation", "artist": "Sony Animation"}]
@@ -336,3 +351,198 @@ class CleanTitlesTest(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
+
+    def test_format_bilingual_name_titles(self):
+        cases = (
+            ("널 (Neol)", "Neol (널)"),
+            ("At Last, Love(비로소 사랑)", "At Last, Love (비로소 사랑)"),
+            ("딴소리 (Ttansori) (feat. 안신애)", "Ttansori (딴소리) (feat. 안신애)"),
+            ("알고있나요 (Do You Know) (2026 ver.)", "Do You Know (알고있나요) (2026 ver.)"),
+            ("노을은 내일도 만나 See you tomorrow, Sunset", "See you tomorrow, Sunset (노을은 내일도 만나)"),
+            ("집 Home (feat. Lil′ Wu)", "Home (집) (feat. Lil′ Wu)"),
+            ("흰눈 White Snow(2027)", "White Snow (흰눈) (2027)"),
+            ("광명진언 Mantra of Light (Jazz Ver.)", "Mantra of Light (광명진언) (Jazz Ver.)"),
+            ("하얀 겨울 White Winter(2027)", "White Winter (하얀 겨울) (2027)"),
+            ("작은 것들을 위한 시 (Boy With Luv) (feat. Halsey)", "Boy With Luv (작은 것들을 위한 시) (feat. Halsey)"),
+            ("피 땀 눈물 (Blood Sweat & Tears)", "Blood Sweat & Tears (피 땀 눈물)"),
+            ("GANGNAM STYLE(강남스타일)", "GANGNAM STYLE (강남스타일)"),
+            ("산, 삶(Mountain, Life)", "Mountain, Life (산, 삶)"),
+            ("비가오고, 샤랄라 치마를 입고 (It's Raining)", "It's Raining (비가오고, 샤랄라 치마를 입고)"),
+            ("X도 Back Do", "X도 Back Do"),
+            ("PINKBLACK (feat. 도은 (YOUNG POSSE))", "PINKBLACK (feat. 도은 (YOUNG POSSE))"),
+            ("Renegade", "Renegade"),
+            ("Shadows", "Shadows"),
+            ("MIC Drop (Steve Aoki Remix)", "MIC Drop (Steve Aoki Remix)"),
+            ("あい (Aï)", "あい (Aï)"),
+            ("2002", "2002"),
+            ("...!", "...!"),
+            ("흰눈 (2027) (White Snow)", "White Snow (흰눈) (2027)"),
+            ("Boy With Luv (feat. Halsey) (작은 것들을 위한 시)", "Boy With Luv (작은 것들을 위한 시) (feat. Halsey)"),
+            ("딴소리 (feat. 안신애) (Ttansori)", "Ttansori (딴소리) (feat. 안신애)"),
+            ("흰눈 [2027] (White Snow)", "White Snow (흰눈) [2027]"),
+            ("[2027] 흰눈 (White Snow)", "White Snow (흰눈) [2027]"),
+            ("(2027) 흰눈 (White Snow)", "White Snow (흰눈) (2027)"),
+            ("(2027)", "(2027)"),
+            ("[2027]", "[2027]"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                formatted = title_cleaner.format_bilingual_name(raw, is_title=True)
+                self.assertEqual(formatted, expected)
+                self.assertEqual(title_cleaner.format_bilingual_name(formatted, is_title=True), expected)
+
+    def test_format_bilingual_name_artists_and_group_affiliation_guard(self):
+        cases = (
+            ("이소라 (Lee So-ra)", "Lee So-ra (이소라)"),
+            ("이파란 (Lee Paran)", "Lee Paran (이파란)"),
+            ("임영웅 (Lim Young Woong)", "Lim Young Woong (임영웅)"),
+            ("백예린 (Yerin Baek)", "Yerin Baek (백예린)"),
+            ("밴더러스 (Wanderus)", "Wanderus (밴더러스)"),
+            ("버벌진트 (Verbal Jint)", "Verbal Jint (버벌진트)"),
+            ("조영 (Cho Young)", "Cho Young (조영)"),
+            ("아이유 (IU)", "IU (아이유)"),
+            ("J_ust(그_냥)", "J_ust (그_냥)"),
+            ("음율 UmYull", "UmYull (음율)"),
+            ("유영현 Yoo Younghyun", "Yoo Younghyun (유영현)"),
+            ("초원 CHOWON", "CHOWON (초원)"),
+            ("방탄소년단 (BTS)", "BTS (방탄소년단)"),
+            ("트리플에스 (tripleS)", "tripleS (트리플에스)"),
+            ("서다현 (tripleS)", "서다현 (tripleS)"),
+            ("도은 (YOUNG POSSE)", "도은 (YOUNG POSSE)"),
+            ("정국 (BTS)", "정국 (BTS)"),
+            ("서다현 (STAYC)", "서다현 (STAYC)"),
+            ("이서 (IVE)", "이서 (IVE)"),
+            ("김민지 (NEWGROUP)", "김민지 (NEWGROUP)"),
+            ("김민지 (MEOVV)", "김민지 (MEOVV)"),
+            ("한동근 (Han Dong Geun)", "Han Dong Geun (한동근)"),
+            ("이진아 (Lee Jin Ah)", "Lee Jin Ah (이진아)"),
+            ("서다현 (Seo Dahyun) (tripleS)", "Seo Dahyun (서다현) (tripleS)"),
+            ("Seo Dahyun (서다현) (tripleS)", "Seo Dahyun (서다현) (tripleS)"),
+            ("(G)I-DLE", "(G)I-DLE"),
+            ("(G)I-DLE ((여자)아이들)", "(G)I-DLE ((여자)아이들)"),
+            ("(여자)아이들 ((G)I-DLE)", "(G)I-DLE ((여자)아이들)"),
+            ("SUNGTAE(POSTMEN)(성태(포스트맨))", "SUNGTAE (POSTMEN) (성태 (포스트맨))"),
+            ("KIM JAE WON(김재원(Kimis06))", "KIM JAE WON (김재원 (Kimis06))"),
+            ("YEJAN (Gavy NJ)(예잔 (가비엔제이))", "YEJAN (Gavy NJ) (예잔 (가비엔제이))"),
+            ("순순희 (기태) gitae, 백예슬 Baek Yeseul", "순순희 (기태) gitae, Baek Yeseul (백예슬)"),
+            ("아샤트리 Ashatree, 여전히 YEOJEONHI", "Ashatree (아샤트리), YEOJEONHI (여전히)"),
+            ("서다현 (tripleS), 도은 (YOUNG POSSE)", "서다현 (tripleS), 도은 (YOUNG POSSE)"),
+            ("IVE", "IVE"),
+            ("Wendy", "Wendy"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                formatted = title_cleaner.format_bilingual_name(raw, is_title=False)
+                self.assertEqual(formatted, expected)
+                self.assertEqual(title_cleaner.format_bilingual_name(formatted, is_title=False), expected)
+
+    def test_needs_latin_name_handles_group_affiliation_and_year_tags(self):
+        artist_cases = (
+            ("서다현 (tripleS)", True),
+            ("도은 (YOUNG POSSE)", True),
+            ("정국 (BTS)", True),
+            ("서다현 (STAYC)", True),
+            ("이서 (IVE)", True),
+            ("김민지 (NEWGROUP)", True),
+            ("서다현 (tripleS), 도은 (YOUNG POSSE)", True),
+            ("방탄소년단 (BTS)", False),
+            ("트리플에스 (tripleS)", False),
+            ("Seo Dahyun (서다현) (tripleS)", False),
+            ("이소라 (Lee So-ra)", False),
+            ("YongHoon (ONEWE)", False),
+            ("IVE", False),
+        )
+        for artist, expected in artist_cases:
+            with self.subTest(artist=artist):
+                self.assertEqual(title_cleaner.needs_latin_name(artist, is_title=False), expected)
+
+        self.assertTrue(title_cleaner.needs_latin_name("흰눈 (2027)"))
+        self.assertFalse(title_cleaner.needs_latin_name("White Snow (흰눈) (2027)"))
+
+    def test_cleanup_normalizes_bilingual_output_and_guards_group_affiliation_artists(self):
+        songs = [{"title": "널", "artist": "이소라"}]
+        response = json.dumps([{"title": "널 (Neol)", "artist": "이소라 (Lee So-ra)"}])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(songs)
+        self.assertEqual(songs, [{"title": "Neol (널)", "artist": "Lee So-ra (이소라)", "title_cleaned": "true"}])
+
+        unromanized_member = [{"title": "Like You", "artist": "서다현 (tripleS)", "title_cleaned": "true"}]
+        response = json.dumps([{"title": "Like You", "artist": "서다현 (tripleS)"}])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(unromanized_member)
+        self.assertEqual(
+            unromanized_member,
+            [{"title": "Like You", "artist": "서다현 (tripleS)", "title_cleaned": "false"}],
+        )
+
+        romanized_member = [{"title": "Like You", "artist": "서다현 (tripleS)"}]
+        response = json.dumps([{"title": "Like You", "artist": "서다현 (Seo Dahyun) (tripleS)"}])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(romanized_member)
+        self.assertEqual(
+            romanized_member,
+            [{"title": "Like You", "artist": "Seo Dahyun (서다현) (tripleS)", "title_cleaned": "true"}],
+        )
+
+        raw_songs = [{"title": "널 (Neol)", "artist": "이소라 (Lee So-ra)"}]
+        with mock.patch.object(gemini_client, "is_available", return_value=False):
+            title_cleaner.clean_titles(raw_songs)
+        self.assertEqual(raw_songs, [{"title": "널 (Neol)", "artist": "이소라 (Lee So-ra)"}])
+
+        mid_tag_songs = [
+            {"title": "Raw 1", "artist": "Artist"},
+            {"title": "Raw 2", "artist": "BTS"},
+            {"title": "Raw 3", "artist": "Artist"},
+            {"title": "Raw 4", "artist": "Artist"},
+            {"title": "Raw 5", "artist": "Artist", "title_cleaned": "true"},
+            {"title": "Raw 6", "artist": "Artist", "title_cleaned": "true"},
+        ]
+        response = json.dumps([
+            {"title": "흰눈 (2027) (White Snow)", "artist": "Artist"},
+            {"title": "Boy With Luv (feat. Halsey) (작은 것들을 위한 시)", "artist": "BTS (방탄소년단)"},
+            {"title": "[2027] 흰눈 (White Snow)", "artist": "Artist"},
+            {"title": "(2027) 흰눈 (White Snow)", "artist": "Artist"},
+            {"title": "흰눈 [feat. Halsey]", "artist": "Artist"},
+            {"title": "[2027] 흰눈", "artist": "Artist"},
+        ])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(mid_tag_songs)
+        self.assertEqual(
+            mid_tag_songs,
+            [
+                {"title": "White Snow (흰눈) (2027)", "artist": "Artist", "title_cleaned": "true"},
+                {
+                    "title": "Boy With Luv (작은 것들을 위한 시) (feat. Halsey)",
+                    "artist": "BTS (방탄소년단)",
+                    "title_cleaned": "true",
+                },
+                {"title": "White Snow (흰눈) [2027]", "artist": "Artist", "title_cleaned": "true"},
+                {"title": "White Snow (흰눈) (2027)", "artist": "Artist", "title_cleaned": "true"},
+                {"title": "흰눈 [feat. Halsey]", "artist": "Artist", "title_cleaned": "false"},
+                {"title": "흰눈 [2027]", "artist": "Artist", "title_cleaned": "false"},
+            ],
+        )
+
+    def test_load_known_groups_ignores_non_utf8_yaml_files(self):
+        self.addCleanup(title_cleaner._load_known_groups.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            channels_dir = Path(tmp)
+            (channels_dir / "kpop_aliases.yaml").write_bytes(
+                "- artist: CustomGroup\n".encode("utf-16")
+            )
+            (channels_dir / "kpop_manual.yaml").write_bytes(
+                "- channel_id: UC_test\n  display_name: CustomManual\n".encode("utf-16")
+            )
+            with mock.patch.object(config, "CHANNELS_DIR", channels_dir):
+                title_cleaner._load_known_groups.cache_clear()
+                groups = title_cleaner._load_known_groups()
+                self.assertIn("bts", groups)
+                self.assertEqual(
+                    title_cleaner.format_bilingual_name("서다현 (tripleS)", is_title=False),
+                    "서다현 (tripleS)",
+                )
+                self.assertTrue(title_cleaner.needs_latin_name("서다현 (tripleS)", is_title=False))
