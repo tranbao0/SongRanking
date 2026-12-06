@@ -1,7 +1,7 @@
 # Named chart definitions consumed by charts.compute_chart().
 # metric: cumulative (all-time views) | gained (views gained over window_days) | newest (latest release)
 # window_days: only used by "gained"; null for cumulative/newest.
-# published_within_days: optional; keep only songs released within the last N days before ranking.
+# published_within_days: optional; keep only songs released within the last N inclusive calendar days ending on the reference date.
 # latest_release_date_only: optional; keep only songs on the newest eligible release date.
 #   A song takes its release date from its earliest upload.
 # target_date_only: optional; keep only songs whose earliest upload matches the target

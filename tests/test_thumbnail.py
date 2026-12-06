@@ -81,8 +81,16 @@ class ThumbnailPresetsAndSelectionTest(unittest.TestCase):
         c_week = thumbnail.resolve_chart_copy("kpop_new_week", week_rows, reference_date=ref)
         self.assertEqual(c_week.kicker, "WEEKLY CHART")
         self.assertEqual(c_week.title_lines, ("NEW", "K-POP", "SONGS"))
-        self.assertEqual(c_week.date_label, "NOV 28 - DEC 4")
+        self.assertEqual(c_week.date_label, "NOV 29 - DEC 5")
         self.assertEqual(c_week.subtitle, "3 OFFICIAL RELEASES")
+
+        # Edge-day gaps (0 rows on 2026.12.05) still show the full 7-day calendar window.
+        gapped_rows = [
+            {"rank": "1", "url": "https://youtu.be/aaaaaaaaaaa", "release_date": "2026.12.04", "last_views": "1000"},
+            {"rank": "2", "url": "https://youtu.be/ccccccccccc", "release_date": "2026.11.30", "last_views": "2000"},
+        ]
+        c_gapped = thumbnail.resolve_chart_copy("kpop_new_week", gapped_rows, reference_date=ref)
+        self.assertEqual(c_gapped.date_label, "NOV 29 - DEC 5")
 
         # kpop_alltime uses actual len(rows) when < 200, and TOP 200 when >= 200.
         c_all_small = thumbnail.resolve_chart_copy("kpop_alltime", week_rows, reference_date=ref)
@@ -767,6 +775,59 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
             with Image.open(out_path) as img:
                 self.assertEqual(img.size, (1280, 720))
             self.assertIn("Thumbnail saved ->", stdout.getvalue())
+
+    def test_cli_thumbnail_date_forwards_reference_date_and_rejects_invalid_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            csv_path = tmp_path / "kpop_new_week.csv"
+            out_path = tmp_path / "week_thumb.jpg"
+            with csv_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=["rank", "title", "artist", "url", "release_date", "last_views"],
+                )
+                writer.writeheader()
+                writer.writerow({
+                    "rank": "1",
+                    "title": "Song A",
+                    "artist": "Artist A",
+                    "url": "https://www.youtube.com/watch?v=vidAAAAAAAA",
+                    "release_date": "2026.12.04",
+                    "last_views": "5000000",
+                })
+
+            captured = {}
+
+            def fake_from_csv(csv_p, out_p, **kwargs):
+                captured["csv"] = csv_p
+                captured["out"] = out_p
+                captured["kwargs"] = kwargs
+                Path(out_p).write_bytes(b"jpg-placeholder")
+                return Path(out_p)
+
+            with mock.patch("sys.argv", [
+                "run.py", "thumbnail",
+                "--chart", "kpop_new_week",
+                "--csv", str(csv_path),
+                "--output", str(out_path),
+                "--date", "2026-12-05",
+                "--no-remote",
+            ]), mock.patch.object(
+                thumbnail, "generate_chart_thumbnail_from_csv", side_effect=fake_from_csv,
+            ), contextlib.redirect_stdout(io.StringIO()):
+                run.main()
+
+            self.assertEqual(captured["kwargs"]["chart_name"], "kpop_new_week")
+            self.assertEqual(captured["kwargs"]["reference_date"], date(2026, 12, 5))
+            self.assertFalse(captured["kwargs"]["allow_remote"])
+
+            with mock.patch("sys.argv", [
+                "run.py", "thumbnail",
+                "--chart", "kpop_new_week",
+                "--date", "not-a-date",
+            ]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                run.main()
+            self.assertEqual(cm.exception.code, 2)
 
     def test_pipeline_generates_thumbnail_for_landscape_and_skips_vertical_stack(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -3,7 +3,7 @@ import inspect
 import os
 import time
 import concurrent.futures
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from render import encoding, song_section
@@ -277,6 +277,30 @@ def _filter_songs_for_target_date(songs: list[dict], target_day) -> list[dict]:
     return filtered
 
 
+def _filter_songs_for_published_window(
+    songs: list[dict],
+    end_day: date | None,
+    days: int | None,
+) -> list[dict]:
+    if end_day is None or days is None:
+        return songs
+    start_day = end_day - timedelta(days=days - 1)
+    filtered = []
+    for song in songs:
+        raw = str(
+            song.get("release_date")
+            or song.get("_meta", {}).get("release_date")
+            or ""
+        ).strip()[:10].replace(".", "-")
+        try:
+            song_day = date.fromisoformat(raw)
+        except ValueError:
+            continue
+        if start_day <= song_day <= end_day:
+            filtered.append(song)
+    return filtered
+
+
 def _resolve_style(style_path, definition):
     chosen_style = style_path if style_path is not None else (definition.get("style") if definition else None)
     if chosen_style:
@@ -366,6 +390,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             return True
 
         target_date_only = bool(definition.get("target_date_only", False))
+        published_within_days = definition.get("published_within_days")
+        filter_published_window = (
+            published_within_days is not None
+            and target_date is not None
+            and not csv_only_rebuild
+        )
 
         if offline:
             is_empty_header_csv = _csv_has_zero_data_rows(csv_path)
@@ -388,7 +418,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     return
                 print(f"No active songs in {csv_path}. Exiting.")
                 return
-            songs = _load_offline(csv_path, limit, "songs", active_only=True)
+            apply_date_filter = (target_date_only and not csv_only_rebuild) or filter_published_window
+            songs = _load_offline(
+                csv_path,
+                None if apply_date_filter else limit,
+                "songs",
+                active_only=True,
+            )
             if target_date_only and not csv_only_rebuild:
                 songs = _filter_songs_for_target_date(songs, resolved_target_date)
                 if not songs:
@@ -397,6 +433,23 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                         f"{resolved_target_date.isoformat()}. Exiting."
                     )
                     return
+                if limit:
+                    songs = songs[:limit]
+            elif filter_published_window:
+                songs = _filter_songs_for_published_window(
+                    songs, resolved_target_date, published_within_days
+                )
+                if not songs:
+                    start_iso = (
+                        resolved_target_date - timedelta(days=published_within_days - 1)
+                    ).isoformat()
+                    print(
+                        f"Cached {csv_path} has no songs within "
+                        f"{start_iso}..{resolved_target_date.isoformat()}. Exiting."
+                    )
+                    return
+                if limit:
+                    songs = songs[:limit]
             elif not songs:
                 print(f"No active songs in {csv_path}. Exiting.")
                 return
@@ -422,7 +475,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     return
                 print(f"Chart computation failed ({e})")
                 print(f"  Falling back to the last-saved {csv_path} instead of aborting.\n")
-                songs = _load_offline(csv_path, limit, "songs", active_only=True)
+                apply_date_filter = target_date_only or filter_published_window
+                songs = _load_offline(
+                    csv_path,
+                    None if apply_date_filter else limit,
+                    "songs",
+                    active_only=True,
+                )
                 if target_date_only:
                     songs = _filter_songs_for_target_date(songs, resolved_target_date)
                     if not songs:
@@ -431,6 +490,23 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                             f"{resolved_target_date.isoformat()}. Exiting."
                         )
                         return
+                    if limit:
+                        songs = songs[:limit]
+                elif filter_published_window:
+                    songs = _filter_songs_for_published_window(
+                        songs, resolved_target_date, published_within_days
+                    )
+                    if not songs:
+                        start_iso = (
+                            resolved_target_date - timedelta(days=published_within_days - 1)
+                        ).isoformat()
+                        print(
+                            f"Cached {csv_path} has no songs within "
+                            f"{start_iso}..{resolved_target_date.isoformat()}. Exiting."
+                        )
+                        return
+                    if limit:
+                        songs = songs[:limit]
                 elif not songs:
                     print(f"No active songs in {csv_path}. Exiting.")
                     return
@@ -1043,6 +1119,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     chart_name=chart_name or run_slug,
                     clip_paths=clip_paths_by_id,
                     allow_remote=not offline,
+                    reference_date=resolved_target_date,
                     font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
                 )
                 print(f"Thumbnail saved -> {thumbnail_path}\n")

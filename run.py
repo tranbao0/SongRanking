@@ -155,7 +155,8 @@ def main():
 
     chart = commands.add_parser("chart")
     chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
-    chart.add_argument("--date", metavar="YYYY-MM-DD", help="Target calendar date for date-scoped charts")
+    chart.add_argument("--date", metavar="YYYY-MM-DD",
+                       help="Target calendar date for date-scoped and window-bounded charts")
 
     for render in (csv, search, chart):
         render.add_argument("--limit", type=int, help="Max songs to process")
@@ -195,6 +196,8 @@ def main():
                        help="Chart CSV path (default: data/charts/<chart>.csv)")
     thumb.add_argument("--output", metavar="JPG_PATH",
                        help="Output JPEG path (default: assets/clips/<chart>/thumbnail.jpg)")
+    thumb.add_argument("--date", metavar="YYYY-MM-DD",
+                       help="Reference end date (YYYY-MM-DD) for thumbnail date labels")
     thumb.add_argument("--no-remote", action="store_true",
                        help="Use local cached clips only and skip the YouTube thumbnail fallback")
 
@@ -267,16 +270,19 @@ def main():
     args = parser.parse_args()
 
     if args.command == "thumbnail":
+        from charts import parse_target_date
         from render import thumbnail as thumbnail_mod
 
         csv_path = Path(args.csv) if args.csv else (config.CHARTS_DIR / f"{args.chart}.csv")
         output_path = Path(args.output) if args.output else (config.CLIPS_DIR / args.chart / "thumbnail.jpg")
         try:
+            reference_date = parse_target_date(args.date) if args.date is not None else None
             saved = thumbnail_mod.generate_chart_thumbnail_from_csv(
                 csv_path,
                 output_path,
                 chart_name=args.chart,
                 allow_remote=not args.no_remote,
+                reference_date=reference_date,
             )
         except ValueError as e:
             thumb.error(str(e))
