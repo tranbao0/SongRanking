@@ -112,6 +112,12 @@ _TITLE_TAG = re.compile(
 
 _PAREN_SPACE_RE = re.compile(r"(?<=[^\s(\['\"‘“])\(")
 _SPACE_CONNECTORS = frozenset({"&", "+", "/", "-", "–", "|"})
+_COLLAB_CONNECTOR_WORDS = frozenset({"feat", "feat.", "ft", "ft.", "with", "prod", "prod.", "vs", "vs."})
+_TRAILING_CONNECTOR_WORDS = _COLLAB_CONNECTOR_WORDS | frozenset({"x"})
+_ARTIST_SPLIT_CONNECTORS = _COLLAB_CONNECTOR_WORDS | frozenset({"&", "+"})
+_HARD_ARTIST_SEPARATORS = (" - ", " – ", " | ", " / ")
+_DUO_CONJ_RE = re.compile(r"(?:&|\+|\band\b)", re.IGNORECASE)
+_DUO_SPLIT_RE = re.compile(r"\s+(?:&|\+|and)\s+", re.IGNORECASE)
 
 _KNOWN_GROUP_KOREAN_NAMES: dict[str, frozenset[str]] = {
     "bts": frozenset({"방탄소년단"}),
@@ -427,9 +433,35 @@ def _first_latin_letter(word: str) -> str | None:
     return None
 
 
+def _has_hard_artist_separator(text: str) -> bool:
+    if any(sep in text for sep in _HARD_ARTIST_SEPARATORS):
+        return True
+    return " x " in text.lower().replace("tomorrow x together", "")
+
+
 def _hangul_matches_latin_artist(hangul: str, latin: str) -> bool:
+    stripped = latin.strip()
+    if not stripped or _TITLE_TAG.search(stripped):
+        return False
+    tokens = stripped.split()
+    if not tokens or tokens[0].lower() in _TRAILING_CONNECTOR_WORDS:
+        return False
+    if _has_hard_artist_separator(stripped):
+        return False
+    for token in tokens:
+        if token in _SPACE_CONNECTORS and not (token in {"&", "+"} and token in hangul):
+            return False
+        if token.lower() in _COLLAB_CONNECTOR_WORDS:
+            return False
+    hangul_parts = _DUO_SPLIT_RE.split(hangul.strip())
+    latin_parts = _DUO_SPLIT_RE.split(stripped)
+    if len(hangul_parts) > 1 and len(hangul_parts) == len(latin_parts):
+        return all(
+            _hangul_matches_latin_artist(h_part, l_part)
+            for h_part, l_part in zip(hangul_parts, latin_parts)
+        )
     syllables = [ch for ch in hangul if 0xAC00 <= ord(ch) <= 0xD7A3]
-    words = [letter for token in latin.split() if (letter := _first_latin_letter(token))]
+    words = [letter for token in tokens if (letter := _first_latin_letter(token))]
     if not syllables or not words:
         return False
     if words[0] in _syllable_latin_initials(syllables[0]):
@@ -445,6 +477,20 @@ def _hangul_matches_latin_artist(hangul: str, latin: str) -> bool:
     return False
 
 
+def _hangul_matches_latin_artist_or_member(outer: str, latin: str) -> bool:
+    if _hangul_matches_latin_artist(outer, latin):
+        return True
+    sub = _split_trailing_paren(outer)
+    if sub is not None:
+        sub_outer, sub_inner, _ = sub
+        if _has_hangul(sub_inner) and not _has_latin(sub_inner):
+            return (
+                _hangul_matches_latin_artist(sub_inner, latin)
+                or _hangul_matches_latin_artist(sub_outer, latin)
+            )
+    return False
+
+
 def _is_group_affiliation_tag(outer: str, inner: str) -> bool:
     if not _has_latin(inner) or _has_hangul(inner):
         return False
@@ -455,10 +501,10 @@ def _is_group_affiliation_tag(outer: str, inner: str) -> bool:
         if known_korean:
             return outer_compact not in known_korean
         if _has_hangul(outer) and not _has_latin(outer):
-            return not _hangul_matches_latin_artist(outer, inner)
+            return not _hangul_matches_latin_artist_or_member(outer, inner)
         return False
     if _has_hangul(outer) and not _has_latin(outer):
-        return not _hangul_matches_latin_artist(outer, inner)
+        return not _hangul_matches_latin_artist_or_member(outer, inner)
     return False
 
 
@@ -551,12 +597,130 @@ def _peel_group_tags(text: str) -> tuple[str, list[str]]:
         if not split:
             break
         outer, inner, tag = split
-        if not _is_group_affiliation_tag(outer, inner):
+        if not (_is_group_affiliation_tag(outer, inner) or _TITLE_TAG.search(inner)):
             break
         tags.append(tag)
         core = outer
     tags.reverse()
     return core, tags
+
+
+def _find_hangul_paren_boundary(text: str) -> int:
+    depth = 0
+    boundary = -1
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                return -1
+            depth -= 1
+            if depth == 0:
+                if _has_latin(text[:index + 1]):
+                    break
+                boundary = index
+    return boundary
+
+
+def _is_single_bilingual_duo(segment: str) -> bool:
+    core, _ = _peel_group_tags(segment)
+    split = _split_trailing_paren(core)
+    if split:
+        outer, inner, _ = split
+        if _DUO_CONJ_RE.search(outer) and _DUO_CONJ_RE.search(inner):
+            outer_hangul = _has_hangul(outer) and not _has_latin(outer)
+            outer_latin = _has_latin(outer) and not _has_hangul(outer)
+            inner_hangul = _has_hangul(inner) and not _has_latin(inner)
+            inner_latin = _has_latin(inner) and not _has_hangul(inner)
+            if (outer_hangul and inner_latin) or (outer_latin and inner_hangul):
+                return True
+    if "(" not in core and ")" not in core and _has_hangul(core) and _has_latin(core):
+        tokens = core.split()
+        for idx in range(1, len(tokens)):
+            if (
+                tokens[idx - 1] in _SPACE_CONNECTORS
+                or tokens[idx] in _SPACE_CONNECTORS
+                or tokens[idx - 1].lower() in _COLLAB_CONNECTOR_WORDS
+                or tokens[idx].lower() in _COLLAB_CONNECTOR_WORDS
+            ):
+                continue
+            left = " ".join(tokens[:idx]).strip()
+            right = " ".join(tokens[idx:]).strip()
+            if (
+                _has_hangul(left)
+                and not _has_latin(left)
+                and _has_latin(right)
+                and not _has_hangul(right)
+                and _DUO_CONJ_RE.search(left)
+                and _DUO_CONJ_RE.search(right)
+            ):
+                return True
+    return False
+
+
+def _split_top_level_artist_credits(segment: str) -> tuple[list[str], list[str]]:
+    if _is_single_bilingual_duo(segment):
+        return [segment], []
+    parts: list[str] = []
+    connectors: list[str] = []
+    depth = 0
+    part_start = 0
+    for match in re.finditer(r"\S+", segment):
+        tok = match.group(0)
+        if depth == 0 and tok.lower() in _ARTIST_SPLIT_CONNECTORS:
+            left = segment[part_start:match.start()].strip()
+            right = segment[match.end():].strip()
+            if left and right:
+                parts.append(left)
+                connectors.append(tok)
+                part_start = match.end()
+                continue
+        for ch in tok:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]" and depth > 0:
+                depth -= 1
+    tail = segment[part_start:].strip()
+    if tail:
+        parts.append(tail)
+    if not parts:
+        return [segment], []
+    return parts, connectors
+
+
+def _join_artist_credits(parts: list[str], connectors: list[str]) -> str:
+    out = [parts[0]]
+    for conn, part in zip(connectors, parts[1:]):
+        out.append(conn)
+        out.append(part)
+    return " ".join(out)
+
+
+def _format_artist_pair(left: str, right: str) -> str | None:
+    right_tokens = right.split()
+    if not right_tokens:
+        return None
+    if right_tokens[0] in _SPACE_CONNECTORS or right_tokens[0].lower() in _TRAILING_CONNECTOR_WORDS:
+        return None
+    if right_tokens[-1] in _SPACE_CONNECTORS or right_tokens[-1].lower() in _COLLAB_CONNECTOR_WORDS:
+        return None
+    if _has_hard_artist_separator(right):
+        return None
+    if any(tok in _SPACE_CONNECTORS and tok not in right for tok in left.split()):
+        return None
+    if any(tok in _SPACE_CONNECTORS and tok not in left for tok in right_tokens):
+        return None
+    if any(tok.lower() in _COLLAB_CONNECTOR_WORDS for tok in right_tokens):
+        return None
+    if (
+        "(" not in right
+        and ")" not in right
+        and _has_latin(right)
+        and not _has_hangul(right)
+        and not _is_group_affiliation_tag(left, right)
+    ):
+        return f"{right} ({left})"
+    return None
 
 
 def _format_single_segment(text: str, *, is_title: bool) -> str:
@@ -575,10 +739,28 @@ def _format_single_segment(text: str, *, is_title: bool) -> str:
                 continue
             if tokens[index - 1] in _SPACE_CONNECTORS or tokens[index] in _SPACE_CONNECTORS:
                 continue
-            if _has_hangul(left) and not _has_latin(left) and _has_latin(right) and not _has_hangul(right):
-                if is_title or not _is_group_affiliation_tag(left, right):
+            if is_title:
+                if _has_hangul(left) and not _has_latin(left) and _has_latin(right) and not _has_hangul(right):
                     core = f"{right} ({left})"
-                break
+                    break
+            elif _has_hangul(left) and not _has_latin(left) and not _has_hangul(tokens[index]):
+                formatted = _format_artist_pair(left, right)
+                if formatted is not None:
+                    core = formatted
+                    break
+                if _has_latin(tokens[index]):
+                    break
+    elif not is_title and _has_hangul(core) and _has_latin(core):
+        close_idx = _find_hangul_paren_boundary(core)
+        if 0 < close_idx < len(core) - 1 and core[close_idx + 1].isspace():
+            left = core[:close_idx + 1].strip()
+            right = core[close_idx + 1:].strip()
+            if left and right and _has_hangul(left) and not _has_latin(left):
+                sub = _split_trailing_paren(left)
+                if sub is not None and _has_hangul(sub[1]) and not _has_latin(sub[1]):
+                    formatted = _format_artist_pair(left, right)
+                    if formatted is not None:
+                        core = formatted
     return f"{core} {' '.join(tags)}" if tags else core
 
 
@@ -589,9 +771,15 @@ def format_bilingual_name(text: str, *, is_title: bool = True) -> str:
         return ""
     if not is_title:
         segments = _split_top_level_commas(cleaned)
-        if len(segments) > 1:
-            return ", ".join(_format_single_segment(segment, is_title=False) for segment in segments)
-    return _format_single_segment(cleaned, is_title=is_title)
+        if not segments:
+            return _format_single_segment(cleaned, is_title=False)
+        formatted_segments: list[str] = []
+        for segment in segments:
+            parts, connectors = _split_top_level_artist_credits(segment)
+            formatted_parts = [_format_single_segment(part, is_title=False) for part in parts]
+            formatted_segments.append(_join_artist_credits(formatted_parts, connectors))
+        return ", ".join(formatted_segments)
+    return _format_single_segment(cleaned, is_title=True)
 
 
 def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
@@ -602,9 +790,11 @@ def needs_latin_name(text: str, *, is_title: bool = True) -> bool:
         return _has_letters_without_latin(core)
     segments = _split_top_level_commas(cleaned)
     for segment in segments:
-        core, _ = _peel_group_tags(segment)
-        if _has_letters_without_latin(core):
-            return True
+        parts, _ = _split_top_level_artist_credits(segment)
+        for part in parts:
+            core, _ = _peel_group_tags(part)
+            if _has_letters_without_latin(core):
+                return True
     return False
 
 
