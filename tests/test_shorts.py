@@ -827,6 +827,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
             stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))

@@ -1155,6 +1155,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw_1.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch("render.thumbnail.generate_chart_thumbnail"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
             stack.enter_context(mock.patch("charts.load_definition", return_value=definition))
             compute_mock = stack.enter_context(mock.patch("charts.compute_chart", return_value=live_result))

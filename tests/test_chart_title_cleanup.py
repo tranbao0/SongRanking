@@ -47,6 +47,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.enterContext(mock.patch.object(pipeline, "encode_song", return_value="song.mp4"))
         self.enterContext(mock.patch.object(pipeline, "encode_transition", return_value="transition.mp4"))
         self.enterContext(mock.patch.object(pipeline, "concatenate_clips"))
+        self.enterContext(mock.patch("render.thumbnail.generate_chart_thumbnail"))
         self.available = self.enterContext(mock.patch.object(gemini_client, "is_available", return_value=True))
         self.gemini = self.enterContext(mock.patch.object(title_cleaner, "call_gemini", side_effect=self.clean))
 

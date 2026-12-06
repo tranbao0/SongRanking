@@ -71,6 +71,7 @@ class ChartPipelineOrderTest(unittest.TestCase):
             mock.patch.object(pipeline, "encode_song", side_effect=fake_encode),
             mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"),
             mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat),
+            mock.patch("render.thumbnail.generate_chart_thumbnail"),
             mock.patch("shared.title_cleaner.clean_titles", side_effect=lambda songs: songs),
         ]
         if compute_side_effect is not None:
@@ -306,6 +307,7 @@ class ChartPipelineOrderTest(unittest.TestCase):
             mock.patch.object(pipeline, "encode_song", side_effect=fake_encode),
             mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"),
             mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat),
+            mock.patch("render.thumbnail.generate_chart_thumbnail"),
         ]
         if definition is not None:
             patches.append(mock.patch.object(charts, "load_definition", return_value=definition))
