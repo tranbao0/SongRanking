@@ -62,6 +62,19 @@ def parse_target_date(target_date: date | str | None = None) -> date:
     raise ValueError(f"target_date must be a YYYY-MM-DD date string or date object: {target_date!r}")
 
 
+def _validate_published_within_days(
+    value, *, chart_name: str | None = None
+) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        label = f"Chart {chart_name!r} " if chart_name else ""
+        raise ValueError(
+            f"{label}published_within_days must be a positive integer: {value!r}"
+        )
+    return value
+
+
 def _validate_min_unconfirmed_distributor_views(
     value, *, chart_name: str | None = None
 ) -> int | None:
@@ -97,6 +110,10 @@ def load_definition(name: str) -> dict:
                     f"Chart {name!r} playback_order must be 'forward' or 'reverse': {playback_order!r}"
                 )
             out["playback_order"] = playback_order
+            if out.get("published_within_days") is not None:
+                out["published_within_days"] = _validate_published_within_days(
+                    out["published_within_days"], chart_name=name
+                )
             if out.get("min_unconfirmed_distributor_views") is not None:
                 out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
                     out["min_unconfirmed_distributor_views"], chart_name=name
@@ -222,15 +239,22 @@ def _group_published_at(members: list) -> str:
 def _filter_by_published_within(
     groups: dict[int, list],
     published_within_days: int | None,
+    *,
+    reference_date: date | None = None,
+    enforce_upper_bound: bool = False,
 ) -> dict[int, list]:
-    """Keep only song groups released within the last N days."""
-    if published_within_days is None:
+    """Keep only song groups released within the last N inclusive calendar days."""
+    days = _validate_published_within_days(published_within_days)
+    if days is None:
         return groups
-    cutoff = (date.today() - timedelta(days=published_within_days)).isoformat()
+    end_day = reference_date or date.today()
+    start_iso = (end_day - timedelta(days=days - 1)).isoformat()
+    end_iso = end_day.isoformat()
     return {
         sid: members
         for sid, members in groups.items()
-        if _group_published_at(members)[:10] >= cutoff
+        if (pub := _group_published_at(members)[:10]) >= start_iso
+        and (not enforce_upper_bound or pub <= end_iso)
     }
 
 
@@ -240,9 +264,17 @@ def _eligible_groups(
     required_video_kinds: list[str] | None,
     latest_release_date_only: bool,
     target_date_iso: str | None = None,
+    *,
+    target_date: date | None = None,
+    enforce_upper_bound: bool = False,
 ) -> dict[int, list]:
     groups = _filter_by_video_kinds(
-        _filter_by_published_within(_group_videos(rows), published_within_days),
+        _filter_by_published_within(
+            _group_videos(rows),
+            published_within_days,
+            reference_date=target_date,
+            enforce_upper_bound=enforce_upper_bound,
+        ),
         required_video_kinds,
     )
     if target_date_iso is not None:
@@ -325,18 +357,25 @@ _LATEST_AND_BASELINE_VIEWS_SQL = """
 """
 
 
-def _latest_and_baseline_views(conn, genre: str, window_days: int | None) -> dict[str, dict]:
+def _latest_and_baseline_views(
+    conn,
+    genre: str,
+    window_days: int | None,
+    *,
+    reference_date: date | None = None,
+) -> dict[str, dict]:
     """
     Per video_id: {"latest": int, "baseline": int | None}. baseline is the
-    snapshot nearest but not after (today - window_days); None if there's
-    no snapshot that old yet (too little history to compute an accurate
-    delta, so callers should skip rather than guess).
+    snapshot nearest but not after (reference_date - window_days); None if
+    there's no snapshot that old yet (too little history to compute an
+    accurate delta, so callers should skip rather than guess).
 
     Videos with no snapshots at all are omitted entirely, so a caller
     can't mistake "never measured" for a real zero.
     """
     if window_days:
-        cutoff = (date.today() - timedelta(days=window_days)).isoformat()
+        ref_day = reference_date or date.today()
+        cutoff = (ref_day - timedelta(days=window_days)).isoformat()
         rows = conn.execute(_LATEST_AND_BASELINE_VIEWS_SQL, (cutoff, genre))
     else:
         # No baseline is needed for cumulative/newest, so it isn't looked up.
@@ -420,13 +459,21 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
-    target_date_iso = parse_target_date(target_date).isoformat() if target_date_only else None
+    has_explicit_target_date = target_date is not None
+    target_day = (
+        parse_target_date(target_date)
+        if (has_explicit_target_date or target_date_only)
+        else None
+    )
+    target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
     groups = _eligible_groups(
         rows,
         published_within_days,
         required_video_kinds,
         latest_release_date_only=False,
         target_date_iso=target_date_iso,
+        target_date=target_day,
+        enforce_upper_bound=has_explicit_target_date,
     )
     groups = {
         sid: members
@@ -459,7 +506,7 @@ def _candidate_video_ids(
                 if release_dates[sid] >= cutoff_date
             }
 
-    recent_cutoff = (date.today() - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
+    recent_cutoff = ((target_day or date.today()) - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
 
     for members in groups.values():
@@ -673,13 +720,16 @@ def compute_chart(
     metric                = definition["metric"]
     limit                 = limit if limit is not None else definition["limit"]
     window_days           = definition.get("window_days")
-    published_within_days = definition.get("published_within_days")
+    published_within_days = _validate_published_within_days(
+        definition.get("published_within_days"), chart_name=name
+    )
     required_video_kinds  = definition.get("required_video_kinds")
     latest_release_date_only = bool(definition.get("latest_release_date_only", False))
     target_date_only      = bool(definition.get("target_date_only", False))
+    has_explicit_target_date = target_date is not None
     target_day = (
         parse_target_date(target_date)
-        if (target_date is not None or target_date_only)
+        if (has_explicit_target_date or target_date_only)
         else None
     )
     target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
@@ -711,7 +761,7 @@ def compute_chart(
             excluded_index=excluded_index,
             verify_live=verify_live,
             target_date_only=target_date_only,
-            target_date=target_day,
+            target_date=(target_day if has_explicit_target_date else None),
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
@@ -728,11 +778,18 @@ def compute_chart(
             _video_rows(conn, genre), published_within_days, required_video_kinds,
             latest_release_date_only=False,
             target_date_iso=target_date_iso,
+            target_date=target_day,
+            enforce_upper_bound=has_explicit_target_date,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the
         # others just want each video's latest view count.
-        views_by_id = _latest_and_baseline_views(conn, genre, window_days if metric == "gained" else None)
+        views_by_id = _latest_and_baseline_views(
+            conn,
+            genre,
+            window_days if metric == "gained" else None,
+            reference_date=target_day,
+        )
 
         entries = [
             e

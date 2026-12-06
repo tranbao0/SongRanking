@@ -269,10 +269,7 @@ def resolve_chart_copy(
     if name == "kpop_new_week":
         default_kicker = "WEEKLY CHART"
         default_lines = ("NEW", "K-POP", "SONGS")
-        if release_dates:
-            default_date = _format_date_range(min(release_dates), max(release_dates))
-        else:
-            default_date = _format_date_range(ref_day - timedelta(days=6), ref_day)
+        default_date = _format_date_range(ref_day - timedelta(days=6), ref_day)
         noun = "OFFICIAL RELEASE" if count == 1 else "OFFICIAL RELEASES"
         default_subtitle = f"{count} {noun}" if count > 0 else "OFFICIAL RELEASES"
     elif name == "kpop_alltime":

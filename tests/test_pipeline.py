@@ -1603,5 +1603,112 @@ class PipelinePostRenderCleanupTest(unittest.TestCase):
         self.assertTrue((self.clips_dir / "final_compilation.mp4").exists())
 
 
+class PipelinePublishedWindowFilterTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.charts_dir = self.root / "charts"
+        self.clips_dir = self.root / "clips"
+        self.charts_dir.mkdir()
+        self.clips_dir.mkdir()
+        self.csv_path = self.charts_dir / "kpop_new_week.csv"
+        fieldnames = [
+            "rank", "title", "artist", "url", "peak", "is_new_entry",
+            "start", "end", "years_on_chart", "release_date",
+            "last_views", "last_rank", "views_baseline", "views_baseline_at",
+            "title_cleaned",
+        ]
+        rows = [
+            ("1", "After Song", "Artist 1", "https://www.youtube.com/watch?v=after000001", "2026.12.06"),
+            ("2", "End Song", "Artist 2", "https://www.youtube.com/watch?v=end00000002", "2026.12.05"),
+            ("3", "Start Song", "Artist 3", "https://www.youtube.com/watch?v=start000003", "2026.11.29"),
+            ("4", "Before Song", "Artist 4", "https://www.youtube.com/watch?v=before00004", "2026.11.28"),
+        ]
+        with self.csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for rank, title, artist, url, rel in rows:
+                writer.writerow({
+                    "rank": rank,
+                    "title": title,
+                    "artist": artist,
+                    "url": url,
+                    "peak": rank,
+                    "is_new_entry": "false",
+                    "start": "00:01:00",
+                    "end": "00:01:15",
+                    "years_on_chart": "1",
+                    "release_date": rel,
+                    "last_views": "10000",
+                    "last_rank": rank,
+                    "views_baseline": "10000",
+                    "views_baseline_at": "2026-12-05",
+                    "title_cleaned": "true",
+                })
+
+    def _run_window_case(self, **pipeline_kwargs):
+        from datetime import date
+
+        encoded_titles = []
+        thumb_kwargs = {}
+
+        def fake_encode(style, raw_clip, **kwargs):
+            encoded_titles.append(kwargs["title"])
+            return f"seg_{kwargs['rank']}.mp4"
+
+        def fake_thumb(rows, output_path, **kwargs):
+            thumb_kwargs.update(kwargs)
+            return Path(output_path)
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", self.charts_dir))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 0.6},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch("render.thumbnail.generate_chart_thumbnail", side_effect=fake_thumb))
+            if pipeline_kwargs.pop("fail_compute", False):
+                stack.enter_context(mock.patch("charts.compute_chart", side_effect=RuntimeError("quota")))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(download_workers=1, encode_workers=1, **pipeline_kwargs)
+        return encoded_titles, thumb_kwargs, date(2026, 12, 5)
+
+    def test_offline_csv_with_explicit_target_date_filters_published_window_and_forwards_thumb_date(self):
+        encoded, thumb_kwargs, expected_date = self._run_window_case(
+            csv_file=str(self.csv_path),
+            offline=True,
+            target_date="2026-12-05",
+        )
+        self.assertEqual(set(encoded), {"End Song", "Start Song"})
+        self.assertEqual(thumb_kwargs.get("reference_date"), expected_date)
+
+    def test_compute_chart_fallback_with_explicit_target_date_filters_published_window(self):
+        encoded, thumb_kwargs, expected_date = self._run_window_case(
+            chart_name="kpop_new_week",
+            target_date="2026-12-05",
+            fail_compute=True,
+        )
+        self.assertEqual(set(encoded), {"End Song", "Start Song"})
+        self.assertEqual(thumb_kwargs.get("reference_date"), expected_date)
+
+    def test_offline_csv_only_rebuild_without_target_date_preserves_saved_rows(self):
+        encoded, thumb_kwargs, _ = self._run_window_case(
+            csv_file=str(self.csv_path),
+            offline=True,
+        )
+        self.assertEqual(set(encoded), {"After Song", "End Song", "Start Song", "Before Song"})
+        self.assertIsNone(thumb_kwargs.get("reference_date"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -176,19 +176,96 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(entry["uploader"], "Artist A")
 
     def test_published_within_days_boundary(self):
-        """Includes songs released up to N days ago (inclusive) and excludes older ones."""
-        add_video(self.conn, "newer", "UC_a", title="Newer", published_at=self._published(29), song_id=1)
-        add_video(self.conn, "exact", "UC_a", title="Exact", published_at=self._published(30), song_id=2)
-        add_video(self.conn, "older", "UC_a", title="Older", published_at=self._published(31), song_id=3)
-        self._snapshot("newer", 0, 300)
-        self._snapshot("exact", 0, 200)
+        """Includes songs released across the last N inclusive calendar days (0..N-1 days ago)."""
+        add_video(self.conn, "today", "UC_a", title="Today", published_at=self._published(0), song_id=1)
+        add_video(self.conn, "edge_in", "UC_a", title="Edge In", published_at=self._published(29), song_id=2)
+        add_video(self.conn, "edge_out", "UC_a", title="Edge Out", published_at=self._published(30), song_id=3)
+        add_video(self.conn, "older", "UC_a", title="Older", published_at=self._published(31), song_id=4)
+        self._snapshot("today", 0, 400)
+        self._snapshot("edge_in", 0, 300)
+        self._snapshot("edge_out", 0, 500)
         self._snapshot("older", 0, 1000)
         self.conn.commit()
 
         with self._define(metric="cumulative", published_within_days=30):
             results = charts.compute_chart("t")
 
-        self.assertEqual([r["title"] for r in results], ["Newer", "Exact"])
+        self.assertEqual([r["title"] for r in results], ["Today", "Edge In"])
+
+    def test_published_within_days_with_explicit_target_date_enforces_exact_inclusive_window(self):
+        days = [
+            (1, "before", "2026-11-28T12:00:00Z"),
+            (2, "start", "2026-11-29T00:00:00Z"),
+            (3, "mid", "2026-12-02T12:00:00Z"),
+            (4, "end", "2026-12-05T23:59:59Z"),
+            (5, "after", "2026-12-06T00:00:00Z"),
+        ]
+        for sid, vid, pub in days:
+            add_video(self.conn, vid, "UC_a", title=vid, published_at=pub, song_id=sid)
+            self._snapshot(vid, 0, 100 * sid)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=7, limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t", target_date="2026-12-05")
+
+        self.assertEqual([r["id"] for r in results], ["end", "mid", "start"])
+
+    def test_published_within_days_unpinned_run_keeps_utc_ahead_uploads(self):
+        tomorrow_pub = (self.today + timedelta(days=1)).isoformat() + "T01:00:00Z"
+        add_video(self.conn, "kst_ahead", "UC_a", title="KST Ahead", published_at=tomorrow_pub, song_id=1)
+        add_video(self.conn, "in_window", "UC_a", title="In Window", published_at=self._published(6), song_id=2)
+        add_video(self.conn, "too_old", "UC_a", title="Too Old", published_at=self._published(7), song_id=3)
+        self._snapshot("kst_ahead", 0, 300)
+        self._snapshot("in_window", 0, 200)
+        self._snapshot("too_old", 0, 900)
+        self.conn.commit()
+
+        with self._define(metric="newest", published_within_days=7, limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["id"] for r in results], ["kst_ahead", "in_window"])
+
+    def test_candidate_video_ids_and_gained_baseline_anchor_to_target_date(self):
+        add_video(self.conn, "before", "UC_a", title="Before", published_at="2026-11-28T00:00:00Z", song_id=1)
+        add_video(self.conn, "start", "UC_a", title="Start", published_at="2026-11-29T00:00:00Z", song_id=2)
+        add_video(self.conn, "end", "UC_a", title="End", published_at="2026-12-05T00:00:00Z", song_id=3)
+        add_video(self.conn, "after", "UC_a", title="After", published_at="2026-12-06T00:00:00Z", song_id=4)
+        for vid in ("before", "start", "end", "after"):
+            add_snapshot(self.conn, vid, "2026-11-28", 100)
+            add_snapshot(self.conn, vid, "2026-12-05", 500)
+        self.conn.commit()
+
+        candidates = charts._candidate_video_ids(
+            self.conn,
+            "kpop",
+            limit=10,
+            published_within_days=7,
+            target_date="2026-12-05",
+        )
+        self.assertEqual(set(candidates), {"start", "end"})
+
+        # Baseline lookup with reference_date anchors (ref_day - window_days) to reference_date.
+        add_video(self.conn, "old_base", "UC_a", title="Old Base", published_at="2026-01-01T00:00:00Z", song_id=5)
+        add_video(self.conn, "late_base", "UC_a", title="Late Base", published_at="2026-01-01T00:00:00Z", song_id=6)
+        add_snapshot(self.conn, "old_base", "2026-11-28", 1000)
+        add_snapshot(self.conn, "old_base", "2026-12-06", 2000)
+        add_snapshot(self.conn, "late_base", "2026-11-29", 1000)
+        add_snapshot(self.conn, "late_base", "2026-12-06", 5000)
+        self.conn.commit()
+
+        views_dec5 = charts._latest_and_baseline_views(
+            self.conn, "kpop", window_days=7, reference_date=date(2026, 12, 5),
+        )
+        self.assertEqual(views_dec5["old_base"]["baseline"], 1000)
+        self.assertIsNone(views_dec5["late_base"]["baseline"])
+
+        with self._define(metric="gained", window_days=7, limit=10), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            gained = charts.compute_chart("t", target_date="2026-12-05")
+        self.assertIn("old_base", [r["id"] for r in gained])
+        self.assertNotIn("late_base", [r["id"] for r in gained])
 
     def test_published_within_days_filters_before_sort_and_limit(self):
         for i in range(3):
@@ -1648,6 +1725,25 @@ class LoadDefinitionRankedTest(unittest.TestCase):
                 )
                 with mock.patch.object(charts, "CHARTS_FILE", chart_file), self.assertRaises(ValueError):
                     charts.load_definition("bad_chart")
+
+    def test_published_within_days_validation_rejects_invalid_values(self):
+        import tempfile
+        from pathlib import Path
+
+        for bad in ("0", "-1", '"7"', "true", "false", "7.5"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmpdir:
+                chart_file = Path(tmpdir) / "charts.yaml"
+                chart_file.write_text(
+                    "- name: bad_window\n"
+                    "  genre: kpop\n"
+                    "  metric: newest\n"
+                    "  window_days: null\n"
+                    "  limit: 10\n"
+                    f"  published_within_days: {bad}\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.object(charts, "CHARTS_FILE", chart_file), self.assertRaises(ValueError):
+                    charts.load_definition("bad_window")
 
 
 if __name__ == "__main__":
