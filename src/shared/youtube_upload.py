@@ -31,6 +31,12 @@ MAX_CHUNK_RETRIES = 5
 MAX_TITLE_CHARS = 100
 MAX_DESCRIPTION_BYTES = 5000
 MAX_TAGS_CHARS = 500
+MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
+THUMBNAIL_MIMETYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
 PRIVACY_CHOICES = ("unlisted", "private", "public")
 PLAYBACK_ORDER_CHOICES = ("reverse", "forward")
 DEFAULT_CATEGORY_ID = "10"
@@ -217,6 +223,29 @@ def validate_video_file(video_path: str | Path) -> Path:
     if path.stat().st_size <= 0:
         raise ValueError(f"Video file is empty (0 bytes): {path}")
     return path
+
+
+def validate_thumbnail_file(thumbnail_path: str | Path) -> tuple[Path, str, int]:
+    path = Path(thumbnail_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"Thumbnail file not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Thumbnail path is not a regular file: {path}")
+    suffix = path.suffix.lower()
+    mimetype = THUMBNAIL_MIMETYPES.get(suffix)
+    if mimetype is None:
+        allowed = ", ".join(sorted(THUMBNAIL_MIMETYPES))
+        raise ValueError(
+            f"Unsupported thumbnail format '{suffix or '(none)'}' (expected one of {allowed})"
+        )
+    size_bytes = path.stat().st_size
+    if size_bytes <= 0:
+        raise ValueError(f"Thumbnail file is empty (0 bytes): {path}")
+    if size_bytes > MAX_THUMBNAIL_BYTES:
+        raise ValueError(
+            f"Thumbnail file exceeds {MAX_THUMBNAIL_BYTES} bytes (2 MB) limit ({size_bytes} bytes): {path}"
+        )
+    return path, mimetype, size_bytes
 
 
 def validate_title(title: str) -> str:
@@ -718,6 +747,7 @@ def upload_video(
     category_id: str = DEFAULT_CATEGORY_ID,
     privacy: str = DEFAULT_PRIVACY,
     publish_at: str | None = None,
+    thumbnail_path: str | Path | None = None,
     dry_run: bool = False,
     client_secret_path: Path | None = None,
     token_path: Path | None = None,
@@ -741,6 +771,14 @@ def upload_video(
     resolved_video = validate_video_file(video_path)
     video_bytes = resolved_video.stat().st_size
 
+    resolved_thumbnail: Path | None = None
+    thumbnail_mimetype: str | None = None
+    thumbnail_bytes: int | None = None
+    if thumbnail_path is not None:
+        resolved_thumbnail, thumbnail_mimetype, thumbnail_bytes = validate_thumbnail_file(
+            thumbnail_path,
+        )
+
     body, info = build_video_body(
         title=title,
         description=base_description,
@@ -754,7 +792,7 @@ def upload_video(
     )
 
     if dry_run:
-        return {
+        preview = {
             "dry_run": True,
             "video_path": str(resolved_video),
             "video_bytes": video_bytes,
@@ -764,6 +802,10 @@ def upload_video(
             "notices": info["notices"],
             "body": body,
         }
+        if resolved_thumbnail is not None:
+            preview["thumbnail_path"] = str(resolved_thumbnail)
+            preview["thumbnail_bytes"] = thumbnail_bytes
+        return preview
 
     for notice in info["notices"]:
         print(notice)
@@ -835,7 +877,40 @@ def upload_video(
     url = f"https://youtu.be/{video_id}"
     print(f"Uploaded: {video_id} -> {url}")
 
-    return {
+    notices = list(info["notices"])
+    thumbnail_set: bool | None = None
+    if resolved_thumbnail is not None:
+        thumb_media = MediaFileUpload(
+            str(resolved_thumbnail),
+            mimetype=thumbnail_mimetype,
+            resumable=False,
+        )
+        try:
+            service.thumbnails().set(
+                videoId=video_id,
+                media_body=thumb_media,
+            ).execute()
+            thumbnail_set = True
+            print(f"Thumbnail set -> {resolved_thumbnail}")
+        except HttpError as err:
+            status_code = getattr(getattr(err, "resp", None), "status", None)
+            if status_code == 403:
+                thumbnail_set = False
+                warning = (
+                    "Warning: custom thumbnail was rejected with HTTP 403 "
+                    "(verify the YouTube channel phone number to enable custom thumbnails); "
+                    f"video upload succeeded at {url}."
+                )
+                print(warning, file=sys.stderr)
+                notices.append(warning)
+            else:
+                raise
+        finally:
+            thumb_stream = thumb_media.stream() if hasattr(thumb_media, "stream") else None
+            if thumb_stream is not None and not getattr(thumb_stream, "closed", False):
+                thumb_stream.close()
+
+    result = {
         "dry_run": False,
         "video_id": video_id,
         "url": url,
@@ -844,6 +919,11 @@ def upload_video(
         "description_bytes": info["description_bytes"],
         "chapter_count": info["chapter_count"],
         "truncated_chapters": info["truncated_chapters"],
-        "notices": info["notices"],
+        "notices": notices,
         "body": body,
     }
+    if resolved_thumbnail is not None:
+        result["thumbnail_path"] = str(resolved_thumbnail)
+        result["thumbnail_bytes"] = thumbnail_bytes
+        result["thumbnail_set"] = thumbnail_set
+    return result
