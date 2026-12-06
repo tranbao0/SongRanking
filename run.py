@@ -155,6 +155,7 @@ def main():
 
     chart = commands.add_parser("chart")
     chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
+    chart.add_argument("--date", metavar="YYYY-MM-DD", help="Target calendar date for date-scoped charts")
 
     for render in (csv, search, chart):
         render.add_argument("--limit", type=int, help="Max songs to process")
@@ -245,12 +246,15 @@ def main():
 
     upload = commands.add_parser("upload")
     upload.add_argument("video", metavar="MP4", help="Video file path")
-    upload.add_argument("--title", metavar="TEXT", required=True, help="Video title")
+    upload.add_argument("--title", metavar="TEXT", default=None,
+                        help="Video title (optional for empty-day Shorts with --tracklist-csv)")
     description = upload.add_mutually_exclusive_group()
     description.add_argument("--description", metavar="TEXT", help="Video description")
     description.add_argument("--description-file", metavar="PATH", help="UTF-8 file with the video description")
     upload.add_argument("--tracklist-csv", metavar="CSV_PATH", help="Chart CSV to use for chapters")
     upload.add_argument("--chart-name", metavar="CHART_NAME", help="Chart name from data/charts.yaml")
+    upload.add_argument("--date", metavar="YYYY-MM-DD",
+                        help="Target release date (YYYY-MM-DD) for empty-day Shorts metadata")
     upload.add_argument("--tags", action="append", metavar="TAGS", help="Comma-separated video tags. Repeat to add more.")
     upload.add_argument("--category-id", metavar="ID", default="10", help="YouTube category ID (default: 10)")
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
@@ -295,6 +299,7 @@ def main():
                 description_file=args.description_file,
                 tracklist_csv=args.tracklist_csv,
                 chart_name=args.chart_name,
+                target_date=args.date,
                 tags=args.tags,
                 category_id=args.category_id,
                 privacy=args.privacy,
@@ -506,11 +511,19 @@ def main():
     elif args.command == "chart":
         if not args.name:
             chart.error("chart mode requires --name (see data/charts.yaml)")
+        chart_kwargs = {}
+        if args.date is not None:
+            from charts import parse_target_date
+            try:
+                chart_kwargs["target_date"] = parse_target_date(args.date)
+            except ValueError as e:
+                chart.error(str(e))
         run_pipeline(
             chart_name=args.name,
             limit=args.limit,
             download_workers=download_workers,
             encode_workers=encode_workers,
+            **chart_kwargs,
             **render_overrides,
         )
 

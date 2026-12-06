@@ -1,12 +1,23 @@
 import concurrent.futures
+import json
 import re
 import subprocess
-import json
+import threading
 from datetime import date
 
 from shared import shutdown
 from shared.dates import months_since
-from shared.ytdlp_throttle import run_ytdlp
+from shared.ytdlp_throttle import YtdlpErrorKind, classify_ytdlp_error, run_ytdlp
+
+_lookup_state = threading.local()
+
+
+def clear_last_lookup_errors() -> None:
+    _lookup_state.errors = []
+
+
+def get_last_lookup_errors() -> list[str]:
+    return list(getattr(_lookup_state, "errors", ()))
 
 # yt-dlp's fatal line looks like "ERROR: [youtube] <video_id>: <reason>" -
 # the ID makes every video's message unique text, which would otherwise
@@ -85,6 +96,7 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
     like a bot-check wall hits every video in the batch identically, and
     a thousand copies of the same line would drown out everything else.
     """
+    clear_last_lookup_errors()
     if shutdown.requested():
         return {}
     total = len(urls)
@@ -95,6 +107,7 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
 
     results = {}
     failures: dict[str, int] = {}
+    lookup_errors: list[str] = []
     done = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         future_to_url = {pool.submit(fetch_metadata, url): url for url in urls}
@@ -107,6 +120,8 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
                 reason = (_error_reason(error) if isinstance(error, subprocess.CalledProcessError)
                           else str(error))
                 failures[reason] = failures.get(reason, 0) + 1
+                if classify_ytdlp_error(reason) is not YtdlpErrorKind.TERMINAL:
+                    lookup_errors.append(reason)
             else:
                 results[url] = meta
                 if on_result:
@@ -118,6 +133,8 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
             done += 1
             if total > 40 and done % log_interval == 0:
                 print(f"    ...{done}/{total} video(s) processed via yt-dlp")
+
+    _lookup_state.errors = lookup_errors
 
     if failures:
         failed_total = sum(failures.values())

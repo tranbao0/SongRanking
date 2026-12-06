@@ -16,7 +16,7 @@ import stat
 import sys
 import time
 import webbrowser
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -47,6 +47,45 @@ DEFAULT_PLAYBACK_ORDER = "reverse"
 
 _OAUTH_TIMEOUT_SECONDS = 300
 _OAUTH_SUCCESS_MESSAGE = "YouTube authorization complete. You may close this window."
+_MONTH_TITLE_ABBR = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _parse_upload_date(target_date: date | str | None = None) -> date:
+    if target_date is None:
+        return date.today()
+    if isinstance(target_date, datetime):
+        return target_date.date()
+    if isinstance(target_date, date):
+        return target_date
+    if isinstance(target_date, str):
+        raw = target_date.strip()
+        if len(raw) == 10:
+            try:
+                return date.fromisoformat(raw)
+            except ValueError:
+                pass
+    raise ValueError(f"target_date must be a YYYY-MM-DD date string or date object: {target_date!r}")
+
+
+def format_empty_release_date(target_date: date | str | None = None) -> str:
+    """Format a target release date as `<Mon D, YYYY>` (e.g. `Dec 6, 2026`)."""
+    day = _parse_upload_date(target_date)
+    return f"{_MONTH_TITLE_ABBR[day.month - 1]} {day.day}, {day.year}"
+
+
+def empty_release_short_metadata(target_date: date | str | None = None) -> tuple[str, str]:
+    """Return `(title, description)` for an empty-day K-pop daily Short."""
+    date_label = format_empty_release_date(target_date)
+    title = f"New K-Pop Releases ({date_label}) - No New MVs #Shorts"
+    description = (
+        f"No new official K-pop music videos or live clips released on {date_label}. "
+        "Did I miss a song? Comment below!\n\n"
+        "#kpop #shorts #newkpop"
+    )
+    return title, description
 
 
 class AuthorizationTimeoutError(TimeoutError):
@@ -392,6 +431,49 @@ def _validate_playback_order(value: str) -> str:
     return cleaned
 
 
+def _resolve_chart_entry(
+    csv_path: str | Path,
+    chart_name: str | None = None,
+    *,
+    charts_file: Path | None = None,
+    charts_dir: Path | None = None,
+) -> tuple[str | None, dict | None]:
+    resolved_charts_file = charts_file if charts_file is not None else config.CHARTS_FILE
+    resolved_charts_dir = charts_dir if charts_dir is not None else config.CHARTS_DIR
+
+    if chart_name is not None:
+        charts_map = _load_charts_map(resolved_charts_file)
+        if chart_name not in charts_map:
+            raise ValueError(f"Unknown chart name in {resolved_charts_file.name}: {chart_name!r}")
+        return chart_name, charts_map[chart_name]
+
+    csv_p = Path(csv_path).expanduser()
+    if (
+        csv_p.resolve().parent == resolved_charts_dir.resolve()
+        and csv_p.suffix.lower() == ".csv"
+    ):
+        charts_map = _load_charts_map(resolved_charts_file)
+        if csv_p.stem in charts_map:
+            return csv_p.stem, charts_map[csv_p.stem]
+    return None, None
+
+
+def _chart_allows_empty_slate(
+    csv_path: str | Path,
+    chart_name: str | None = None,
+    *,
+    charts_file: Path | None = None,
+    charts_dir: Path | None = None,
+) -> bool:
+    _, entry = _resolve_chart_entry(
+        csv_path,
+        chart_name=chart_name,
+        charts_file=charts_file,
+        charts_dir=charts_dir,
+    )
+    return bool(entry is not None and entry.get("empty_slate") is True)
+
+
 def infer_chart_settings(
     csv_path: str | Path,
     chart_name: str | None = None,
@@ -407,24 +489,12 @@ def infer_chart_settings(
     default_style_file = style_file if style_file is not None else config.STYLE_FILE
     resolved_charts_dir = charts_dir if charts_dir is not None else config.CHARTS_DIR
 
-    entry = None
-    resolved_name = None
-    if chart_name is not None:
-        charts_map = _load_charts_map(resolved_charts_file)
-        if chart_name not in charts_map:
-            raise ValueError(f"Unknown chart name in {resolved_charts_file.name}: {chart_name!r}")
-        entry = charts_map[chart_name]
-        resolved_name = chart_name
-    else:
-        csv_p = Path(csv_path).expanduser()
-        if (
-            csv_p.resolve().parent == resolved_charts_dir.resolve()
-            and csv_p.suffix.lower() == ".csv"
-        ):
-            charts_map = _load_charts_map(resolved_charts_file)
-            if csv_p.stem in charts_map:
-                entry = charts_map[csv_p.stem]
-                resolved_name = csv_p.stem
+    resolved_name, entry = _resolve_chart_entry(
+        csv_path,
+        chart_name=chart_name,
+        charts_file=resolved_charts_file,
+        charts_dir=resolved_charts_dir,
+    )
 
     ranked = True
     description_links = False
@@ -540,6 +610,17 @@ def _tracklist_video_link(url: str | None) -> str | None:
     return None
 
 
+def _csv_has_zero_data_rows(csv_path: str | Path) -> bool:
+    path = Path(csv_path).expanduser()
+    if not path.is_file():
+        return False
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "rank" not in reader.fieldnames:
+            return False
+        return next(reader, None) is None
+
+
 def build_tracklist_lines(
     csv_path: str | Path,
     *,
@@ -564,13 +645,23 @@ def build_tracklist_lines(
 
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
+        has_rank_header = bool(reader.fieldnames and "rank" in reader.fieldnames)
+        total_rows = 0
         active_rows = []
         for row in reader:
+            total_rows += 1
             rank_str = (row.get("rank") or "").strip()
             if rank_str.isascii() and rank_str.isdigit():
                 active_rows.append((int(rank_str), row))
 
     if not active_rows:
+        if has_rank_header and total_rows == 0 and _chart_allows_empty_slate(
+            path,
+            chart_name=chart_name,
+            charts_file=charts_file,
+            charts_dir=charts_dir,
+        ):
+            return []
         raise ValueError(f"Tracklist CSV contains no active ranked rows: {path}")
 
     inferred = infer_chart_settings(
@@ -674,7 +765,7 @@ def compose_description(
 
 def build_video_body(
     *,
-    title: str,
+    title: str | None = None,
     description: str = "",
     tags: str | list[str] | None = None,
     category_id: str = DEFAULT_CATEGORY_ID,
@@ -682,22 +773,39 @@ def build_video_body(
     publish_at: str | None = None,
     tracklist_csv: str | Path | None = None,
     chart_name: str | None = None,
+    target_date: date | str | None = None,
     now: datetime | None = None,
 ) -> tuple[dict, dict]:
-    clean_title = validate_title(title)
+    if target_date is not None:
+        _parse_upload_date(target_date)
+    tracklist_lines = (
+        build_tracklist_lines(tracklist_csv, chart_name=chart_name)
+        if tracklist_csv is not None
+        else None
+    )
+    resolved_title = title
+    resolved_description = description
+    if (
+        tracklist_csv is not None
+        and tracklist_lines == []
+        and _csv_has_zero_data_rows(tracklist_csv)
+        and _chart_allows_empty_slate(tracklist_csv, chart_name=chart_name)
+    ):
+        default_title, default_description = empty_release_short_metadata(target_date)
+        if resolved_title is None or not str(resolved_title).strip():
+            resolved_title = default_title
+        if not resolved_description.strip():
+            resolved_description = default_description
+
+    clean_title = validate_title(resolved_title or "")
     clean_tags = parse_tags(tags)
     clean_category = validate_category_id(category_id)
     effective_privacy, normalized_publish_at, notices = resolve_privacy_and_schedule(
         privacy, publish_at, now=now,
     )
 
-    tracklist_lines = (
-        build_tracklist_lines(tracklist_csv, chart_name=chart_name)
-        if tracklist_csv is not None
-        else None
-    )
     final_description, chapter_count, truncated_chapters, omitted_links = compose_description(
-        description, tracklist_lines,
+        resolved_description, tracklist_lines,
     )
     if truncated_chapters > 0:
         notices.append(
@@ -738,11 +846,12 @@ def build_video_body(
 def upload_video(
     video_path: str | Path,
     *,
-    title: str,
+    title: str | None = None,
     description: str | None = None,
     description_file: str | Path | None = None,
     tracklist_csv: str | Path | None = None,
     chart_name: str | None = None,
+    target_date: date | str | None = None,
     tags: str | list[str] | None = None,
     category_id: str = DEFAULT_CATEGORY_ID,
     privacy: str = DEFAULT_PRIVACY,
@@ -788,6 +897,7 @@ def upload_video(
         publish_at=publish_at,
         tracklist_csv=tracklist_csv,
         chart_name=chart_name,
+        target_date=target_date,
         now=now,
     )
 

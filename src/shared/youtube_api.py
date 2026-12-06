@@ -185,8 +185,10 @@ def batch_fetch_metadata(urls: list[str], max_workers: int = 10, on_result=None)
     per-video on the yt-dlp fallback - so a caller can persist progress
     incrementally rather than only after the whole list resolves.
     """
+    from shared import metadata as metadata_mod
     from shared.metadata import batch_fetch_metadata as ytdlp_batch_fetch_metadata
 
+    metadata_mod.clear_last_lookup_errors()
     if not config.youtube_api_key():
         return ytdlp_batch_fetch_metadata(urls, max_workers=max_workers, on_result=on_result)
 

@@ -45,17 +45,21 @@ class StyleShortsTemplateTest(unittest.TestCase):
         self.assertEqual(self.style["video_frame"]["border_alpha"], 145)
         self.assertEqual(self.style["header"]["y"], 365)
         self.assertEqual(self.style["header"]["height"], 86)
-        self.assertEqual(self.style["header"]["spine_x"], 88)
+        full_195_crop_x = round((1080 - 1920 * (9.0 / 19.5)) / 2.0)
+        self.assertEqual(full_195_crop_x, 97)
+        self.assertEqual(self.style["header"]["spine_x"], 100)
+        self.assertGreaterEqual(self.style["header"]["spine_x"], full_195_crop_x)
         self.assertEqual(self.style["header"]["spine_width"], 7)
-        self.assertEqual(self.style["header"]["margin_left"], 112)
+        self.assertEqual(self.style["header"]["margin_left"], 124)
         self.assertEqual(self.style["header"]["margin_right"], 112)
         self.assertEqual(self.style["header"]["counter_fontsize"], 30)
         self.assertEqual(self.style["header"]["counter_color"], [220, 223, 235])
         self.assertEqual(self.style["bar"]["y"], 1186)
         self.assertEqual(self.style["bar"]["solid_height"], 178)
-        self.assertEqual(self.style["bar"]["spine_x"], 88)
+        self.assertEqual(self.style["bar"]["spine_x"], 100)
+        self.assertGreaterEqual(self.style["bar"]["spine_x"], full_195_crop_x)
         self.assertEqual(self.style["bar"]["spine_width"], 7)
-        self.assertEqual(self.style["bar"]["margin_left"], 112)
+        self.assertEqual(self.style["bar"]["margin_left"], 124)
         self.assertEqual(self.style["bar"]["right_safe_pad"], 215)
         self.assertEqual(self.style["transition"]["duration"], 0.4)
         self.assertEqual(self.style["transition"]["overlay_duration"], 0.85)
@@ -270,22 +274,22 @@ class VerticalStackOverlayTest(unittest.TestCase):
         hdr_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, hdr_spine_y)))]
         bar_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, bar_spine_y)))]
 
-        # Gold spines sit inside [85..100], completely clear of 20:9 overscan (<68).
+        full_195_crop_x = round((1080 - 1920 * (9.0 / 19.5)) / 2.0)
         with self.subTest("gold spines inside mobile safe zone"):
             self.assertTrue(hdr_gold_xs, "Header gold spine missing")
             self.assertTrue(bar_gold_xs, "Lower bar gold spine missing")
-            self.assertGreaterEqual(min(hdr_gold_xs), 85)
-            self.assertLessEqual(max(hdr_gold_xs), 100)
-            self.assertGreaterEqual(min(bar_gold_xs), 85)
-            self.assertLessEqual(max(bar_gold_xs), 100)
+            self.assertGreaterEqual(min(hdr_gold_xs), full_195_crop_x)
+            self.assertLessEqual(max(hdr_gold_xs), 112)
+            self.assertGreaterEqual(min(bar_gold_xs), full_195_crop_x)
+            self.assertLessEqual(max(bar_gold_xs), 112)
             self.assertGreater(min(hdr_gold_xs), crop_x)
             self.assertGreater(min(bar_gold_xs), crop_x)
             self.assertEqual(
-                [x for x in range(108) if _is_gold(img.getpixel((x, hdr_mid_y)))],
+                [x for x in range(120) if _is_gold(img.getpixel((x, hdr_mid_y)))],
                 hdr_gold_xs,
             )
             self.assertEqual(
-                [x for x in range(108) if _is_gold(img.getpixel((x, bar_mid_y)))],
+                [x for x in range(120) if _is_gold(img.getpixel((x, bar_mid_y)))],
                 bar_gold_xs,
             )
 
@@ -450,7 +454,9 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
         self.assertEqual(defn["genre"], "kpop")
         self.assertEqual(defn["metric"], "cumulative")
         self.assertIsNone(defn["window_days"])
-        self.assertIs(defn["latest_release_date_only"], True)
+        self.assertIs(defn["target_date_only"], True)
+        self.assertIs(defn["empty_slate"], True)
+        self.assertFalse(defn.get("latest_release_date_only", False))
         self.assertIs(defn["ranked"], False)
         self.assertEqual(defn["required_video_kinds"], ["mv", "live_clip"])
         self.assertEqual(defn["limit"], 6)
@@ -1033,7 +1039,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             hdr_y = style["header"]["y"]
             hdr_h = style["header"]["height"]
             hdr_mid_y = hdr_y + hdr_h // 2
-            title_box = (112, hdr_y + 12, 460, hdr_y + hdr_h - 12)
+            title_box = (124, hdr_y + 12, 472, hdr_y + hdr_h - 12)
             counter_box = (cw - 112 - 110, hdr_y + 12, cw - 110, hdr_y + hdr_h - 12)
 
             samples = {}
@@ -1044,8 +1050,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                     "-frames:v", "1", out_png,
                 ], check=True)
                 im = Image.open(out_png)
-                # Inset gold spine remains fixed at x=88..94 across the entire slideleft transition.
-                for sx in (89, 91, 93):
+                for sx in (101, 103, 105):
                     px = im.getpixel((sx, hdr_mid_y))
                     self.assertGreater(px[0], 200, f"{label} spine at x={sx} moved: {px}")
                     self.assertGreater(px[1], 150, f"{label} spine at x={sx} moved: {px}")

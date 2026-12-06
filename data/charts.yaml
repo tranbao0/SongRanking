@@ -4,6 +4,10 @@
 # published_within_days: optional; keep only songs released within the last N days before ranking.
 # latest_release_date_only: optional; keep only songs on the newest eligible release date.
 #   A song takes its release date from its earliest upload.
+# target_date_only: optional; keep only songs whose earliest upload matches the target
+#   calendar date (defaults to today; returns empty when no qualifying songs dropped).
+# empty_slate: optional; true renders the zero-release Short slate when a vertical_stack
+#   chart returns no songs for its target date.
 # ranked: optional; true (default) computes ranks, movement, peaks, and badges.
 #   false treats the chart as an ordered list without rank movement, peaks, or badges.
 # required_video_kinds: optional list of video kinds (mv, live_clip, audio,
@@ -56,7 +60,8 @@
   genre: kpop
   metric: cumulative
   window_days: null
-  latest_release_date_only: true
+  target_date_only: true
+  empty_slate: true
   ranked: false
   description_links: true
   required_video_kinds: [mv, live_clip]

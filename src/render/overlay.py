@@ -1019,12 +1019,15 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
     date_str = normalize_text(header_date or "").strip()
-    counter_text = (
-        f"{int(item_index)} / {int(total_items)}"
-        if (item_index is not None and total_items is not None and int(total_items) > 0)
-        else ""
-    )
-    if not header or (not title_str and not date_str and not counter_text):
+    if (
+        item_index is not None
+        and total_items is not None
+        and (int(total_items) > 0 or (int(item_index) == 0 and int(total_items) == 0))
+    ):
+        resolved_counter = f"{int(item_index)} / {int(total_items)}"
+    else:
+        resolved_counter = ""
+    if not header or (not title_str and not date_str and not resolved_counter):
         return img
 
     hy = int(header.get("y", 365))
@@ -1074,19 +1077,22 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
 
     tmp_draw = ImageDraw.Draw(strip)
     counter_font = _font(fb, int(header.get("counter_fontsize", 30)))
-    counter_w, counter_h = _measure(tmp_draw, counter_font, counter_text)[2:] if counter_text else (0, 0)
-    if counter_text:
-        total_n = int(total_items)
-        n_digits = max(len(str(total_n)), len(str(int(item_index))))
-        # Reserve the widest possible counter for this total so title fit,
-        # divider, and date stay 0-px invariant across 1 / N .. N / N.
-        max_counter_w = max(
-            counter_w,
-            *(
-                _text_w(tmp_draw, counter_font, f"{digit * n_digits} / {total_n}")
-                for digit in "0123456789"
-            ),
-        )
+    counter_w, counter_h = _measure(tmp_draw, counter_font, resolved_counter)[2:] if resolved_counter else (0, 0)
+    if resolved_counter:
+        if total_items is not None and int(total_items) > 0:
+            total_n = int(total_items)
+            n_digits = max(len(str(total_n)), len(str(int(item_index))))
+            # Reserve the widest possible counter for this total so title fit,
+            # divider, and date stay 0-px invariant across 1 / N .. N / N.
+            max_counter_w = max(
+                counter_w,
+                *(
+                    _text_w(tmp_draw, counter_font, f"{digit * n_digits} / {total_n}")
+                    for digit in "0123456789"
+                ),
+            )
+        else:
+            max_counter_w = counter_w
         counter_reserve = max_counter_w + 24
     else:
         counter_reserve = 0
@@ -1137,13 +1143,13 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
         _draw_text(fg_draw, cursor_x, dy, date_str, date_font,
                    _rgba(header.get("date_color", [255, 199, 46])))
 
-    if counter_text:
+    if resolved_counter:
         counter_x = right_x - counter_w
         counter_y = cy - counter_h / 2.0
         counter_color = _rgba(header.get("counter_color", [220, 223, 235]))
         _draw_text(sh_draw, counter_x + shadow_off[0], counter_y + shadow_off[1],
-                   counter_text, counter_font, text_shadow_rgba)
-        _draw_text(fg_draw, counter_x, counter_y, counter_text, counter_font, counter_color)
+                   resolved_counter, counter_font, text_shadow_rgba)
+        _draw_text(fg_draw, counter_x, counter_y, resolved_counter, counter_font, counter_color)
 
     strip.alpha_composite(sh_layer, (0, 0))
     strip.alpha_composite(fg_layer, (0, 0))
@@ -1152,7 +1158,9 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
 
 
 def _build_vertical_bar_layers(style, *, title, artist, release_date,
-                               item_index=None, total_items=None):
+                               item_index=None, total_items=None,
+                               subtitle=None, meta_text=None,
+                               title_fontsize=None, subtitle_fontsize=None):
     """
     Build the lower-third bar layers for `vertical_stack` (9:16 Shorts) layouts
     using the same backdrop+spine / content split as landscape mode so the
@@ -1234,14 +1242,17 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
 
     title_font, display_title = _fit_line_text(
         tmp_draw, fb, title, max_w,
-        int(t_cfg.get("fontsize", 54)),
+        int(title_fontsize) if title_fontsize is not None else int(t_cfg.get("fontsize", 54)),
         int(t_cfg.get("min_fontsize", 28)),
     )
-    artist_norm = normalize_text(artist).strip()
-    artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
+    if subtitle is not None:
+        artist_raw = normalize_text(str(subtitle)).strip()
+    else:
+        artist_norm = normalize_text(artist).strip()
+        artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
     artist_font, display_artist = _fit_line_text(
         tmp_draw, fb, artist_raw, max_w,
-        int(t_cfg.get("artist_fontsize", 34)),
+        int(subtitle_fontsize) if subtitle_fontsize is not None else int(t_cfg.get("artist_fontsize", 34)),
         int(t_cfg.get("artist_min_fontsize", 22)),
     )
 
@@ -1258,7 +1269,10 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     )
     meta_font = _font(fb, meta_size)
     counter_w, counter_h = _measure(tmp_draw, meta_font, counter_text)[2:] if counter_text else (0, 0)
-    released_raw = f"RELEASED: {normalize_text(str(release_date))}"
+    if meta_text is not None:
+        released_raw = normalize_text(str(meta_text)).strip()
+    else:
+        released_raw = f"RELEASED: {normalize_text(str(release_date))}"
     released_max_w = max(1, max_w - (counter_w + 16 if counter_text else 0))
     released_font, display_released = _fit_line_text(
         tmp_draw, fb, released_raw, released_max_w, meta_size, max(14, meta_size - 10),

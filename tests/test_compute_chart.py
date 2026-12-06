@@ -1392,13 +1392,20 @@ class ComputeChartTest(unittest.TestCase):
         self._snapshot("today_excl", 0, 50000)
         self.conn.commit()
 
+        latest_def = self._define(
+            metric="cumulative",
+            latest_release_date_only=True,
+            required_video_kinds=["mv", "live_clip"],
+            min_unconfirmed_distributor_views=2000,
+            limit=6,
+        )
         captured = []
-        with mock.patch.object(
+        with latest_def, mock.patch.object(
             charts.snapshot,
             "take_snapshot",
             side_effect=lambda video_ids=None: captured.extend(video_ids or []),
         ):
-            results = charts.compute_chart("kpop_released_today")
+            results = charts.compute_chart("t")
 
         self.assertEqual([r["id"] for r in results], ["yest_ok"])
         self.assertIn("yest_ok", captured)
@@ -1416,12 +1423,12 @@ class ComputeChartTest(unittest.TestCase):
         self.conn.commit()
 
         captured.clear()
-        with mock.patch.object(
+        with latest_def, mock.patch.object(
             charts.snapshot,
             "take_snapshot",
             side_effect=lambda video_ids=None: captured.extend(video_ids or []),
         ):
-            results_today = charts.compute_chart("kpop_released_today")
+            results_today = charts.compute_chart("t")
 
         self.assertEqual([r["id"] for r in results_today], ["today_ok"])
         self.assertNotIn("yest_ok", captured)
@@ -1478,12 +1485,19 @@ class ComputeChartTest(unittest.TestCase):
             verified_calls.append(list(urls))
             return {u: responses[u] for u in urls if u in responses}
 
-        with mock.patch.object(
+        latest_def = self._define(
+            metric="cumulative",
+            latest_release_date_only=True,
+            required_video_kinds=["mv", "live_clip"],
+            min_unconfirmed_distributor_views=2000,
+            limit=6,
+        )
+        with latest_def, mock.patch.object(
             charts.snapshot,
             "take_snapshot",
             side_effect=lambda video_ids=None: refreshed.extend(video_ids or []),
         ), mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
-            results = charts.compute_chart("kpop_released_today", verify_live=True)
+            results = charts.compute_chart("t", verify_live=True)
 
         self.assertEqual([r["id"] for r in results], ["yest_live"])
         self.assertIn("yest_live", refreshed)
@@ -1513,9 +1527,9 @@ class ComputeChartTest(unittest.TestCase):
         }
         verified_calls.clear()
 
-        with mock.patch.object(charts.snapshot, "take_snapshot"), \
+        with latest_def, mock.patch.object(charts.snapshot, "take_snapshot"), \
              mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=fake_fetch):
-            results_today = charts.compute_chart("kpop_released_today", verify_live=True)
+            results_today = charts.compute_chart("t", verify_live=True)
 
         self.assertEqual([r["id"] for r in results_today], ["today_clean"])
         self.assertEqual(
