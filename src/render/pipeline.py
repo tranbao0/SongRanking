@@ -770,6 +770,45 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
+        if not vertical_stack:
+            thumbnail_path = os.path.join(clips_dir, "thumbnail.jpg")
+            try:
+                if os.path.exists(thumbnail_path):
+                    os.remove(thumbnail_path)
+            except OSError:
+                pass
+            try:
+                from render.thumbnail import DEFAULT_FONT_PATH, generate_chart_thumbnail
+                from shared.youtube_api import extract_video_id
+
+                clip_paths_by_id = {}
+                for song in surviving:
+                    raw_path = raw_by_rank.get(song["rank"])
+                    if not raw_path:
+                        continue
+                    url = song.get("url") or ""
+                    vid = extract_video_id(url) if url else ""
+                    if vid:
+                        clip_paths_by_id[vid] = raw_path
+                    if url:
+                        clip_paths_by_id[url] = raw_path
+                generate_chart_thumbnail(
+                    surviving,
+                    thumbnail_path,
+                    chart_name=chart_name or run_slug,
+                    clip_paths=clip_paths_by_id,
+                    allow_remote=not offline,
+                    font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
+                )
+                print(f"Thumbnail saved -> {thumbnail_path}\n")
+            except Exception as exc:
+                try:
+                    if os.path.exists(thumbnail_path):
+                        os.remove(thumbnail_path)
+                except OSError:
+                    pass
+                print(f"WARNING - Thumbnail generation failed: {exc}\n")
+
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
                        track_title_cleanup=bool(chart_name))
         print(f"Updated {csv_path} for next run.\n")

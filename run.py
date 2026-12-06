@@ -33,7 +33,9 @@ Usage:
   python run.py pull                      # rebuild the local working copy from the data repo's current state
   python run.py push                      # publish the local working copy's current state to the data repo
 
+  python run.py thumbnail --chart kpop_new_week                       # build a 1280x720 YouTube thumbnail from a chart CSV
   python run.py upload video.mp4 --title "..."                        # upload an MP4 to YouTube
+  python run.py upload video.mp4 --title "..." --thumbnail thumb.jpg  # upload an MP4 and custom thumbnail to YouTube
   python run.py upload video.mp4 --title "..." --tracklist-csv ... --dry-run  # preview validated metadata and chapters
 
 Only `sync`, `pull`, and `push` reach the data repo; every other command
@@ -182,6 +184,16 @@ def main():
     commands.add_parser("pull")
     commands.add_parser("push")
 
+    thumb = commands.add_parser("thumbnail")
+    thumb.add_argument("--chart", metavar="CHART_NAME", required=True,
+                       help="Chart name (e.g. kpop_new_week, kpop_alltime)")
+    thumb.add_argument("--csv", metavar="CSV_PATH",
+                       help="Chart CSV path (default: data/charts/<chart>.csv)")
+    thumb.add_argument("--output", metavar="JPG_PATH",
+                       help="Output JPEG path (default: assets/clips/<chart>/thumbnail.jpg)")
+    thumb.add_argument("--no-remote", action="store_true",
+                       help="Skip fetching the official YouTube thumbnail and use local clips only")
+
     upload = commands.add_parser("upload")
     upload.add_argument("video", metavar="MP4", help="Video file path")
     upload.add_argument("--title", metavar="TEXT", required=True, help="Video title")
@@ -195,10 +207,33 @@ def main():
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
                         help="YouTube privacy status (default: unlisted)")
     upload.add_argument("--publish-at", metavar="ISO8601", help="Publish time in ISO 8601 with a time zone")
+    upload.add_argument("--thumbnail", metavar="PATH", help="Custom thumbnail image (.jpg, .jpeg, or .png, <= 2 MB)")
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
     upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
 
     args = parser.parse_args()
+
+    if args.command == "thumbnail":
+        from render import thumbnail as thumbnail_mod
+
+        csv_path = Path(args.csv) if args.csv else (config.CHARTS_DIR / f"{args.chart}.csv")
+        output_path = Path(args.output) if args.output else (config.CLIPS_DIR / args.chart / "thumbnail.jpg")
+        try:
+            saved = thumbnail_mod.generate_chart_thumbnail_from_csv(
+                csv_path,
+                output_path,
+                chart_name=args.chart,
+                allow_remote=not args.no_remote,
+            )
+        except ValueError as e:
+            thumb.error(str(e))
+        except FileNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        size_kb = saved.stat().st_size / 1024.0
+        print(f"Thumbnail saved -> {saved} ({size_kb:.1f} KB)")
+        return
 
     if args.command == "upload":
         from shared import youtube_upload
@@ -215,6 +250,7 @@ def main():
                 category_id=args.category_id,
                 privacy=args.privacy,
                 publish_at=args.publish_at,
+                thumbnail_path=args.thumbnail,
                 dry_run=args.dry_run,
                 client_secret_path=args.client_secret,
             )
