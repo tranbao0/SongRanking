@@ -17,6 +17,7 @@ from render.chart_state import (
     songs_from_csv,
 )
 from shared import config, shutdown
+from shared.title_cleaner import format_bilingual_name, has_uncleaned_metadata
 
 _DEFAULT_START = "00:01:00"
 _DEFAULT_END   = "00:01:15"
@@ -135,6 +136,13 @@ def _load_offline(csv_path, limit, label, active_only=False):
     offline-render code path instead of two that could drift apart.
     """
     songs = songs_from_csv(csv_path)
+    for song in songs:
+        if (
+            song.get("title_cleaned") == "true"
+            and not has_uncleaned_metadata(song.get("title", ""), song.get("artist", ""))
+        ):
+            song["title"] = format_bilingual_name(song.get("title", ""), is_title=True)
+            song["artist"] = format_bilingual_name(song.get("artist", ""), is_title=False)
     if active_only:
         songs = [s for s in songs if (s.get("rank") or "").strip()]
         songs.sort(key=lambda s: int(s["rank"]))
@@ -174,8 +182,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     if chart_name:
         from charts import compute_chart, load_definition
-        from shared.title_cleaner import clean_titles as clean_titles_fn
-        from shared.title_cleaner import needs_latin_name
+        from shared.title_cleaner import (
+            clean_titles as clean_titles_fn,
+            needs_latin_name,
+        )
         csv_path = config.CHARTS_DIR / f"{chart_name}.csv"
         os.makedirs(os.path.dirname(csv_path), exist_ok=True)
         definition = load_definition(chart_name)
@@ -218,16 +228,20 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 for song in songs:
                     cached = cached_rows.get(song["url"])
                     if cached:
-                        missing_name = (
-                            needs_latin_name(cached["title"])
-                            or needs_latin_name(cached["artist"], is_title=False)
-                        )
-                        was_cleaned = cached["title_cleaned"] == "true"
-                        if was_cleaned or missing_name:
-                            song["title"], song["artist"] = cached["title"], cached["artist"]
-                        if was_cleaned and not missing_name:
-                            song["title_cleaned"] = "true"
-                            continue
+                        dirty_metadata = has_uncleaned_metadata(cached["title"], cached["artist"])
+                        if not dirty_metadata:
+                            cached_title = format_bilingual_name(cached["title"], is_title=True)
+                            cached_artist = format_bilingual_name(cached["artist"], is_title=False)
+                            missing_name = (
+                                needs_latin_name(cached_title)
+                                or needs_latin_name(cached_artist, is_title=False)
+                            )
+                            was_cleaned = cached["title_cleaned"] == "true"
+                            if was_cleaned or missing_name:
+                                song["title"], song["artist"] = cached_title, cached_artist
+                            if was_cleaned and not missing_name:
+                                song["title_cleaned"] = "true"
+                                continue
                     pending_cleanup.append(song)
 
                 if pending_cleanup:

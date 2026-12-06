@@ -138,7 +138,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
                     writer.writerow(("1", "널", "이소라", self.results[0]["url"], "1", *cleaned))
                     writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", *cleaned))
                 self.gemini.reset_mock(side_effect=True)
-                self.gemini.return_value = json.dumps([{"title": "널 (Neol)", "artist": "이소라 (Lee Sora)"}])
+                self.gemini.return_value = json.dumps([{"title": "Neol (널)", "artist": "Lee Sora (이소라)"}])
 
                 rows, _ = self.run_chart()
 
@@ -146,12 +146,13 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 prompt = self.gemini.call_args.args[0]
                 self.assertIn("title: 널 | artist: 이소라", prompt)
                 self.assertNotIn("title: [MV] Second |", prompt)
-                self.assertEqual(rows, [("널 (Neol)", "이소라 (Lee Sora)", "true"),
+                self.assertEqual(rows, [("Neol (널)", "Lee Sora (이소라)", "true"),
                                         ("Shadows", "WENDY", "true")])
 
     def test_cached_title_with_tags_survives_failed_cleanup_and_is_retried(self):
         title = "딴소리 (feat. 안신애)"
         artist = "김동률 (Kim Dong Ryul)"
+        formatted_artist = "Kim Dong Ryul (김동률)"
         with self.csv_path.open("w", newline="", encoding="utf-8") as state:
             writer = csv.writer(state)
             writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
@@ -175,25 +176,427 @@ class ChartTitleCleanupTest(unittest.TestCase):
 
                 if available:
                     self.gemini.assert_called_once()
-                    self.assertIn(f"title: {title} | artist: {artist}", self.gemini.call_args.args[0])
+                    self.assertIn(f"title: {title} | artist: {formatted_artist}", self.gemini.call_args.args[0])
                 else:
                     self.gemini.assert_not_called()
-                self.assertEqual(rows, [(title, artist, "false"), ("Shadows", "WENDY", "true")])
+                self.assertEqual(rows, [(title, formatted_artist, "false"), ("Shadows", "WENDY", "true")])
                 self.assert_raw_title_warning(output, 1)
 
     def test_cleanup_without_a_latin_name_warns_and_retries(self):
         self.gemini.side_effect = None
         self.gemini.return_value = json.dumps([
-            {"title": "널 (Neol)", "artist": "이소라"},
+            {"title": "Neol (널)", "artist": "이소라"},
             {"title": "Shadows", "artist": "WENDY"},
         ])
 
         rows, output = self.run_chart()
-        self.assertEqual(rows, [("널 (Neol)", "이소라", "false"), ("Shadows", "WENDY", "true")])
+        self.assertEqual(rows, [("Neol (널)", "이소라", "false"), ("Shadows", "WENDY", "true")])
         self.assert_raw_title_warning(output, 1)
 
         self.gemini.reset_mock()
-        self.gemini.return_value = json.dumps([{"title": "널 (Neol)", "artist": "이소라 (Lee Sora)"}])
+        self.gemini.return_value = json.dumps([{"title": "Neol (널)", "artist": "Lee Sora (이소라)"}])
         rows, _ = self.run_chart()
         self.gemini.assert_called_once()
-        self.assertEqual(rows, [("널 (Neol)", "이소라 (Lee Sora)", "true"), ("Shadows", "WENDY", "true")])
+        self.assertEqual(rows, [("Neol (널)", "Lee Sora (이소라)", "true"), ("Shadows", "WENDY", "true")])
+
+    def test_dirty_cached_rows_use_fresh_representative_metadata_for_cleanup(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=hmE9f-TEutc",
+                "title": "BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV",
+                "uploader": "BTS",
+                "views": 300,
+                "release_year": 2016,
+                "release_date": "2016.10.09",
+                "years_on_chart": 11,
+                "months_on_chart": 120,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
+                "title": '"Soda Pop" Official Song Clip | KPop Demon Hunters',
+                "uploader": "Sony Animation",
+                "views": 200,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official MV | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                    writer = csv.writer(state)
+                    headers = ("rank", "title", "artist", "url", "peak")
+                    cleaned = () if legacy else ("true",)
+                    writer.writerow(headers if legacy else (*headers, "title_cleaned"))
+                    writer.writerow((
+                        "1",
+                        "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+                        "HYBE LABELS",
+                        fresh_results[0]["url"],
+                        "1",
+                        *cleaned,
+                    ))
+                    writer.writerow((
+                        "2",
+                        '"Soda Pop" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+                        "HUNTR/X - Golden (pinned video only)",
+                        fresh_results[1]["url"],
+                        "2",
+                        *cleaned,
+                    ))
+                    writer.writerow((
+                        "3",
+                        "Golden",
+                        "HUNTR/X",
+                        fresh_results[2]["url"],
+                        "3",
+                        *cleaned,
+                    ))
+
+                self.gemini.reset_mock(side_effect=True)
+                self.gemini.return_value = json.dumps([
+                    {"title": "피 땀 눈물 (Blood Sweat & Tears)", "artist": "BTS (방탄소년단)"},
+                    {"title": "Soda Pop", "artist": "Saja Boys"},
+                ])
+
+                rows, _ = self.run_chart()
+
+                self.gemini.assert_called_once()
+                entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+                self.assertIn(
+                    "title: BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV | artist: BTS",
+                    entries_text,
+                )
+                self.assertIn(
+                    'title: "Soda Pop" Official Song Clip | KPop Demon Hunters | artist: Sony Animation',
+                    entries_text,
+                )
+                self.assertNotIn("[CHOREOGRAPHY]", entries_text)
+                self.assertNotIn("HYBE LABELS", entries_text)
+                self.assertNotIn("(pinned video only)", entries_text)
+                self.assertNotIn("Golden", entries_text)
+                self.assertEqual(
+                    rows,
+                    [
+                        ("Blood Sweat & Tears (피 땀 눈물)", "BTS (방탄소년단)", "true"),
+                        ("Soda Pop", "Saja Boys", "true"),
+                        ("Golden", "HUNTR/X", "true"),
+                    ],
+                )
+
+    def test_dirty_cached_row_keeps_fresh_representative_when_cleanup_fails_or_stays_dirty(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=hmE9f-TEutc",
+                "title": "BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV",
+                "uploader": "BTS",
+                "views": 300,
+                "release_year": 2016,
+                "release_date": "2016.10.09",
+                "years_on_chart": 11,
+                "months_on_chart": 120,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official MV | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+
+        cases = (
+            ("gemini_unavailable", False, None),
+            ("gemini_empty_reply", True, None),
+            (
+                "gemini_dirty_reply",
+                True,
+                json.dumps([{"title": "피 땀 눈물 (Blood Sweat & Tears) Official MV", "artist": "HYBE LABELS"}]),
+            ),
+            (
+                "gemini_shared_label_reply",
+                True,
+                json.dumps([{"title": "피 땀 눈물 (Blood Sweat & Tears)", "artist": "Cube Entertainment"}]),
+            ),
+            (
+                "gemini_studio_label_reply",
+                True,
+                json.dumps([{"title": "Golden", "artist": "Sony Pictures Animation"}]),
+            ),
+        )
+        for label, available, reply in cases:
+            with self.subTest(case=label):
+                with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                    writer = csv.writer(state)
+                    writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+                    writer.writerow((
+                        "1",
+                        "[CHOREOGRAPHY] BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Dance Practice",
+                        "HYBE LABELS",
+                        fresh_results[0]["url"],
+                        "1",
+                        "true",
+                    ))
+                    writer.writerow(("2", "Golden", "HUNTR/X", fresh_results[1]["url"], "2", "true"))
+
+                self.available.return_value = available
+                self.gemini.reset_mock(side_effect=True)
+                self.gemini.return_value = reply
+
+                rows, output = self.run_chart()
+
+                self.assertEqual(
+                    rows,
+                    [
+                        ("BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV", "BTS", "false"),
+                        ("Golden", "HUNTR/X", "true"),
+                    ],
+                )
+                self.assert_raw_title_warning(output, 1)
+
+    def test_cached_row_with_shared_label_uploader_is_not_reused(self):
+        fresh_results = [
+            {
+                "url": "https://www.youtube.com/watch?v=crybaby0001",
+                "title": "신지훈 (Shin Ji Hoon) - 울보 (Crybaby) Official MV",
+                "uploader": "Cube Entertainment",
+                "views": 300,
+                "release_year": 2014,
+                "release_date": "2014.05.22",
+                "years_on_chart": 13,
+                "months_on_chart": 150,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
+                "title": '"Golden" Official Lyric Video | KPop Demon Hunters | Sony Animation',
+                "uploader": "Sony Pictures Animation",
+                "views": 200,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+            {
+                "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
+                "title": '"Soda Pop" Official Song Clip | KPop Demon Hunters',
+                "uploader": "Sony Pictures Animation",
+                "views": 100,
+                "release_year": 2025,
+                "release_date": "2025.06.23",
+                "years_on_chart": 2,
+                "months_on_chart": 18,
+            },
+        ]
+        self.compute.return_value = fresh_results
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "울보 (Crybaby)", "Cube Entertainment", fresh_results[0]["url"], "1", "true"))
+            writer.writerow(("2", "Golden", "Sony Pictures Animation", fresh_results[1]["url"], "2", "true"))
+            writer.writerow(("3", "Soda Pop", "Saja Boys", fresh_results[2]["url"], "3", "true"))
+
+        self.gemini.reset_mock(side_effect=True)
+        self.gemini.return_value = json.dumps([
+            {"title": "울보 (Crybaby)", "artist": "신지훈 (Shin Ji Hoon)"},
+            {"title": "Golden", "artist": "HUNTR/X"},
+        ])
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_called_once()
+        entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+        self.assertIn("신지훈 (Shin Ji Hoon) - 울보 (Crybaby) Official MV", entries_text)
+        self.assertIn('"Golden" Official Lyric Video | KPop Demon Hunters | Sony Animation', entries_text)
+        self.assertNotIn("Soda Pop", entries_text)
+        self.assertEqual(
+            rows,
+            [
+                ("Crybaby (울보)", "Shin Ji Hoon (신지훈)", "true"),
+                ("Golden", "HUNTR/X", "true"),
+                ("Soda Pop", "Saja Boys", "true"),
+            ],
+        )
+
+    def test_cached_bilingual_rows_normalize_without_gemini_calls(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "널 (Neol)", "이소라 (Lee So-ra)", self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "At Last, Love(비로소 사랑)", "J_ust(그_냥)", self.results[1]["url"], "2", "true"))
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(
+            rows,
+            [
+                ("Neol (널)", "Lee So-ra (이소라)", "true"),
+                ("At Last, Love (비로소 사랑)", "J_ust (그_냥)", "true"),
+            ],
+        )
+
+    def test_cached_mid_string_title_tags_normalize_without_gemini_calls(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "흰눈 (2027) (White Snow)", "이소라 (Lee So-ra)", self.results[0]["url"], "1", "true"))
+            writer.writerow((
+                "2",
+                "Boy With Luv (feat. Halsey) (작은 것들을 위한 시)",
+                "BTS (방탄소년단)",
+                self.results[1]["url"],
+                "2",
+                "true",
+            ))
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(
+            rows,
+            [
+                ("White Snow (흰눈) (2027)", "Lee So-ra (이소라)", "true"),
+                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS (방탄소년단)", "true"),
+            ],
+        )
+
+    def test_cached_leading_and_bracket_title_tags_normalize_and_queue_missing_latin(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "[2027] 흰눈 (White Snow)", "이소라 (Lee So-ra)", self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "(2027) 흰눈 (White Snow)", "BTS (방탄소년단)", self.results[1]["url"], "2", "true"))
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(
+            rows,
+            [
+                ("White Snow (흰눈) [2027]", "Lee So-ra (이소라)", "true"),
+                ("White Snow (흰눈) (2027)", "BTS (방탄소년단)", "true"),
+            ],
+        )
+
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "흰눈 [feat. Halsey]", "Artist", self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "[2027] 흰눈", "Artist", self.results[1]["url"], "2", "true"))
+
+        self.gemini.reset_mock(side_effect=True)
+        self.gemini.return_value = json.dumps([
+            {"title": "White Snow (흰눈) [feat. Halsey]", "artist": "Artist"},
+            {"title": "White Snow (흰눈) [2027]", "artist": "Artist"},
+        ])
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_called_once()
+        entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+        self.assertIn("title: 흰눈 [feat. Halsey] | artist: Artist", entries_text)
+        self.assertIn("title: 흰눈 [2027] | artist: Artist", entries_text)
+        self.assertEqual(
+            rows,
+            [
+                ("White Snow (흰눈) [feat. Halsey]", "Artist", "true"),
+                ("White Snow (흰눈) [2027]", "Artist", "true"),
+            ],
+        )
+
+    def test_cached_reuse_survives_non_utf8_channel_yaml_files(self):
+        self.addCleanup(title_cleaner._load_known_groups.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            channels_dir = Path(tmp)
+            (channels_dir / "kpop_aliases.yaml").write_bytes("- artist: BadEncoding\n".encode("utf-16"))
+            (channels_dir / "kpop_manual.yaml").write_bytes(
+                "- channel_id: UC_bad\n  display_name: BadManual\n".encode("utf-16")
+            )
+            with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+                writer = csv.writer(state)
+                writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+                writer.writerow(("1", "널 (Neol)", "방탄소년단 (BTS)", self.results[0]["url"], "1", "true"))
+                writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", "true"))
+
+            with mock.patch.object(config, "CHANNELS_DIR", channels_dir):
+                title_cleaner._load_known_groups.cache_clear()
+                rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(
+            rows,
+            [
+                ("Neol (널)", "BTS (방탄소년단)", "true"),
+                ("Shadows", "WENDY", "true"),
+            ],
+        )
+
+    def test_cached_member_with_group_tag_is_sent_for_cleanup(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "Like You", "서다현 (tripleS)", self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", "true"))
+
+        self.gemini.reset_mock(side_effect=True)
+        self.gemini.return_value = json.dumps([{"title": "Like You", "artist": "Seo Dahyun (서다현) (tripleS)"}])
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_called_once()
+        entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+        self.assertIn("title: Like You | artist: 서다현 (tripleS)", entries_text)
+        self.assertNotIn("Shadows", entries_text)
+        self.assertEqual(
+            rows,
+            [
+                ("Like You", "Seo Dahyun (서다현) (tripleS)", "true"),
+                ("Shadows", "WENDY", "true"),
+            ],
+        )
+
+    def test_load_offline_normalizes_clean_rows_and_leaves_uncleaned_or_dirty_rows(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "last_views", "release_date", "title_cleaned"))
+            writer.writerow(("1", "널 (Neol)", "이소라 (Lee So-ra)", "https://www.youtube.com/watch?v=1", "1", "100", "2024.01.01", "true"))
+            writer.writerow(("2", "At Last, Love(비로소 사랑)", "J_ust(그_냥)", "https://www.youtube.com/watch?v=2", "2", "90", "2024.01.01", "true"))
+            writer.writerow(("3", "널 (Neol)", "이소라 (Lee So-ra)", "https://www.youtube.com/watch?v=3", "3", "80", "2024.01.01", "false"))
+            writer.writerow(("4", "피 땀 눈물 (Blood Sweat & Tears) Official MV", "HYBE LABELS", "https://www.youtube.com/watch?v=4", "4", "70", "2024.01.01", "true"))
+            writer.writerow(("5", "흰눈 (2027) (White Snow)", "이소라 (Lee So-ra)", "https://www.youtube.com/watch?v=5", "5", "60", "2024.01.01", "true"))
+            writer.writerow(("6", "Boy With Luv (feat. Halsey) (작은 것들을 위한 시)", "BTS (방탄소년단)", "https://www.youtube.com/watch?v=6", "6", "50", "2024.01.01", "true"))
+            writer.writerow(("7", "[2027] 흰눈 (White Snow)", "이소라 (Lee So-ra)", "https://www.youtube.com/watch?v=7", "7", "40", "2024.01.01", "true"))
+            writer.writerow(("8", "(2027) 흰눈 (White Snow)", "BTS (방탄소년단)", "https://www.youtube.com/watch?v=8", "8", "30", "2024.01.01", "true"))
+
+        songs = pipeline._load_offline(self.csv_path, limit=None, label="songs")
+
+        self.assertEqual(
+            [(s["title"], s["artist"]) for s in songs],
+            [
+                ("Neol (널)", "Lee So-ra (이소라)"),
+                ("At Last, Love (비로소 사랑)", "J_ust (그_냥)"),
+                ("널 (Neol)", "이소라 (Lee So-ra)"),
+                ("피 땀 눈물 (Blood Sweat & Tears) Official MV", "HYBE LABELS"),
+                ("White Snow (흰눈) (2027)", "Lee So-ra (이소라)"),
+                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS (방탄소년단)"),
+                ("White Snow (흰눈) [2027]", "Lee So-ra (이소라)"),
+                ("White Snow (흰눈) (2027)", "BTS (방탄소년단)"),
+            ],
+        )
