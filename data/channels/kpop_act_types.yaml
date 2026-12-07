@@ -108,6 +108,7 @@ channels:
 
 acts:
   # Fictional and pinned acts
+  "HUNTR/X": girl_group
   "Saja Boys": boy_group
   "K/DA": girl_group
 
@@ -115,7 +116,7 @@ acts:
   "Xdinary Heroes": boy_group
   "GIRLSET": girl_group
   "dodree": girl_group
-  "ADP": coed_group
+  "ALLDAY PROJECT": coed_group
 
   # Co-ed groups
   "KARD": coed_group
@@ -181,3 +182,202 @@ acts:
   "N.O.M (Nature Of Man)": boy_group
   "Purfles": girl_group
   "ENHYPEN": boy_group
+
+  # Shared-label acts, subunits, and stage names without standalone channels
+  "KATSEYE": girl_group
+  "VCHA": girl_group
+  "S.E.S.": girl_group
+  "The Grace": girl_group
+  "SVT LEADERS": boy_group
+  "BOYFRIEND": boy_group
+  "SS501": boy_group
+  "H.O.T.": boy_group
+  "TRAX": boy_group
+  "BOY STORY": boy_group
+  "NELL": boy_group
+  "WayV-TEN&YANGYANG": boy_group
+  "SMTOWN": coed_group
+  "S.M. THE BALLAD": coed_group
+  "YOUNIQUE UNIT": coed_group
+  "HYO": female_solo
+  "SOYEON": female_solo
+  "AMBER": female_solo
+  "TIFFANY": female_solo
+  "YOONA": female_solo
+  "SEOHYUN": female_solo
+  "SULLI": female_solo
+  "Baek A Yeon": female_solo
+  "Yerin Baek": female_solo
+  "Moon Byul": female_solo
+  "SUZY": female_solo
+  "Seori": female_solo
+  "Hoody": female_solo
+  "GISELLE": female_solo
+  "Jeongyeon": female_solo
+  "조유진": female_solo
+  "Jinsil": female_solo
+  "UNCHILD": female_solo
+  "Henry": male_solo
+  "KYUHYUN": male_solo
+  "U-KNOW": male_solo
+  "MAX CHANGMIN": male_solo
+  "RYEOWOOK": male_solo
+  "ZHOUMI": male_solo
+  "JUN. K": male_solo
+  "K.will": male_solo
+  "Crush": male_solo
+  "Mad Clown": male_solo
+  "JunggiGo": male_solo
+  "Verbal Jint": male_solo
+  "GRAY": male_solo
+  "Loco": male_solo
+  "Raiden": male_solo
+  "Changmo": male_solo
+  "정일훈": male_solo
+  "Young K": male_solo
+  "Simon Dominic": male_solo
+  "JENO": male_solo
+  "YANGYANG": male_solo
+  "HENDERY": male_solo
+  "JEONGHAN": male_solo
+  "WONWOO": male_solo
+  "희철": male_solo
+  "민경훈": male_solo
+  "임슬옹": male_solo
+  "디어": male_solo
+  "기리보이": male_solo
+  "개코": male_solo
+  "박효신": male_solo
+  "적재": male_solo
+  "페퍼톤스": boy_group
+  "긱스 릴보이": male_solo
+  "10CM": male_solo
+  "Sam Kim": male_solo
+  "Dvwn": male_solo
+
+  # Recurring external collaborators in tracked songs
+  "Bruno Mars": male_solo
+  "Halsey": female_solo
+  "Selena Gomez": female_solo
+  "Latto": female_solo
+  "The Weeknd": male_solo
+  "Lily-Rose Depp": female_solo
+  "Coldplay": boy_group
+  "Dua Lipa": female_solo
+  "Becky G": female_solo
+  "Jack Harlow": male_solo
+  "Snoop Dogg": male_solo
+  "Lauv": male_solo
+  "Nile Rodgers": male_solo
+  "Madison Beer": female_solo
+  "Lexie Liu": female_solo
+  "Jaira Burns": female_solo
+  "Seraphine": female_solo
+  "DJ Snake": male_solo
+  "Ozuna": male_solo
+  "Megan Thee Stallion": female_solo
+  "ROSALÍA": female_solo
+  "Doechii": female_solo
+  "Doja Cat": female_solo
+  "RAYE": female_solo
+  "ZAYN": male_solo
+  "Anitta": female_solo
+  "Anderson .Paak": male_solo
+  "Charlie Puth": male_solo
+  "GloRilla": female_solo
+  "Ummet Ozcan": male_solo
+  "Sia": female_solo
+  "스트릿 우먼 파이터": girl_group
+
+aliases:
+  # Canonical spelling unification for act classification
+  "ENHYPEN": ["Enhypens", "엔하이픈"]
+  "LUMINOUS": ["Luminous (group)", "루미너스"]
+  "BBGIRLS": ["BB Girls", "브브걸"]
+  "I-dle": ["(G)I-DLE", "(여자)아이들", "아이들"]
+  "Fromis 9": ["fromis_9", "프로미스나인"]
+  "Girls' Generation": ["GIRLS GENERATION", "소녀시대"]
+  "Nowz": ["NOWADAYS", "나우어데이즈"]
+  "TO1":
+    match: ["TOO"]
+    performer_only: true
+  "N.O.M": ["N.O.M (Nature Of Man)"]
+  "AMBER": ["Amber Liu"]
+  "Henry": ["Henry Lau"]
+  "KYUHYUN": ["Cho Kyuhyun"]
+  "RYEOWOOK": ["Kim Ryeowook"]
+  "SUZY": ["Bae Suzy"]
+  "YOONA": ["Lim Yoona"]
+  "HYO": ["Kim Hyo-yeon"]
+  "Highlight":
+    match: ["BEAST", "비스트"]
+    performer_only: true
+  "G-Dragon":
+    match: ["GD"]
+    performer_only: true
+  "AKMU": ["Akdong Musician", "악뮤", "악동뮤지션"]
+  "Bolbbalgan4": ["BOL4", "볼빨간사춘기"]
+  "Jay Park": ["박재범"]
+  "Soyou": ["소유"]
+  "Eric Nam": ["에릭남"]
+  "Taeyeon": ["태연"]
+  "Lee Hi": ["이하이"]
+  "Wendy": ["웬디"]
+  "Kwon Jin Ah": ["권진아"]
+  "Lee Jin Ah": ["이진아"]
+  "Jung Seung Hwan": ["정승환"]
+  "IU": ["아이유"]
+  "Lee Young Ji": ["이영지"]
+  "Changmo": ["창모"]
+  "Shin Yong Jae": ["신용재"]
+  "Choi Ye-na": ["YENA", "최예나"]
+  "The New Six": ["TNX"]
+  "Jae Park": ["eaJ"]
+  "Ha Hyeon-sang": ["Ha Hyun Sang", "하현상"]
+  "Chonnasorn Sajakul": ["SORN"]
+  "Choi Young-jae": ["Youngjae", "영재"]
+  "Kim Yu-gyeom": ["YUGYEOM", "유겸"]
+  "Park Ye-eun": ["HA:TFELT", "핫펠트"]
+  "Park Junhee": ["JUNHEE"]
+  "Byun Baek-hyun": ["백현"]
+  "Chungha": ["청하"]
+  "Baek A Yeon": ["백아연"]
+  "MeloMance": ["멜로망스"]
+  "KIM SEJEONG": ["SEJEONG", "세정"]
+  "Plave": ["플레이브"]
+
+  # Soloist members releasing on group channels
+  "NAYEON": {anchor: "Twice", act_type: female_solo}
+  "JIHYO": {anchor: "Twice", act_type: female_solo}
+  "TZUYU": {anchor: "Twice", act_type: female_solo}
+  "CHAEYOUNG": {anchor: "Twice", act_type: female_solo}
+  "YUNA": {anchor: "Itzy", act_type: female_solo}
+  "YEJI": {anchor: "Itzy", act_type: female_solo}
+  "RYUJIN": {anchor: "Itzy", act_type: female_solo}
+  "CHAERYEONG": {anchor: "Itzy", act_type: female_solo}
+  "CHANYEOL": {anchor: "EXO", act_type: male_solo}
+  "SEHUN": {anchor: "EXO", act_type: male_solo}
+  "SUHO": {anchor: "EXO", act_type: male_solo}
+  "XIUMIN": {anchor: "EXO", act_type: male_solo}
+  "TAEMIN": {anchor: "SHINee", act_type: male_solo}
+  "KEY": {anchor: "SHINee", act_type: male_solo, match: ["KEY 키", "KEY キー"]}
+  "MINHO": {anchor: "SHINee", act_type: male_solo}
+  "ONEW": {anchor: "SHINee", act_type: male_solo}
+  "JONGHYUN": {anchor: "SHINee", act_type: male_solo}
+  "SEULGI": {anchor: "Red Velvet", act_type: female_solo}
+  "JOY": {anchor: "Red Velvet", act_type: female_solo, match: ["JOY 조이", "조이"]}
+  "TAEYONG": {anchor: "NCT", act_type: male_solo}
+  "DOYOUNG": {anchor: "NCT", act_type: male_solo, match: ["DOYOUNG", "도영"]}
+  "JAEHYUN": {anchor: "NCT", act_type: male_solo, match: ["JAEHYUN", "재현"]}
+  "MARK": {anchor: "NCT", act_type: male_solo, match: ["MARK 마크"]}
+  "TEN": {anchor: "NCT", act_type: male_solo, match: ["TEN 텐", "TEN テン"]}
+  "HAECHAN": {anchor: "NCT", act_type: male_solo}
+  "YUTA": {anchor: "NCT", act_type: male_solo}
+  "RM": {anchor: "BTS", act_type: male_solo}
+  "Jin": {anchor: "BTS", act_type: male_solo, match: ["진 (Jin)", "Jin (진)"]}
+  "j-hope": {anchor: "BTS", act_type: male_solo, match: ["j-hope", "제이홉"]}
+  "Jung Kook": {anchor: "BTS", act_type: male_solo, match: ["Jung Kook", "Jungkook", "정국"]}
+  "Jimin": {anchor: "BTS", act_type: male_solo, match: ["지민 (Jimin)", "지민(Jimin)", "Jimin (지민)", "Jimin(지민)"]}
+  "SUGA": {anchor: "BTS", act_type: male_solo, match: ["SUGA", "슈가"]}
+  "Agust D": {anchor: "BTS", act_type: male_solo}
+  "V": {anchor: "BTS", act_type: male_solo, performer_only: true, match: ["V", "뷔"]}

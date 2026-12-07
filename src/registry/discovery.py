@@ -191,6 +191,46 @@ def act_type_overrides(genre: str) -> dict[str, dict[str, str]]:
     }
 
 
+def act_classifier_aliases(genre: str) -> list[tuple[str, str | None, tuple[str, ...], bool, str | None]]:
+    """Load classifier-only spelling and member-act aliases from `<genre>_act_types.yaml`."""
+    path = CHANNELS_DIR / f"{genre}_act_types.yaml"
+    raw_aliases = _load_yaml_dict(path).get("aliases")
+    if raw_aliases is None:
+        return []
+    if not isinstance(raw_aliases, dict):
+        raise ValueError(f"Expected mapping for 'aliases' in {path}")
+    entries: list[tuple[str, str | None, tuple[str, ...], bool, str | None]] = []
+    for raw_canon, spec in raw_aliases.items():
+        canon = str(raw_canon).strip()
+        if not canon:
+            continue
+        if isinstance(spec, list):
+            anchor = None
+            terms = tuple(str(t).strip() for t in spec if str(t).strip())
+            performer_only = False
+            act_type = None
+        elif isinstance(spec, dict):
+            raw_anchor = spec.get("anchor")
+            anchor = str(raw_anchor).strip() or None if raw_anchor is not None else None
+            raw_match = spec.get("match")
+            if raw_match is None:
+                terms = (canon,)
+            else:
+                terms = tuple(str(t).strip() for t in raw_match if str(t).strip())
+            performer_only = bool(spec.get("performer_only"))
+            raw_act_type = spec.get("act_type")
+            act_type = (
+                db.validate_act_type(str(raw_act_type).strip())
+                if raw_act_type is not None
+                else None
+            )
+        else:
+            raise ValueError(f"Invalid alias spec for {canon!r} in 'aliases' ({path})")
+        if terms:
+            entries.append((canon, anchor, terms, performer_only, act_type))
+    return entries
+
+
 def sync_act_types(conn, genre: str = "kpop", *, force: bool = False) -> dict[str, int]:
     """
     Backfill channels.act_type for one genre from curated overrides and
