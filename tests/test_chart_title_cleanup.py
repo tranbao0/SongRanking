@@ -71,6 +71,27 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.assertEqual(lines, [f"WARNING - Title cleanup left raw titles for {count} song(s)."],
                          msg=output)
 
+    def test_interrupted_render_reuses_cleaned_titles_without_advancing_chart_history(self):
+        self.csv_path.write_text(
+            "rank,last_rank,last_views,peak,views_baseline,title,artist,url,title_cleaned\n"
+            f"1,1,100,1,90,First,Artist,{self.results[0]['url']},true\n",
+            encoding="utf-8",
+        )
+        original = self.csv_path.read_bytes()
+        self.results[0]["views"] = 200
+        pipeline.concatenate_clips.side_effect = RuntimeError("concat boom")
+        with self.assertRaisesRegex(RuntimeError, "concat boom"):
+            self.run_chart()
+        self.gemini.assert_called_once()
+        self.assertEqual(self.csv_path.read_bytes(), original)
+
+        self.gemini.reset_mock()
+        pipeline.concatenate_clips.side_effect = None
+        rows, _ = self.run_chart()
+        self.gemini.assert_not_called()
+        self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
+        self.assertFalse((Path(pipeline.CLIPS_DIR) / "test" / ".pending_titles.json").exists())
+
     def test_failed_chunk_is_saved_and_only_that_song_is_retried(self):
         def fail_second(prompt, **kwargs):
             if "title: [MV] Second |" in prompt:

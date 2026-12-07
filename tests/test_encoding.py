@@ -12,6 +12,7 @@ No test here spawns ffprobe - _probe_duration is always patched.
 
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from unittest import mock
 import subprocess
 import tempfile
@@ -19,6 +20,7 @@ import tempfile
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
 from render import encoding
+from .test_audio_seams import _HAS_FFMPEG, _count_video_frames, _decode_mono_pcm, _find_level_dips
 
 
 class CachedDurationTest(unittest.TestCase):
@@ -805,6 +807,11 @@ class EncodeSongSinglePassTest(unittest.TestCase):
 class TransitionAndAssemblyCmdTest(unittest.TestCase):
     """Guards video-only transitions and continuous-audio assembly graph construction."""
 
+    VIDEO_FILTER = (
+        "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,setsar=1[vout]"
+    )
+
     def test_transition_cmd_is_video_only(self):
         with mock.patch.object(encoding, "_cached_duration", return_value=15.0):
             cmd = encoding._build_transition_cmd(
@@ -830,20 +837,19 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
         )
         self.assertEqual(video_pieces, ["seg0.mp4", "t01.mp4", "seg1.mp4", "t12.mp4", "seg2.mp4"])
         self.assertNotIn("atempo", graph)
-        self.assertIn("concat=n=5:v=1:a=0[vout]", graph)
-        # Raw inputs start at index 5 (after the 5 video pieces).
+        self.assertIn(self.VIDEO_FILTER, graph)
         self.assertIn(
-            "[5:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "[1:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a0]",
             graph,
         )
         self.assertIn(
-            "[6:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "[2:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a1]",
             graph,
         )
         self.assertIn(
-            "[7:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "[3:a]aresample=48000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             "apad,atrim=start_sample=0:end_sample=288000,asetpts=PTS-STARTPTS[a2]",
             graph,
         )
@@ -860,6 +866,9 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
             cw=1920, ch=1080, fps=30,
         )
         self.assertEqual(video_pieces, ["seg0.mp4", "seg1.mp4"])
+        self.assertIn(self.VIDEO_FILTER, graph)
+        self.assertIn("[1:a]aresample", graph)
+        self.assertIn("[2:a]aresample", graph)
         # 5 ms at 48 kHz = 240 samples; song 0 extends by 240, song 1 starts at 0.6s (28800).
         self.assertIn("atrim=start_sample=0:end_sample=160240", graph)
         self.assertIn("atrim=start_sample=28800:end_sample=188800", graph)
@@ -872,6 +881,8 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
             cw=1920, ch=1080, fps=30,
         )
         self.assertEqual(video_pieces, ["seg0.mp4"])
+        self.assertIn(self.VIDEO_FILTER, graph)
+        self.assertIn("[1:a]aresample", graph)
         self.assertNotIn("acrossfade", graph)
         self.assertIn("atrim=start_sample=0:end_sample=192000,asetpts=PTS-STARTPTS[aout]", graph)
 
@@ -885,6 +896,88 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     encoding.concatenate_clips(songs, output_path=out, cw=320, ch=180, fps=30)
             self.assertFalse(encoding.os.path.exists(script))
+            self.assertFalse(Path(f"{out}.vconcat.txt").exists())
+
+    def test_concatenate_clips_bounds_cli_length_and_cleans_up_for_205_songs(self):
+        for fail_batch in (False, True):
+            with self.subTest(fail_batch=fail_batch), tempfile.TemporaryDirectory() as tmpdir:
+                out = f"{tmpdir}/final.mp4"
+                prefix = "path with spaces " + "x" * 100
+                songs = [
+                    encoding.SongPiece(f"{prefix}/seg{i}.mp4", f"{prefix}/raw{i}.mp4", 0.0, 0.0,
+                                       transition_after=f"{prefix}/trans{i}.mp4")
+                    for i in range(205)
+                ]
+                commands = []
+
+                def run_ffmpeg(build_cmd, codec, args, label):
+                    cmd = build_cmd(codec, *args)
+                    commands.append(cmd)
+                    self.assertLess(len(subprocess.list2cmdline(cmd)), 8000)
+                    self.assertLessEqual(cmd.count("-i"), 33)
+                    if cmd[-1].endswith(".wav"):
+                        self.assertIsNone(codec)
+                        self.assertIn("pcm_f32le", cmd)
+                        self.assertIn("-rf64", cmd)
+                        Path(cmd[-1]).touch()
+                        if fail_batch and len(commands) == 2:
+                            raise RuntimeError("batch failed")
+                    else:
+                        self.assertEqual(cmd.count("-i"), 2)
+                        self.assertEqual(cmd[1:6], ["-f", "concat", "-safe", "0", "-i"])
+                        lines = Path(cmd[6]).read_text(encoding="utf-8").splitlines()
+                        self.assertEqual(lines[0], "ffconcat version 1.0")
+                        self.assertEqual(sum(line.startswith("file ") for line in lines), 409)
+
+                with mock.patch.object(encoding, "_probe_frame_count", return_value=30), \
+                     mock.patch.object(encoding, "_run_ffmpeg", side_effect=run_ffmpeg):
+                    if fail_batch:
+                        with self.assertRaisesRegex(RuntimeError, "batch failed"):
+                            encoding.concatenate_clips(songs, output_path=out, codec="h264_nvenc")
+                    else:
+                        encoding.concatenate_clips(songs, output_path=out, codec="h264_nvenc")
+                self.assertEqual(len(commands), 2 if fail_batch else 9)
+                self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
+    @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg and ffprobe are required")
+    def test_batched_concat_matches_single_pass_with_utf8_apostrophe_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            songs = []
+            transition = f"{tmpdir}/transition.mp4"
+            for i in range(5):
+                rate, sr = ("24000/1001", 44100) if i % 2 else ("30", 48000)
+                raw = f"{tmpdir}/raw{i}.mp4"
+                seg = f"{tmpdir}/seg_강남_it's rank{i}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=96x64:r={rate}:d=2",
+                    "-f", "lavfi", "-i", f"anoisesrc=seed={i}:r={sr}:d=2",
+                    "-c:v", "libx264", "-c:a", "aac", raw,
+                ], check=True)
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-i", raw, "-vf", "fps=30",
+                    "-an", "-frames:v", "31", "-c:v", "libx264", seg,
+                ], check=True)
+                songs.append(encoding.SongPiece(
+                    seg, raw, 0.0 if i == 0 else 0.1, 0.1,
+                    transition_after=None if i == 1 else transition,
+                ))
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-i", songs[0].video_path,
+                "-frames:v", "3", "-c:v", "libx264", transition,
+            ], check=True)
+
+            sample_counts = []
+            for batch_size in (2, 32):
+                final = f"{tmpdir}/final_{batch_size}.mp4"
+                encoding.concatenate_clips(songs, output_path=final, cw=96, ch=64, fps=30,
+                                           fade_in_duration=0.4, _audio_batch_size=batch_size)
+                self.assertEqual(_count_video_frames(final), 164)
+                sr, samples = _decode_mono_pcm(final, f"{tmpdir}/decoded_{batch_size}.wav")
+                self.assertEqual(_find_level_dips(samples[sr // 2:], sr), [])
+                self.assertLessEqual(abs(len(samples) - 164 * (sr // 30)), 1024)
+                sample_counts.append(len(samples))
+            self.assertEqual(sample_counts[0], sample_counts[1])
+            self.assertEqual(list(Path(tmpdir).glob("final_*.mp4.*")), [])
 
     def test_encode_song_and_transition_cap_20s_raw_clip_to_max_duration(self):
         style = {
