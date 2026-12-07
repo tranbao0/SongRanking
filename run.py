@@ -14,6 +14,7 @@ Usage:
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
   python run.py sync-act-types            # backfill channel act types from overrides and Wikidata
   python run.py sync-act-types --genre kpop --force  # re-fetch Wikidata act types for one genre
+  python run.py audit-acts                # audit song act-type classification coverage (read-only)
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
 
@@ -169,6 +170,20 @@ def main():
         "--force",
         action="store_true",
         help="Re-fetch Wikidata act types even for channels that already have one.",
+    )
+
+    audit_acts = commands.add_parser("audit-acts")
+    audit_acts.add_argument(
+        "--genre",
+        action="append",
+        metavar="GENRE",
+        help="Genre to audit. Repeat for several genres. Defaults to all active genres.",
+    )
+    audit_acts.add_argument(
+        "--sample",
+        type=int,
+        default=20,
+        help="Max unresolved shared-channel songs to list per genre (default: 20).",
     )
 
     chart = commands.add_parser("chart")
@@ -449,6 +464,27 @@ def main():
                     f"{stats['from_overrides']} from overrides)"
                 )
         _print_push_reminder(changed)
+        return
+
+    if args.command == "audit-acts":
+        import sqlite3
+        from contextlib import closing
+        from registry import act_classifier, db
+
+        db_path = db.LOCAL_WORKING_DB_PATH
+        if not db_path.exists():
+            print(f"Error: Registry DB not found at {db_path}", file=sys.stderr)
+            sys.exit(1)
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            results = act_classifier.audit_acts(
+                conn,
+                genres=args.genre,
+                sample_limit=args.sample,
+            )
+        print(act_classifier.format_audit_report(results))
+        if any(stats.get("status") != "ok" for stats in results.values()):
+            sys.exit(1)
         return
 
     if args.command == "decouple":
