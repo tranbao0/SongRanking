@@ -309,7 +309,12 @@ class ManualChannelFlagsTest(unittest.TestCase):
             },
         ]
         with mock.patch.object(db, "get_connection", return_value=self.conn), \
-             mock.patch.object(discovery.wikidata, "discover_channels", return_value=wikidata_rows):
+             mock.patch.object(discovery.wikidata, "discover_channels", return_value=wikidata_rows), \
+             mock.patch.object(
+                 discovery.wikidata,
+                 "fetch_act_types",
+                 return_value={"Q13580495": "boy_group", "Q26707663": "female_solo"},
+             ):
             discovery.sync_channels(["kpop"])
 
         rows = {

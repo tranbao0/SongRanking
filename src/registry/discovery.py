@@ -44,6 +44,16 @@ def _load_yaml_list(path: Path) -> list:
         return yaml.safe_load(f) or []
 
 
+def _load_yaml_dict(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a YAML mapping in {path}")
+    return data
+
+
 def _manual_channels(genre: str) -> list[dict]:
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual.yaml")
     return [
@@ -152,6 +162,92 @@ def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...], bool]]:
             if name and terms:
                 aliases.append((name, artist, terms, performer_only))
     return aliases
+
+
+def _validated_act_type_map(raw_map, section: str, path: Path) -> dict[str, str]:
+    if raw_map is None:
+        return {}
+    if not isinstance(raw_map, dict):
+        raise ValueError(f"Expected mapping for {section!r} in {path}")
+    result: dict[str, str] = {}
+    for key, value in raw_map.items():
+        clean_key = str(key).strip()
+        if not clean_key:
+            continue
+        validated = db.validate_act_type(str(value).strip() if value is not None else None)
+        if validated is None:
+            raise ValueError(f"Null act_type for {clean_key!r} in {section!r} ({path})")
+        result[clean_key] = validated
+    return result
+
+
+def act_type_overrides(genre: str) -> dict[str, dict[str, str]]:
+    """Load and validate curated channel and act overrides from `<genre>_act_types.yaml`."""
+    path = CHANNELS_DIR / f"{genre}_act_types.yaml"
+    data = _load_yaml_dict(path)
+    return {
+        "channels": _validated_act_type_map(data.get("channels"), "channels", path),
+        "acts": _validated_act_type_map(data.get("acts"), "acts", path),
+    }
+
+
+def sync_act_types(conn, genre: str = "kpop", *, force: bool = False) -> dict[str, int]:
+    """
+    Backfill channels.act_type for one genre from curated overrides and
+    Wikidata wbgetentities. Curated YAML overrides always win over Wikidata.
+
+    Unless force=True, only channels with source_ref IS NOT NULL and
+    act_type IS NULL (and without a curated override) are queried from
+    Wikidata. Operates in the caller's transaction.
+    """
+    overrides = act_type_overrides(genre)
+    channel_overrides = overrides["channels"]
+    act_overrides = {name.lower(): act_type for name, act_type in overrides["acts"].items()}
+
+    rows = conn.execute(
+        "SELECT channel_id, display_name, source_ref, act_type, is_shared "
+        "FROM channels WHERE genre = ? ORDER BY channel_id",
+        (genre,),
+    ).fetchall()
+
+    override_updates: list[tuple[str, str]] = []
+    wikidata_candidates: list[tuple[str, str, str | None]] = []
+
+    for row in rows:
+        channel_id = row["channel_id"]
+        current = row["act_type"]
+        override = channel_overrides.get(channel_id)
+        if override is None and not row["is_shared"]:
+            override = act_overrides.get((row["display_name"] or "").strip().lower())
+        if override is not None:
+            if override != current:
+                override_updates.append((channel_id, override))
+            continue
+        source_ref = (row["source_ref"] or "").strip()
+        if source_ref and (force or current is None):
+            wikidata_candidates.append((channel_id, source_ref, current))
+
+    if override_updates:
+        db.set_channel_act_types(conn, override_updates)
+
+    qids_to_fetch = list(dict.fromkeys(qid for _, qid, _ in wikidata_candidates))
+    wikidata_types = wikidata.fetch_act_types(qids_to_fetch) if qids_to_fetch else {}
+
+    wikidata_updates: list[tuple[str, str]] = []
+    for channel_id, source_ref, current in wikidata_candidates:
+        resolved = wikidata_types.get(source_ref)
+        if resolved is not None and resolved != current:
+            wikidata_updates.append((channel_id, resolved))
+
+    if wikidata_updates:
+        db.set_channel_act_types(conn, wikidata_updates)
+
+    return {
+        "updated": len(override_updates) + len(wikidata_updates),
+        "from_wikidata": len(wikidata_updates),
+        "from_overrides": len(override_updates),
+        "queried_qids": len(qids_to_fetch),
+    }
 
 
 def manual_videos(genre: str) -> list[dict]:
@@ -342,6 +438,11 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                 """,
                 rows,
             )
+            conn.commit()
+            try:
+                sync_act_types(conn, genre=genre)
+            except requests.RequestException as e:
+                print(f"  [discovery] {genre}: Wikidata act_type lookup failed ({e}), keeping overrides only")
             conn.commit()
             counts[genre] = len(channels)
     finally:

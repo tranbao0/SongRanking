@@ -13,11 +13,14 @@ requirement is the genre tag itself.
 import random
 import re
 import time
+from collections.abc import Iterable
 from datetime import date
 
 import requests
 
 SPARQL_ENDPOINT = "https://query.wikidata.org/sparql"
+WIKIDATA_API_ENDPOINT = "https://www.wikidata.org/w/api.php"
+_WBGETENTITIES_BATCH_SIZE = 50
 
 # A transient blip (timeout, connection reset, a 5xx) shouldn't cost an
 # entire sync's channel discovery for every genre - see discover_channels.
@@ -45,9 +48,14 @@ SELECT ?artist ?artistLabel ?youtubeChannel WHERE {{
 
 # Wikidata's usage policy asks for a descriptive User-Agent identifying the
 # tool and a contact point, rather than a generic client string.
+_USER_AGENT = "SongRankingBot/1.0 (https://github.com/tranbao0/SongRanking)"
 _HEADERS = {
-    "User-Agent": "SongRankingBot/1.0 (https://github.com/tranbao0/SongRanking)",
+    "User-Agent": _USER_AGENT,
     "Accept": "application/sparql-results+json",
+}
+_API_HEADERS = {
+    "User-Agent": _USER_AGENT,
+    "Accept": "application/json",
 }
 
 GENRE_QIDS = {
@@ -61,6 +69,14 @@ _GENRE_ANCHORS = {
 }
 
 _QID_RE = re.compile(r"Q\d+$")
+_EXACT_QID_RE = re.compile(r"^Q\d+$")
+
+_HUMAN_QID = "Q5"
+_FEMALE_P21 = frozenset({"Q6581072", "Q1052281"})
+_MALE_P21 = frozenset({"Q6581097", "Q2449503"})
+_GIRL_GROUP_P31 = frozenset({"Q641066", "Q11446438", "Q109289221"})
+_BOY_GROUP_P31 = frozenset({"Q216337", "Q11578153"})
+_COED_GROUP_P31 = frozenset({"Q28503947"})
 
 
 def _query_bindings(query: str) -> list[dict]:
@@ -144,3 +160,163 @@ def discover_channels(genre: str) -> list[dict]:
             "added_date":   date.today().isoformat(),
         })
     return channels
+
+
+def _claim_entity_ids(entity: dict, prop: str) -> list[str]:
+    """Extract non-deprecated entity QIDs from a Wikidata claims property."""
+    ids: list[str] = []
+    for statement in entity.get("claims", {}).get(prop, []):
+        if statement.get("rank") == "deprecated":
+            continue
+        value = statement.get("mainsnak", {}).get("datavalue", {}).get("value")
+        if isinstance(value, dict):
+            target_id = value.get("id")
+            if isinstance(target_id, str) and _EXACT_QID_RE.match(target_id):
+                ids.append(target_id)
+    return ids
+
+
+def _fetch_entities_batch(qids: list[str], *, timeout: int = 20) -> dict[str, dict]:
+    """Fetch claims for up to 50 Wikidata QIDs via wbgetentities with retry/backoff."""
+    last_exc: requests.RequestException | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            response = requests.get(
+                WIKIDATA_API_ENDPOINT,
+                params={
+                    "action": "wbgetentities",
+                    "ids": "|".join(qids),
+                    "props": "claims",
+                    "format": "json",
+                },
+                headers=_API_HEADERS,
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            raw_entities = response.json().get("entities", {})
+            entities: dict[str, dict] = {}
+            for key, ent in raw_entities.items():
+                if not isinstance(ent, dict):
+                    continue
+                entities[key] = ent
+                redirect_from = (ent.get("redirects") or {}).get("from")
+                if isinstance(redirect_from, str) and redirect_from:
+                    entities[redirect_from] = ent
+            return entities
+        except requests.RequestException as e:
+            last_exc = e
+            if attempt == _MAX_ATTEMPTS - 1:
+                break
+            delay = _BACKOFF_BASE * (2 ** attempt) + random.uniform(0, 1.0)
+            print(f"  [wikidata] wbgetentities failed ({e}) - retrying in {delay:.1f}s")
+            time.sleep(delay)
+    raise last_exc
+
+
+def _fetch_entities_chunked(qids: list[str], *, batch_size: int = _WBGETENTITIES_BATCH_SIZE) -> dict[str, dict]:
+    entities: dict[str, dict] = {}
+    for start in range(0, len(qids), batch_size):
+        chunk = qids[start:start + batch_size]
+        entities.update(_fetch_entities_batch(chunk))
+    return entities
+
+
+def _classify_gender_pair(has_female: bool, has_male: bool, *, solo: bool) -> str | None:
+    if solo:
+        if has_female and not has_male:
+            return "female_solo"
+        if has_male and not has_female:
+            return "male_solo"
+        return None
+    if has_female and has_male:
+        return "coed_group"
+    if has_female:
+        return "girl_group"
+    if has_male:
+        return "boy_group"
+    return None
+
+
+def fetch_act_types(
+    qids: Iterable[str],
+    *,
+    batch_size: int = _WBGETENTITIES_BATCH_SIZE,
+) -> dict[str, str]:
+    """
+    Classify Wikidata entity QIDs into act types via the Action API
+    (wbgetentities, up to 50 QIDs per request).
+
+    Humans (P31=Q5) resolve via P21 to female_solo / male_solo.
+    Groups resolve via P31, group-level P21, or member (P527) P21 genders
+    to girl_group / boy_group / coed_group. Unknown entities are omitted.
+    """
+    clean_qids = list(dict.fromkeys(
+        q.strip() for q in qids if isinstance(q, str) and _EXACT_QID_RE.match(q.strip())
+    ))
+    if not clean_qids:
+        return {}
+
+    entities = _fetch_entities_chunked(clean_qids, batch_size=batch_size)
+    classified: dict[str, str] = {}
+    pending_members: dict[str, list[str]] = {}
+
+    for qid in clean_qids:
+        ent = entities.get(qid)
+        if not ent or "missing" in ent:
+            continue
+        p31 = set(_claim_entity_ids(ent, "P31"))
+        p21 = set(_claim_entity_ids(ent, "P21"))
+
+        if _HUMAN_QID in p31:
+            act_type = _classify_gender_pair(bool(p21 & _FEMALE_P21), bool(p21 & _MALE_P21), solo=True)
+            if act_type:
+                classified[qid] = act_type
+            continue
+
+        if p31 & _COED_GROUP_P31:
+            classified[qid] = "coed_group"
+            continue
+        is_girl_p31 = bool(p31 & _GIRL_GROUP_P31)
+        is_boy_p31 = bool(p31 & _BOY_GROUP_P31)
+        if is_girl_p31 or is_boy_p31:
+            act_type = _classify_gender_pair(is_girl_p31, is_boy_p31, solo=False)
+            if act_type:
+                classified[qid] = act_type
+            continue
+
+        group_p21_type = _classify_gender_pair(bool(p21 & _FEMALE_P21), bool(p21 & _MALE_P21), solo=False)
+        if group_p21_type:
+            classified[qid] = group_p21_type
+            continue
+
+        members = _claim_entity_ids(ent, "P527")
+        if members:
+            pending_members[qid] = members
+
+    if pending_members:
+        missing_member_qids = list(dict.fromkeys(
+            member_qid
+            for member_qids in pending_members.values()
+            for member_qid in member_qids
+            if member_qid not in entities
+        ))
+        if missing_member_qids:
+            entities.update(_fetch_entities_chunked(missing_member_qids, batch_size=batch_size))
+
+        for qid, member_qids in pending_members.items():
+            has_female = False
+            has_male = False
+            for member_qid in member_qids:
+                member_ent = entities.get(member_qid)
+                if not member_ent or "missing" in member_ent:
+                    continue
+                member_p21 = set(_claim_entity_ids(member_ent, "P21"))
+                if member_p21 & _FEMALE_P21:
+                    has_female = True
+                if member_p21 & _MALE_P21:
+                    has_male = True
+            act_type = _classify_gender_pair(has_female, has_male, solo=False)
+            if act_type:
+                classified[qid] = act_type
+
+    return classified

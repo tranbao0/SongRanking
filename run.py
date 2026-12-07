@@ -12,6 +12,8 @@ Usage:
 
   python run.py sync                      # refresh channels/videos/view snapshots for active genres
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
+  python run.py sync-act-types            # backfill channel act types from overrides and Wikidata
+  python run.py sync-act-types --genre kpop --force  # re-fetch Wikidata act types for one genre
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
 
@@ -152,6 +154,19 @@ def main():
                       help="Only check uploads published on or after this date.")
     sync.add_argument("--no-ai", action="store_true", help="Disable Gemini grouping")
     sync.add_argument("--skip-audit", action="store_true", help="Skip the grouping audit after sync")
+
+    sync_act_types = commands.add_parser("sync-act-types")
+    sync_act_types.add_argument(
+        "--genre",
+        action="append",
+        metavar="GENRE",
+        help="Genre to backfill. Repeat for several genres. Defaults to all active genres.",
+    )
+    sync_act_types.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-fetch Wikidata act types even for channels that already have one.",
+    )
 
     chart = commands.add_parser("chart")
     chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
@@ -395,6 +410,33 @@ def main():
 
         print("Pushing updated registry to the data repo...")
         db.push_from_local()
+        return
+
+    if args.command == "sync-act-types":
+        from contextlib import closing
+        from registry import db, discovery
+
+        changed = False
+        with closing(db.get_connection()) as conn:
+            genres = args.genre
+            if not genres:
+                genres = [
+                    row[0]
+                    for row in conn.execute("SELECT DISTINCT genre FROM channels ORDER BY genre")
+                ]
+                if not genres:
+                    genres = discovery.KNOWN_GENRES
+            for genre in genres:
+                stats = discovery.sync_act_types(conn, genre=genre, force=args.force)
+                conn.commit()
+                if stats["updated"] > 0:
+                    changed = True
+                print(
+                    f"  {genre}: {stats['updated']} channel(s) updated "
+                    f"({stats['from_wikidata']} from Wikidata, "
+                    f"{stats['from_overrides']} from overrides)"
+                )
+        _print_push_reminder(changed)
         return
 
     if args.command == "decouple":

@@ -1,0 +1,189 @@
+# Authoritative act_type overrides for kpop channels and acts.
+#
+# Valid act_type values:
+#   girl_group | boy_group | coed_group | female_solo | male_solo
+#
+# Entries in `channels:` (by YouTube channel_id) and `acts:` (by display name)
+# override Wikidata classification during `sync-act-types` and `sync`.
+
+channels:
+  # Verified manual channels with explicit channel_id overrides
+  UCKOY4n0sv1pAPs5E4LxtSXQ: coed_group  # ALLDAY PROJECT
+  UCy3LUnp2XlCR4DSZm7gA75w: girl_group  # BBGIRLS
+  UCowiwt93gqGlNG4k5VDxO-w: girl_group  # MEOVV
+  UCFpb1KZtdQgjdbJJL4bvc7Q: girl_group  # cosmosy
+  UChXC6ok0LaZIpf-50SIFf0Q: girl_group  # ARTMS
+  UC-ZHt5Zgadfx-B1CM63Lqew: boy_group   # WayV
+  UCiZqWVAeChfqlom5ZPR3ZJA: boy_group   # NCT WISH
+  UCC4wzWbk_zdQNZstCwcfFLA: boy_group   # ALPHA DRIVE ONE
+  UC7yQCrSgQGyDUgJlPPOIm2g: boy_group   # FANTASY BOYS
+  UCNf1JFLCOec-SUhREgZaR6w: boy_group   # DRIPPIN
+  UCb7q-fXh21T-pq02dC9H3xg: boy_group   # ONE PACT
+  UCtWoyyWCfwCrBdEb07dcrJA: boy_group   # BDC
+  UCgsFFT6vJIxYgA0T5vHsPAg: boy_group   # ROMEO
+  UCZ9Q3vg-3pvZFJTe3rEFF_w: boy_group   # FIVE O ONE
+  UC12H1i5LInya8V8sEpjY2Bw: girl_group  # MAJORS
+  UC6-BgjsBa5R3PZQ_kZ8hKPg: female_solo # Lisa
+  UClOZoLNwJVdNzkEhzeevBSA: male_solo   # ZICO
+  UCaMhpehN8xNWkVJB3ZQY0qQ: male_solo   # WOODZ
+  UCJzd6hPg7Iz35SkBNzAjjWQ: male_solo   # J.Y.Park
+  UCRnoBo60_joBvIQCoAiNCqg: male_solo   # Yoon Jong Shin
+  UC5KDvE51c8EqBK8G3Lv-7-g: female_solo # Kwon Jin Ah
+  UCYqrMvzivB3xHHe2eoVrORw: female_solo # HYNN
+  UC3dJKwKxhR1Boz56EsI5PYQ: female_solo # Lee Young Ji
+  UCq5CDi36d6UPh_wlKl-0TUA: female_solo # KIM SEJEONG
+  UCnXuSso6ypX2NVrl8_2TwfQ: female_solo # HONG JIN YOUNG
+  UCZAdaUPmqlFfS0i29X9UAoA: female_solo # LYn
+  UCGn4NiJio-ELCUUBk17YOMw: female_solo # Solji
+  UC9N8C0XFvTCtBGUV2ik6Q3w: female_solo # JIYEON
+  UCkPp7r-2w3zzWa6Aa1CYnug: female_solo # Lim Kim
+  UCl9xXfV8RueurJOlwQaKizw: female_solo # SURAN
+  UCfxrNQQDxLhBoOeOZeUolbQ: female_solo # Kassy
+  UC1vXYaW1fjBrncwFoOqHaaQ: female_solo # Sunwoo Jung A
+  UCzEFonNtzg2oE74uqJKDApQ: female_solo # Lee Jin Ah
+  UCHUEJdHNh96Rk8_mLQkri4Q: female_solo # CIFIKA
+  UCTGHRzPc9w5viwOauVOSPSQ: female_solo # SLEEQ
+  UCcTq_itv43G05dGVydRTJew: female_solo # Rothy
+  UCDQn653rSpmBekf-P1gm8EA: female_solo # Jang Yoon Jeong
+  UC3IShu4cNLi7urogxpG61Fw: female_solo # Oak Joo Hyun
+  UCNbU5_rEMwaqy6PSXS1wiBA: female_solo # Nam Kyu Ri
+  UCgBc-YQjdgaF1RHeYREZaMg: female_solo # CHEEZE
+  UCVhrdMm7JREIT_WOYYlavoQ: female_solo # Jeon Yu Jin
+  UCCOOQW9ldHBOSSBOYHOaILg: female_solo # Jung Seo Joo
+  UCdjJRTPyex01MxLXmMgg3GQ: male_solo   # Jung Seung Hwan
+  UCvPKkNfyatun20bfcXegt1g: male_solo   # LEE MU JIN
+  UCyazYa-DPYe9QdUFKWl3k_w: male_solo   # HWANG MIN HYUN
+  UC479QvDxdZGOpAIaOn2iHvw: male_solo   # Hui
+  UC-_ZD87YYIciMCQY0CE0V5A: male_solo   # LEE JIN HYUK
+  UCYofk1TxHnC9Ip45n9252sw: male_solo   # BAE JIN YOUNG
+  UCroclEknT_Sqi1jLBp04GGg: male_solo   # PARK WOO JIN
+  UCCVv6tzWFPj3mcU1oyqOmOw: male_solo   # Jang Dong Woo
+  UCx-DWxF4t7o30pI0zsN0TQA: male_solo   # Jeong Jin Woon
+  UCzIVg9e2EfA5ZQ2rjbuRr8w: male_solo   # Im Se Jun
+  UCkonuVbwObwNclq5h1T160Q: male_solo   # Lee Eun Sang
+  UCkESNFwX4QMvnu53UpAA5Lg: male_solo   # WOO JIN YOUNG
+  UCrhgVHA_uAiT9BoGV9qRKvg: male_solo   # San E
+  UCTnTzaL_7heOCUs63ErMCUA: male_solo   # DINDIN
+  UCb4bVA5kBfTsZCLaN9iJqjQ: male_solo   # Defconn
+  UCI_33dy48k18Jsw9-fpZzwg: male_solo   # Loopy
+  UCsX7N6g3ykMc_VQ3bwEz2ew: male_solo   # nafla
+  UCEV6dkyK1yYDwqg44NsqnFQ: male_solo   # Paloalto
+  UCq_eSar3OM2JygE8F9oeCSw: male_solo   # John Park
+  UChhNzuTuJeWDeJFzDeW0hJw: male_solo   # NAUL
+  UCPw6aQ2w-4CDUzY7gY1JyAA: male_solo   # Shin Yong Jae
+  UCmO6AO8lvT2PZzND-DyfQOQ: male_solo   # Yim Jae Beum
+  UC00wMKeoF72UURd3WO9pZHw: male_solo   # Jang Min Ho
+  UCInYIznyqojL4rJc83pSJQA: male_solo   # PARK SEO JIN
+  UCC22ntk-SYWEMAT2QJ3LLCg: male_solo   # Son Tae Jin
+  UCa869mu2W9UvO1jYNnDyjqw: male_solo   # KIM MIN SEOK
+  UCLXdqjkDfQmhkBYStQNHElw: male_solo   # Kwak Jin Eon
+  UC7hJAdXkTLTjEPNjYK5wzbg: male_solo   # Yang Da Il
+  UCpVAQ0XOruoDl64x97LHAHA: male_solo   # Kim Feel
+  UCGCdG69Z-kLQeqPxBd2BwoQ: male_solo   # Han Dong Geun
+  UC2KmG_o7JZcPr052P87GdsQ: male_solo   # LEE SEUNG YOON
+  UCaqQ15FSc5U0WwsRqFoiKzw: male_solo   # Woody
+  UCPoPzBshJtQmG8j0ZSZQ4dw: male_solo   # Na Yoon Kwon
+  UCCIzIDF82D27jbmhKxPxORg: male_solo   # Yun min soo
+  UCWao59Yeik9qt4iLCJTf2cQ: male_solo   # 김조한
+  UC6U9-wPhGRBaefaAbTWDOBQ: male_solo   # Kwon In Ha
+  UCZ6QwNKVrc0SnK03R4BrbKA: male_solo   # Kim Hyun Chul
+  UCyuL_XQ-AtzXnpNf_hdmkhw: male_solo   # Jee Seok Jin
+  UCrLQ0ovys23H9xBV6U-Sd4A: male_solo   # JD1
+  UCwboqX3h8-dRFuwXyUM9hkA: male_solo   # Hong Dae kwang
+  UCK6NvK8fHhdaSa4XF4SPuSQ: male_solo   # JOONIL JUNG
+  UCViPwGre4ObPzs8kd54ZbpQ: male_solo   # KWON SOON IL
+  UC7Tmb1kkagU2AuwBZO5MbbA: male_solo   # Choi Nakta
+  UCCEq1D3qIPVqaYrnmTue8Bg: male_solo   # O.WHEN
+  UCV1IuUnyb7RXLwQtMWCN4Ag: male_solo   # So Soo Bin
+  UC7VgaZyvs5a-6-HuvT-1s7A: boy_group   # 2F
+  UC3OStY3Y0k8gVcbGdpj7zww: boy_group   # SWEET SORROW
+  UCMIUx2zV4VvZGyrt4CetTbA: boy_group   # JANNABI
+  UCfJUhjgK-m9iGiPwRJezM_Q: boy_group   # Buzz
+  UC1tye6jspCFToSnV37LAVSg: boy_group   # Eluphant
+  UCqqOWfMOiLuxn5MZVCWQTVw: coed_group  # Urban Zakapa
+  UCyPwyuEZLmXJXa0M24-Sh6Q: coed_group  # Jaurim
+  UCD2RROBx9kIgD1viivBRk2Q: coed_group  # Broccoli you too
+  UCArLZtok93cO5R9RI4_Y5Jw: boy_group   # Enhypens (ENHYPEN)
+  UCB-w1qXuClYVjJV49lVothw: girl_group  # HUNTR/X
+
+acts:
+  # Fictional and pinned acts
+  "HUNTR/X": girl_group
+  "Saja Boys": boy_group
+  "K/DA": girl_group
+
+  # Shared-label and newly debuted acts
+  "Xdinary Heroes": boy_group
+  "GIRLSET": girl_group
+  "dodree": girl_group
+  "ALLDAY PROJECT": coed_group
+  "ADP": coed_group
+
+  # Co-ed groups
+  "KARD": coed_group
+  "AKMU": coed_group
+  "Koyote": coed_group
+  "SSAK3": coed_group
+  "Triple H": coed_group
+  "Trouble Maker": coed_group
+  "Urban Zakapa": coed_group
+  "Jaurim": coed_group
+  "Broccoli you too": coed_group
+  "Cherry Filter": coed_group
+  "Almeng": coed_group
+  "Sway": coed_group
+  "Synsnake": coed_group
+  "Clazziquai": coed_group
+  "CHECKMATE": coed_group
+
+  # Untagged Wikidata groups and duos
+  "Girls on Top": girl_group
+  "GOT the beat": girl_group
+  "Trendz": boy_group
+  "Blank2y": boy_group
+  "LIONESSES": boy_group
+  "SOLIA": girl_group
+  "8Turn": boy_group
+  "Queenz Eye": girl_group
+  "Xikers": boy_group
+  "Minimani": girl_group
+  "LALARY": girl_group
+  "Plave": boy_group
+  "Big O!cean": boy_group
+  "82Major": boy_group
+  "OAHSIS": girl_group
+  "Wink": girl_group
+  "Badvillain": girl_group
+  "Xlov": boy_group
+  "History": boy_group
+  "EVORYS": girl_group
+  "WAYF Boys": boy_group
+  "DASONI": girl_group
+  "Wings": girl_group
+  "iKon": boy_group
+  "Obroject": boy_group
+  "Up10tion": boy_group
+  "Girls Girls": girl_group
+  "NU'EST": boy_group
+  "Matilda": girl_group
+  "SF9": boy_group
+  "Bolbbalgan4": girl_group  # female duo (2016-2020), Ahn Ji-young solo since 2020
+  "Golden Child": boy_group
+  "Real Girls Project": girl_group
+  "MeloMance": boy_group
+  "MVP": boy_group
+  "The Rose": boy_group
+  "SeeYa": girl_group
+  "BtoB": boy_group
+  "2AM": boy_group
+  "A Train To Autumn": girl_group
+  "ONO GIRLZ": girl_group
+  "The Pink Lady": girl_group
+  "Monday Kiz": boy_group
+  "1Team": boy_group
+  "WEi": boy_group
+  "Bandage": boy_group
+  "N.O.M (Nature Of Man)": boy_group
+  "Purfles": girl_group
+  "Enhypens": boy_group
+  "ENHYPEN": boy_group
