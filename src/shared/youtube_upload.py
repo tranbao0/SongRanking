@@ -52,6 +52,62 @@ _MONTH_TITLE_ABBR = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
+_MONTH_TITLE_FULL = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+RANKED_DESCRIPTION_INTRO = (
+    "This chart ranks K-pop songs by total YouTube views across all official uploads "
+    "for each track. Each song's total combines its official music video, performance "
+    "video, dance practice, live clip, lyric video, and official audio from artist and "
+    "label channels. Official collaborations with international artists count when a "
+    "K-pop artist is credited on the track."
+)
+WEEKLY_NEW_RELEASES_INTRO = (
+    "This video highlights official K-pop music videos and live clips released during "
+    "this week. Use the timestamps and links below to watch each full release on its "
+    "official channel."
+)
+DAILY_SHORT_RELEASES_INTRO = (
+    "Official K-pop music videos and live clips released on this day. Use the links "
+    "below to watch each full release on its official channel."
+)
+
+
+def default_chart_title(
+    chart_name: str | None,
+    *,
+    active_count: int = 0,
+    target_date: date | str | None = None,
+) -> str | None:
+    """Return the default upload title for a chart when none is supplied."""
+    name = (chart_name or "").strip().lower()
+    if name == "kpop_alltime":
+        day = charts.parse_target_date(target_date)
+        month_year = f"{_MONTH_TITLE_FULL[day.month - 1]} {day.year}"
+        top_n = active_count if active_count > 0 else 200
+        return f"The ACTUAL Top {top_n} Most Viewed K-Pop Songs of All Time ({month_year})"
+    return None
+
+
+def default_chart_description_intro(
+    chart_name: str | None,
+    definition: dict | None = None,
+) -> str:
+    """Return the default opening description blurb for ranked, weekly, or daily charts."""
+    name = (chart_name or "").strip().lower()
+    ranked = True if definition is None else bool(definition.get("ranked", True))
+    has_links = bool(definition is not None and definition.get("description_links"))
+    if not ranked or has_links:
+        if name == "kpop_released_today" or (
+            definition is not None and str(definition.get("style") or "").strip().lower() == "style_shorts.json"
+        ):
+            return DAILY_SHORT_RELEASES_INTRO
+        return WEEKLY_NEW_RELEASES_INTRO
+    if name or definition is not None:
+        return RANKED_DESCRIPTION_INTRO
+    return ""
 
 
 def format_empty_release_date(target_date: date | str | None = None) -> str:
@@ -729,7 +785,7 @@ def build_tracklist_lines(
             label = artist or song_title
 
         if effective_ranked:
-            line = f"{ts} #{rank_num} {label}" if label else f"{ts} #{rank_num}"
+            line = f"{ts} {rank_num}. {label}" if label else f"{ts} {rank_num}."
         else:
             line = f"{ts} {label}" if label else ts
         link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
@@ -737,6 +793,19 @@ def build_tracklist_lines(
         cursor += max(0.0, clip_len - effective_overlap)
 
     return lines
+
+
+def _compact_ranked_tracklist_lines(
+    tracklist_lines: list[tuple[str, str | None]],
+) -> list[tuple[str, str | None]] | None:
+    """Shorten `ts <rank>. Artist - Title` lines to `ts <rank>.` when all entries are ranked."""
+    compact: list[tuple[str, str | None]] = []
+    for chapter, _ in tracklist_lines:
+        parts = chapter.split(" ", 2)
+        if len(parts) < 2 or not (parts[1].endswith(".") and parts[1][:-1].isdigit()):
+            return None
+        compact.append((f"{parts[0]} {parts[1]}", None))
+    return compact
 
 
 def compose_description(
@@ -753,33 +822,45 @@ def compose_description(
     if not tracklist_lines:
         return base_desc, 0, 0, 0
 
-    chapter_count = 0
-    separator_bytes = 2 if base_desc else 0
-    for chapter, _ in tracklist_lines:
-        chapter_bytes = separator_bytes + len(chapter.encode("utf-8"))
-        if chapter_bytes > remaining_bytes:
-            break
-        remaining_bytes -= chapter_bytes
-        chapter_count += 1
-        separator_bytes = 1
+    def _fit_lines(entries: list[tuple[str, str | None]]) -> tuple[str, int, int, int]:
+        rem = remaining_bytes
+        count = 0
+        sep = 2 if base_desc else 0
+        for chapter, _ in entries:
+            c_bytes = sep + len(chapter.encode("utf-8"))
+            if c_bytes > rem:
+                break
+            rem -= c_bytes
+            count += 1
+            sep = 1
 
-    truncated_chapters = len(tracklist_lines) - chapter_count
-    omitted_links = sum(link is not None for _, link in tracklist_lines)
-    lines = []
-    keep_links = truncated_chapters == 0
-    for chapter, link in tracklist_lines[:chapter_count]:
-        lines.append(chapter)
-        if keep_links and link is not None:
-            link_bytes = 1 + len(link.encode("utf-8"))
-            if link_bytes <= remaining_bytes:
-                lines.append(link)
-                remaining_bytes -= link_bytes
-                omitted_links -= 1
-            else:
-                keep_links = False
+        dropped_chapters = len(entries) - count
+        dropped_links = sum(link is not None for _, link in entries)
+        out_lines = []
+        keep_links = dropped_chapters == 0
+        for chapter, link in entries[:count]:
+            out_lines.append(chapter)
+            if keep_links and link is not None:
+                l_bytes = 1 + len(link.encode("utf-8"))
+                if l_bytes <= rem:
+                    out_lines.append(link)
+                    rem -= l_bytes
+                    dropped_links -= 1
+                else:
+                    keep_links = False
 
-    tracklist = "\n".join(lines)
-    final_desc = f"{base_desc}\n\n{tracklist}" if base_desc and lines else base_desc or tracklist
+        tracklist = "\n".join(out_lines)
+        final_text = f"{base_desc}\n\n{tracklist}" if base_desc and out_lines else base_desc or tracklist
+        return final_text, count, dropped_chapters, dropped_links
+
+    final_desc, chapter_count, truncated_chapters, omitted_links = _fit_lines(tracklist_lines)
+    has_links = any(link is not None for _, link in tracklist_lines)
+    if truncated_chapters > 0 and not has_links:
+        compact_entries = _compact_ranked_tracklist_lines(tracklist_lines)
+        if compact_entries is not None:
+            compact_desc, compact_count, compact_trunc, compact_omitted = _fit_lines(compact_entries)
+            if compact_count > chapter_count:
+                return compact_desc, compact_count, compact_trunc, compact_omitted
     return final_desc, chapter_count, truncated_chapters, omitted_links
 
 
@@ -799,7 +880,7 @@ def build_video_body(
     video_path: str | Path | None = None,
     intro_duration: float | None = None,
 ) -> tuple[dict, dict]:
-    _, definition = _resolve_chart_entry(tracklist_csv, chart_name)
+    resolved_chart_name, definition = _resolve_chart_entry(tracklist_csv, chart_name)
     target_day = charts.resolve_chart_target_date(
         definition or {}, target_date, allow_incomplete_date=allow_incomplete_date,
     )
@@ -827,6 +908,22 @@ def build_video_body(
             resolved_title = default_title
         if not resolved_description.strip():
             resolved_description = default_description
+    else:
+        if resolved_title is None or not str(resolved_title).strip():
+            inferred_title = default_chart_title(
+                resolved_chart_name or chart_name,
+                active_count=len(tracklist_lines or ()),
+                target_date=target_day,
+            )
+            if inferred_title:
+                resolved_title = inferred_title
+        if not resolved_description.strip() and tracklist_lines:
+            inferred_intro = default_chart_description_intro(
+                resolved_chart_name or chart_name,
+                definition,
+            )
+            if inferred_intro:
+                resolved_description = inferred_intro
 
     clean_title = validate_title(resolved_title or "")
     clean_tags = parse_tags(tags)

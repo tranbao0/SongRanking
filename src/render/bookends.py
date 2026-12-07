@@ -747,7 +747,7 @@ def build_intro_layers(
         min_badge_w = min(badge_max_w, int(round(0.225 * cw)))
         badge_w = min(badge_max_w, max(min_badge_w, ink_w + 2 * badge_pad_x))
         dd.rectangle([left_x, badge_y0, left_x + badge_w - 1, badge_y1 - 1], fill=(*GOLD, 255))
-        tx = left_x + badge_pad_x - dbx0
+        tx = left_x + (badge_w - ink_w) // 2 - dbx0
         ty = badge_y0 + (badge_h - ink_h) // 2 - dby0
         dd.text((tx, ty), date_text, font=date_font, fill=(*DARK_INK, 255))
 

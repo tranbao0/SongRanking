@@ -1435,7 +1435,7 @@ def _draw_slab_typography(
             (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w - 1, badge_y1 - 1),
             fill=(*GOLD, 255),
         )
-        text_x = TEXT_LEFT_X + badge_pad_x - dbx0
+        text_x = TEXT_LEFT_X + (badge_w - ink_w) // 2 - dbx0
         text_y = badge_y0 + (badge_h - ink_h) // 2 - dby0
         draw.text((text_x, text_y), date_text, font=date_font, fill=(*DARK_INK, 255))
         boxes["date_badge"] = (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w, badge_y1)

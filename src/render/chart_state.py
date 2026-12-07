@@ -186,8 +186,8 @@ def determine_badges(songs):
       highest_jump     - biggest positive rank improvement (needs last_rank)
       highest_increase - biggest views_gained (needs last_views); excludes best_jump
       re_entry         - has last_views but no last_rank (dropped off, now back)
-      new_entry        - no last_views (never charted before)
-      ""               - continuously charted, no special distinction
+      new_entry        - no last_views on an established chart within its prior rank range
+      ""               - continuously charted, debut run, or expanded-range slot
     """
     # Finalise peak: best (lowest-numbered) rank seen across all runs
     for song in songs:
@@ -197,6 +197,17 @@ def determine_badges(songs):
             song["peak"] = str(min(new_rank, int(hist_peak_str)))
         else:
             song["peak"] = song["rank"]
+
+    prior_ranks = [
+        int(raw)
+        for s in songs
+        if (raw := s.get("last_rank", "").strip()).isdigit()
+    ]
+    has_prior_chart = any(
+        s.get("last_views", "").strip() or s.get("last_rank", "").strip()
+        for s in songs
+    )
+    prev_max_rank = max(prior_ranks) if prior_ranks else 0
 
     def rank_jump(s):
         raw = s.get("last_rank", "").strip()
@@ -215,6 +226,7 @@ def determine_badges(songs):
     for song in songs:
         last_views = song.get("last_views", "").strip()
         last_rank  = song.get("last_rank",  "").strip()
+        new_rank   = int(song["rank"])
 
         if song is best_jump:
             song["_entry_type"] = "highest_jump"
@@ -223,11 +235,62 @@ def determine_badges(songs):
         elif last_views and not last_rank:
             song["_entry_type"] = "re_entry"
         elif not last_views:
-            song["_entry_type"] = "new_entry"
+            # Suppress new_entry on debut charts and on newly expanded tail ranks.
+            if not has_prior_chart or (prev_max_rank > 0 and new_rank > prev_max_rank):
+                song["_entry_type"] = ""
+            else:
+                song["_entry_type"] = "new_entry"
         else:
             song["_entry_type"] = ""
 
     return songs
+
+
+def validate_chart_outliers(songs, *, chart_limit: int | None = None) -> list[str]:
+    """
+    Validate rank movement, peak bounds, and view-delta sanity before rendering.
+    Sanitizes impossible rank deltas or peak inversions in place and returns a
+    list of human-readable warning strings for logging.
+    """
+    warnings: list[str] = []
+    effective_limit = int(chart_limit) if chart_limit else len(songs)
+    for song in songs:
+        rank_str = str(song.get("rank") or "").strip()
+        if not rank_str.isdigit():
+            continue
+        rank = int(rank_str)
+        title = song.get("title", "")
+
+        peak_str = str(song.get("peak") or "").strip()
+        if peak_str.isdigit() and int(peak_str) > rank:
+            warnings.append(
+                f"Rank {rank} ({title}): peak {peak_str} > rank {rank}; clamped peak to {rank}."
+            )
+            song["peak"] = str(rank)
+
+        raw_last_rank = str(song.get("last_rank") or "").strip()
+        if raw_last_rank.isdigit():
+            last_rank = int(raw_last_rank)
+            if effective_limit > 0 and last_rank > effective_limit:
+                warnings.append(
+                    f"Rank {rank} ({title}): impossible last_rank {last_rank} > limit {effective_limit}; cleared movement."
+                )
+                song["_rank_change"] = ""
+                if song.get("_entry_type") == "highest_jump":
+                    song["_entry_type"] = ""
+            else:
+                jump = last_rank - rank
+                if abs(jump) >= 50:
+                    warnings.append(
+                        f"Rank {rank} ({title}): large rank move {last_rank} -> {rank} ({jump:+d})."
+                    )
+
+        gained = song.get("_views_gained")
+        if gained is not None and gained < 0:
+            warnings.append(
+                f"Rank {rank} ({title}): negative views delta ({gained:,})."
+            )
+    return warnings
 
 
 def _update_views_baseline(row: dict, song: dict, current_views: int,

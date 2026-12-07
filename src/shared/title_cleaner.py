@@ -41,14 +41,18 @@ _THINKING_LEVEL = "medium"
 _PROMPT_TEMPLATE = """\
 You clean up YouTube video metadata for a K-pop song ranking overlay.
 Rules:
-- Song title: keep the song name and its featuring, producer, and version tags. \
+- Song title: keep only the clean song name (and genuine remix or featuring tags \
+when the remix or collab IS the popular main release, such as "MIC Drop (Steve Aoki Remix)", \
+"Savage Love (Laxed - Siren Beat) [BTS Remix]", or "(feat. X)"). \
 Remove leading video-tag brackets like "[MV]", "[M/V]", "[CHOREOGRAPHY]", \
-"[BANGTAN BOMB]", and "[STATION]". Remove suffixes like "Official MV", \
-"M/V", "Official Music Video", "Official Video", "Official Lyric Video", \
-"Lyric Video", "Official Song Clip", "Performance Video", "Dance Practice", \
-"Stage Cam", "Stage Clip", "Live Clip", "Special Performance", "Visualizer", \
-"Official Audio", and any soundtrack or studio suffixes after a "|" pipe \
-(such as "| KPop Demon Hunters | Sony Animation").
+"[BANGTAN BOMB]", and "[STATION]". Remove video-edition, live-venue/tour, and \
+language-version suffixes such as "Official MV", "M/V", "Official Music Video", \
+"Official Video", "Official Lyric Video", "Lyric Video", "Official Song Clip", \
+"Performance Video", "(Performance ver.1)", "(MOVING VER.)", "(Halloween ver.)", \
+"Dance Practice", "Stage Cam", "Stage Clip", "Live Clip", "(Live at Coachella 2023)", \
+arena/world tour or concert parentheticals, "(Korean Ver.)", "(KOR Ver.)", \
+"Special Performance", "Visualizer", "Official Audio", and any soundtrack or \
+studio suffixes after a "|" pipe (such as "| KPop Demon Hunters | Sony Animation").
 - Artist name: keep only the actual performing group or artist name (keep fictional \
 group names such as "HUNTR/X" or "Saja Boys"). Remove "(pinned video only)" and \
 any song title prefix from artist/uploader strings (such as \
@@ -764,9 +768,52 @@ def _format_single_segment(text: str, *, is_title: bool) -> str:
     return f"{core} {' '.join(tags)}" if tags else core
 
 
+_EDITION_TAG_RE = re.compile(
+    r"^(?:"
+    r"(?:official\s+)?(?:m/?v|music\s+video|video|lyric(?:s)?\s+video|audio|song\s+clip|visualizer)"
+    r"|(?:dance\s+|exclusive\s+|special\s+)?performance(?:\s+(?:video|ver\.?|version)(?:\s*\d+)?)?"
+    r"|moving\s+ver\.?|halloween\s+ver\.?"
+    r"|dance\s+practice(?:\s+video)?|choreography(?:\s+(?:video|ver\.?|version))?"
+    r"|stage\s+(?:video|cam|clip)|special\s+(?:video|clip)"
+    r"|live\s+(?:at|in|from|on)\b.*"
+    r"|live\s+(?:clip|video|stage|performance|ver\.?|version)\b.*"
+    r"|.*\b(?:arena\s+tour|world\s+tour|dome\s+tour|kyocera\s+dome|tokyo\s+dome|coachella)\b.*"
+    r"|(?:korean|kor|kr|english|eng|japanese|jpn|jp|chinese|chn)\s+ver(?:sion|\.)?"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def strip_edition_tags(title: str) -> str:
+    """
+    Strip non-remix video-edition, live-venue/tour, and language-version
+    parenthetical or bracketed suffixes from a song display title while
+    preserving remixes, featuring credits, dual-script titles, and song subtitles.
+    """
+    cleaned = _normalize_paren_spacing(title)
+    if not cleaned:
+        return ""
+    tokens = []
+    pos = 0
+    for match in re.finditer(r"(\([^()]*\)|\[[^\[\]]*\])", cleaned):
+        inner = match.group(0)[1:-1].strip()
+        if (
+            inner
+            and not re.search(r"\b(?:remix|feat\.?|ft\.?|prod\.?)\b", inner, re.IGNORECASE)
+            and _EDITION_TAG_RE.match(inner)
+        ):
+            tokens.append(cleaned[pos:match.start()])
+            pos = match.end()
+    if pos == 0:
+        return cleaned
+    tokens.append(cleaned[pos:])
+    stripped = re.sub(r"\s{2,}", " ", "".join(tokens)).strip()
+    return stripped if stripped else cleaned
+
+
 def format_bilingual_name(text: str, *, is_title: bool = True) -> str:
     """Format bilingual Korean/Latin titles and artists as English / Romanized (Hangul)."""
-    cleaned = _normalize_paren_spacing(text)
+    cleaned = strip_edition_tags(text) if is_title else _normalize_paren_spacing(text)
     if not cleaned:
         return ""
     if not is_title:
