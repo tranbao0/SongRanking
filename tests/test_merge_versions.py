@@ -563,6 +563,214 @@ class MergeVersionsTest(unittest.TestCase):
                     clusters = merge_versions.find_clusters(self.conn, genre="kpop")
                 self.assertEqual(clusters, [])
 
+    def test_merges_event_ceremony_tour_and_named_mix_clusters_while_respecting_scope(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_jennie", "kpop", "Jennie", "wikidata")
+        add_channel(self.conn, "UC_bp", "kpop", "Blackpink", "wikidata")
+        add_channel(self.conn, "UC_lisa", "kpop", "Lisa", "wikidata")
+        add_channel(self.conn, "UC_lisa_m", "kpop", "Lisa", "manual")
+        add_channel(self.conn, "UC_idle", "kpop", "(G)I-DLE", "wikidata")
+        add_channel(self.conn, "UC_riot", "kpop", "League of Legends", "manual_video")
+
+        song_rows = [
+            (201, "UC_bts", "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony"),
+            (202, "UC_bts", "정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack"),
+            (203, "UC_bts", "Jung Kook from BTS performs 'Dreamers' at FIFA World Cup opening ceremony"),
+            (204, "UC_jennie", "The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)"),
+            (205, "UC_jennie", "The Weeknd & JENNIE - One Of The Girls (Live in Seoul, South Korea)"),
+            (206, "UC_riot", "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) | Music Video - League of Legends"),
+            (207, "UC_riot", "POP/STARS - Opening Ceremony Presented by Mastercard | Finals | 2018 World Championship"),
+            (208, "UC_idle", "(여자)아이들((G)I-DLE) - 'POP/STARS' Stage Cam @ MYONGJI UNIVERSITY"),
+            (209, "UC_bts", "Coldplay X BTS - My Universe (Official Video)"),
+            (210, "UC_bts", "Coldplay X BTS - My Universe (SUPERNOVA 7 MIX)"),
+            (211, "UC_bts", "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]"),
+            (212, "UC_bts", "Charlie Puth - Left And Right (Live from The TODAY Show)"),
+            (213, "UC_bp", "Dua Lipa & BLACKPINK - Kiss and Make Up (Official Audio)"),
+            (214, "UC_bp", 'BLACKPINK - Kiss and Make Up (BLACKPINK ARENA TOUR 2018 "SPECIAL FINAL IN KYOCERA DOME OSAKA")'),
+            (215, "UC_lisa", "LISA - Rockstar (Lyric Video)"),
+            (216, "UC_lisa_m", "LISA performing Rockstar live from the Victoria’s Secret Fashion Show 2024"),
+            (217, "UC_lisa", "LISA - ROCKSTAR Special Stage Performance (w/ HolyBang)"),
+            (218, "UC_lisa", "LISA - MOONLIT FLOOR (Official Audio)"),
+            (219, "UC_lisa_m", "LISA performing Moonlit Floor live from the Victoria’s Secret Fashion Show 2024"),
+        ]
+        for sid, cid, title in song_rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, f"v_{sid}", cid, title=title, song_id=sid)
+        add_video(
+            self.conn, "v_204b", "UC_jennie",
+            title="The Weeknd, JENNIE, Lily-Rose Depp - One Of The Girls (Official Video)", song_id=204,
+        )
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = [sorted(c) for c in merge_versions.find_clusters(self.conn, genre="kpop")]
+            expected = [
+                [201, 202, 203],
+                [204, 205],
+                [206, 207],
+                [209, 210],
+                [211, 212],
+                [213, 214],
+                [215, 216, 217],
+                [218, 219],
+            ]
+            self.assertEqual(sorted(clusters), expected)
+            changed = merge_versions.merge_versions(genre="kpop", assume_yes=True)
+
+        self.assertTrue(changed)
+        self.assertEqual(
+            self._song_ids(),
+            {201, 204, 206, 208, 209, 211, 213, 215, 218},
+        )
+
+    def test_event_core_guards_keep_solo_feat_medley_and_artist_collisions_separate(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_lisa", "kpop", "Lisa", "wikidata")
+        add_channel(self.conn, "UC_lsf", "kpop", "Le Sserafim", "wikidata")
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_txt", "kpop", "Tomorrow X Together", "wikidata")
+        add_channel(self.conn, "UC_jmh", "kpop", "Jin Min Ho", "manual")
+        add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+        add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+
+        song_rows = [
+            (301, "UC_lisa", "LISA - Rapunzel (Kiki Solo Version) (Lyric Video)"),
+            (302, "UC_lisa", "LISA - Rapunzel feat. Megan Thee Stallion (Lyric Video)"),
+            (303, "UC_lsf", "LE SSERAFIM (르세라핌) 'BOOMPALA' OFFICIAL MV"),
+            (304, "UC_lsf", "LE SSERAFIM (르세라핌) 'BOOMPALA (feat. Ayra Starr)' Official Visualizer"),
+            (305, "UC_lsf", "LE SSERAFIM (르세라핌) 'BOOMPALA (feat. GURU RANDHAWA)' Official Visualizer"),
+            (306, "UC_bts", "j-hope ‘Killin’ It Girl (Solo Version)’ Lyric Video"),
+            (307, "UC_bts", "j-hope ‘Killin' It Girl (feat. GloRilla) (West Coast Remix)’ Visualizer"),
+            (308, "UC_txt", "[T:TIME] ‘CROWN’ & ’Run Away' stage @ 29th SMA - TXT (투모로우바이투게더)"),
+            (309, "UC_txt", "TXT (투모로우바이투게더) ‘어느날 머리에서 뿔이 자랐다 (CROWN)’ Dance Practice"),
+            (310, "UC_jmh", "녹아들어 - 진민호 LIVE AT HOME ( 꽃선비 열애사 ost )"),
+            (311, "UC_jmh", "I (아이) - 진민호 LIVE AT HOME"),
+            (312, "UC_ch1", "Artist A - Closer (Official Video)"),
+            (313, "UC_ch2", "Artist B - Closer (Live in Seoul)"),
+        ]
+        for sid, cid, title in song_rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, f"g_{sid}", cid, title=title, song_id=sid)
+        add_video(
+            self.conn, "g_303_cam", "UC_lsf",
+            title="'BOOMPALA' Stage Cam @ 2026 Weverse Con Festival", song_id=303,
+        )
+        add_video(
+            self.conn, "g_306_cam", "UC_bts",
+            title="[CHOREOGRAPHY] j-hope ‘Killin’ It Girl (Solo Version)’ Stage CAM @ 2025 Tour", song_id=306,
+        )
+        add_video(
+            self.conn, "g_309_aaa", "UC_txt",
+            title="[T:TIME] 'CROWN' stage @2019 AAA - TXT (투모로우바이투게더)", song_id=309,
+        )
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = merge_versions.find_clusters(self.conn, genre="kpop")
+        self.assertEqual(clusters, [])
+
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(314, 'UC_bts', 'j-hope ‘Killin'' It Girl’ Stage CAM @ ''HOPE ON THE STAGE'' FINAL Day 2', '2026-01-01')"
+        )
+        add_video(
+            self.conn, "g_314", "UC_bts",
+            title="j-hope ‘Killin' It Girl’ Stage CAM @ 'HOPE ON THE STAGE' FINAL Day 2", song_id=314,
+        )
+        self.conn.commit()
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = [sorted(c) for c in merge_versions.find_clusters(self.conn, genre="kpop")]
+        self.assertEqual(clusters, [[306, 314]])
+
+    def test_event_core_guards_block_promo_quotes_shared_unresolved_and_reversed_titles(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_superm", "kpop", "SuperM", "wikidata")
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_jmh", "kpop", "Jin Min Ho", "manual")
+        add_channel(self.conn, "UC_kol", "kpop", "Kiss of Life", "wikidata")
+        add_channel(self.conn, "UC_sm", "kpop", "SMTOWN", "manual")
+        add_channel(self.conn, "UC_1thek", "kpop", "1theK", "manual")
+        add_channel(self.conn, "UC_koz", "kpop", "KOZ Entertainment", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1 WHERE channel_id IN ('UC_sm', 'UC_1thek', 'UC_koz')"
+        )
+
+        song_rows = [
+            (401, "UC_superm", "Come 'Jopping' with us on the day of SuperM's debut stage!"),
+            (402, "UC_superm", "[4K] SuperM 슈퍼엠 'Jopping' @Live From Capitol Records in Hollywood"),
+            (403, "UC_sm", "H.O.T. '빛 (Hope)' MV"),
+            (404, "UC_sm", 'SMTOWN \'빛 (Hope)\' Official Video @SMTOWN LIVE "Culture Humanity"'),
+            (405, "UC_1thek", "Artist A - Closer (Official MV)"),
+            (406, "UC_1thek", "Artist B - Closer (Live in Seoul)"),
+            (407, "UC_bts", "[BANGTAN BOMB] V's hard dance practice - BTS (방탄소년단)"),
+            (408, "UC_bts", "[BANGTAN BOMB] Special Stage @ SBS 가요대전 2016 - BTS (방탄소년단)"),
+            (409, "UC_bts", "Dynamite - BTS (Official MV)"),
+            (410, "UC_bts", "Butter - BTS @ 2024 MMA"),
+            (411, "UC_jmh", "녹아들어 - 진민호 (Official MV)"),
+            (412, "UC_jmh", "I (아이) - 진민호 LIVE AT HOME"),
+            (413, "UC_kol", "KISS OF LIFE (키스오브라이프) 'Igloo' Official MV"),
+            (414, "UC_kol", "KISS OF LIFE (키스오브라이프) | 1ST WORLD TOUR [KISS ROAD] in SEOUL ENCORE VCR"),
+            (415, "UC_koz", "Live Clip|다운 (Dvwn) - 마지막 (Last) Live in Netherlands"),
+            (416, "UC_koz", "다운 (Dvwn) - 마지막 (Last) Official Music Video"),
+        ]
+        for sid, cid, title in song_rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, f"v_{sid}", cid, title=title, song_id=sid)
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = [sorted(c) for c in merge_versions.find_clusters(self.conn, genre="kpop")]
+        self.assertEqual(clusters, [[415, 416]])
+
+    def test_pipe_segment_live_clips_merge_with_matching_uploads_without_concert_core(self):
+        self.conn.execute("DELETE FROM videos")
+        self.conn.execute("DELETE FROM songs")
+        self.conn.execute("DELETE FROM channels")
+        add_channel(self.conn, "UC_lsy", "kpop", "LEE SEUNG YOON", "manual")
+        add_channel(self.conn, "UC_kol", "kpop", "Kiss of Life", "wikidata")
+        add_channel(self.conn, "UC_koz", "kpop", "KOZ Entertainment", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_koz'")
+
+        song_rows = [
+            (501, "UC_lsy", "이승윤 - 웃어주었어(Upon A Smile) | Live Performance"),
+            (502, "UC_lsy", "이승윤 | 웃어주었어 (Upon A Smile) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT"),
+            (503, "UC_lsy", "LEE SEUNG YOON - 꿈의 거처 (Shelter Of Dreams) Official MV"),
+            (504, "UC_lsy", "이승윤 | 꿈의 거처 (Shelter Of Dreams) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT"),
+            (505, "UC_lsy", "이승윤 - 야생마(Wild Horse) | Live Performance"),
+            (506, "UC_lsy", "이승윤 | 야생마 (Wild Horse) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT"),
+            (507, "UC_kol", "KISS OF LIFE (키스오브라이프) 'Igloo' Official MV"),
+            (508, "UC_kol", "KISS OF LIFE (키스오브라이프) | 1ST WORLD TOUR [KISS ROAD] in SEOUL ENCORE VCR"),
+            (509, "UC_koz", "Live Clip|다운 (Dvwn) - 마지막 (Last) Live in Netherlands"),
+            (510, "UC_koz", "다운 (Dvwn) - 마지막 (Last) Official Music Video"),
+        ]
+        for sid, cid, title in song_rows:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, f"p_{sid}", cid, title=title, song_id=sid)
+        self.conn.commit()
+
+        with mock.patch.object(merge_versions.discovery, "manual_videos", return_value=[]):
+            clusters = sorted(sorted(c) for c in merge_versions.find_clusters(self.conn, genre="kpop"))
+        self.assertEqual(clusters, [[501, 502], [503, 504], [505, 506], [509, 510]])
+
 
 if __name__ == "__main__":
     unittest.main()
