@@ -257,8 +257,9 @@ def manual_videos(genre: str) -> list[dict]:
     that to fetch just this video rather than the channel's history.
     """
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual_videos.yaml")
-    return [
-        {
+    out: list[dict] = []
+    for e in entries:
+        item = {
             "video_id":             e["video_id"],
             "channel_id":           e["channel_id"],
             "genre":                genre,
@@ -273,8 +274,11 @@ def manual_videos(genre: str) -> list[dict]:
                 if e.get("channel_display_name") is not None else None
             ),
         }
-        for e in entries
-    ]
+        audio_url = str(e["audio_url"]).strip() if e.get("audio_url") is not None else ""
+        if audio_url:
+            item["audio_url"] = audio_url
+        out.append(item)
+    return out
 
 
 def discover_genre(genre: str) -> list[dict]:

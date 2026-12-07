@@ -8,7 +8,7 @@ import csv
 import os
 from datetime import date, datetime
 
-from shared import config
+from shared import config, mv_filter
 from shared.dates import months_since
 
 DATA_FILE = str(config.SONGS_CSV)
@@ -22,7 +22,13 @@ FIELDNAMES = [
 _HISTORY_KEYS = (
     "last_views", "last_rank", "peak", "start", "end",
     "views_baseline", "views_baseline_at", "title_cleaned", "audio_url",
+    "view_sources",
 )
+
+
+def format_view_sources(raw) -> str:
+    """Serialize View Sources as a compact CSV cell such as 'MV:65,DANCE:27,PERF:5,AUDIO:3'."""
+    return ",".join(f"{bucket}:{pct}" for bucket, pct in mv_filter.parse_view_sources(raw))
 
 
 def load_history(csv_path):
@@ -108,6 +114,9 @@ def songs_from_search(results, history):
         audio_url = (r.get("audio_url") or hist.get("audio_url") or "").strip()
         if audio_url:
             song["audio_url"] = audio_url
+        view_sources = format_view_sources(r.get("view_sources") or hist.get("view_sources"))
+        if view_sources:
+            song["view_sources"] = view_sources
         songs.append(song)
     return songs
 
@@ -327,6 +336,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     has_audio_urls = any((song.get("audio_url") or "").strip() for song in songs)
     if has_audio_urls and "audio_url" not in fieldnames:
         fieldnames.append("audio_url")
+    has_view_sources = any(format_view_sources(song.get("view_sources")) for song in songs)
+    if has_view_sources and "view_sources" not in fieldnames:
+        fieldnames.append("view_sources")
 
     chart_rows = []
     for song in songs:
@@ -356,6 +368,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["title_cleaned"] = song.get("title_cleaned", "false")
         if "audio_url" in fieldnames:
             row["audio_url"] = (song.get("audio_url") or "").strip()
+        if "view_sources" in fieldnames:
+            row["view_sources"] = format_view_sources(song.get("view_sources"))
         if start and end:
             row["start"]    = start
             row["end"]      = end

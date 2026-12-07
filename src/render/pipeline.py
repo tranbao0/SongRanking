@@ -1010,6 +1010,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         chapter_extra_dur = max(0.0, min(actual_dur, song_max_dur) - effective_clip_duration)
         return active_raw, intro_mov_path, intro_frames, effective_pre_roll, song_max_dur, chapter_extra_dur
 
+    has_any_rank_change = bool(
+        ranked and any((s.get("_rank_change") or "").strip() for s in countdown)
+    )
+
     def _encode(
         song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None,
         max_duration=None, intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
@@ -1028,12 +1032,16 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "header_title": resolved_header_title,
                 "header_date": header_date,
             }
-        elif intro_mov or video_fade_in_duration:
-            extra_encode_kwargs = {
-                "intro_mov": intro_mov,
-                "intro_frames": intro_frames,
-                "video_fade_in_duration": video_fade_in_duration,
-            }
+        else:
+            if intro_mov or video_fade_in_duration:
+                extra_encode_kwargs["intro_mov"] = intro_mov
+                extra_encode_kwargs["intro_frames"] = intro_frames
+                extra_encode_kwargs["video_fade_in_duration"] = video_fade_in_duration
+            if ranked:
+                if song.get("view_sources"):
+                    extra_encode_kwargs["view_sources"] = song["view_sources"]
+                if not has_any_rank_change:
+                    extra_encode_kwargs["show_rank_change"] = False
         try:
             result = encode_song(
                 style, raw_clip,

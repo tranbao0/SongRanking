@@ -15,7 +15,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shared import config
+from shared import config, mv_filter
 from shared.text_norm import normalize_text
 
 
@@ -422,17 +422,20 @@ def _draw_fixed_centered_text(draw, x, center_y, text, font, fill, *, ref_text="
     text = normalize_text(text)
     l, _, w, _ = _measure(draw, font, text)
     y = _cap_center_y(draw, font, center_y, ref_text=ref_text)
-    draw.text((x - l, y), text, font=font, fill=fill)
+    _draw_at_origin(draw, x - l, y, text, font, fill)
     return w
 
 
 def _fixed_rank_panel_metrics(draw, font_path, r_cfg, rc_cfg, d_cfg):
-    """Return fixed horizontal metrics for the ranked bar left panel so the divider never shifts."""
+    """Return fixed horizontal metrics for the ranked bar left scoreboard grid."""
     rank_font = _font(font_path, r_cfg["fontsize"])
-    max_rank_w = max(_text_w(draw, rank_font, f"{dig * 3}.") for dig in "0123456789")
+    max_rank_w = max(_text_w(draw, rank_font, f"{dig * 3}") for dig in "0123456789")
     max_rc_w = max(
-        _render_rank_change_mark(font_path, rc_cfg, "up", f"{dig * 2}", scale=1).width
-        for dig in "0123456789"
+        58,
+        *(
+            _render_rank_change_mark(font_path, rc_cfg, "up", f"{dig * 2}", scale=1).width
+            for dig in "0123456789"
+        ),
     )
     return max_rank_w, max_rc_w
 
@@ -473,7 +476,7 @@ def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ra
             total += draw.textlength(normalize_text(item["label"]), font=font) + vg
             if key == "views" and ranked:
                 total += max(
-                    _baseline_right_extent(draw, font, f"{d},{d * 3},{d * 3},{d * 3} (+{d * 2},{d * 3},{d * 3})")
+                    _baseline_right_extent(draw, font, f"{d},{d * 3},{d * 3},{d * 3} (+{d * 3},{d * 3},{d * 3})")
                     for d in "0123456789"
                 )
             else:
@@ -482,14 +485,20 @@ def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ra
                 total += gg
         return total
 
-    for fs in range(base_fs, min_fs - 1, -1):
+    min_gg = min(base_gg, max(16.0, base_gg * 0.6))
+    for gg_step in range(int(round(base_gg)), int(round(min_gg)) - 1, -2):
+        gg = float(gg_step)
+        if _ref_row_width(base_fs, gg, base_vg) <= max_width:
+            return base_fs, gg, base_vg
+
+    for fs in range(base_fs - 1, min_fs - 1, -1):
         scale = fs / base_fs
-        gg = base_gg * scale
+        gg = min_gg * scale
         vg = base_vg * scale
         if _ref_row_width(fs, gg, vg) <= max_width:
             return fs, gg, vg
     scale = min_fs / base_fs
-    return min_fs, base_gg * scale, base_vg * scale
+    return min_fs, min_gg * scale, base_vg * scale
 
 
 def _draw_baseline(draw, x, baseline_y, text, font, fill):
@@ -638,62 +647,86 @@ def _parse_rank_change(rank_change):
 
 
 def _render_rank_change_mark(font_path, rc_cfg, direction, amount, scale=4):
-    """Draw the unboxed rank-change chevron and amount (or steady bar) with 4x supersampling."""
+    """Draw the stacked unboxed rank-change chevron and amount (or steady bar) with 4x supersampling."""
     color_key = {"up": "color_up", "down": "color_down", "same": "color_same"}[direction]
     color_rgb = _rgb(rc_cfg[color_key])
 
     if direction == "same":
-        w, h = 26, 12
-        hi = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+        w, h = 28, 6
+        box_w, box_h = w + 8, h + 12
+        hi = Image.new("RGBA", (box_w * scale, box_h * scale), (0, 0, 0, 0))
         d = ImageDraw.Draw(hi)
-        bh = 4 * scale
-        cy = (h * scale) // 2
-        d.rectangle([2 * scale, cy - bh // 2 + 2 * scale, (w - 2) * scale, cy + bh // 2 + 2 * scale],
-                    fill=(0, 0, 0, 120))
-        d.rectangle([2 * scale, cy - bh // 2, (w - 2) * scale, cy + bh // 2],
-                    fill=(*color_rgb, 240))
-        return hi.resize((w, h), Image.Resampling.BOX)
+        x0 = 4 * scale
+        y0 = ((box_h - h) // 2) * scale
+        d.rectangle([x0, y0 + 2 * scale, x0 + w * scale, y0 + (h + 2) * scale], fill=(0, 0, 0, 170))
+        d.rectangle([x0, y0, x0 + w * scale, y0 + h * scale], fill=(*color_rgb, 255))
+        return hi.resize((box_w, box_h), Image.Resampling.BOX)
 
-    iw, ih, gap = 22 * scale, 15 * scale, 9 * scale
-    pad = 6 * scale
+    fsize = int(rc_cfg.get("fontsize", 35)) + 3
+    cw_c, ch_c, thick = 26.0, 14.0, 5.2
+    gap_y = 9
     l = t = nw = nh = 0
-    font = None
+    f_hi = None
     if amount:
         amount = normalize_text(amount)
-        font = _font(font_path, rc_cfg["fontsize"] * scale)
+        f_hi = _font(font_path, fsize * scale)
         tmp = Image.new("RGBA", (1, 1))
-        l, t, nw, nh = _measure(ImageDraw.Draw(tmp), font, amount)
+        l, t, nw, nh = _measure(ImageDraw.Draw(tmp), f_hi, amount)
 
-    total_w = pad + iw + (gap + nw if amount else 0) + pad
-    total_h = max(nh, ih) + 2 * pad
-    hi = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    pad = 6 * scale
+    box_w = max(int(cw_c * scale), nw) + 2 * pad
+    box_h = int(ch_c * scale) + (int(gap_y * scale) + nh if amount else 0) + 2 * pad + 3 * scale
+    hi = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
     d = ImageDraw.Draw(hi)
+    cx = box_w / 2.0
 
-    cy = total_h / 2
-    ix0 = pad
-    iy0 = cy - ih / 2
-    st = 5.2 * scale
-    cx_i = ix0 + iw / 2
+    def _draw_chev(top_y, pointing_up, fill):
+        hw = (cw_c / 2.0) * scale
+        hh = ch_c * scale
+        tk = thick * scale
+        if pointing_up:
+            pts = [
+                (cx, top_y),
+                (cx + hw, top_y + hh),
+                (cx + hw - tk, top_y + hh),
+                (cx, top_y + tk * 1.15),
+                (cx - hw + tk, top_y + hh),
+                (cx - hw, top_y + hh),
+            ]
+        else:
+            pts = [
+                (cx, top_y + hh),
+                (cx + hw, top_y),
+                (cx + hw - tk, top_y),
+                (cx, top_y + hh - tk * 1.15),
+                (cx - hw + tk, top_y),
+                (cx - hw, top_y),
+            ]
+        d.polygon(pts, fill=fill)
+
+    so = 3 * scale
     if direction == "up":
-        pts = [
-            (ix0, iy0 + ih), (cx_i, iy0), (ix0 + iw, iy0 + ih),
-            (ix0 + iw - st * 1.15, iy0 + ih), (cx_i, iy0 + st * 1.38), (ix0 + st * 1.15, iy0 + ih),
-        ]
+        chev_y = pad
+        _draw_chev(chev_y + so, True, (0, 0, 0, 185))
+        _draw_chev(chev_y, True, (*color_rgb, 255))
+        if amount:
+            num_y = pad + int((ch_c + gap_y) * scale)
+            nx = cx - nw / 2.0 - l
+            _draw_at_origin(d, nx, num_y - t + so, amount, f_hi, (0, 0, 0, 195))
+            _draw_at_origin(d, nx, num_y - t, amount, f_hi, (*color_rgb, 255))
     else:
-        pts = [
-            (ix0, iy0), (cx_i, iy0 + ih), (ix0 + iw, iy0),
-            (ix0 + iw - st * 1.15, iy0), (cx_i, iy0 + ih - st * 1.38), (ix0 + st * 1.15, iy0),
-        ]
-    d.polygon([(x, y + 2 * scale) for x, y in pts], fill=(0, 0, 0, 130))
-    d.polygon(pts, fill=(*color_rgb, 255))
+        if amount:
+            num_y = pad
+            chev_y = pad + nh + int(gap_y * scale)
+            nx = cx - nw / 2.0 - l
+            _draw_at_origin(d, nx, num_y - t + so, amount, f_hi, (0, 0, 0, 195))
+            _draw_at_origin(d, nx, num_y - t, amount, f_hi, (*color_rgb, 255))
+        else:
+            chev_y = pad
+        _draw_chev(chev_y + so, False, (0, 0, 0, 185))
+        _draw_chev(chev_y, False, (*color_rgb, 255))
 
-    if amount:
-        nx = ix0 + iw + gap - l
-        ny = cy - nh / 2 - t
-        _draw_at_origin(d, nx, ny + 2 * scale, amount, font, (0, 0, 0, 130))
-        _draw_at_origin(d, nx, ny, amount, font, (*color_rgb, 255))
-
-    return hi.resize((max(1, round(total_w / scale)), max(1, round(total_h / scale))), Image.Resampling.BOX)
+    return hi.resize((max(1, round(box_w / scale)), max(1, round(box_h / scale))), Image.Resampling.BOX)
 
 
 def _ease_out_quad(t):
@@ -1316,12 +1349,16 @@ def _soft_sweep_mask(width, height, x_start, x_edge, feather=56):
 def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg):
     """Draw the vertical divider with top and bottom end ticks."""
     draw = ImageDraw.Draw(layer_rgba)
-    draw.line([(div_x, y_top), (div_x, y_bot)], fill=_rgba(d_cfg["color"], d_cfg["alpha"]), width=d_cfg["width"])
+    x = int(round(div_x))
+    w = max(1, int(d_cfg["width"]))
+    top = int(round(y_top))
+    bot = int(round(y_bot))
+    draw.rectangle([x, top, x + w - 1, bot], fill=_rgba(d_cfg["color"], d_cfg["alpha"]))
     tick_alpha = d_cfg.get("tick_alpha", 0)
     if tick_alpha > 0:
         tick_rgba = _rgba(d_cfg["color"], tick_alpha)
-        draw.rectangle([div_x - 3, y_top, div_x + 4, y_top + 2], fill=tick_rgba)
-        draw.rectangle([div_x - 3, y_bot - 2, div_x + 4, y_bot], fill=tick_rgba)
+        draw.rectangle([x - 3, top, x + w + 2, top + 1], fill=tick_rgba)
+        draw.rectangle([x - 3, bot - 1, x + w + 2, bot], fill=tick_rgba)
 
 
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
@@ -1700,9 +1737,38 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     }
 
 
+def _allocate_bar_segment_widths(percentages: list[int], total_width: int, gap: int, min_width: int) -> list[int]:
+    """Allocate integer pixel widths for non-zero View Sources bar segments."""
+    n = len(percentages)
+    if n == 0 or total_width <= 0:
+        return []
+    usable = max(n, total_width - gap * (n - 1))
+    floor_w = min(min_width, max(1, usable // n))
+    raw = [max(floor_w, int(round(usable * (pct / 100.0)))) for pct in percentages]
+    diff = usable - sum(raw)
+    if diff != 0:
+        # Adjust widest segments first so total pixel width matches usable exactly.
+        order = sorted(range(n), key=lambda i: (-raw[i], i))
+        step = 1 if diff > 0 else -1
+        rem = abs(diff)
+        idx = 0
+        while rem > 0 and order:
+            pos = order[idx % len(order)]
+            if step < 0 and raw[pos] <= floor_w:
+                idx += 1
+                if idx >= len(order) * 2:
+                    break
+                continue
+            raw[pos] += step
+            rem -= 1
+            idx += 1
+    return raw
+
+
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change="", ranked=True,
-                      item_index=None, total_items=None):
+                      item_index=None, total_items=None, view_sources=None,
+                      show_rank_change=True):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -1722,7 +1788,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     ch = style.get("canvas", {}).get("height", 1080)
 
     bar = style["bar"]
-    solid_h = bar["solid_height"]
+    solid_h = bar["solid_height"] if ranked else bar.get("unranked_solid_height", bar["solid_height"])
     fade_h = bar["fade_height"]
     bottom_margin = bar.get("bottom_margin", 0)
     bar_bottom = ch - bottom_margin
@@ -1769,38 +1835,56 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     t = style["title"]
     shadow_off = r["shadow_offset"]
     text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
+    vs_cfg = style.get("view_sources", {})
+    spine_w = bar.get("spine_width", 0)
 
+    has_movement_col = bool(ranked and (show_rank_change or bool(rank_change)))
     rank_font = None
     rank_text = ""
     rank_w = 0
     max_rank_w = 0
-    max_rc_w = 0
+    move_col_w = 0
+    rank_col_x0 = 0
+    move_col_x0 = 0
+    div1_x = None
+    div2_x = None
     rc_img = None
-    div_x = None
     if ranked:
         rank_font = _font(fb, r["fontsize"])
-        rank_text = f"{rank}."
+        rank_text = f"{rank}"
         rank_w = _measure(tmp_draw, rank_font, rank_text)[2]
         rc = style["rank_change"]
-        max_rank_w, max_rc_w = _fixed_rank_panel_metrics(tmp_draw, fb, r, rc, d)
+        max_rank_w, move_col_w = _fixed_rank_panel_metrics(tmp_draw, fb, r, rc, d)
         if rank_change:
             rc_dir, rc_amount = _parse_rank_change(rank_change)
             rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
 
-        # Keep rank panel right edge, divider, and text_x fixed across all ranks and deltas.
-        div_x = left_x + max_rank_w + rc["chip_gap"] + max_rc_w + d["gap"]
-        text_x = div_x + d["gap"]
-        content_right_x = right_x - t["max_width_reserve"]
+        d_w = int(d["width"])
+        pad_rank = 28
+        pad_move = 20
+        gap_after_div2 = 28
+        rank_col_x0 = spine_w + pad_rank
+        if has_movement_col:
+            div1_x = rank_col_x0 + max_rank_w + pad_rank
+            move_col_x0 = div1_x + d_w + pad_move
+            div2_x = move_col_x0 + move_col_w + pad_move
+        else:
+            div2_x = rank_col_x0 + max_rank_w + pad_rank
+        text_x = div2_x + d_w + gap_after_div2
+
+        # Enforce one shared badge-clearance right boundary across all three info rows.
+        badge_clearance = int(vs_cfg.get("badge_clearance", 36))
         if "badge" in style:
-            _, badge_bx, _ = badge_geometry(style)
-            content_right_x = min(content_right_x, badge_bx)
-        content_right_x -= max(0, shadow_off[0])
-        max_content_w = max(1, content_right_x - text_x)
+            _, badge_x, _ = badge_geometry(style)
+            max_right_x = min(right_x, badge_x - badge_clearance)
+        else:
+            max_right_x = right_x - t.get("max_width_reserve", 0)
+        max_right_x -= max(0, shadow_off[0])
+        max_title_w = max(1, max_right_x - text_x)
     else:
         text_x = left_x
-        content_right_x = right_x - max(0, shadow_off[0])
-        max_content_w = max(1, content_right_x - text_x)
-    max_title_w = max_content_w
+        max_right_x = right_x - max(0, shadow_off[0])
+        max_title_w = max(1, max_right_x - text_x)
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
@@ -1817,9 +1901,18 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         display_title += "…"
 
     st = style["stats"]
+    parsed_sources = mv_filter.parse_view_sources(view_sources) if ranked else []
+
+    values = {
+        "released": release_date,
+        "peak":     peak,
+        "months":   months_on_chart,
+        "views":    f"{int(views):,}",
+    }
     stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    avail_row_w = max(1.0, max_right_x - text_x)
     stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
-        tmp_draw, fb, st, stat_items, max_content_w, ranked=ranked,
+        tmp_draw, fb, st, stat_items, avail_row_w, ranked=ranked,
     )
     label_font = _font(fb, stats_fs)
     value_font = _font(fb, stats_fs)
@@ -1827,25 +1920,36 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     title_h = sum(title_font.getmetrics())
     value_h = sum(value_font.getmetrics())
-    block_h = title_h + style["row_gap"] + value_h
-    row1_y = content_top + max(0, (content_bottom - content_top - block_h) / 2)
-    row1_baseline = row1_y + title_font.getmetrics()[0]
-    row2_y = row1_y + title_h + style["row_gap"]
-    row2_baseline = row2_y + value_font.getmetrics()[0]
-    block_bottom = row2_y + value_h
-
-    # Keep rank and movement vertical anchor fixed from Row 1 + Row 2 font metrics.
-    rank_center_y = (row1_y + block_bottom) / 2.0
+    if ranked and solid_h >= 220:
+        row1_y = bar_top_l + 22
+        row1_baseline = row1_y + title_font.getmetrics()[0]
+        row2_y = bar_top_l + 100
+        row2_baseline = row2_y + value_font.getmetrics()[0]
+        row3_cy = bar_top_l + 198
+        rank_center_y = bar_top_l + solid_h / 2.0
+        div1_top, div1_bot = rank_center_y - 50, rank_center_y + 50
+        div2_top, div2_bot = bar_top_l + 24, bar_bottom_l - 24
+    else:
+        block_h = title_h + style["row_gap"] + value_h
+        row1_y = content_top + max(0, (content_bottom - content_top - block_h) / 2)
+        row1_baseline = row1_y + title_font.getmetrics()[0]
+        row2_y = row1_y + title_h + style["row_gap"]
+        row2_baseline = row2_y + value_font.getmetrics()[0]
+        block_bottom = row2_y + value_h
+        row3_cy = None
+        rank_center_y = bar_top_l + solid_h / 2.0 if ranked else (row1_y + block_bottom) / 2.0
+        half_short = min(50.0, max(12.0, (solid_h - 16) / 2.0))
+        div1_top, div1_bot = rank_center_y - half_short, rank_center_y + half_short
+        div2_top, div2_bot = row1_y, block_bottom
 
     # Composite subtle rank panel and fading top/bottom rails onto backdrop.
-    spine_w = bar.get("spine_width", 0)
     if bar["opacity"] > 0:
         acc = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         ad = ImageDraw.Draw(acc)
         panel_alpha = bar.get("rank_panel_alpha", 0)
         if ranked and panel_alpha > 0:
             panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
-            ad.rectangle([spine_w, bar_top_l, int(div_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
+            ad.rectangle([spine_w, bar_top_l, int(div2_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
         rail_w = cw - spine_w
         rail_top_a = bar.get("rail_top_alpha", 0)
         rail_bot_a = bar.get("rail_bottom_alpha", 0)
@@ -1874,27 +1978,24 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     if ranked:
         rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-        rank_x = left_x + max_rank_w - rank_w
+        rank_x = rank_col_x0 + (max_rank_w - rank_w) / 2.0
         _draw_fixed_centered_text(
             ImageDraw.Draw(sh_layer), rank_x + shadow_off[0], rank_center_y + shadow_off[1],
-            rank_text, rank_font, text_shadow_rgba, ref_text="0123456789.",
+            rank_text, rank_font, text_shadow_rgba, ref_text="0",
         )
         rank_layer.alpha_composite(sh_layer, (0, 0))
         _draw_fixed_centered_text(
             ImageDraw.Draw(rank_layer), rank_x, rank_center_y,
-            rank_text, rank_font, _rgba(r["color"]), ref_text="0123456789.",
+            rank_text, rank_font, _rgba(r["color"]), ref_text="0",
         )
-        if rc_img is not None:
-            rc = style["rank_change"]
-            rc_slot_left = left_x + max_rank_w + rc["chip_gap"]
-            rc_slot_right = div_x - d["gap"]
-            if rc_img.width <= max_rc_w:
-                rc_x = int(round(rc_slot_left))
+        if rc_img is not None and has_movement_col:
+            lane_left = div1_x + int(d["width"])
+            lane_w = div2_x - lane_left
+            if rc_img.width <= move_col_w:
+                rc_x = int(round(move_col_x0 + (move_col_w - rc_img.width) / 2.0))
             else:
-                # Center wide 3-digit movement deltas inside the fixed slot without shifting div_x.
-                lane_left = left_x + max_rank_w
-                rc_x = int(round(lane_left + max(4.0, (div_x - lane_left - rc_img.width) / 2.0)))
-                rc_x = min(rc_x, int(round(div_x - 4 - rc_img.width)))
+                rc_x = int(round(lane_left + max(2.0, (lane_w - rc_img.width) / 2.0)))
+                rc_x = min(rc_x, int(round(div2_x - 2 - rc_img.width)))
             rc_y = int(round(rank_center_y - rc_img.height / 2.0))
             rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
@@ -1919,12 +2020,6 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     r2_sh_draw = ImageDraw.Draw(r2_sh)
     r2_fg = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     r2_draw = ImageDraw.Draw(r2_fg)
-    values = {
-        "released": release_date,
-        "peak":     peak,
-        "months":   months_on_chart,
-        "views":    f"{int(views):,}",
-    }
     cx = float(text_x)
     for item in stat_items:
         key = item["key"]
@@ -1949,16 +2044,116 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     row2_layer.alpha_composite(r2_sh, (0, 0))
     row2_layer.alpha_composite(r2_fg, (0, 0))
 
+    # ── Row 3 layer: View Sources segmented bar and inline legend ───────────
+    row3_layer = None
+    if ranked and parsed_sources and row3_cy is not None:
+        row3_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+
+        src_colors = vs_cfg["colors"]
+        bar_w = int(vs_cfg.get("bar_width", 400))
+        min_bar_w = int(vs_cfg.get("min_bar_width", 180))
+        bar_h = int(vs_cfg.get("bar_height", 10))
+        bar_gap = int(vs_cfg.get("bar_gap", 2))
+        min_slice_w = int(vs_cfg.get("min_slice_width", 4))
+        legend_gap = int(vs_cfg.get("legend_gap", 30))
+        item_gap = int(vs_cfg.get("item_gap", 26))
+        swatch_sz = int(vs_cfg.get("swatch_size", 9))
+        swatch_gap = int(vs_cfg.get("swatch_gap", 8))
+        label_gap = int(vs_cfg.get("label_gap", 6))
+        lbl_size = int(vs_cfg.get("label_fontsize", 26))
+        val_size = int(vs_cfg.get("value_fontsize", 28))
+        min_fsize = int(vs_cfg.get("min_fontsize", 18))
+
+        def _row3_width(bw, lg_gap, it_gap, l_sz, v_sz):
+            fl = _font(fb, l_sz)
+            fv = _font(fb, v_sz)
+            w_tot = float(bw + lg_gap)
+            for idx, (bucket, pct) in enumerate(parsed_sources):
+                w_tot += swatch_sz + swatch_gap + _text_w(tmp_draw, fl, bucket) + label_gap + _text_w(tmp_draw, fv, f"{pct}%")
+                if idx < len(parsed_sources) - 1:
+                    w_tot += it_gap
+            return w_tot
+
+        while bar_w > min_bar_w and _row3_width(bar_w, legend_gap, item_gap, lbl_size, val_size) > avail_row_w:
+            bar_w = max(min_bar_w, bar_w - 20)
+        while item_gap > 14 and _row3_width(bar_w, legend_gap, item_gap, lbl_size, val_size) > avail_row_w:
+            item_gap -= 2
+            legend_gap = max(18, legend_gap - 2)
+        while lbl_size > min_fsize and _row3_width(bar_w, legend_gap, item_gap, lbl_size, val_size) > avail_row_w:
+            lbl_size -= 1
+            val_size = max(min_fsize, val_size - 1)
+
+        f_src_lbl = _font(fb, lbl_size)
+        f_src_val = _font(fb, val_size)
+
+        r3_sh = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        r3_sh_draw = ImageDraw.Draw(r3_sh)
+        r3_fg = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        r3_draw = ImageDraw.Draw(r3_fg)
+
+        seg_widths = _allocate_bar_segment_widths(
+            [pct for _, pct in parsed_sources], bar_w, bar_gap, min_slice_w,
+        )
+        bar_y0 = int(round(row3_cy - bar_h / 2.0))
+        bar_y1 = bar_y0 + bar_h - 1
+        bx_cur = int(round(text_x))
+        for (bucket, _), seg_w in zip(parsed_sources, seg_widths):
+            col_rgb = _rgb(src_colors[bucket])
+            r3_sh_draw.rectangle(
+                [bx_cur + shadow_off[0], bar_y0 + shadow_off[1], bx_cur + seg_w - 1 + shadow_off[0], bar_y1 + shadow_off[1]],
+                fill=(0, 0, 0, 150),
+            )
+            r3_draw.rectangle([bx_cur, bar_y0, bx_cur + seg_w - 1, bar_y1], fill=(*col_rgb, 255))
+            bx_cur += seg_w + bar_gap
+
+        lx = float(int(round(text_x)) + bar_w + legend_gap)
+        sw_y0 = int(round(row3_cy - swatch_sz / 2.0))
+        sw_y1 = sw_y0 + swatch_sz - 1
+        neutral_rgba = _rgba(st["label_color"])
+        for bucket, pct in parsed_sources:
+            col_rgb = _rgb(src_colors[bucket])
+            sx = int(round(lx))
+            r3_sh_draw.rectangle(
+                [sx + shadow_off[0], sw_y0 + shadow_off[1], sx + swatch_sz - 1 + shadow_off[0], sw_y1 + shadow_off[1]],
+                fill=(0, 0, 0, 165),
+            )
+            r3_draw.rectangle([sx, sw_y0, sx + swatch_sz - 1, sw_y1], fill=(*col_rgb, 255))
+            lx += swatch_sz + swatch_gap
+
+            _draw_fixed_centered_text(
+                r3_sh_draw, lx + shadow_off[0], row3_cy + shadow_off[1],
+                bucket, f_src_lbl, text_shadow_rgba,
+            )
+            lw = _draw_fixed_centered_text(r3_draw, lx, row3_cy, bucket, f_src_lbl, neutral_rgba)
+            lx += lw + label_gap
+
+            pct_txt = f"{pct}%"
+            _draw_fixed_centered_text(
+                r3_sh_draw, lx + shadow_off[0], row3_cy + shadow_off[1],
+                pct_txt, f_src_val, text_shadow_rgba, ref_text="0123456789%",
+            )
+            pw = _draw_fixed_centered_text(
+                r3_draw, lx, row3_cy, pct_txt, f_src_val, (*col_rgb, 255), ref_text="0123456789%",
+            )
+            lx += pw + item_gap
+
+        row3_layer.alpha_composite(r3_sh, (0, 0))
+        row3_layer.alpha_composite(r3_fg, (0, 0))
+
     base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     base_plane.alpha_composite(backdrop, (0, 0))
     base_plane.alpha_composite(spine_layer, (0, 0))
 
     content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     if ranked:
-        _draw_divider_on(content_plane, div_x, row1_y, block_bottom, d)
+        if has_movement_col and div1_x is not None:
+            _draw_divider_on(content_plane, div1_x, div1_top, div1_bot, d)
+        _draw_divider_on(content_plane, div2_x, div2_top, div2_bot, d)
         content_plane.alpha_composite(rank_layer, (0, 0))
     content_plane.alpha_composite(row1_layer, (0, 0))
     content_plane.alpha_composite(row2_layer, (0, 0))
+    if row3_layer is not None:
+        content_plane.alpha_composite(row3_layer, (0, 0))
 
     return {
         "cw": cw,
@@ -2077,7 +2272,8 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
-                         item_index=None, total_items=None):
+                         item_index=None, total_items=None, view_sources=None,
+                         show_rank_change=True):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -2088,6 +2284,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
+        view_sources=view_sources, show_rank_change=show_rank_change,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -2131,7 +2328,8 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
                          header_title=None, header_date=None,
-                         include_frame=True):
+                         include_frame=True, view_sources=None,
+                         show_rank_change=True):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
     canvas. Uses the shared bar layer builder so the static hold matches the
@@ -2142,6 +2340,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
+        view_sources=view_sources, show_rank_change=show_rank_change,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]
