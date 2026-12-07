@@ -15,7 +15,8 @@
   },
 
   "bar": {
-    "solid_height":    196,
+    "solid_height":    248,
+    "unranked_solid_height": 196,
     "fade_height":     24,
     "bottom_margin":   116,
     "color":           [8, 9, 18],
@@ -70,7 +71,7 @@
   "row_gap": -2,
 
   "stats": {
-    "group_gap":   38,
+    "group_gap":   30,
     "value_gap":   12,
     "fontsize":    36,
     "label_color": [220, 223, 235],
@@ -82,6 +83,31 @@
     ],
     "delta_color_up":   [110, 231, 183],
     "delta_color_down": [248, 113, 113]
+  },
+
+  "view_sources": {
+    "bar_width":       400,
+    "min_bar_width":   180,
+    "bar_height":      10,
+    "bar_gap":         2,
+    "min_slice_width": 4,
+    "legend_gap":      30,
+    "item_gap":        26,
+    "swatch_size":     9,
+    "swatch_gap":      8,
+    "label_gap":       6,
+    "label_fontsize":  26,
+    "value_fontsize":  28,
+    "min_fontsize":    18,
+    "badge_clearance": 36,
+    "colors": {
+      "MV":    [0, 229, 255],
+      "DANCE": [110, 231, 183],
+      "PERF":  [255, 199, 46],
+      "LIVE":  [248, 113, 113],
+      "LYRIC": [167, 139, 250],
+      "AUDIO": [196, 204, 222]
+    }
   },
 
   "badge": {

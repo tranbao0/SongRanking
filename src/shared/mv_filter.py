@@ -668,6 +668,16 @@ _STUDIO_LIVE_SESSION_RE = re.compile(
     r"|\btiny\s+desk\b|\bit'?s\s+live\b|\bkilling\s+voice\b|\bthe\s+first\s+take\b)",
     re.IGNORECASE,
 )
+_FILM_CLIP_AUDIO_RE = re.compile(
+    r"(?:\bofficial\s+song\s+clip\b"
+    r"|\bsony\s+(?:pictures\s+)?animation\b"
+    r"|\bkpop\s+demon\s+hunters\b)",
+    re.IGNORECASE,
+)
+_SOUNDTRACK_STUDIO_AUDIO_RE = re.compile(
+    r"(?:\bsoundtrack\s+from\s+the\b|\bofficial\s+audio\b)",
+    re.IGNORECASE,
+)
 _LOW_FIDELITY_TITLE_RE = re.compile(
     r"(?:"
     r"\bdance\s+practice\b|\bchoreograph\w*\b|안무\s*영상"
@@ -681,6 +691,28 @@ _LOW_FIDELITY_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+VIEW_SOURCE_BUCKETS = ("MV", "DANCE", "PERF", "LIVE", "LYRIC", "AUDIO")
+_VIEW_SOURCE_ORDER = {bucket: idx for idx, bucket in enumerate(VIEW_SOURCE_BUCKETS)}
+_KIND_TO_VIEW_SOURCE = {
+    "mv": "MV",
+    "dance_practice": "DANCE",
+    "performance": "PERF",
+    "stage": "LIVE",
+    "live_clip": "LIVE",
+    "lyric": "LYRIC",
+    "audio": "AUDIO",
+    "visualizer": "AUDIO",
+}
+_OTHER_LIVE_SOURCE_RE = re.compile(
+    r"(?:\bopening\s+ceremony\b|\blive\s+on\b|\bperforms\b"
+    r"|\b(?:arena|world|dome|stadium|live|asia)\s+tour\b|@)",
+    re.IGNORECASE,
+)
+_OTHER_AUDIO_SOURCE_RE = re.compile(
+    r"(?:\bacoustic\s+version\b|\b(?:remix|mix)\b|\bsoundtrack\s+from\s+the\b)",
+    re.IGNORECASE,
+)
+
 
 def video_kind(title: str) -> str:
     """Classify an upload title into one of VIDEO_KINDS."""
@@ -688,13 +720,93 @@ def video_kind(title: str) -> str:
     return _classify_kind(norm, format_text)
 
 
+def view_source_bucket(title: str, video_kind: str | None = None) -> str:
+    """Map an upload title and optional stored video_kind to one of the six View Sources buckets."""
+    kind = (video_kind or "").strip().lower() or _classify_kind(*_prepare_title(title))
+    bucket = _KIND_TO_VIEW_SOURCE.get(kind)
+    if bucket is not None:
+        return bucket
+    text = normalize_text(title).replace("_", " ")
+    if _OTHER_LIVE_SOURCE_RE.search(text):
+        return "LIVE"
+    if _OTHER_AUDIO_SOURCE_RE.search(text):
+        return "AUDIO"
+    return "MV"
+
+
+def compute_view_source_percentages(bucket_views: dict[str, int]) -> list[tuple[str, int]]:
+    """
+    Convert raw view totals per View Sources bucket into largest-remainder
+    integer percentages summing to 100, omitting 0% slices and sorting
+    descending by percentage (canonical bucket order breaks ties).
+    """
+    totals = {
+        bucket: int(bucket_views.get(bucket, 0) or 0)
+        for bucket in VIEW_SOURCE_BUCKETS
+        if int(bucket_views.get(bucket, 0) or 0) > 0
+    }
+    grand_total = sum(totals.values())
+    if grand_total <= 0:
+        return []
+
+    exact = {bucket: (views * 100.0) / grand_total for bucket, views in totals.items()}
+    floors = {bucket: int(val) for bucket, val in exact.items()}
+    remainder = 100 - sum(floors.values())
+    ranked_rem = sorted(
+        totals.keys(),
+        key=lambda b: (-(exact[b] - floors[b]), -totals[b], _VIEW_SOURCE_ORDER[b]),
+    )
+    for bucket in ranked_rem[:remainder]:
+        floors[bucket] += 1
+
+    nonzero = [(bucket, pct) for bucket, pct in floors.items() if pct > 0]
+    nonzero.sort(key=lambda item: (-item[1], _VIEW_SOURCE_ORDER[item[0]]))
+    return nonzero
+
+
+def parse_view_sources(raw) -> list[tuple[str, int]]:
+    """Parse serialized ('MV:65,DANCE:35') or list View Sources into sorted [(bucket, pct), ...]."""
+    if not raw:
+        return []
+    items: list[tuple[str, int]] = []
+    if isinstance(raw, str):
+        for part in raw.split(","):
+            chunk = part.strip()
+            if not chunk or ":" not in chunk:
+                continue
+            bucket, pct_raw = chunk.split(":", 1)
+            key = bucket.strip().upper()
+            pct_str = pct_raw.strip().rstrip("%")
+            if key in _VIEW_SOURCE_ORDER and pct_str.isdigit():
+                pct = int(pct_str)
+                if pct > 0:
+                    items.append((key, pct))
+    elif isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                continue
+            key = str(entry[0]).strip().upper()
+            if key in _VIEW_SOURCE_ORDER:
+                try:
+                    pct = int(entry[1])
+                except (TypeError, ValueError):
+                    continue
+                if pct > 0:
+                    items.append((key, pct))
+    items.sort(key=lambda item: (-item[1], _VIEW_SOURCE_ORDER[item[0]]))
+    return items
+
+
 def needs_studio_audio(raw_title: str | None, video_kind: str | None = None) -> bool:
-    """Return True when a clip likely carries room-mic or live-crowd audio instead of studio audio."""
+    """Return True when a clip likely carries room-mic, live-crowd, or movie-SFX audio."""
     title = raw_title or ""
     norm, format_text = _prepare_title(title) if title else ("", "")
+    norm_spaced = norm.replace("_", " ")
     text = format_text.replace("_", " ")
     kind = (video_kind or "").strip().lower() or (_classify_kind(norm, format_text) if title else "other")
 
+    if norm_spaced and _FILM_CLIP_AUDIO_RE.search(norm_spaced) and not _SOUNDTRACK_STUDIO_AUDIO_RE.search(norm_spaced):
+        return True
     if kind in _STUDIO_AUDIO_KINDS:
         return False
     if kind == "dance_practice":

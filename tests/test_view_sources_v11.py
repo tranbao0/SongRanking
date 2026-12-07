@@ -1,0 +1,309 @@
+import csv
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import numpy as np
+from PIL import ImageDraw
+
+import charts
+from registry import db, discovery
+from render import chart_state, overlay
+from shared import config, mv_filter
+
+
+class ViewSourcesCalculationTest(unittest.TestCase):
+    def test_view_source_bucket_maps_all_six_buckets_and_other_fallbacks(self):
+        cases = [
+            ("BTS (방탄소년단) 'Butter' Official MV", "MV"),
+            ("TWICE 'FANCY' Dance Practice Video", "DANCE"),
+            ("BLACKPINK - 'How You Like That' DANCE PERFORMANCE VIDEO", "PERF"),
+            ("ROSÉ - 'Gone' Live Clip", "LIVE"),
+            ("BLACKPINK - 'Typa Girl' (Live at Coachella 2023)", "LIVE"),
+            ("Coldplay X BTS - My Universe (Official Lyric Video)", "LYRIC"),
+            ("Dua Lipa & BLACKPINK - Kiss and Make Up (Official Audio)", "AUDIO"),
+            ("HUNTR/X - Golden (Official Visualizer)", "AUDIO"),
+            ("BLACKPINK - Kiss and Make Up (BLACKPINK ARENA TOUR 2018)", "LIVE"),
+            ("Coldplay X BTS - My Universe (Live on The Graham Norton Show)", "LIVE"),
+            ("Coldplay X BTS - My Universe (Official Acoustic Version)", "AUDIO"),
+            ('"Your Idol" | Official Song Clip | KPop Demon Hunters | Sony Animation', "MV"),
+        ]
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.view_source_bucket(title), expected)
+
+    def test_largest_remainder_percentages_sum_to_100_and_omit_zeros(self):
+        # Three-way tie: 33.33% each -> canonical order gets the +1 remainder.
+        eq = mv_filter.compute_view_source_percentages({"MV": 1, "DANCE": 1, "PERF": 1})
+        self.assertEqual(sum(p for _, p in eq), 100)
+        self.assertEqual(eq, [("MV", 34), ("DANCE", 33), ("PERF", 33)])
+
+        # Tiny 0.1% slice rounds to 0% and is omitted.
+        tiny = mv_filter.compute_view_source_percentages({"MV": 999, "DANCE": 1})
+        self.assertEqual(tiny, [("MV", 100)])
+
+        # 0.6% slice wins the remainder and renders as 1%.
+        small = mv_filter.compute_view_source_percentages({"MV": 994, "DANCE": 6})
+        self.assertEqual(small, [("MV", 99), ("DANCE", 1)])
+
+        # Descending sort regardless of input order.
+        ordered = mv_filter.compute_view_source_percentages({
+            "AUDIO": 30, "PERF": 640, "DANCE": 70, "MV": 260,
+        })
+        self.assertEqual(ordered, [("PERF", 64), ("MV", 26), ("DANCE", 7), ("AUDIO", 3)])
+
+    def test_parse_view_sources_accepts_text_and_list_forms_only(self):
+        self.assertEqual(
+            mv_filter.parse_view_sources(" audio: 3%, mv:65, dance:27, bogus:50, lyric:0 "),
+            [("MV", 65), ("DANCE", 27), ("AUDIO", 3)],
+        )
+        self.assertEqual(
+            mv_filter.parse_view_sources([("PERF", 33), ("MV", 33), ("DANCE", 34), ("LIVE", 0)]),
+            [("DANCE", 34), ("MV", 33), ("PERF", 33)],
+        )
+        self.assertEqual(mv_filter.parse_view_sources({"MV": 100}), [])
+        self.assertEqual(mv_filter.parse_view_sources(""), [])
+        self.assertEqual(mv_filter.parse_view_sources(None), [])
+
+
+class FilmSoundtrackStudioAudioTest(unittest.TestCase):
+    def test_needs_studio_audio_covers_film_song_clips_but_excludes_official_soundtrack_audio(self):
+        needs = [
+            '"Your Idol" | Official Song Clip | KPop Demon Hunters | Sony Animation',
+            '"What It Sounds Like " | Official Song Clip | KPop Demon Hunters | Sony Animation',
+            '“Golden” Official Lyric Video | KPop Demon Hunters | Sony Animation',
+            '“Takedown” Official Lyric Video feat. Jeongyeon, Jihyo and Chaeyoung from TWICE | KPop Demon Hunters',
+            "Hero Song | Official Song Clip | Some Animated Movie",
+        ]
+        for title in needs:
+            with self.subTest(needs=title):
+                self.assertTrue(mv_filter.needs_studio_audio(title))
+
+        studio_tracks = [
+            '“Golden” KPop Demon Hunters (Soundtrack from the Netflix Film) | HUNTR/X',
+            '“Soda Pop” KPop Demon Hunters (Soundtrack from the Netflix Film) | Saja Boys',
+            '“TAKEDOWN” (JEONGYEON, JIHYO, CHAEYOUNG) KPop Demon Hunters | TWICE (Official Audio)',
+            "BTS 'Butter' Official MV",
+        ]
+        for title in studio_tracks:
+            with self.subTest(studio=title):
+                self.assertFalse(mv_filter.needs_studio_audio(title))
+
+    def test_kpop_manual_videos_pins_all_six_kpop_demon_hunters_studio_audio_urls(self):
+        by_id = {entry["video_id"]: entry for entry in discovery.manual_videos("kpop")}
+        expected = {
+            "yebNIHKAC4A": "https://www.youtube.com/watch?v=fPLAgY5bU1Y",
+            "983bBbJx0Mk": "https://www.youtube.com/watch?v=9cZ7Nl3Ynxo",
+            "QGsevnbItdU": "https://www.youtube.com/watch?v=5TCOCqw1A58",
+            "l8Dr7vzMSVE": "https://www.youtube.com/watch?v=nMNvAnkIFyM",
+            "cWppAbqm9I8": "https://www.youtube.com/watch?v=mq2dq_KeV0M",
+            "TbMEMCvFbZk": "https://www.youtube.com/watch?v=-3WxYln6NWk",
+        }
+        for vid, url in expected.items():
+            with self.subTest(video_id=vid):
+                self.assertIn(vid, by_id)
+                self.assertEqual(by_id[vid].get("audio_url"), url)
+
+    def test_select_studio_audio_prefers_manual_pin_audio_url(self):
+        rep = {"video_id": "yebNIHKAC4A", "title": '“Golden” Official Lyric Video | KPop Demon Hunters', "canonical_title": "Golden"}
+        chosen = charts._select_studio_audio_sibling(
+            rep, [rep], {"yebNIHKAC4A": {"latest": 100}},
+            manual_audio_by_id={"yebNIHKAC4A": "https://www.youtube.com/watch?v=fPLAgY5bU1Y"},
+        )
+        self.assertEqual(chosen, "https://www.youtube.com/watch?v=fPLAgY5bU1Y")
+
+    def test_group_view_sources_buckets_art_track_with_stored_audio_kind_as_audio(self):
+        members = [
+            {"video_id": "dp_love_shot", "title": "EXO 'Love Shot' Dance Practice Video", "video_kind": None},
+            {"video_id": "mv_love_shot", "title": "EXO 'Love Shot' MV", "video_kind": None},
+            {"video_id": "at_love_shot", "title": "Love Shot", "video_kind": "audio"},
+        ]
+        views_by_id = {
+            "dp_love_shot": {"latest": 100_000_000},
+            "mv_love_shot": {"latest": 600_000_000},
+            "at_love_shot": {"latest": 300_000_000},
+        }
+        sources = charts._group_view_sources(members, views_by_id)
+        self.assertEqual(sources, [("MV", 60), ("AUDIO", 30), ("DANCE", 10)])
+
+    def test_select_studio_audio_sibling_prefers_art_track_with_stored_audio_kind(self):
+        rep = {
+            "video_id": "dp_love_shot",
+            "title": "EXO 'Love Shot' Dance Practice Video",
+            "canonical_title": "Love Shot",
+            "url": "https://www.youtube.com/watch?v=dp_love_shot",
+            "video_kind": None,
+        }
+        mv = {
+            "video_id": "mv_love_shot",
+            "title": "EXO 'Love Shot' MV",
+            "canonical_title": "Love Shot",
+            "url": "https://www.youtube.com/watch?v=mv_love_shot",
+            "video_kind": None,
+        }
+        art_track = {
+            "video_id": "at_love_shot",
+            "title": "Love Shot",
+            "canonical_title": "Love Shot",
+            "url": "https://www.youtube.com/watch?v=at_love_shot",
+            "video_kind": "audio",
+        }
+        views_by_id = {
+            "dp_love_shot": {"latest": 100_000_000},
+            "mv_love_shot": {"latest": 600_000_000},
+            "at_love_shot": {"latest": 300_000_000},
+        }
+
+        chosen_over_mv = charts._select_studio_audio_sibling(
+            rep, [rep, mv, art_track], views_by_id,
+        )
+        self.assertEqual(chosen_over_mv, "https://www.youtube.com/watch?v=at_love_shot")
+
+        chosen_alone = charts._select_studio_audio_sibling(
+            rep, [rep, art_track], views_by_id,
+        )
+        self.assertEqual(chosen_alone, "https://www.youtube.com/watch?v=at_love_shot")
+
+
+class ViewSourcesStateTest(unittest.TestCase):
+    def test_csv_round_trip_persists_optional_view_sources(self):
+        songs = chart_state.songs_from_search(
+            [
+                {
+                    "title": "Solo MV Song",
+                    "uploader": "Artist A",
+                    "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                    "views": 1_000_000,
+                    "release_year": 2024,
+                    "release_date": "2024.01.01",
+                    "years_on_chart": 3,
+                    "months_on_chart": 24,
+                    "view_sources": [("MV", 100)],
+                },
+                {
+                    "title": "Perf Only Song",
+                    "uploader": "Artist B",
+                    "url": "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+                    "views": 900_000,
+                    "release_year": 2024,
+                    "release_date": "2024.02.01",
+                    "years_on_chart": 3,
+                    "months_on_chart": 23,
+                    "view_sources": [("PERF", 60), ("LIVE", 40)],
+                },
+            ],
+            history={},
+        )
+        songs[0]["rank"] = "1"
+        songs[1]["rank"] = "2"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            chart_state.save_run_state(songs, str(csv_path))
+            reloaded = chart_state.songs_from_csv(str(csv_path))
+            self.assertEqual(reloaded[0]["view_sources"], "MV:100")
+            self.assertEqual(reloaded[1]["view_sources"], "PERF:60,LIVE:40")
+
+
+class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
+    def setUp(self):
+        self.style = overlay.load_style(config.TEMPLATES_DIR / "style.json")
+
+    def test_ranked_uses_248_height_and_unranked_stays_196_without_row3(self):
+        ranked_layers = overlay._build_bar_layers(
+            self.style,
+            rank=9, title="Butter", artist="BTS", peak=7,
+            release_date="2021.05.21", months_on_chart=67,
+            views=2_009_211_715, views_gained=14_820_450,
+            rank_change="↑2", ranked=True,
+            view_sources=[("MV", 65), ("DANCE", 27), ("PERF", 5), ("AUDIO", 3)],
+        )
+        unranked_layers = overlay._build_bar_layers(
+            self.style,
+            rank=1, title="Butter", artist="BTS", peak=1,
+            release_date="2021.05.21", months_on_chart=1,
+            views=2_009_211_715, ranked=False,
+            view_sources=[("MV", 65), ("DANCE", 35)],
+        )
+        self.assertEqual(ranked_layers["bar_bottom_l"] - ranked_layers["bar_top_l"], 248)
+        self.assertEqual(unranked_layers["bar_bottom_l"] - unranked_layers["bar_top_l"], 196)
+
+        # Static hold matches settled side-swipe entrance frame pixel-for-pixel with Row 3.
+        img = overlay.build_overlay_image(
+            self.style,
+            rank=9, title="Butter", artist="BTS", peak=7,
+            release_date="2021.05.21", months_on_chart=67,
+            views=2_009_211_715, views_gained=14_820_450,
+            rank_change="↑2", entry_type="", include_badge=False, ranked=True,
+            view_sources=[("MV", 65), ("DANCE", 27), ("PERF", 5), ("AUDIO", 3)],
+        )
+        f_end = overlay._render_bar_transition_frame(ranked_layers, 1.0, mode="enter")
+        static_strip = img.crop((0, ranked_layers["band_top"], ranked_layers["cw"], ranked_layers["band_top"] + ranked_layers["band_h"]))
+        self.assertEqual(f_end.tobytes(), static_strip.tobytes())
+
+    def test_period_free_rank_and_debut_chart_movement_collapse(self):
+        drawn = []
+        real_text = ImageDraw.ImageDraw.text
+
+        def record_text(draw_self, xy, text, *args, **kwargs):
+            drawn.append(text)
+            return real_text(draw_self, xy, text, *args, **kwargs)
+
+        with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+            overlay.build_overlay_image(
+                self.style,
+                rank=9, title="Butter", artist="BTS", peak=7,
+                release_date="2021.05.21", months_on_chart=67,
+                views=2_009_211_715, rank_change="↑2",
+                view_sources="MV:65,DANCE:35",
+            )
+        self.assertIn("9", drawn)
+        self.assertNotIn("9.", drawn)
+
+        with_move = overlay._build_bar_layers(
+            self.style,
+            rank=2, title="How You Like That", artist="BLACKPINK", peak=2,
+            release_date="2020.06.26", months_on_chart=78, views=3_489_804_943,
+            rank_change="", show_rank_change=True,
+        )
+        debut_collapsed = overlay._build_bar_layers(
+            self.style,
+            rank=2, title="How You Like That", artist="BLACKPINK", peak=2,
+            release_date="2020.06.26", months_on_chart=78, views=3_489_804_943,
+            rank_change="", show_rank_change=False,
+        )
+        # Collapsed debut chart narrows the rank panel cleanly compared to established charts.
+        self.assertFalse(np.array_equal(np.array(with_move["base_plane"]), np.array(debut_collapsed["base_plane"])))
+
+    def test_worst_case_all_three_rows_clear_circular_badge(self):
+        layers = overlay._build_bar_layers(
+            self.style,
+            rank=1,
+            title="Extremely Long K-Pop Song Title With Extra Subtitle That Must Truncate Cleanly",
+            artist="BLACKPINK FEATURING COLLABORATOR",
+            peak=1,
+            release_date="2012.07.15",
+            months_on_chart=173,
+            views=9_999_999_999,
+            views_gained=999_999_999,
+            rank_change="↑199",
+            ranked=True,
+            view_sources=[
+                ("MV", 30), ("DANCE", 20), ("PERF", 15),
+                ("LIVE", 15), ("LYRIC", 10), ("AUDIO", 10),
+            ],
+        )
+        _, badge_x, _ = overlay.badge_geometry(self.style)
+        clearance = int(self.style["view_sources"]["badge_clearance"])
+        content_alpha = np.array(layers["content_plane"])[:, :, 3]
+        # No text, bar, or legend pixel may intrude past the badge clearance line.
+        intrusion = content_alpha[:, badge_x - clearance + 4:]
+        self.assertEqual(int(intrusion.max()), 0, f"Content intruded into badge clearance zone at x>={badge_x - clearance + 4}")
+
+
+if __name__ == "__main__":
+    unittest.main()

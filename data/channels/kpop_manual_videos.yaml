@@ -9,6 +9,7 @@
 #   display_name: Free-text label, for readability only (not matched against anything)
 #   artist: Optional confirmed artist display name to group and anchor this pin with
 #   anchor_channel_id: Optional tracked channel ID to anchor this pin to directly
+#   audio_url: Optional verified studio audio YouTube URL to pair over noisy clip audio
 #
 # Unlike kpop_manual.yaml, catalog.py never walks this channel's upload
 # history - it fetches only the video_id(s) pinned to it here, and skips
@@ -21,26 +22,32 @@
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Golden
+  audio_url: https://www.youtube.com/watch?v=fPLAgY5bU1Y
 - video_id: 983bBbJx0Mk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Soda Pop
+  audio_url: https://www.youtube.com/watch?v=9cZ7Nl3Ynxo
 - video_id: QGsevnbItdU
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - How It's Done
+  audio_url: https://www.youtube.com/watch?v=5TCOCqw1A58
 - video_id: l8Dr7vzMSVE
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - Takedown (feat. TWICE)
+  audio_url: https://www.youtube.com/watch?v=nMNvAnkIFyM
 - video_id: cWppAbqm9I8
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: Saja Boys - Your Idol
+  audio_url: https://www.youtube.com/watch?v=mq2dq_KeV0M
 - video_id: TbMEMCvFbZk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
   display_name: HUNTR/X - What It Sounds Like
+  audio_url: https://www.youtube.com/watch?v=-3WxYln6NWk
 
 # Official K-pop collaborations hosted on collaborator channels.
 - video_id: 8Ebqe2Dbzls

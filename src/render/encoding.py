@@ -1074,7 +1074,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True,
                 max_duration=None, item_index=None, total_items=None,
                 header_title=None, header_date=None,
-                intro_mov=None, intro_frames=0, video_fade_in_duration=0.0):
+                intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
+                view_sources=None, show_rank_change=True):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1107,6 +1108,11 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             "total_items": total_items,
             "include_frame": False,
         }
+    elif ranked:
+        if view_sources:
+            overlay_extra["view_sources"] = view_sources
+        if not show_rank_change:
+            overlay_extra["show_rank_change"] = False
     img = build_overlay_image(
         style,
         rank=rank, title=title, artist=artist,
@@ -1167,6 +1173,11 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             {"item_index": item_index, "total_items": total_items}
             if vertical else {}
         )
+        if not vertical and ranked:
+            if view_sources:
+                bar_anim_extra["view_sources"] = view_sources
+            if not show_rank_change:
+                bar_anim_extra["show_rank_change"] = False
         _, bar_y = render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,

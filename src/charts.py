@@ -27,7 +27,7 @@ from pathlib import Path
 
 import yaml
 
-from registry import catalog, db, snapshot, song_grouping
+from registry import catalog, db, discovery, snapshot, song_grouping
 from shared import config, metadata, mv_filter, shutdown, youtube_api
 from shared.dates import months_since
 
@@ -340,18 +340,27 @@ _STUDIO_SIBLING_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visua
 _PREFERRED_STUDIO_AUDIO_KINDS = frozenset({"audio", "lyric"})
 
 
-def _select_studio_audio_sibling(rep, members: list, views_by_id: dict) -> str | None:
-    """Return a studio-audio sibling URL when the representative upload has low-fidelity audio."""
+def _select_studio_audio_sibling(
+    rep,
+    members: list,
+    views_by_id: dict,
+    manual_audio_by_id: dict[str, str] | None = None,
+) -> str | None:
+    """Return an explicit manual or studio-audio sibling URL when the clip needs studio audio."""
+    if manual_audio_by_id:
+        explicit = manual_audio_by_id.get(rep["video_id"])
+        if explicit:
+            return explicit
+
     rep_title = rep["title"] or rep["canonical_title"] or ""
-    if not mv_filter.needs_studio_audio(rep_title):
+    if not mv_filter.needs_studio_audio(rep_title, video_kind=_member_video_kind(rep)):
         return None
 
     candidates: list[tuple[int, int, int, str]] = []
     for idx, member in enumerate(members):
         if member["video_id"] == rep["video_id"]:
             continue
-        title = member["title"] or ""
-        kind = mv_filter.video_kind(title)
+        kind = _member_video_kind(member)
         if kind not in _STUDIO_SIBLING_KINDS:
             continue
         data = views_by_id.get(member["video_id"])
@@ -363,6 +372,20 @@ def _select_studio_audio_sibling(rep, members: list, views_by_id: dict) -> str |
         return None
     candidates.sort()
     return candidates[0][3]
+
+
+def _group_view_sources(members: list, views_by_id: dict) -> list[tuple[str, int]]:
+    """Compute largest-remainder View Sources percentages across a song group's members."""
+    bucket_views: dict[str, int] = {}
+    for member in members:
+        data = views_by_id.get(member["video_id"])
+        if data is None or data["latest"] is None or data["latest"] <= 0:
+            continue
+        bucket = mv_filter.view_source_bucket(
+            member["title"] or "", video_kind=_member_video_kind(member),
+        )
+        bucket_views[bucket] = bucket_views.get(bucket, 0) + int(data["latest"])
+    return mv_filter.compute_view_source_percentages(bucket_views)
 
 
 def _validate_required_video_kinds(
@@ -379,7 +402,7 @@ def _validate_required_video_kinds(
 
 def _member_video_kind(row) -> str:
     explicit = row["video_kind"] if "video_kind" in row.keys() and row["video_kind"] else None
-    return explicit or mv_filter.video_kind(row["title"])
+    return explicit or mv_filter.video_kind(row["title"] or "")
 
 
 def _filter_by_video_kinds(
@@ -920,6 +943,11 @@ def compute_chart(
                 else (entries[:limit] if limit > 0 else [])
             )
 
+        manual_audio_by_id = {
+            entry["video_id"]: entry["audio_url"]
+            for entry in discovery.manual_videos(genre)
+            if entry.get("audio_url")
+        }
         results = []
         for entry in selected:
             rep = entry["representative"]
@@ -937,7 +965,12 @@ def compute_chart(
                 "months_on_chart": months_since(release_date),
                 "url":             rep["url"],
             }
-            audio_url = _select_studio_audio_sibling(rep, entry["members"], views_by_id)
+            view_sources = _group_view_sources(entry["members"], views_by_id)
+            if view_sources:
+                item["view_sources"] = view_sources
+            audio_url = _select_studio_audio_sibling(
+                rep, entry["members"], views_by_id, manual_audio_by_id=manual_audio_by_id,
+            )
             if audio_url:
                 item["audio_url"] = audio_url
             results.append(item)
