@@ -93,7 +93,7 @@ _VER_TAG_RE = re.compile(r"\bver(?:sion)?\.?\b", re.IGNORECASE)
 # Ver.)", "(Slowed)" - merge with the plain upload. Matched with \b rather
 # than substring-in-content so "inst" does not match inside unrelated words.
 _ARRANGEMENT_RE = re.compile(
-    r"\b(remix|acoustic|instrumental|inst\.?|vocal|karaoke|a\s*cappella|acapella|"
+    r"\b(remix|mix|acoustic|instrumental|inst\.?|vocal|karaoke|a\s*cappella|acapella|"
     r"sped[\s-]?up|slowed)\b",
     re.IGNORECASE,
 )
@@ -105,6 +105,17 @@ _LANGUAGE_RE = re.compile(
     r"\b(korean|japanese|chinese|english|mandarin|cantonese|thai|spanish|french|german)\b",
     re.IGNORECASE,
 )
+
+_EVENT_BRACKET_RE = re.compile(
+    r"\b((?:opening|closing)\s+ceremony|ceremony|world\s+cup|championship|"
+    r"(?:arena|world|japan|dome|concert|live|encore|asia|europe|us|usa)\s+tour|"
+    r"tour\s+concert|fashion\s+show|soundtrack|awards?|coachella|lollapalooza|"
+    r"glastonbury|waterbomb|summer\s+sonic|weverse\s+con|kyocera\s+dome|"
+    r"tokyo\s+dome|gocheok)\b",
+    re.IGNORECASE,
+)
+_AT_EVENT_BRACKET_RE = re.compile(r"^\(\s*@\s*(?!me\s*\)$).+\)$", re.IGNORECASE)
+_LIVE_FROM_BRACKET_RE = re.compile(r"\blive\s+(?:from|at|in|on)\b", re.IGNORECASE)
 
 _BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 _QUALITY_BRACKET_RE = re.compile(r"[\(\[\{]\s*(?:4k|uhd|hd|fhd|1080p|60fps)\s*[\)\]\}]", re.IGNORECASE)
@@ -123,7 +134,8 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # Strip whole upload-type phrases at the end of the title.
 _UPLOAD_TYPE_MARKERS = [
     "official music video", "official lyric video", "official performance video",
-    "official dance practice", "special performance video", "dance performance video",
+    "official dance practice", "official performance stage",
+    "special stage performance", "special performance video", "dance performance video",
     "choreography version", "choreography video", "performance version", "official video",
     "official audio", "official mv", "music video hd", "music video", "lyric video",
     "lyrics video", "lyric visualizer", "lyrics visualizer", "dance practice video",
@@ -132,13 +144,87 @@ _UPLOAD_TYPE_MARKERS = [
     "performance practice", "performance film", "practice video", "band version",
     "visualizer", "official", "audio clip", "audio", "instrumental", "remix",
     "acoustic", "vocal", "karaoke", "acapella", "a cappella", "sped up", "slowed",
-    "performance mv", "live dance practice", "special performance", "stage practice",
-    "stage video", "stage clip", "stage cam", "live performance", "live clip",
-    "live stage", "choreography demo", "mv hd",
+    "performance mv", "live dance practice", "special performance", "special stage",
+    "stage practice", "stage video", "stage clip", "stage cam", "live performance",
+    "live clip", "live stage", "choreography demo", "mv hd",
 ]
 _TRAILING_MARKER_RE = re.compile(
     r"(?:\s+(?:" + "|".join(sorted((re.escape(m) for m in _UPLOAD_TYPE_MARKERS), key=len, reverse=True)) + r"))+$"
 )
+
+_PIPE_UPLOAD_LABEL_RE = re.compile(
+    r"^(?:\[[^\]]*\]\s*)?"
+    r"(?:official\s+|special\s+|dance\s+|live\s+|stage\s+)*"
+    r"(?:music\s+video|m\s*/\s*v|mv|lyric(?:s)?\s+video|performance\s+(?:video|film|stage)|"
+    r"dance\s+practice(?:\s+video)?|choreography\s+(?:video|practice)|"
+    r"live\s+(?:clip|stage|performance|video)|stage\s+(?:video|clip|cam)|"
+    r"song\s+clip|audio(?:\s+clip)?|visualizer|special\s+stage(?:\s+performance)?)"
+    r"(?:\s*[-–]\s*.+)?$",
+    re.IGNORECASE,
+)
+_PIPE_BROADCAST_CHANNEL_RE = re.compile(
+    r"\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|inkigayo|music\s+bank|music\s+core|m\s+countdown)\b",
+    re.IGNORECASE,
+)
+_PIPE_BROADCAST_OR_EVENT_RE = re.compile(
+    r"\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|inkigayo|music\s+bank|music\s+core|m\s+countdown|"
+    r"live\s+(?:from|at|in|on)|(?:opening|closing)\s+ceremony|ceremony|world\s+cup|"
+    r"championship|fashion\s+show|awards?|festival|concert|tour|fan-?con|fan\s*meeting|"
+    r"showcase|finals?|in\s+[a-z][a-z\s]+\s+20\d{2})\b|^\s*@\s*\S",
+    re.IGNORECASE,
+)
+_PIPE_METADATA_TAIL_RE = re.compile(
+    r"\b(?:soundtrack|league\s+of\s+legends|sony\s+animation|kpop\s+demon\s+hunters)\b",
+    re.IGNORECASE,
+)
+_PIPE_TAIL_SEG_RE = re.compile(
+    r"(?:"
+    + _PIPE_UPLOAD_LABEL_RE.pattern
+    + r"|"
+    + _PIPE_BROADCAST_OR_EVENT_RE.pattern
+    + r"|"
+    + _PIPE_METADATA_TAIL_RE.pattern
+    + r")",
+    re.IGNORECASE,
+)
+_VCR_RE = re.compile(r"\bvcr\b", re.IGNORECASE)
+_PIPE_SONG_DELIM_RE = re.compile(r"「|『|\s+[-–\u2014]\s+|(?<=[\w)])_(?=\S)|\s+_\s+")
+_PROMO_QUOTE_BEFORE_RE = re.compile(
+    r"^(?:come|join|watch|listen(?:\s+to)?|check(?:\s+out)?|how\s+to|"
+    r"let['’]?s|get\s+ready(?:\s+to)?|welcome(?:\s+to)?|thank(?:s|\s+you)?)\b",
+    re.IGNORECASE,
+)
+_NON_SONG_QUOTE_CONTEXT_RE = re.compile(
+    r"\b(?:making\s+(?:music\s+video|film|video)|behind\s+(?:the\s+scenes|story|cam)|how\s+to\s+shoot)\b",
+    re.IGNORECASE,
+)
+_QUOTED_SONG_AFTER_RE = re.compile(
+    r"^(?:[\|｜ㅣ\-–\u2014/:\(\[\{#@]|l\s+|"
+    r"(?:official|m\s*/\s*v|mv|music\s+video|lyric(?:s)?|dance|choreography|"
+    r"performance|practice|stage|live|clip|cam|audio|visualizer|special|"
+    r"concert|showcase|film|video|ver(?:sion)?\.?|remix|mix|acoustic|"
+    r"inst(?:rumental)?\.?|vocal|karaoke|a\s*cappella|acapella|sped|slowed|"
+    r"full|short|band|piano|selfcam|fancam|focus|mirrored|feat\.?|ft\.?|"
+    r"featuring|w/|with\s+(?!us\b|me\b|you\b|everyone\b|fans\b)|prod\.?|ost|"
+    r"session|original|ai\s+generated|smtown|encore|intro|outro|part|pt\.?)\b)",
+    re.IGNORECASE,
+)
+_UNBRACKETED_LIVE_TAIL_RE = re.compile(r"\s+\blive\s+(?:from|at|in|on)\s+[^_:|]+$", re.IGNORECASE)
+_UNBRACKETED_CEREMONY_TAIL_RE = re.compile(
+    r"(?:\s+[-–]\s*|\s+at\s+)(?:(?:the\s+)?(?:[\w\s]+?\s+)?)?(?:opening|closing)\s+ceremony\b.*$",
+    re.IGNORECASE,
+)
+_PERFORMS_VERB_RE = re.compile(r"\bperform(?:s|ing)\s+", re.IGNORECASE)
+_PERFORMS_WORD_RE = re.compile(r"\bperform(?:s|ing)\b", re.IGNORECASE)
+_SPECIAL_STAGE_RE = re.compile(r"\bspecial\s+stage(?:\s+performance)?\b", re.IGNORECASE)
+_SOLO_OR_MEMBER_VER_RE = re.compile(r"\b(?:solo|member)\s+ver(?:sion)?\.?\b", re.IGNORECASE)
+_COVER_OR_MEDLEY_RE = re.compile(r"\b(?:cover|original\s+song|medley|메들리|blu-?ray)\b", re.IGNORECASE)
+_STUDIO_RELEASE_RE = re.compile(
+    r"\b(?:official\s+(?:m\s*/\s*v|mv|music\s+video|audio|visualizer)|visualizer)\b",
+    re.IGNORECASE,
+)
+_FEAT_OPEN_RE = re.compile(r"^(?:(?:feat\.?|ft\.?|featuring|with|prod\.?)\b|w/)", re.IGNORECASE)
+_FEAT_INLINE_RE = re.compile(r"\s+(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE)
 
 # Grouping runs on Gemini 4 Hydrogen with low thinking.
 _GROUP_MODEL = "gemini-4-hydrogen"
@@ -262,32 +348,444 @@ _GROUP_RESPONSE_SCHEMA = {
 }
 
 
-def normalize_title(title: str) -> str:
-    """
-    Build a matching key from normalized text, ignoring upload types and punctuation.
-    Preserve a key for titles made entirely of format markers.
-    """
+def _find_quoted_song_spans(text: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        closers: tuple[str, ...] | None = None
+        if ch == '"':
+            closers = ('"',)
+        elif ch == "“":
+            closers = ("”", "“")
+        elif ch == "「":
+            closers = ("」",)
+        elif ch == "『":
+            closers = ("』",)
+        elif ch == "‘":
+            closers = ("’", "'")
+        elif ch in ("'", "’"):
+            if i == 0 or not text[i - 1].isalnum():
+                closers = ("'", "’")
+
+        if closers is None:
+            i += 1
+            continue
+
+        is_single = ch in ("'", "‘", "’")
+        j = i + 1
+        found_end = -1
+        while j < n:
+            c = text[j]
+            if c in closers:
+                if is_single:
+                    # Skip apostrophes inside contractions (Can't, It's, I'll).
+                    if j > i + 1 and text[j - 1].isalnum() and j + 1 < n and text[j + 1].isalnum():
+                        j += 1
+                        continue
+                    # Skip trailing apostrophe in -in' words when another closing
+                    # single quote follows without an intervening opener.
+                    if j + 1 < n and text[j + 1] == c and j > i + 1 and text[j - 1].isalnum():
+                        j += 1
+                        continue
+                    if (
+                        j >= i + 2
+                        and text[j - 2:j].lower() == "in"
+                        and j + 1 < n
+                        and text[j + 1].isspace()
+                    ):
+                        next_q = -1
+                        for k in range(j + 1, n):
+                            if text[k] in ("'", "’", "‘"):
+                                next_q = k
+                                break
+                        if (
+                            next_q != -1
+                            and text[next_q] in ("'", "’")
+                            and not (text[next_q - 1].isspace() or text[next_q - 1] in "([{/&+")
+                        ):
+                            j += 1
+                            continue
+                found_end = j
+                break
+            j += 1
+
+        if found_end > i + 1:
+            inner = text[i + 1:found_end].strip()
+            if inner:
+                spans.append((i, found_end + 1, inner))
+            i = found_end + 1
+        else:
+            i += 1
+    return spans
+
+
+def _find_quoted_songs(text: str) -> list[str]:
+    return [inner for _, _, inner in _find_quoted_song_spans(text)]
+
+
+def _has_song_structure(text: str) -> bool:
+    return bool(
+        _find_quoted_songs(text)
+        or _PIPE_SONG_DELIM_RE.search(text)
+        or _PERFORMS_WORD_RE.search(text)
+    )
+
+
+def _has_non_marker_text(text: str) -> bool:
+    cleaned = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", text)).strip().lower()
+    if not cleaned:
+        return False
+    return bool(_TRAILING_MARKER_RE.sub("", " " + cleaned).strip())
+
+
+def _has_song_before_event(prefix: str) -> bool:
+    stripped = prefix.strip()
+    if not stripped or _is_format_header(stripped):
+        return False
+    if _find_quoted_songs(stripped) or _PIPE_SONG_DELIM_RE.search(stripped):
+        return True
+    pipe_parts = [part.strip() for part in _PIPE_SPLIT_RE.split(stripped) if part.strip()]
+    if len(pipe_parts) >= 2:
+        song_part = pipe_parts[-1]
+        return not _is_format_header(song_part) and _has_non_marker_text(song_part)
+    cleaned = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", stripped)).strip().lower()
+    if not cleaned:
+        return False
+    without_marker = _TRAILING_MARKER_RE.sub("", " " + cleaned).strip()
+    if without_marker != cleaned and not _PERFORMS_WORD_RE.search(stripped):
+        return False
+    return bool(without_marker)
+
+
+def _strip_event_pipe_tails(text: str) -> tuple[str, bool]:
+    parts = _PIPE_SPLIT_RE.split(text)
+    if len(parts) < 2:
+        return text, False
+    while len(parts) >= 2 and parts[0].strip() and _is_format_header(parts[0].strip()):
+        rest = " | ".join(parts[1:]).strip()
+        if not rest or _is_format_header(rest):
+            break
+        parts.pop(0)
+    is_live_event = False
+    while len(parts) >= 2:
+        tail = parts[-1].strip()
+        if not tail:
+            parts.pop()
+            continue
+        if _find_quoted_songs(tail) or _VCR_RE.search(tail) or not _PIPE_TAIL_SEG_RE.search(tail):
+            break
+        is_upload_label = bool(_PIPE_UPLOAD_LABEL_RE.fullmatch(tail))
+        if not is_upload_label:
+            if "@" in tail and not tail.lstrip().startswith("@"):
+                break
+            live_m = _LIVE_FROM_BRACKET_RE.search(tail)
+            if live_m and _PIPE_SONG_DELIM_RE.search(tail[:live_m.start()]):
+                break
+        candidate = " | ".join(parts[:-1]).strip()
+        if not _has_song_before_event(candidate):
+            break
+        if (
+            not is_upload_label
+            and not _PIPE_BROADCAST_CHANNEL_RE.search(tail)
+            and not _PIPE_METADATA_TAIL_RE.search(tail)
+            and not _has_song_structure(candidate)
+        ):
+            break
+        if _PIPE_BROADCAST_OR_EVENT_RE.search(tail) and not _PIPE_METADATA_TAIL_RE.search(tail):
+            is_live_event = True
+        parts.pop()
+    return " | ".join(parts), is_live_event
+
+
+def _strip_at_event_tail(text: str) -> tuple[str, bool]:
+    quote_spans = [(start, end) for start, end, _ in _find_quoted_song_spans(text)]
+    paren_depth = 0
+    bracket_depth = 0
+    brace_depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif (
+            ch == "@"
+            and paren_depth == 0
+            and bracket_depth == 0
+            and brace_depth == 0
+            and i > 0
+            and text[i - 1].isspace()
+            and not any(qs <= i < qe for qs, qe in quote_spans)
+        ):
+            prefix = text[:i].strip()
+            if _has_song_before_event(prefix):
+                return prefix, True
+    return text, False
+
+
+def _preprocess_title(title: str) -> tuple[str, bool]:
+    is_live_event = False
+
     def _strip_bracket(match):
+        nonlocal is_live_event
         content = match.group(0).lower()
+        is_event_bracket = (
+            bool(_EVENT_BRACKET_RE.search(content))
+            or bool(_AT_EVENT_BRACKET_RE.fullmatch(content))
+            or bool(_LIVE_FROM_BRACKET_RE.search(content))
+        )
         is_marker = (
             any(kw in content for kw in _VIDEO_TYPE_KEYWORDS)
             or _CAMERA_ANGLE_RE.search(content)
             or _VER_TAG_RE.search(content)
             or _ARRANGEMENT_RE.search(content)
             or _LANGUAGE_RE.search(content)
+            or is_event_bracket
             or bool(_QUALITY_BRACKET_RE.fullmatch(content))
         )
+        if is_event_bracket:
+            is_live_event = True
         return "" if is_marker else match.group(0)
 
     text = normalize_text(title)
     text = _TRAILING_HANDLE_RE.sub("", text)
     text = _INLINE_VER_RE.sub(" ", text)
     text = _BRACKET_RE.sub(_strip_bracket, text)
+
+    text, pipe_event = _strip_event_pipe_tails(text)
+    if pipe_event:
+        is_live_event = True
+
+    text, at_event = _strip_at_event_tail(text)
+    if at_event:
+        is_live_event = True
+
+    live_match = _UNBRACKETED_LIVE_TAIL_RE.search(text)
+    if live_match and " - " not in live_match.group(0) and " – " not in live_match.group(0):
+        candidate = text[:live_match.start()].strip()
+        if _has_song_before_event(candidate):
+            text = candidate
+            is_live_event = True
+
+    ceremony_match = _UNBRACKETED_CEREMONY_TAIL_RE.search(text)
+    if ceremony_match:
+        candidate = text[:ceremony_match.start()].strip()
+        if candidate:
+            text = candidate
+            is_live_event = True
+
+    if is_live_event:
+        text = _PERFORMS_VERB_RE.sub("", text)
+
+    return text, is_live_event
+
+
+def _finalize_title_key(text: str) -> str:
     text = _PERFORMANCE_MV_SUFFIX.sub("", text)
     text = _MV_TOKEN_RE.sub(" ", text)
     text = _PUNCT_RE.sub(" ", text)
     text = _WHITESPACE_RE.sub(" ", text).strip().lower()
     return _TRAILING_MARKER_RE.sub("", text).strip() or text
+
+
+def normalize_title(title: str) -> str:
+    """
+    Build a matching key from normalized text, ignoring upload types and punctuation.
+    Preserve a key for titles made entirely of format markers.
+    """
+    text, _ = _preprocess_title(title)
+    return _finalize_title_key(text)
+
+
+def _strip_balanced_feat_brackets(text: str) -> tuple[str, list[str]]:
+    out: list[str] = []
+    feats: list[str] = []
+    n = len(text)
+    i = 0
+    pairs = {"(": ")", "[": "]"}
+    while i < n:
+        ch = text[i]
+        if ch in pairs:
+            close_ch = pairs[ch]
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if text[j] == ch:
+                    depth += 1
+                elif text[j] == close_ch:
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = text[i + 1:j - 1].strip()
+                m = _FEAT_OPEN_RE.match(inner)
+                if m:
+                    credit = inner[m.end():].strip()
+                    if credit:
+                        feats.append(credit)
+                    i = j
+                    continue
+        out.append(ch)
+        i += 1
+    return "".join(out), feats
+
+
+def _normalize_feat_credit(parts: list[str]) -> str | None:
+    if not parts:
+        return None
+    joined = " ".join(parts)
+    cleaned = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", joined)).strip().lower()
+    return cleaned or None
+
+
+def _is_valid_quoted_song_framing(text: str, start: int, end: int) -> bool:
+    paren_depth = 0
+    bracket_depth = 0
+    for ch in text[:start]:
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+    if paren_depth > 0 or bracket_depth > 0:
+        return False
+
+    before = text[:start].strip()
+    after = text[end:].strip()
+    if _PROMO_QUOTE_BEFORE_RE.search(before):
+        return False
+    if _NON_SONG_QUOTE_CONTEXT_RE.search(before) or _NON_SONG_QUOTE_CONTEXT_RE.search(after):
+        return False
+    if after and not _QUOTED_SONG_AFTER_RE.match(after):
+        return False
+    return True
+
+
+def _matches_any_artist_name(text: str, artist_names: frozenset[str] | set[str], norm_artist_names: set[str]) -> bool:
+    if not artist_names:
+        return False
+    key = _finalize_title_key(text)
+    outer_key = _finalize_title_key(_strip_balanced_parens(text)[0])
+    if key in norm_artist_names or outer_key in norm_artist_names:
+        return True
+    return any(_rhs_matches_artist(text, name) for name in artist_names if name)
+
+
+def event_song_core(
+    title: str, *, artist_names: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str | None, bool, str | None, str | None]:
+    raw = normalize_text(title)
+    if _SOLO_OR_MEMBER_VER_RE.search(raw) or _COVER_OR_MEDLEY_RE.search(raw):
+        return None, False, None, None
+
+    text, is_live_event = _preprocess_title(title)
+    if _SPECIAL_STAGE_RE.search(raw):
+        is_live_event = True
+
+    text = text.strip()
+    while True:
+        m_brkt = _LEADING_BRACKET_RE.match(text)
+        if not m_brkt:
+            break
+        text = text[m_brkt.end():].strip()
+
+    text_nb, feats = _strip_balanced_feat_brackets(text)
+    text_nb = _WHITESPACE_RE.sub(" ", text_nb).strip()
+
+    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name}
+    norm_artist_names.discard("")
+
+    quote_spans = _find_quoted_song_spans(text_nb)
+    song_slot: str | None = None
+    dash_lhs: str | None = None
+    used_quote = False
+    if len(quote_spans) > 1:
+        return None, False, _normalize_feat_credit(feats), None
+    if len(quote_spans) == 1:
+        q_start, q_end, q_inner = quote_spans[0]
+        if _is_valid_quoted_song_framing(text_nb, q_start, q_end):
+            song_slot = q_inner
+            used_quote = True
+    else:
+        dashes = _top_level_matches(text_nb, _SPACED_DASH_RE)
+        if dashes:
+            lhs = text_nb[:dashes[0].start()].strip()
+            rhs = text_nb[dashes[0].end():].strip()
+            rhs_key = _finalize_title_key(rhs)
+            if rhs_key and not _matches_any_artist_name(rhs, artist_names, norm_artist_names):
+                song_slot = rhs
+                dash_lhs = _finalize_title_key(lhs) or None
+        elif " _ " in text_nb:
+            song_slot = text_nb.split(" _ ", 1)[1].strip()
+        elif _PIPE_CHAR_RE.search(text_nb):
+            pipe_parts = [part.strip() for part in _PIPE_SPLIT_RE.split(text_nb) if part.strip()]
+            if (
+                len(pipe_parts) == 2
+                and not _is_format_header(pipe_parts[1])
+                and not _VCR_RE.search(pipe_parts[1])
+                and _has_non_marker_text(pipe_parts[1])
+                and (
+                    _matches_any_artist_name(pipe_parts[0], artist_names, norm_artist_names)
+                    or is_live_event
+                )
+            ):
+                song_slot = pipe_parts[1]
+        elif is_live_event:
+            song_slot = text_nb
+
+    if not song_slot or " + " in song_slot:
+        return None, False, _normalize_feat_credit(feats), None
+
+    slot_nb, slot_feats = _strip_balanced_feat_brackets(song_slot)
+    feats.extend(slot_feats)
+    m_inline = _FEAT_INLINE_RE.search(slot_nb)
+    if m_inline:
+        inline_credit = m_inline.group(1).strip()
+        if inline_credit:
+            feats.append(inline_credit)
+        slot_nb = slot_nb[:m_inline.start()].strip()
+
+    core = _finalize_title_key(slot_nb)
+    if len(core) < 3 or (not used_quote and _matches_any_artist_name(slot_nb, artist_names, norm_artist_names)):
+        return None, False, _normalize_feat_credit(feats), None
+
+    is_event_only = is_live_event and not bool(_STUDIO_RELEASE_RE.search(raw))
+    return core, is_event_only, _normalize_feat_credit(feats), dash_lhs
+
+
+def event_core_compatible(ev_feats: set[str] | frozenset[str], target_feats: set[str] | frozenset[str]) -> bool:
+    return not (ev_feats and target_feats and ev_feats.isdisjoint(target_feats))
+
+
+def event_only_dash_compatible(dash_lhs_sets: list[set[str]]) -> bool:
+    if len(dash_lhs_sets) < 2 or not all(dash_lhs_sets):
+        return True
+    token_sets = [
+        {tok for lhs in lhs_set for tok in lhs.split() if tok}
+        for lhs_set in dash_lhs_sets
+    ]
+    compact_sets = [
+        {"".join(lhs.split()) for lhs in lhs_set if lhs.strip()}
+        for lhs_set in dash_lhs_sets
+    ]
+    if not all(token_sets):
+        return True
+    for i in range(len(token_sets)):
+        for j in range(i + 1, len(token_sets)):
+            if token_sets[i].isdisjoint(token_sets[j]) and compact_sets[i].isdisjoint(compact_sets[j]):
+                return False
+    return True
 
 
 # Match base artists before subunit tags. A hyphen followed by one romanized
@@ -1138,12 +1636,111 @@ def _match_key(title: str, artist_index: _ArtistIndex):
     return (artist_index.match(title), title_key) if artist_index else title_key
 
 
-def _local_cluster(videos: list[dict], artist_index: _ArtistIndex) -> dict:
+def _local_cluster(
+    videos: list[dict],
+    artist_index: _ArtistIndex,
+    *,
+    scope_for_video=None,
+    artist_names_for_scope=None,
+    existing_studio_cores: set[tuple] | frozenset[tuple] = frozenset(),
+) -> dict:
     groups: dict = {}
     for v in videos:
         key = _match_key(v["title"], artist_index) or f"__unmatched__{v['video_id']}"
         groups.setdefault(key, []).append(v)
-    return groups
+
+    if len(groups) < 2:
+        return groups
+
+    def _default_scope(video):
+        if not artist_index:
+            return ""
+        performer = artist_index.match_performer(video["title"])
+        return ("artist", performer) if performer is not None else None
+
+    resolve_scope = scope_for_video or _default_scope
+    resolve_names = artist_names_for_scope or (lambda _scope: frozenset())
+
+    group_keys = list(groups.keys())
+    group_is_event_only: dict = {}
+    group_feats: dict = {}
+    group_dash_lhs: dict = {}
+    by_core: dict[tuple, list] = {}
+
+    for gk in group_keys:
+        members = groups[gk]
+        all_event = True
+        has_core = False
+        feats: set[str] = set()
+        dash_lhs_set: set[str] = set()
+        seen_cores: set[tuple] = set()
+        for v in members:
+            scope = resolve_scope(v)
+            artist_names = resolve_names(scope) if scope is not None else frozenset()
+            core, is_ev, feat, dash_lhs = event_song_core(v["title"], artist_names=artist_names)
+            if not is_ev:
+                all_event = False
+            if feat:
+                feats.add(feat)
+            if dash_lhs:
+                dash_lhs_set.add(dash_lhs)
+            if core is not None and scope is not None:
+                has_core = True
+                seen_cores.add((scope, core))
+        group_is_event_only[gk] = all_event and has_core
+        group_feats[gk] = feats
+        group_dash_lhs[gk] = dash_lhs_set
+        for scoped_core in seen_cores:
+            by_core.setdefault(scoped_core, []).append(gk)
+
+    parent = {gk: gk for gk in group_keys}
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(target, source):
+        rt, rs = _find(target), _find(source)
+        if rt != rs:
+            parent[rs] = rt
+
+    for scoped_core, gks in by_core.items():
+        if len(gks) < 2:
+            continue
+        studio_gks = [gk for gk in gks if not group_is_event_only[gk]]
+        event_gks = [gk for gk in gks if group_is_event_only[gk]]
+        if not event_gks:
+            continue
+        if studio_gks:
+            if len(studio_gks) == 1 and scoped_core not in existing_studio_cores:
+                target = studio_gks[0]
+                for ev_gk in event_gks:
+                    if (
+                        event_core_compatible(group_feats[ev_gk], group_feats[target])
+                        and event_only_dash_compatible([group_dash_lhs[ev_gk], group_dash_lhs[target]])
+                    ):
+                        _union(target, ev_gk)
+        else:
+            if not event_only_dash_compatible([group_dash_lhs[gk] for gk in event_gks]):
+                continue
+            non_empty_feats = [group_feats[gk] for gk in event_gks if group_feats[gk]]
+            feats_agree = all(
+                not non_empty_feats[i].isdisjoint(non_empty_feats[j])
+                for i in range(len(non_empty_feats))
+                for j in range(i + 1, len(non_empty_feats))
+            )
+            if feats_agree:
+                anchor = event_gks[0]
+                for ev_gk in event_gks[1:]:
+                    _union(anchor, ev_gk)
+
+    merged: dict = {}
+    for gk in group_keys:
+        root = _find(gk)
+        merged.setdefault(root, []).extend(groups[gk])
+    return merged
 
 
 _MALFORMED_RESPONSE_ERRORS = (
@@ -1367,6 +1964,106 @@ def _ai_group_chunk(
     return None
 
 
+def _channel_metadata(conn) -> tuple[dict[str, str], set[str], set[str]]:
+    display_names: dict[str, str] = {}
+    shared_channels: set[str] = set()
+    manual_video_channels: set[str] = set()
+    if conn is None:
+        return display_names, shared_channels, manual_video_channels
+    try:
+        rows = conn.execute(
+            "SELECT channel_id, display_name, is_shared, source FROM channels"
+        ).fetchall()
+    except Exception:
+        return display_names, shared_channels, manual_video_channels
+    for row in rows:
+        cid = row["channel_id"]
+        if row["display_name"]:
+            display_names[cid] = row["display_name"]
+        if row["is_shared"]:
+            shared_channels.add(cid)
+        if row["source"] == "manual_video":
+            manual_video_channels.add(cid)
+    return display_names, shared_channels, manual_video_channels
+
+
+def _build_event_core_context(
+    conn,
+    channel_id: str,
+    primary_channel_id: str,
+    artist_index: _ArtistIndex,
+    artist_home_channels: dict[str, list[str] | str],
+    video_anchor_channels: dict[str, str],
+):
+    display_names, shared_channels, manual_video_channels = _channel_metadata(conn)
+    primary_by_channel: dict[str, str] = {}
+    for homes in artist_home_channels.values():
+        chs = home_channels(homes)
+        if chs:
+            primary = chs[0]
+            for cid in chs:
+                primary_by_channel.setdefault(cid, primary)
+
+    names_by_scope: dict[object, set[str]] = {}
+    for cid, disp in display_names.items():
+        if cid not in shared_channels and disp:
+            scope = primary_by_channel.get(cid, cid)
+            names_by_scope.setdefault(scope, set()).add(disp)
+    for artist_name, homes in artist_home_channels.items():
+        chs = home_channels(homes)
+        if not chs:
+            continue
+        scope = primary_by_channel.get(chs[0], chs[0])
+        target_names = names_by_scope.setdefault(scope, set())
+        target_names.add(artist_name)
+        for term in artist_index._match_terms.get(artist_name) or ():
+            if term:
+                target_names.add(term)
+    for artist_name, _ in artist_index._patterns:
+        target_names = names_by_scope.setdefault(("artist", artist_name), set())
+        target_names.add(artist_name)
+        for term in artist_index._match_terms.get(artist_name) or ():
+            if term:
+                target_names.add(term)
+
+    frozen_names = {scope: frozenset(names) for scope, names in names_by_scope.items()}
+    channel_scope = primary_by_channel.get(primary_channel_id, primary_channel_id)
+    is_manual_channel = channel_id in manual_video_channels
+
+    def scope_for_video(v, *, is_new: bool):
+        if not artist_index:
+            return channel_scope
+        vid = _row_get(v, "video_id")
+        if vid is not None and vid in video_anchor_channels:
+            anchor = video_anchor_channels[vid]
+            return primary_by_channel.get(anchor, anchor)
+        song_cid = _row_get(v, "song_channel_id")
+        if (
+            song_cid is not None
+            and song_cid not in shared_channels
+            and song_cid not in manual_video_channels
+            and (song_cid != channel_id or is_manual_channel)
+        ):
+            return primary_by_channel.get(song_cid, song_cid)
+        performer = artist_index.match_performer(v["title"])
+        if performer is not None:
+            homes = home_channels(artist_home_channels.get(performer))
+            if homes:
+                return primary_by_channel.get(homes[0], homes[0])
+            return ("artist", performer)
+        fallback_cid = song_cid or _row_get(v, "channel_id") or (channel_id if is_new else None)
+        if fallback_cid is not None and fallback_cid in manual_video_channels:
+            return primary_by_channel.get(fallback_cid, fallback_cid)
+        return None
+
+    def artist_names_for_scope(scope) -> frozenset[str]:
+        if scope is None:
+            return frozenset()
+        return frozen_names.get(scope, frozenset())
+
+    return scope_for_video, artist_names_for_scope
+
+
 def group_channel_videos(
     conn, channel_id: str, existing_videos: list, new_videos: list[dict],
     artist_patterns=(), artist_home_channels: dict[str, list[str] | str] | None = None,
@@ -1420,19 +2117,148 @@ def group_channel_videos(
             existing_by_key.setdefault(key, song_id)
 
     video_song_map: dict[str, int] = {}
+    tier1_matched: list[tuple[dict, int]] = []
     unresolved = []
     for v in new_videos:
         key = _match_key(v["title"], artist_index)
         song_id = existing_by_key.get(key) if key is not None else None
         if song_id is not None:
             video_song_map[v["video_id"]] = song_id
+            tier1_matched.append((v, song_id))
         else:
             unresolved.append(v)
+
+    scope_for_video, artist_names_for_scope = _build_event_core_context(
+        conn, channel_id, primary_channel_id, artist_index,
+        artist_home_channels, video_anchor_channels,
+    )
+
+    existing_studio_cores: set[tuple] = set()
+    if unresolved and existing_videos:
+        existing_all_event: dict[int, bool] = {}
+        existing_has_core: dict[int, bool] = {}
+        existing_feats: dict[int, set[str]] = {}
+        existing_dash_lhs: dict[int, set[str]] = {}
+        existing_studio_keys_by_sid: dict[int, set] = {}
+        existing_by_core: dict[tuple, set[int]] = {}
+        known_existing = [
+            (v, v["song_id"], False) for v in existing_videos if v["song_id"] is not None
+        ] + [(v, sid, True) for v, sid in tier1_matched]
+        for v, song_id, is_new in known_existing:
+            scope = scope_for_video(v, is_new=is_new)
+            artist_names = artist_names_for_scope(scope)
+            core, is_ev, feat, dash_lhs = event_song_core(v["title"], artist_names=artist_names)
+            existing_all_event[song_id] = existing_all_event.get(song_id, True) and is_ev
+            if not is_ev:
+                mkey = _match_key(v["title"], artist_index) or v["video_id"]
+                existing_studio_keys_by_sid.setdefault(song_id, set()).add(mkey)
+            if feat:
+                existing_feats.setdefault(song_id, set()).add(feat)
+            if dash_lhs:
+                existing_dash_lhs.setdefault(song_id, set()).add(dash_lhs)
+            if core is not None and scope is not None:
+                existing_has_core[song_id] = True
+                existing_by_core.setdefault((scope, core), set()).add(song_id)
+
+        existing_is_event_only = {
+            sid: existing_all_event.get(sid, False) and existing_has_core.get(sid, False)
+            for sid in existing_all_event
+        }
+        existing_studio_cores = {
+            scoped_core
+            for scoped_core, sids in existing_by_core.items()
+            if any(not existing_is_event_only.get(sid, False) for sid in sids)
+        }
+
+        parsed_unresolved = []
+        batch_studio_keys: dict[tuple, set] = {}
+        for v in unresolved:
+            scope = scope_for_video(v, is_new=True)
+            artist_names = artist_names_for_scope(scope)
+            core, is_ev, feat, dash_lhs = event_song_core(v["title"], artist_names=artist_names)
+            parsed_unresolved.append((v, scope, core, is_ev, feat, dash_lhs))
+            if core is not None and scope is not None and not is_ev:
+                mkey = _match_key(v["title"], artist_index) or v["video_id"]
+                batch_studio_keys.setdefault((scope, core), set()).add(mkey)
+
+        still_unresolved = []
+        newly_keyed = False
+        for v, scope, core, is_ev, feat, dash_lhs in parsed_unresolved:
+            matched_sid = None
+            if core is not None and scope is not None:
+                candidates = existing_by_core.get((scope, core))
+                if candidates:
+                    studio_sids = [sid for sid in candidates if not existing_is_event_only.get(sid, False)]
+                    event_sids = [sid for sid in candidates if existing_is_event_only.get(sid, False)]
+                    existing_studio_keys = (
+                        set().union(*(existing_studio_keys_by_sid.get(sid, set()) for sid in studio_sids))
+                        if studio_sids
+                        else set()
+                    )
+                    extra_batch_studio = batch_studio_keys.get((scope, core), set()) - existing_studio_keys
+                    total_studio_count = len(studio_sids) + len(extra_batch_studio)
+                    v_feats = {feat} if feat else set()
+                    v_dash = {dash_lhs} if dash_lhs else set()
+                    if is_ev:
+                        if studio_sids:
+                            target = studio_sids[0]
+                            if (
+                                total_studio_count == 1
+                                and event_core_compatible(v_feats, existing_feats.get(target, set()))
+                                and event_only_dash_compatible([v_dash, existing_dash_lhs.get(target, set())])
+                            ):
+                                matched_sid = target
+                        elif len(event_sids) == 1 and total_studio_count <= 1:
+                            target = event_sids[0]
+                            if (
+                                event_core_compatible(v_feats, existing_feats.get(target, set()))
+                                and event_only_dash_compatible([v_dash, existing_dash_lhs.get(target, set())])
+                            ):
+                                matched_sid = target
+                    else:
+                        if (
+                            not studio_sids
+                            and len(event_sids) == 1
+                            and total_studio_count == 1
+                        ):
+                            target = event_sids[0]
+                            if (
+                                event_core_compatible(existing_feats.get(target, set()), v_feats)
+                                and event_only_dash_compatible([existing_dash_lhs.get(target, set()), v_dash])
+                            ):
+                                matched_sid = target
+            if matched_sid is not None:
+                video_song_map[v["video_id"]] = matched_sid
+                mkey = _match_key(v["title"], artist_index)
+                if mkey is not None and mkey not in existing_by_key:
+                    existing_by_key[mkey] = matched_sid
+                    newly_keyed = True
+            else:
+                still_unresolved.append(v)
+
+        if newly_keyed and still_unresolved:
+            final_unresolved = []
+            for v in still_unresolved:
+                key = _match_key(v["title"], artist_index)
+                song_id = existing_by_key.get(key) if key is not None else None
+                if song_id is not None:
+                    video_song_map[v["video_id"]] = song_id
+                else:
+                    final_unresolved.append(v)
+            unresolved = final_unresolved
+        else:
+            unresolved = still_unresolved
 
     if not unresolved:
         return video_song_map
 
-    local_groups = _local_cluster(unresolved, artist_index)
+    local_groups = _local_cluster(
+        unresolved,
+        artist_index,
+        scope_for_video=lambda v: scope_for_video(v, is_new=True),
+        artist_names_for_scope=artist_names_for_scope,
+        existing_studio_cores=existing_studio_cores,
+    )
     confident = [members for members in local_groups.values() if len(members) > 1]
     singles    = [members[0] for members in local_groups.values() if len(members) == 1]
 

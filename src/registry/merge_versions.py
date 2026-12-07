@@ -44,12 +44,19 @@ def _artist_scope(conn):
         for genre, patterns in artist_patterns.items()
     }
     primary_by_channel: dict[str, str] = {}
-    for artists in channels_by_genre.values():
-        for homes in artists.values():
+    artist_names_by_primary: dict[str, set[str]] = {}
+    for genre, artists in channels_by_genre.items():
+        match_terms = getattr(artist_patterns.get(genre), "match_terms", {})
+        for artist_name, homes in artists.items():
             primary = homes[0]
             for channel_id in homes:
                 primary_by_channel.setdefault(channel_id, primary)
-    return index_by_genre, channels_by_genre, primary_by_channel
+            names = artist_names_by_primary.setdefault(primary, set())
+            names.add(artist_name)
+            for term in match_terms.get(artist_name) or ():
+                if term:
+                    names.add(term)
+    return index_by_genre, channels_by_genre, primary_by_channel, artist_names_by_primary
 
 
 def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
@@ -58,11 +65,11 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     key across canonical and member video titles. Returns clusters of 2+
     song_ids that should become one song.
     """
-    index_by_genre, channels_by_genre, primary_by_channel = _artist_scope(conn)
+    index_by_genre, channels_by_genre, primary_by_channel, artist_names_by_primary = _artist_scope(conn)
     no_index = song_grouping.build_artist_index([])
 
     query = (
-        "SELECT s.song_id, s.channel_id, s.canonical_title, c.genre, c.is_shared, c.source "
+        "SELECT s.song_id, s.channel_id, s.canonical_title, c.display_name, c.genre, c.is_shared, c.source "
         "FROM songs s JOIN channels c ON c.channel_id = s.channel_id"
     )
     params: list = []
@@ -79,11 +86,13 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
         for row in conn.execute("SELECT channel_id FROM channels WHERE source = 'manual_video'")
     }
     titles_by_song: dict[int, list[str]] = {row["song_id"]: [row["canonical_title"]] for row in songs}
+    video_titles_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
     video_ids_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
     manual_video_titles_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
     for row in conn.execute("SELECT song_id, video_id, channel_id, title FROM videos WHERE song_id IS NOT NULL"):
         if row["song_id"] in song_ids:
             titles_by_song[row["song_id"]].append(row["title"])
+            video_titles_by_song[row["song_id"]].append(row["title"])
             video_ids_by_song[row["song_id"]].append(row["video_id"])
             if row["channel_id"] in manual_video_channels:
                 manual_video_titles_by_song[row["song_id"]].append(row["title"])
@@ -115,6 +124,8 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     targets_by_genre: dict[str, dict[str, list[str]]] = {}
     first_seen: dict[tuple, int] = {}
     manual_video_title_groups: dict[tuple[str, str], set[int]] = {}
+    core_bucket_by_song: dict[int, object] = {}
+    display_name_by_song: dict[int, str] = {}
 
     def _register(scoped_key: tuple, sid: int) -> None:
         existing = first_seen.get(scoped_key)
@@ -138,6 +149,7 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
             if target_homes:
                 resolved_artist = primary_by_channel.get(target_homes[0], target_homes[0])
                 bucket = resolved_artist
+                core_bucket = resolved_artist
                 key_index = no_index
             else:
                 matched_homes = None
@@ -149,9 +161,11 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
                 if matched_homes:
                     resolved_artist = primary_by_channel.get(matched_homes[0], matched_homes[0])
                     bucket = resolved_artist
+                    core_bucket = resolved_artist
                     key_index = no_index
                 else:
                     bucket = ("manual_video", song_genre)
+                    core_bucket = ("manual_video", row["channel_id"])
                     key_index = index
         elif row["is_shared"]:
             matched_homes = None
@@ -163,16 +177,22 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
             if matched_homes:
                 resolved_artist = primary_by_channel.get(matched_homes[0], matched_homes[0])
                 bucket = resolved_artist
+                core_bucket = resolved_artist
                 key_index = no_index
             else:
                 bucket = row["channel_id"]
+                core_bucket = None
                 key_index = index
         else:
             resolved_artist = primary_by_channel.get(row["channel_id"], row["channel_id"])
             bucket = resolved_artist
+            core_bucket = resolved_artist
             key_index = no_index
 
         root_artist[sid] = resolved_artist
+        core_bucket_by_song[sid] = core_bucket
+        if not row["is_shared"]:
+            display_name_by_song[sid] = row["display_name"]
 
         for title in titles:
             key = song_grouping._match_key(title, key_index)
@@ -200,6 +220,89 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
         anchor_sid = ordered_sids[0]
         for sid in ordered_sids[1:]:
             _union(anchor_sid, sid)
+
+    # Post-base component pass: bridge event-only performances to a unique studio counterpart
+    # (or merge compatible event-only components) sharing the same (bucket, core).
+    components: dict[int, list[int]] = {}
+    for row in songs:
+        sid = row["song_id"]
+        components.setdefault(_find(sid), []).append(sid)
+
+    comp_is_event_only: dict[int, bool] = {}
+    comp_feats: dict[int, set[str]] = {}
+    comp_dash_lhs: dict[int, set[str]] = {}
+    core_buckets: dict[tuple, list[int]] = {}
+
+    for root, member_sids in components.items():
+        buckets = {
+            core_bucket_by_song[sid]
+            for sid in member_sids
+            if core_bucket_by_song.get(sid) is not None
+        }
+        artist_names: set[str] = {
+            display_name_by_song[sid]
+            for sid in member_sids
+            if display_name_by_song.get(sid)
+        }
+        for bucket in buckets:
+            if isinstance(bucket, str):
+                artist_names.update(artist_names_by_primary.get(bucket, ()))
+        all_event = True
+        has_core = False
+        feats: set[str] = set()
+        dash_lhs_set: set[str] = set()
+        cores: set[str] = set()
+        for sid in member_sids:
+            vtitles = video_titles_by_song[sid] or [titles_by_song[sid][0]]
+            for title in vtitles:
+                core, is_ev, feat, dash_lhs = song_grouping.event_song_core(
+                    title, artist_names=artist_names,
+                )
+                if not is_ev:
+                    all_event = False
+                if feat:
+                    feats.add(feat)
+                if dash_lhs:
+                    dash_lhs_set.add(dash_lhs)
+                if core is not None:
+                    has_core = True
+                    cores.add(core)
+        comp_is_event_only[root] = all_event and has_core
+        comp_feats[root] = feats
+        comp_dash_lhs[root] = dash_lhs_set
+        for bucket in buckets:
+            for core in cores:
+                core_buckets.setdefault((bucket, core), []).append(root)
+
+    for roots in core_buckets.values():
+        if len(roots) < 2:
+            continue
+        studio_roots = [r for r in roots if not comp_is_event_only[r]]
+        event_roots = [r for r in roots if comp_is_event_only[r]]
+        if not event_roots:
+            continue
+        if studio_roots:
+            if len(studio_roots) == 1:
+                target = studio_roots[0]
+                for ev_root in event_roots:
+                    if (
+                        song_grouping.event_core_compatible(comp_feats[ev_root], comp_feats[target])
+                        and song_grouping.event_only_dash_compatible([comp_dash_lhs[ev_root], comp_dash_lhs[target]])
+                    ):
+                        _union(target, ev_root)
+        else:
+            if not song_grouping.event_only_dash_compatible([comp_dash_lhs[r] for r in event_roots]):
+                continue
+            non_empty_feats = [comp_feats[r] for r in event_roots if comp_feats[r]]
+            feats_agree = all(
+                not non_empty_feats[i].isdisjoint(non_empty_feats[j])
+                for i in range(len(non_empty_feats))
+                for j in range(i + 1, len(non_empty_feats))
+            )
+            if feats_agree:
+                anchor = event_roots[0]
+                for ev_root in event_roots[1:]:
+                    _union(anchor, ev_root)
 
     grouped: dict[int, list[int]] = {}
     for row in songs:
@@ -294,7 +397,7 @@ def merge_versions(genre: str | None = None, assume_yes: bool = False) -> bool:
         print(f"  [merge_versions] Backup written to {backup.name}")
 
         discovery.apply_manual_shared_flags(conn, genres)
-        index_by_genre, channels_by_genre, _ = _artist_scope(conn)
+        index_by_genre, channels_by_genre, _, _ = _artist_scope(conn)
         targets_by_genre: dict[str, dict[str, list[str]]] = {}
         removed = 0
         for song_ids in clusters:

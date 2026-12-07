@@ -864,6 +864,153 @@ class NormalizeTitleTest(unittest.TestCase):
                 keys = {normalize_title(t) for t in titles}
                 self.assertEqual(len(keys), 1, f"expected one key, got {keys}")
 
+    def test_event_ceremony_tour_broadcast_and_named_mix_titles_normalize(self):
+        pairs = (
+            (
+                "Coldplay X BTS - My Universe (Official Video)",
+                "Coldplay X BTS - My Universe (SUPERNOVA 7 MIX)",
+            ),
+            (
+                "정국 (Jung Kook) 'Dreamers'",
+                "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+            ),
+            (
+                "WayV 'Turn Back Time'",
+                "WayV 'Turn Back Time' (Escape Ver.) @WayV THE STAGE",
+            ),
+            (
+                "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)",
+                "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) | Music Video - League of Legends",
+            ),
+            (
+                "정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers",
+                "정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack",
+            ),
+            (
+                "STAYC - BEBE",
+                "STAYC - BEBE | KBS WORLD TV",
+            ),
+            (
+                "POP/STARS",
+                "POP/STARS (2018 World Championship Opening Ceremony)",
+            ),
+            (
+                "POP/STARS",
+                "POP/STARS - Opening Ceremony Presented by Mastercard | Finals | 2018 World Championship",
+            ),
+            (
+                "Jung Kook from BTS 'Dreamers'",
+                "Jung Kook from BTS 'Dreamers' (FIFA World Cup Opening Ceremony)",
+            ),
+            (
+                "Jung Kook from BTS 'Dreamers'",
+                "Jung Kook from BTS performs 'Dreamers' at FIFA World Cup opening ceremony",
+            ),
+            (
+                "BLACKPINK - Kiss and Make Up",
+                'BLACKPINK - Kiss and Make Up (BLACKPINK ARENA TOUR 2018 "SPECIAL FINAL IN KYOCERA DOME OSAKA")',
+            ),
+            (
+                "LISA - Rockstar (Lyric Video)",
+                "LISA performing Rockstar live from the Victoria’s Secret Fashion Show 2024",
+            ),
+            (
+                "LISA - MOONLIT FLOOR (Official Audio)",
+                "LISA performing Moonlit Floor live from the Victoria’s Secret Fashion Show 2024",
+            ),
+            (
+                "LISA - ROCKSTAR",
+                "LISA - ROCKSTAR Special Stage Performance",
+            ),
+            (
+                "Artist - Song",
+                "Artist - Song Special Stage",
+            ),
+            (
+                "Golden Child - Song",
+                "Golden Child - Song (@ 2020 Golden Child 1st Concert FUTURE AND PAST)",
+            ),
+            (
+                "다운 (Dvwn) - 마지막 (Last) Official Music Video",
+                "Live Clip|다운 (Dvwn) - 마지막 (Last) Live in Netherlands",
+            ),
+            (
+                "다운 (Dvwn) - 자유비행 (free flight) Official Audio",
+                "Live Clip|다운 (Dvwn) - 자유비행 (free flight)",
+            ),
+        )
+        for left, right in pairs:
+            with self.subTest(left=left, right=right):
+                self.assertTrue(
+                    self._same(left, right),
+                    f"{left!r} ({normalize_title(left)!r}) != {right!r} ({normalize_title(right)!r})",
+                )
+
+    def test_event_normalization_preserves_at_titles_artist_pipes_and_untitled_sets(self):
+        self.assertEqual(
+            normalize_title("Weeekly(위클리) : Tag Me (@Me)"),
+            "weeekly 위클리 tag me me",
+        )
+        self.assertNotEqual(
+            normalize_title("Weeekly(위클리) : Tag Me (@Me)"),
+            normalize_title("Weeekly(위클리) : Tag Me"),
+        )
+        self.assertEqual(
+            normalize_title("[MV] IVE (아이브), David Guetta _ BE@RBRICK 'Supernova Love'"),
+            "ive 아이브 david guetta _ be rbrick supernova love",
+        )
+        self.assertEqual(
+            normalize_title("Billlie | 'WORK' Performance Video"),
+            "billlie work",
+        )
+        davichi_key = normalize_title(
+            "다비치 (DAVICHI) | 크리스마스 캐롤 메들리 + 매일 크리스마스 LIVE CLIP (@ 2023 다비치 콘서트 Starry Starry)"
+        )
+        self.assertIn("크리스마스 캐롤 메들리", davichi_key)
+        self.assertIn("매일 크리스마스", davichi_key)
+
+        vcr_key = normalize_title(
+            "KISS OF LIFE (키스오브라이프) | 1ST WORLD TOUR [KISS ROAD] in SEOUL ENCORE VCR"
+        )
+        self.assertNotEqual(vcr_key, normalize_title("KISS OF LIFE (키스오브라이프)"))
+        self.assertIn("encore vcr", vcr_key)
+
+        self.assertIn(
+            "들려주고 싶었던 unspoken",
+            normalize_title("이승윤 | 들려주고 싶었던 (Unspoken) Live Clip @ 2023 Busan International Rock Festival"),
+        )
+        self.assertIn(
+            "좋니 like it",
+            normalize_title(
+                "김준수 (XIA)ㅣ좋니(Like it) Live Clip @윤종신 (2019 XIA Ballad&Musical Concert with Orchestra Vol.6)"
+            ),
+        )
+
+        distinct_pairs = (
+            (
+                "ITZY Performance Practice | 2021 ASIA ARTIST AWARDS",
+                "ITZY Performance Practice (Asia Artist Awards Ver.)",
+            ),
+            (
+                "LE SSERAFIM Stage Cam @ COUNTDOWN JAPAN 25/26",
+                "LE SSERAFIM Stage Cam @ 2022 YONSEI AKARAKA",
+            ),
+            (
+                "SMTOWN LIVE in TOKYO SPECIAL EDITION_Opening Ceremony 1",
+                "SMTOWN LIVE in TOKYO SPECIAL EDITION_Opening Ceremony 2",
+            ),
+            (
+                "온앤오프(ONF) GO LIVE ON STAGE CHRISTMAS SPECIAL - Record of GO LIVE ON STAGE",
+                "온앤오프(ONF) GO LIVE ON STAGE CHRISTMAS SPECIAL - Dear. FUSE",
+            ),
+        )
+        for left, right in distinct_pairs:
+            with self.subTest(left=left, right=right):
+                self.assertFalse(
+                    self._same(left, right),
+                    f"{left!r} and {right!r} collided at {normalize_title(left)!r}",
+                )
+
 
 class MatchKeyTest(unittest.TestCase):
     def test_key_is_bare_title_without_artists(self):
@@ -1336,6 +1483,513 @@ class GroupChannelVideosTest(unittest.TestCase):
         self.assertIn("1: BTS Korean Home Song", prompts[0])
         self.assertIn("2: BTS Japanese Home Song", prompts[0])
         self.assertNotIn("3: TWICE Unrelated Song", prompts[0])
+
+    def test_event_and_mix_uploads_group_deterministically_same_batch_and_incrementally(self):
+        groups = [
+            (
+                "Dreamers",
+                [
+                    "정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack",
+                    "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                    "Jung Kook from BTS performs 'Dreamers' at FIFA World Cup opening ceremony",
+                ],
+            ),
+            (
+                "One Of The Girls",
+                [
+                    "The Weeknd, JENNIE & Lily Rose Depp - One Of The Girls (Official Audio)",
+                    "The Weeknd, JENNIE, Lily-Rose Depp - One Of The Girls (Official Video)",
+                    "The Weeknd & JENNIE - One Of The Girls (Live in Seoul, South Korea)",
+                ],
+            ),
+            (
+                "POP/STARS",
+                [
+                    "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) | Music Video - League of Legends",
+                    "POP/STARS - Opening Ceremony Presented by Mastercard | Finals | 2018 World Championship",
+                ],
+            ),
+            (
+                "My Universe",
+                [
+                    "Coldplay X BTS - My Universe (Official Video)",
+                    "Coldplay X BTS - My Universe (SUPERNOVA 7 MIX)",
+                ],
+            ),
+            (
+                "Left And Right",
+                [
+                    "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]",
+                    "Charlie Puth - Left And Right (Live from The TODAY Show)",
+                ],
+            ),
+            (
+                "Kiss and Make Up",
+                [
+                    "Dua Lipa & BLACKPINK - Kiss and Make Up (Official Audio)",
+                    'BLACKPINK - Kiss and Make Up (BLACKPINK ARENA TOUR 2018 "SPECIAL FINAL IN KYOCERA DOME OSAKA")',
+                ],
+            ),
+            (
+                "ROCKSTAR",
+                [
+                    "LISA - Rockstar (Lyric Video)",
+                    "LISA performing Rockstar live from the Victoria’s Secret Fashion Show 2024",
+                    "LISA - ROCKSTAR Special Stage Performance (w/ HolyBang)",
+                ],
+            ),
+            (
+                "Moonlit Floor",
+                [
+                    "LISA - MOONLIT FLOOR (Official Audio)",
+                    "LISA performing Moonlit Floor live from the Victoria’s Secret Fashion Show 2024",
+                ],
+            ),
+        ]
+        for label, titles in groups:
+            with self.subTest(batch=label):
+                batch = [{"video_id": f"b_{i}", "title": t} for i, t in enumerate(titles)]
+                result = song_grouping.group_channel_videos(self.conn, "UC_a", [], batch, use_ai=False)
+                self.assertEqual(len(set(result.values())), 1, f"{label} split in batch: {result}")
+
+            with self.subTest(incremental_studio_first=label):
+                existing = [{"video_id": "e0", "title": titles[0], "song_id": 100}]
+                incoming = [{"video_id": f"n_{i}", "title": t} for i, t in enumerate(titles[1:], start=1)]
+                result = song_grouping.group_channel_videos(self.conn, "UC_a", existing, incoming, use_ai=False)
+                self.assertEqual(set(result.values()), {100}, f"{label} split studio-first: {result}")
+
+            with self.subTest(incremental_event_first=label):
+                existing = [{"video_id": "e_last", "title": titles[-1], "song_id": 200}]
+                incoming = [{"video_id": f"n_{i}", "title": t} for i, t in enumerate(titles[:-1])]
+                result = song_grouping.group_channel_videos(self.conn, "UC_a", existing, incoming, use_ai=False)
+                self.assertEqual(set(result.values()), {200}, f"{label} split event-first: {result}")
+
+    def test_event_core_grouping_keeps_solo_feat_medley_and_reversed_titles_separate(self):
+        distinct_pairs = [
+            (
+                "Rapunzel solo vs feat",
+                "LISA - Rapunzel (Kiki Solo Version) (Lyric Video)",
+                "LISA - Rapunzel feat. Megan Thee Stallion (Lyric Video)",
+            ),
+            (
+                "BOOMPALA base vs feat",
+                "LE SSERAFIM (르세라핌) 'BOOMPALA' OFFICIAL MV",
+                "LE SSERAFIM (르세라핌) 'BOOMPALA (feat. Ayra Starr)' Official Visualizer",
+            ),
+            (
+                "UNFORGIVEN different feat",
+                "LE SSERAFIM (르세라핌) 'UNFORGIVEN (feat. Nile Rodgers)' OFFICIAL M/V",
+                "LE SSERAFIM (르세라핌) 'UNFORGIVEN (feat. Nile Rodgers, Ado) -Japanese ver.-' OFFICIAL M/V",
+            ),
+            (
+                "CROWN medley vs CROWN",
+                "[T:TIME] ‘CROWN’ & ’Run Away' stage @ 29th SMA - TXT (투모로우바이투게더)",
+                "[T:TIME] 'CROWN' stage @2019 AAA - TXT (투모로우바이투게더)",
+            ),
+            (
+                "Jin Min Ho LIVE AT HOME",
+                "녹아들어 - 진민호 LIVE AT HOME ( 꽃선비 열애사 ost )",
+                "I (아이) - 진민호 LIVE AT HOME",
+            ),
+        ]
+        for label, left, right in distinct_pairs:
+            with self.subTest(batch=label):
+                batch = [{"video_id": "v1", "title": left}, {"video_id": "v2", "title": right}]
+                result = song_grouping.group_channel_videos(self.conn, "UC_a", [], batch, use_ai=False)
+                self.assertNotEqual(result["v1"], result["v2"], f"{label} falsely merged in batch")
+
+            with self.subTest(incremental=label):
+                existing = [{"video_id": "e1", "title": left, "song_id": 300}]
+                incoming = [{"video_id": "n1", "title": right}]
+                result = song_grouping.group_channel_videos(self.conn, "UC_a", existing, incoming, use_ai=False)
+                self.assertNotEqual(result["n1"], 300, f"{label} falsely merged incrementally")
+
+    def test_event_core_scoping_aligns_with_anchors_performers_and_manual_video_channels(self):
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_bts_jp", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_idle", "kpop", "I-dle", "wikidata")
+        add_channel(self.conn, "UC_riot", "kpop", "League of Legends", "manual_video")
+        add_channel(self.conn, "UC_charlie", "kpop", "Charlie Puth", "manual_video")
+        add_channel(self.conn, "UC_fifa", "kpop", "FIFA", "manual_video")
+        add_channel(self.conn, "UC_ch1", "kpop", "Label One", "manual_video")
+        add_channel(self.conn, "UC_ch2", "kpop", "Label Two", "manual_video")
+        add_channel(self.conn, "UC_sm", "kpop", "SMTOWN", "manual")
+        add_channel(self.conn, "UC_1thek", "kpop", "1theK", "manual")
+        add_channel(self.conn, "UC_koz", "kpop", "KOZ Entertainment", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1 WHERE channel_id IN ('UC_sm', 'UC_1thek', 'UC_koz')"
+        )
+        self.conn.commit()
+
+        patterns = song_grouping.ArtistPatterns(
+            [
+                ("BTS", song_grouping.artist_pattern("BTS")),
+                ("Jung Kook", song_grouping.artist_pattern("Jung Kook")),
+                ("I-dle", song_grouping.artist_pattern("I-dle", ("I-dle", "(G)I-DLE"))),
+            ],
+            aliases={"Jung Kook"},
+            match_terms={"I-dle": ("I-dle", "(G)I-DLE")},
+        )
+        index = song_grouping.build_artist_index(patterns)
+        homes = {
+            "BTS": ["UC_bts", "UC_bts_jp"],
+            "Jung Kook": ["UC_bts", "UC_bts_jp"],
+            "I-dle": ["UC_idle"],
+        }
+
+        with self.subTest("pop_stars_untargeted_manual_video_isolated_from_featured_artist"):
+            existing = [
+                {
+                    "video_id": "idle_live",
+                    "title": "(여자)아이들((G)I-DLE) - 'POP/STARS' Stage Cam @ MYONGJI UNIVERSITY",
+                    "song_id": 401,
+                    "song_channel_id": "UC_idle",
+                },
+            ]
+            batch = [
+                {
+                    "video_id": "kda_mv",
+                    "title": "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns) | Music Video - League of Legends",
+                },
+                {
+                    "video_id": "kda_ceremony",
+                    "title": "POP/STARS - Opening Ceremony Presented by Mastercard | Finals | 2018 World Championship",
+                },
+            ]
+            res = song_grouping.group_channel_videos(
+                self.conn, "UC_riot", existing, batch,
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertEqual(res["kda_mv"], res["kda_ceremony"])
+            self.assertNotEqual(res["kda_mv"], 401)
+
+            res_inc = song_grouping.group_channel_videos(
+                self.conn, "UC_riot",
+                existing + [{**batch[0], "song_id": 402, "song_channel_id": "UC_riot"}],
+                [batch[1]],
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertEqual(res_inc["kda_ceremony"], 402)
+
+        with self.subTest("left_and_right_pinned_anchor_channels_group"):
+            batch = [
+                {
+                    "video_id": "lr_mv",
+                    "title": "Charlie Puth - Left And Right (feat. Jung Kook of BTS) [Official Video]",
+                },
+                {
+                    "video_id": "lr_today",
+                    "title": "Charlie Puth - Left And Right (Live from The TODAY Show)",
+                },
+            ]
+            anchors = {"lr_mv": "UC_bts", "lr_today": "UC_bts_jp"}
+            res = song_grouping.group_channel_videos(
+                self.conn, "UC_charlie", [], batch,
+                artist_patterns=index, artist_home_channels=homes,
+                video_anchor_channels=anchors, use_ai=False,
+            )
+            self.assertEqual(res["lr_mv"], res["lr_today"])
+
+            res_inc = song_grouping.group_channel_videos(
+                self.conn, "UC_charlie",
+                [{**batch[0], "song_id": 403, "song_channel_id": "UC_bts"}],
+                [batch[1]],
+                artist_patterns=index, artist_home_channels=homes,
+                video_anchor_channels={"lr_today": "UC_bts_jp"}, use_ai=False,
+            )
+            self.assertEqual(res_inc["lr_today"], 403)
+
+        with self.subTest("dreamers_manual_video_anchors_match_existing_artist_song"):
+            existing = [
+                {
+                    "video_id": "dr_bts",
+                    "title": "정국 (Jung Kook) 'Dreamers' @ FIFA World Cup Qatar 2022 Opening Ceremony",
+                    "song_id": 404,
+                    "song_channel_id": "UC_bts",
+                },
+            ]
+            incoming = [
+                {
+                    "video_id": "dr_ost",
+                    "title": "정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack",
+                },
+                {
+                    "video_id": "dr_fifa",
+                    "title": "Jung Kook from BTS performs 'Dreamers' at FIFA World Cup opening ceremony",
+                },
+            ]
+            anchors = {"dr_ost": "UC_bts", "dr_fifa": "UC_bts"}
+            res_inc = song_grouping.group_channel_videos(
+                self.conn, "UC_fifa", existing, incoming,
+                artist_patterns=index, artist_home_channels=homes,
+                video_anchor_channels=anchors, use_ai=False,
+            )
+            self.assertEqual(res_inc, {"dr_ost": 404, "dr_fifa": 404})
+
+            res_batch = song_grouping.group_channel_videos(
+                self.conn, "UC_fifa", [], incoming,
+                artist_patterns=index, artist_home_channels=homes,
+                video_anchor_channels=anchors, use_ai=False,
+            )
+            self.assertEqual(res_batch["dr_ost"], res_batch["dr_fifa"])
+
+        with self.subTest("sibling_manual_video_channels_do_not_cross_bridge"):
+            existing = [
+                {
+                    "video_id": "cl_a",
+                    "title": "Artist A - Closer (Official MV)",
+                    "song_id": 405,
+                    "song_channel_id": "UC_ch1",
+                },
+            ]
+            incoming = [{"video_id": "cl_b", "title": "Artist B - Closer (Live in Seoul)"}]
+            res = song_grouping.group_channel_videos(
+                self.conn, "UC_ch2", existing, incoming,
+                artist_patterns=index, artist_home_channels=homes,
+                extra_candidate_channels=["UC_ch1"], use_ai=False,
+            )
+            self.assertNotEqual(res["cl_b"], 405)
+
+        with self.subTest("shared_channel_unresolved_performers_do_not_bridge"):
+            sm_batch = [
+                {"video_id": "hot_hope", "title": "H.O.T. '빛 (Hope)' MV"},
+                {"video_id": "sm_hope", "title": 'SMTOWN \'빛 (Hope)\' Official Video @SMTOWN LIVE "Culture Humanity"'},
+            ]
+            res_sm = song_grouping.group_channel_videos(
+                self.conn, "UC_sm", [], sm_batch,
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertNotEqual(res_sm["hot_hope"], res_sm["sm_hope"])
+
+            res_sm_inc = song_grouping.group_channel_videos(
+                self.conn, "UC_sm",
+                [{**sm_batch[0], "song_id": 406, "song_channel_id": "UC_sm"}],
+                [sm_batch[1]],
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertNotEqual(res_sm_inc["sm_hope"], 406)
+
+            one_k_batch = [
+                {"video_id": "k_a", "title": "Artist A - Closer (Official MV)"},
+                {"video_id": "k_b", "title": "Artist B - Closer (Live in Seoul)"},
+            ]
+            res_1k = song_grouping.group_channel_videos(
+                self.conn, "UC_1thek", [], one_k_batch,
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertNotEqual(res_1k["k_a"], res_1k["k_b"])
+
+            dvwn_batch = [
+                {"video_id": "dv_mv", "title": "다운 (Dvwn) - 마지막 (Last) Official Music Video"},
+                {"video_id": "dv_nl", "title": "Live Clip|다운 (Dvwn) - 마지막 (Last) Live in Netherlands"},
+            ]
+            res_dv = song_grouping.group_channel_videos(
+                self.conn, "UC_koz", [], dvwn_batch,
+                artist_patterns=index, artist_home_channels=homes, use_ai=False,
+            )
+            self.assertEqual(res_dv["dv_mv"], res_dv["dv_nl"])
+
+    def test_event_core_guards_reject_promo_quotes_encore_vcrs_and_reversed_artist_titles(self):
+        add_channel(self.conn, "UC_superm", "kpop", "SuperM", "wikidata")
+        add_channel(self.conn, "UC_bts", "kpop", "BTS", "wikidata")
+        add_channel(self.conn, "UC_jmh", "kpop", "Jin Min Ho", "manual")
+        add_channel(self.conn, "UC_kol", "kpop", "Kiss of Life", "wikidata")
+        self.conn.commit()
+
+        cases = [
+            (
+                "superm_promo_quote",
+                "UC_superm",
+                "Come 'Jopping' with us on the day of SuperM's debut stage!",
+                "[4K] SuperM 슈퍼엠 'Jopping' @Live From Capitol Records in Hollywood",
+            ),
+            (
+                "bts_bangtan_bomb_reversed_artist",
+                "UC_bts",
+                "[BANGTAN BOMB] V's hard dance practice - BTS (방탄소년단)",
+                "[BANGTAN BOMB] Special Stage @ SBS 가요대전 2016 - BTS (방탄소년단)",
+            ),
+            (
+                "bts_reversed_song_artist",
+                "UC_bts",
+                "Dynamite - BTS (Official MV)",
+                "Butter - BTS @ 2024 MMA",
+            ),
+            (
+                "jin_min_ho_hangul_reversed_artist",
+                "UC_jmh",
+                "녹아들어 - 진민호 (Official MV)",
+                "I (아이) - 진민호 LIVE AT HOME",
+            ),
+            (
+                "kiss_of_life_encore_vcr",
+                "UC_kol",
+                "KISS OF LIFE (키스오브라이프) 'Igloo' Official MV",
+                "KISS OF LIFE (키스오브라이프) | 1ST WORLD TOUR [KISS ROAD] in SEOUL ENCORE VCR",
+            ),
+        ]
+        for label, cid, left, right in cases:
+            with self.subTest(batch=label):
+                batch = [{"video_id": "v1", "title": left}, {"video_id": "v2", "title": right}]
+                result = song_grouping.group_channel_videos(self.conn, cid, [], batch, use_ai=False)
+                self.assertNotEqual(result["v1"], result["v2"], f"{label} falsely merged in batch")
+
+            with self.subTest(incremental=label):
+                existing = [{"video_id": "e1", "title": left, "song_id": 500, "song_channel_id": cid}]
+                incoming = [{"video_id": "n1", "title": right}]
+                result = song_grouping.group_channel_videos(self.conn, cid, existing, incoming, use_ai=False)
+                self.assertNotEqual(result["n1"], 500, f"{label} falsely merged incrementally")
+
+    def test_tier1_existing_and_batch_studio_ambiguity_keeps_featured_visualizer_separate(self):
+        add_channel(self.conn, "UC_lsf", "kpop", "Le Sserafim", "wikidata")
+        self.conn.commit()
+        existing = [{
+            "video_id": "v_feat",
+            "title": "LE SSERAFIM (르세라핌) 'BOOMPALA (feat. Ayra Starr)' Official Visualizer",
+            "song_id": 11447,
+            "song_channel_id": "UC_lsf",
+        }]
+        mv = {"video_id": "v_mv", "title": "LE SSERAFIM (르세라핌) 'BOOMPALA' OFFICIAL MV"}
+        perf = {
+            "video_id": "v_perf",
+            "title": "LE SSERAFIM (르세라핌) ‘BOOMPALA' OFFICIAL PERFORMANCE FILM @ THE QUARRY",
+        }
+        stage = {
+            "video_id": "v_stage",
+            "title": "'BOOMPALA' Stage Cam @ 2026 Weverse Con Festival",
+        }
+
+        for batch in ([mv, perf], [perf, mv]):
+            with self.subTest(existing="featured", order=batch[0]["video_id"]):
+                result = song_grouping.group_channel_videos(
+                    self.conn, "UC_lsf", existing, batch, use_ai=False,
+                )
+                self.assertEqual(result["v_mv"], result["v_perf"])
+                self.assertNotEqual(result["v_mv"], 11447)
+
+        for batch in ([mv, stage], [stage, mv]):
+            with self.subTest(existing="featured", order=batch[0]["video_id"]):
+                result = song_grouping.group_channel_videos(
+                    self.conn, "UC_lsf", existing, batch, use_ai=False,
+                )
+                self.assertEqual(len({result["v_mv"], result["v_stage"], 11447}), 3)
+
+        featured = {"video_id": "v_feat", "title": existing[0]["title"]}
+        existing = [{**mv, "song_id": 3573, "song_channel_id": "UC_lsf"}]
+        with mock.patch.object(song_grouping, "call_gemini", side_effect=fake_gemini_assign_singles):
+            for use_ai in (False, True):
+                for batch in ([featured, stage], [stage, featured]):
+                    with self.subTest(existing="unfeatured", order=batch[0]["video_id"], use_ai=use_ai):
+                        result = song_grouping.group_channel_videos(
+                            self.conn, "UC_lsf", existing, batch, use_ai=use_ai,
+                        )
+                        self.assertEqual(len({result["v_feat"], result["v_stage"], 3573}), 3)
+
+        existing = [{
+            "video_id": "v_crazy_mv",
+            "title": "LE SSERAFIM (르세라핌) 'CRAZY' OFFICIAL MV",
+            "song_id": 3578,
+            "song_channel_id": "UC_lsf",
+        }]
+        batch = [
+            {
+                "video_id": "v_crazy_jp",
+                "title": "LE SSERAFIM (르세라핌) 'CRAZY (feat. JP THE WAVY)' Official Visualizer",
+            },
+            {"video_id": "v_crazy_stage", "title": "'CRAZY' Stage Cam @ 2025 Weverse Con Festival"},
+        ]
+        with self.subTest(song="CRAZY"):
+            result = song_grouping.group_channel_videos(
+                self.conn, "UC_lsf", existing, batch, use_ai=False,
+            )
+            self.assertEqual(len({result["v_crazy_jp"], result["v_crazy_stage"], 3578}), 3)
+
+    def test_pipe_segment_live_clip_before_at_event_merges_without_concert_core(self):
+        add_channel(self.conn, "UC_lsy", "kpop", "LEE SEUNG YOON", "manual")
+        add_channel(self.conn, "UC_kol", "kpop", "Kiss of Life", "wikidata")
+        add_channel(self.conn, "UC_koz", "kpop", "KOZ Entertainment", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_koz'")
+        self.conn.commit()
+
+        artist_names = frozenset({"LEE SEUNG YOON", "이승윤"})
+        docking_cases = (
+            (
+                "이승윤 | 웃어주었어 (Upon A Smile) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+                "웃어주었어 upon a smile",
+            ),
+            (
+                "이승윤 | 꿈의 거처 (Shelter Of Dreams) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+                "꿈의 거처 shelter of dreams",
+            ),
+            (
+                "이승윤 | 야생마 (Wild Horse) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+                "야생마 wild horse",
+            ),
+            (
+                "이승윤 | 흩어진 꿈을 모아서(Piece Together Scattered Dreams) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' in SEOUL",
+                "흩어진 꿈을 모아서 piece together scattered dreams",
+            ),
+            (
+                "이승윤 | 비싼 숙취 (Pricey Hangover) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' in SEOUL",
+                "비싼 숙취 pricey hangover",
+            ),
+        )
+        for title, expected_core in docking_cases:
+            with self.subTest(core=expected_core):
+                core, is_ev, feat, _ = song_grouping.event_song_core(title, artist_names=artist_names)
+                self.assertEqual(core, expected_core)
+                self.assertTrue(is_ev)
+                self.assertIsNone(feat)
+
+        batch = [
+            {"video_id": "s1_studio", "title": "이승윤 - 웃어주었어(Upon A Smile) | Live Performance"},
+            {
+                "video_id": "s1_live",
+                "title": "이승윤 | 웃어주었어 (Upon A Smile) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+            },
+            {"video_id": "s2_studio", "title": "LEE SEUNG YOON - 꿈의 거처 (Shelter Of Dreams) Official MV"},
+            {
+                "video_id": "s2_live",
+                "title": "이승윤 | 꿈의 거처 (Shelter Of Dreams) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+            },
+            {"video_id": "s3_studio", "title": "이승윤 - 야생마(Wild Horse) | Live Performance"},
+            {
+                "video_id": "s3_live",
+                "title": "이승윤 | 야생마 (Wild Horse) Live Clip @ 2023 LEE SEUNG YOON 'DOCKING' ENCORE CONCERT",
+            },
+        ]
+        res = song_grouping.group_channel_videos(self.conn, "UC_lsy", [], batch, use_ai=False)
+        self.assertEqual(res["s1_studio"], res["s1_live"])
+        self.assertEqual(res["s2_studio"], res["s2_live"])
+        self.assertEqual(res["s3_studio"], res["s3_live"])
+        self.assertEqual(len({res["s1_studio"], res["s2_studio"], res["s3_studio"]}), 3)
+
+        existing = [
+            {**batch[0], "song_id": 601, "song_channel_id": "UC_lsy"},
+            {**batch[2], "song_id": 602, "song_channel_id": "UC_lsy"},
+            {**batch[4], "song_id": 603, "song_channel_id": "UC_lsy"},
+        ]
+        res_inc = song_grouping.group_channel_videos(
+            self.conn, "UC_lsy", existing, [batch[1], batch[3], batch[5]], use_ai=False,
+        )
+        self.assertEqual(res_inc, {"s1_live": 601, "s2_live": 602, "s3_live": 603})
+
+        dvwn_batch = [
+            {"video_id": "dv_mv", "title": "다운 (Dvwn) - 마지막 (Last) Official Music Video"},
+            {"video_id": "dv_nl", "title": "Live Clip|다운 (Dvwn) - 마지막 (Last) Live in Netherlands"},
+        ]
+        res_dv = song_grouping.group_channel_videos(self.conn, "UC_koz", [], dvwn_batch, use_ai=False)
+        self.assertEqual(res_dv["dv_mv"], res_dv["dv_nl"])
+
+        kol_batch = [
+            {"video_id": "kol_mv", "title": "KISS OF LIFE (키스오브라이프) 'Igloo' Official MV"},
+            {
+                "video_id": "kol_vcr",
+                "title": "KISS OF LIFE (키스오브라이프) | 1ST WORLD TOUR [KISS ROAD] in SEOUL ENCORE VCR",
+            },
+        ]
+        res_kol = song_grouping.group_channel_videos(self.conn, "UC_kol", [], kol_batch, use_ai=False)
+        self.assertNotEqual(res_kol["kol_mv"], res_kol["kol_vcr"])
 
 
 if __name__ == "__main__":
