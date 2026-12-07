@@ -198,8 +198,9 @@ def sync_art_tracks(
         query += " ORDER BY channel_id"
         rows = conn.execute(query, params).fetchall()
 
-        _, channels_by_genre = catalog._confirmed_artists(conn)
+        artist_patterns, channels_by_genre = catalog._confirmed_artists(conn)
         artist_channels = channels_by_genre.get(genre, {})
+        genre_artist_index = song_grouping.build_artist_index(artist_patterns.get(genre, ()))
         no_artist_index = song_grouping.build_artist_index([])
 
         with requests.Session() as session:
@@ -257,15 +258,16 @@ def sync_art_tracks(
                 ai_rejected: set[str] = set()
                 song_map: dict[str, int] = {}
                 if new_video_dicts:
-                    existing, _, primary = catalog._grouping_context(
-                        conn, row, new_video_dicts, no_artist_index, artist_channels,
+                    batches, _, primary = catalog._grouping_context(
+                        conn, row, new_video_dicts, genre_artist_index, artist_channels,
                         catalog._existing_videos(conn, channel_id),
                     )
-                    song_map = song_grouping.group_channel_videos(
-                        conn, channel_id, existing, new_video_dicts,
-                        artist_patterns=no_artist_index, artist_home_channels=artist_channels,
-                        rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
-                    )
+                    for batch, existing in batches:
+                        song_map.update(song_grouping.group_channel_videos(
+                            conn, channel_id, existing, batch,
+                            artist_patterns=no_artist_index, artist_home_channels=artist_channels,
+                            rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+                        ))
 
                 to_persist = [
                     v for v in new_video_dicts

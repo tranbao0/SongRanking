@@ -2,7 +2,8 @@
 Merges already-grouped `songs` rows that split a single underlying song
 across separate rows purely because of an arrangement or language tag
 (remix, acoustic, instrumental, vocal, karaoke, a cappella, sped-up,
-slowed, or language version).
+slowed, or language version), and a member's solo song split between the
+group's channel and the member's own channel.
 
 Normal `sync` and `regroup` do not pick these up on their own: grouping is
 additive (see song_grouping's module docstring) and never revisits a video
@@ -18,6 +19,10 @@ bracket-tagged cases ("(Acoustic Ver.)", "(Remix)", "(Japanese Ver.)",
 "(Sped Up Ver.)", ...). Non-bracket-shaped exceptions (such as a
 producer-collab title like "WORK Pt.2 - ATEEZ X Don Diablo") are left for
 an AI-assisted or manual pass.
+
+A song on one artist channel whose titles credit another tracked artist as
+performer counts as that artist's song (see catalog._credited_artist), and
+that artist's Art Track on its own channel can bridge the two.
 """
 
 from collections import Counter
@@ -26,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from registry import db, discovery, song_grouping
-from registry.catalog import _confirmed_artists, _manual_video_targets
+from registry.catalog import _confirmed_artists, _credited_artist, _manual_video_targets
 from shared.text_norm import normalize_text
 
 
@@ -89,13 +94,18 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     video_titles_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
     video_ids_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
     manual_video_titles_by_song: dict[int, list[str]] = {row["song_id"]: [] for row in songs}
-    for row in conn.execute("SELECT song_id, video_id, channel_id, title FROM videos WHERE song_id IS NOT NULL"):
+    art_tracks_by_song: dict[int, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT song_id, video_id, channel_id, title, video_kind FROM videos WHERE song_id IS NOT NULL"
+    ):
         if row["song_id"] in song_ids:
             titles_by_song[row["song_id"]].append(row["title"])
             video_titles_by_song[row["song_id"]].append(row["title"])
             video_ids_by_song[row["song_id"]].append(row["video_id"])
             if row["channel_id"] in manual_video_channels:
                 manual_video_titles_by_song[row["song_id"]].append(row["title"])
+            if row["video_kind"] == "audio":
+                art_tracks_by_song.setdefault(row["song_id"], []).append(dict(row))
 
     parent: dict[int, int] = {}
     root_artist: dict[int, str | None] = {}
@@ -126,6 +136,7 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
     manual_video_title_groups: dict[tuple[str, str], set[int]] = {}
     core_bucket_by_song: dict[int, object] = {}
     display_name_by_song: dict[int, str] = {}
+    credited_songs: set[int] = set()
 
     def _register(scoped_key: tuple, sid: int) -> None:
         existing = first_seen.get(scoped_key)
@@ -184,7 +195,14 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
                 core_bucket = None
                 key_index = index
         else:
-            resolved_artist = primary_by_channel.get(row["channel_id"], row["channel_id"])
+            credited = _credited_artist(
+                titles, row["channel_id"], index, homes_by_artist,
+                [video["channel_id"] for video in art_tracks_by_song.get(sid, ())],
+            )
+            if credited is not None:
+                credited_songs.add(sid)
+            home = homes_by_artist[credited][0] if credited is not None else row["channel_id"]
+            resolved_artist = primary_by_channel.get(home, home)
             bucket = resolved_artist
             core_bucket = resolved_artist
             key_index = no_index
@@ -220,6 +238,50 @@ def find_clusters(conn, genre: str | None = None) -> list[list[int]]:
         anchor_sid = ordered_sids[0]
         for sid in ordered_sids[1:]:
             _union(anchor_sid, sid)
+
+    # An Art Track on an artist's own channel joins that artist's song on
+    # another artist channel (a solo release on the group's channel) when
+    # the Art Track matcher finds exactly one such song among all of the
+    # artist's songs through a title that names one song, and that song
+    # credits no featured artist the Art Track's own song does not.
+    songs_by_artist: dict[str, list[int]] = {}
+    for row in songs:
+        artist = root_artist.get(row["song_id"])
+        if artist is not None and not row["is_shared"] and row["source"] != "manual_video":
+            songs_by_artist.setdefault(artist, []).append(row["song_id"])
+    for artist, artist_sids in sorted(songs_by_artist.items()):
+        if not any(sid in credited_songs for sid in artist_sids):
+            continue
+        artist_names = frozenset(artist_names_by_primary.get(artist, ()))
+        for sid in artist_sids:
+            if sid in credited_songs or sid not in art_tracks_by_song:
+                continue
+            own_feats = set()
+            for title in video_titles_by_song[sid]:
+                _, _, feat, _ = song_grouping.event_song_core(title, artist_names=artist_names)
+                if feat:
+                    own_feats.add(feat)
+            known = []
+            feats: dict[int, set[str]] = {}
+            for other in artist_sids:
+                root = _find(other)
+                if root == _find(sid):
+                    continue
+                for title in video_titles_by_song[other]:
+                    core, _, feat, _ = song_grouping.event_song_core(title, artist_names=artist_names)
+                    if feat:
+                        feats.setdefault(root, set()).add(feat)
+                    if core is not None or other not in credited_songs:
+                        known.append(({"title": title}, root, False))
+            hits = set(
+                song_grouping._match_bare_art_tracks(art_tracks_by_song[sid], known, artist_names, feats).values()
+            )
+            if len(hits) == 1:
+                hit = hits.pop()
+                if feats.get(hit, set()) <= own_feats and any(
+                    other in credited_songs and _find(other) == hit for other in artist_sids
+                ):
+                    _union(hit, sid)
 
     # Post-base component pass: bridge event-only performances to a unique studio counterpart
     # (or merge compatible event-only components) sharing the same (bucket, core).
@@ -350,10 +412,11 @@ def describe(summary: dict) -> str:
         f"  songs after            : {summary['songs_after']}",
         f"  videos reassigned      : {summary['videos_touched']}",
         "",
-        "  Each cluster is a set of songs for the same artist (across its channels",
-        "  and any shared-channel uploads) whose titles normalize to the same key",
-        "  because arrangement, version, and language tags are ignored (see",
-        "  song_grouping.py's module docstring).",
+        "  Each cluster is a set of songs for the same artist (across its channels,",
+        "  shared-channel uploads, and other artist channels that credit it) whose",
+        "  titles normalize to the same key because arrangement, version, and",
+        "  language tags are ignored (see song_grouping.py's module docstring), or",
+        "  whose Art Track matches the artist's song on another artist channel.",
         "  Survivor = lowest song_id; canonical_title resets to the shortest title",
         "  among the group's videos, per docs/manual-grouping-prompt.md's merge",
         "  convention. A timestamped backup is written before any change.",
