@@ -53,6 +53,9 @@ DEFAULT_MIN_PRE_ROLL = 4.5
 DEFAULT_BEAT_SNAP_WINDOW = 0.45
 DEFAULT_VIDEO_FADE_IN = 0.50
 DEFAULT_AUDIO_FADE_IN = 0.85
+DEFAULT_INTRO_SLAB_ALPHA_LEFT = 0.78
+DEFAULT_INTRO_SLAB_ALPHA_RIGHT = 0.52
+DEFAULT_INTRO_SLAB_DOT_ALPHA = 26
 
 DEFAULT_OUTRO_DURATION = 15.0
 DEFAULT_OUTRO_TRANSITION_DURATION = 1.0
@@ -103,6 +106,16 @@ def get_bookends_config(style: dict | None) -> dict:
         "beat_snap_window": float(raw.get("beat_snap_window", DEFAULT_BEAT_SNAP_WINDOW)),
         "video_fade_in": float(raw.get("video_fade_in", DEFAULT_VIDEO_FADE_IN)),
         "audio_fade_in": float(raw.get("audio_fade_in", DEFAULT_AUDIO_FADE_IN)),
+        "intro_slab_alpha_left": _clamp01(
+            DEFAULT_INTRO_SLAB_ALPHA_LEFT
+            if raw.get("intro_slab_alpha_left") is None
+            else raw.get("intro_slab_alpha_left")
+        ),
+        "intro_slab_alpha_right": _clamp01(
+            DEFAULT_INTRO_SLAB_ALPHA_RIGHT
+            if raw.get("intro_slab_alpha_right") is None
+            else raw.get("intro_slab_alpha_right")
+        ),
         "outro_duration": float(raw.get("outro_duration", DEFAULT_OUTRO_DURATION)),
         "outro_transition_duration": float(
             raw.get("outro_transition_duration", DEFAULT_OUTRO_TRANSITION_DURATION)
@@ -496,10 +509,19 @@ def _intro_slab_edge_x(y: float, cw: int, ch: int) -> float:
     return top_x + (bot_x - top_x) * frac
 
 
-def _render_intro_slab_layer(cw: int, ch: int, *, supersample: int = 4) -> tuple[Image.Image, int]:
+def _render_intro_slab_layer(
+    cw: int,
+    ch: int,
+    *,
+    supersample: int = 4,
+    alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
+) -> tuple[Image.Image, int]:
     """
     Render the left angled Royal Cobalt slab, micro-dot grid, gold left spine,
     and Broadcast Cyan diagonal edge at 4x supersampling over the left slab span.
+    The cobalt fill fades horizontally from `alpha_left` to `alpha_right` while
+    the gold spine and cyan diagonal edge stay opaque.
     Returns `(slab_rgba_patch, slab_patch_width)`.
     """
     s = ch / 1080.0
@@ -509,30 +531,56 @@ def _render_intro_slab_layer(cw: int, ch: int, *, supersample: int = 4) -> tuple
     bot_x = _SLAB_BOTTOM_FRAC * cw
     patch_w = min(cw, int(math.ceil(top_x + cyan_w + 24)))
 
+    a_left = _clamp01(alpha_left)
+    a_right = _clamp01(alpha_right)
+
     ss = max(1, int(supersample))
     w_hi = patch_w * ss
     h_hi = ch * ss
-    layer = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
 
     top_x_hi = top_x * ss
     bot_x_hi = bot_x * ss
-    draw.polygon([(0, 0), (top_x_hi, 0), (bot_x_hi, h_hi), (0, h_hi)], fill=(*COBALT_GROUND, 255))
+    mask = Image.new("L", (w_hi, h_hi), 0)
+    ImageDraw.Draw(mask).polygon(
+        [(0, 0), (top_x_hi, 0), (bot_x_hi, h_hi), (0, h_hi)],
+        fill=255,
+    )
+    mask_arr = np.array(mask, dtype=np.float32)
+    mask_arr *= (1.0 / 255.0)
+
+    ys = np.arange(h_hi, dtype=np.float32)[:, None]
+    edge_x = top_x_hi + (bot_x_hi - top_x_hi) * (ys / max(float(h_hi), 1.0))
+    xs = np.arange(w_hi, dtype=np.float32)[None, :]
+    frac_x = np.clip(xs / np.maximum(edge_x, 1.0), 0.0, 1.0)
+    alpha_ramp = (a_left + (a_right - a_left) * frac_x) * 255.0
+    alpha_arr = np.clip(np.round(mask_arr * alpha_ramp), 0, 255).astype(np.uint8)
+
+    slab_arr = np.empty((h_hi, w_hi, 4), dtype=np.uint8)
+    slab_arr[:, :, 0] = COBALT_GROUND[0]
+    slab_arr[:, :, 1] = COBALT_GROUND[1]
+    slab_arr[:, :, 2] = COBALT_GROUND[2]
+    slab_arr[:, :, 3] = alpha_arr
+    layer = Image.fromarray(slab_arr, mode="RGBA")
 
     dot_layer = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     dot_draw = ImageDraw.Draw(dot_layer)
     step = max(8, int(round(36.0 * s))) * ss
     dot_r = max(1, int(round(1.9 * s * ss)))
     min_dot_x = (spine_w + max(6, int(round(10 * s)))) * ss
-    for y in range(step, h_hi, step):
-        edge_x_hi = _intro_slab_edge_x(y / ss, cw, ch) * ss - (cyan_w * ss)
-        for x in range(step, int(math.ceil(top_x_hi)), step):
-            if x <= min_dot_x:
-                continue
-            if x >= edge_x_hi:
-                break
-            dot_draw.ellipse((x - dot_r, y - dot_r, x + dot_r, y + dot_r), fill=(255, 255, 255, 38))
-    layer.alpha_composite(dot_layer, (0, 0))
+    dot_alpha = int(round(DEFAULT_INTRO_SLAB_DOT_ALPHA * max(a_left, a_right)))
+    if dot_alpha > 0:
+        for y in range(step, h_hi, step):
+            edge_x_hi = _intro_slab_edge_x(y / ss, cw, ch) * ss - (cyan_w * ss)
+            for x in range(step, int(math.ceil(top_x_hi)), step):
+                if x <= min_dot_x:
+                    continue
+                if x >= edge_x_hi:
+                    break
+                dot_draw.ellipse(
+                    (x - dot_r, y - dot_r, x + dot_r, y + dot_r),
+                    fill=(255, 255, 255, dot_alpha),
+                )
+        layer.alpha_composite(dot_layer, (0, 0))
     draw = ImageDraw.Draw(layer)
 
     draw.rectangle((0, 0, spine_w * ss - 1, h_hi - 1), fill=(*GOLD, 255))
@@ -568,6 +616,8 @@ def build_intro_layers(
     ch: int = 1080,
     font_path: str = DEFAULT_FONT_PATH,
     channel_name: str = DEFAULT_CHANNEL_NAME,
+    slab_alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    slab_alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
 ) -> dict:
     """
     Pre-build static RGBA sublayers for the Cold-Open Pre-Chorus Intro
@@ -583,7 +633,13 @@ def build_intro_layers(
         inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (cyan_w * 0.6)
         return max(40, int(math.floor(inner_edge - right_clearance - x_start)))
 
-    slab_patch, slab_w = _render_intro_slab_layer(cw, ch, supersample=4)
+    slab_patch, slab_w = _render_intro_slab_layer(
+        cw,
+        ch,
+        supersample=4,
+        alpha_left=slab_alpha_left,
+        alpha_right=slab_alpha_right,
+    )
 
     # Top-left Orbital K Seal placement inside the angled Cobalt slab.
     seal_diameter = max(48, int(round(0.145 * ch)))
@@ -913,6 +969,8 @@ def render_intro_animation(
     duration: float = DEFAULT_INTRO_DURATION,
     font_path: str = DEFAULT_FONT_PATH,
     channel_name: str = DEFAULT_CHANNEL_NAME,
+    slab_alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    slab_alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
 ) -> tuple[Path, int]:
     """
     Encode the Cold-Open Pre-Chorus Intro transparent RGBA overlay animation
@@ -929,6 +987,8 @@ def render_intro_animation(
         ch=ch,
         font_path=font_path,
         channel_name=channel_name,
+        slab_alpha_left=slab_alpha_left,
+        slab_alpha_right=slab_alpha_right,
     )
 
     staged = out.parent / f".{out.name}.{os.getpid()}.tmp.mov"

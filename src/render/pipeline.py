@@ -933,6 +933,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             duration=pre_roll,
             font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
             channel_name=bookends_cfg["channel_name"],
+            slab_alpha_left=bookends_cfg["intro_slab_alpha_left"],
+            slab_alpha_right=bookends_cfg["intro_slab_alpha_right"],
         )
         effective_pre_roll = intro_frames / float(fps)
         song_max_dur = (

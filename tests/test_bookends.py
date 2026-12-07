@@ -142,6 +142,8 @@ class StyleConfigBookendsTest(unittest.TestCase):
         self.assertTrue(bookends.is_bookends_enabled(landscape_style))
         self.assertIn("bookends", landscape_style)
         self.assertAlmostEqual(float(landscape_style["bookends"]["intro_duration"]), 6.0, places=2)
+        self.assertAlmostEqual(float(landscape_style["bookends"]["intro_slab_alpha_left"]), 0.78, places=2)
+        self.assertAlmostEqual(float(landscape_style["bookends"]["intro_slab_alpha_right"]), 0.52, places=2)
         self.assertAlmostEqual(float(landscape_style["bookends"]["outro_duration"]), 15.0, places=2)
         self.assertEqual(
             landscape_style["bookends"]["outro_audio_cache_path"],
@@ -189,8 +191,8 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         a_end = np.array(f_end)[:, :, 3]
 
         self.assertLess(int(a_start.mean()), int(a_mid.mean()))
-        # Hold keeps left slab opaque while right MV area remains fully transparent.
-        self.assertGreater(int(a_mid[:, :300].mean()), 200)
+        # Hold keeps left slab visible and translucent while right MV area stays transparent.
+        self.assertGreater(int(a_mid[:, :300].mean()), 150)
         self.assertEqual(int(a_mid[:, 640:].max()), 0)
         # Spinning Orbital K Seal keeps moving during hold.
         self.assertGreater(
@@ -200,6 +202,51 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         # During exit slab is sliding off left; at exact duration alpha is strictly 0.
         self.assertLess(int(a_exit.mean()), int(a_mid.mean()))
         self.assertEqual(int(a_end.max()), 0)
+
+    def test_intro_slab_fades_horizontally_while_text_and_accents_stay_opaque(self):
+        from render import bookends
+        from render.thumbnail import resolve_chart_copy
+
+        copy_obj = resolve_chart_copy(
+            "kpop_new_week",
+            [{"rank": str(i), "release_date": "2026.12.05"} for i in range(1, 36)],
+            reference_date=date(2026, 12, 5),
+        )
+        cw, ch = 1280, 720
+        layers = bookends.build_intro_layers(copy_obj, cw=cw, ch=ch)
+        f_mid = bookends.render_intro_frame(layers, t=3.0, duration=6.0)
+        arr = np.array(f_mid)
+        alpha = arr[:, :, 3]
+
+        # Open cobalt fill near bottom-left is ~78% opaque and tapers toward ~52% near diagonal edge.
+        row_y = int(round(0.93 * ch))
+        left_fill_a = float(np.median(alpha[row_y - 4:row_y + 4, 30:70]))
+        right_fill_a = float(np.median(alpha[row_y - 4:row_y + 4, 410:450]))
+        self.assertGreater(left_fill_a, 180.0)
+        self.assertLess(left_fill_a, 215.0)
+        self.assertGreater(right_fill_a, 125.0)
+        self.assertLess(right_fill_a, 165.0)
+        self.assertGreater(left_fill_a - right_fill_a, 35.0)
+
+        # Gold left spine, cyan diagonal edge, gold date strip, K seal, and title ink stay opaque.
+        self.assertEqual(int(alpha[ch // 2, 2]), 255)
+        edge_x = int(round(bookends._intro_slab_edge_x(ch / 2.0, cw, ch)))
+        self.assertEqual(int(alpha[ch // 2, edge_x]), 255)
+        date_y = int(round(0.715 * ch))
+        date_x = int(round(0.06 * cw))
+        self.assertEqual(int(alpha[date_y, date_x]), 255)
+        self.assertEqual(int(alpha[layers["seal_cy"], layers["seal_cx"]]), 255)
+        title_alpha = np.array(layers["title_layers"][0])[:, :, 3]
+        slab_w = title_alpha.shape[1]
+        self.assertEqual(int(title_alpha.max()), 255)
+        self.assertEqual(int(alpha[:, :slab_w][title_alpha == 255].min()), 255)
+
+        # Config clamps explicit overrides into [0.0, 1.0].
+        clamped = bookends.get_bookends_config(
+            {"bookends": {"intro_slab_alpha_left": 1.4, "intro_slab_alpha_right": -0.2}}
+        )
+        self.assertEqual(clamped["intro_slab_alpha_left"], 1.0)
+        self.assertEqual(clamped["intro_slab_alpha_right"], 0.0)
 
     @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required")
     def test_snap_intro_to_beat_drop_finds_energy_jump(self):
