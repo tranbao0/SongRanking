@@ -2,10 +2,10 @@
 Offline unit and FFmpeg tests for Studio-Audio Pairing.
 
 Covers low-fidelity upload detection, chart sibling audio_url resolution,
-chart_state forwarding, 8 kHz cross-correlation alignment against noisy
-room-reverb clips, weak-confidence chorus fallback, FFmpeg muxing with
-video stream preservation and SNR verification, offline fail-soft behavior,
-pipeline integration, and cache cleanup safety.
+chart_state forwarding, 16 kHz cross-correlation alignment with half-clip
+tempo-drift checks, strict rejection of unaligned tracks, FFmpeg muxing with
+video stream preservation and loudness preservation, offline fail-soft
+behavior, pipeline integration, and cache cleanup.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import math
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -396,7 +397,7 @@ class AlignAndMuxStudioAudioTest(unittest.TestCase):
             f"Expected offset within 0.15s of {true_offset_s}, got {result.offset_s} ({result})",
         )
 
-    def test_align_studio_audio_falls_back_to_chorus_when_uncorrelated(self):
+    def test_align_studio_audio_rejects_uncorrelated_clip(self):
         from render import studio_audio
 
         sr = 16000
@@ -420,39 +421,95 @@ class AlignAndMuxStudioAudioTest(unittest.TestCase):
         visual_mp4 = _encode_mp4_from_float(crowd, self.root / "visual_crowd.mp4", sample_rate=sr)
 
         result = studio_audio.align_studio_audio(visual_mp4, studio_m4a)
-        self.assertFalse(result.aligned, f"Expected weak confidence fallback, got {result}")
-        self.assertEqual(result.method, "chorus_fallback")
-        self.assertGreaterEqual(result.offset_s, 17.0)
-        self.assertLessEqual(result.offset_s, 24.0)
+        self.assertFalse(result.aligned, f"Expected uncorrelated clip to fail alignment, got {result}")
+        self.assertEqual(result.method, "unaligned")
+        self.assertEqual(result.offset_s, 0.0)
 
-    def test_mux_studio_audio_preserves_video_stream_and_improves_audio_snr(self):
+    def test_pair_clip_returns_original_for_unrelated_studio_audio(self):
         from render import studio_audio
 
         sr = 16000
-        dur_s = 10.0
-        t_master = np.arange(int(30.0 * sr), dtype=np.float64) / sr
-        # Clean studio master: crisp 440 Hz + 880 Hz harmonic tone.
-        master = 0.45 * np.sin(2.0 * math.pi * 440.0 * t_master) + 0.20 * np.sin(2.0 * math.pi * 880.0 * t_master)
+        t_master = np.arange(int(35.0 * sr), dtype=np.float64) / sr
+        master = 0.45 * np.sin(2.0 * math.pi * 440.0 * t_master)
+        rng = np.random.default_rng(19)
+        noise = rng.normal(0.0, 0.25, size=int(12.0 * sr))
 
-        # Visual clip with very noisy audio (mostly broadband static hiss + weak 440 Hz).
-        rng = np.random.default_rng(123)
-        t_clip = np.arange(int(dur_s * sr), dtype=np.float64) / sr
-        noisy = 0.04 * np.sin(2.0 * math.pi * 440.0 * t_clip) + rng.normal(0.0, 0.35, size=len(t_clip))
-        noisy = np.clip(noisy, -0.9, 0.9)
+        audio_dir = self.root / "audio"
+        audio_dir.mkdir()
+        studio_id = "tone4400001"
+        _encode_m4a_from_float(master, audio_dir / f"studio_{studio_id}.m4a", sample_rate=sr)
+        visual_mp4 = _encode_mp4_from_float(noise, self.root / "visual_noise.mp4", sample_rate=sr)
+        out_mp4 = self.root / "studio_raw_rank1.mp4"
+        song = {
+            "rank": "1",
+            "title": "Test Song",
+            "artist": "Test Artist",
+            "url": "https://www.youtube.com/watch?v=vis00000001",
+            "audio_url": f"https://www.youtube.com/watch?v={studio_id}",
+        }
+
+        returned = studio_audio.pair_clip_with_studio_audio(
+            song, visual_mp4, out_mp4, offline=True, cache_dir=audio_dir,
+        )
+        self.assertEqual(str(returned), str(visual_mp4))
+        self.assertFalse(out_mp4.exists())
+
+    def test_pair_clip_returns_original_for_tempo_drifted_clip(self):
+        from render import studio_audio
+
+        sr = 16000
+        master = _synthesize_structured_track(duration_s=45.0, sample_rate=sr, seed=42)
+        true_offset_s = 12.0
+        clip_dur_s = 15.0
+        n_clip = int(round(clip_dur_s * sr))
+        src_pos = true_offset_s * sr + np.arange(n_clip, dtype=np.float64) * 1.03
+        drifted = np.interp(src_pos, np.arange(len(master), dtype=np.float64), master)
+        corrupted = _simulate_room_reverb_and_noise(drifted, sample_rate=sr, seed=77)
+
+        audio_dir = self.root / "audio_drift"
+        audio_dir.mkdir()
+        studio_id = "drift000001"
+        studio_m4a = _encode_m4a_from_float(master, audio_dir / f"studio_{studio_id}.m4a", sample_rate=sr)
+        visual_mp4 = _encode_mp4_from_float(corrupted, self.root / "visual_drift.mp4", sample_rate=sr)
+        out_mp4 = self.root / "studio_raw_drift.mp4"
+
+        result = studio_audio.align_studio_audio(visual_mp4, studio_m4a)
+        self.assertFalse(result.aligned, f"Expected +3% tempo drift to fail alignment, got {result}")
+
+        song = {
+            "rank": "1",
+            "title": "Drifted Song",
+            "artist": "Test Artist",
+            "url": "https://www.youtube.com/watch?v=vis00000002",
+            "audio_url": f"https://www.youtube.com/watch?v={studio_id}",
+        }
+        returned = studio_audio.pair_clip_with_studio_audio(
+            song, visual_mp4, out_mp4, offline=True, cache_dir=audio_dir,
+        )
+        self.assertEqual(str(returned), str(visual_mp4))
+        self.assertFalse(out_mp4.exists())
+
+    def test_mux_studio_audio_preserves_video_stream_and_master_level(self):
+        from render import studio_audio
+
+        sr = 16000
+        dur_s = 12.0
+        true_offset_s = 10.0
+        # Use a quiet studio master (~-26 dBFS) to verify output RMS stays at the master level.
+        master = _synthesize_structured_track(duration_s=35.0, sample_rate=sr, seed=51) * 0.20
+        start_i = int(round(true_offset_s * sr))
+        end_i = start_i + int(round(dur_s * sr))
+        corrupted = _simulate_room_reverb_and_noise(master[start_i:end_i], sample_rate=sr, seed=123)
 
         studio_m4a = _encode_m4a_from_float(master, self.root / "clean_studio.m4a", sample_rate=sr)
-        visual_mp4 = _encode_mp4_from_float(noisy, self.root / "noisy_visual.mp4", sample_rate=sr, width=80, height=64, fps=10)
+        visual_mp4 = _encode_mp4_from_float(corrupted, self.root / "noisy_visual.mp4", sample_rate=sr, width=80, height=64, fps=10)
         out_mp4 = self.root / "muxed_studio.mp4"
 
-        studio_audio.mux_studio_audio(
-            visual_mp4,
-            studio_m4a,
-            out_mp4,
-            offset_s=5.0,
-            aligned=True,
-        )
-
+        alignment = studio_audio.mux_studio_audio(visual_mp4, studio_m4a, out_mp4)
+        self.assertTrue(alignment.aligned, f"Expected aligned mux, got {alignment}")
+        self.assertLessEqual(abs(alignment.offset_s - true_offset_s), 0.15)
         self.assertTrue(out_mp4.is_file())
+
         orig_probe = _probe_streams(visual_mp4)
         out_probe = _probe_streams(out_mp4)
 
@@ -468,38 +525,14 @@ class AlignAndMuxStudioAudioTest(unittest.TestCase):
         self.assertEqual(int(out_a["channels"]), 2)
         self.assertGreaterEqual(float(out_a["duration"]), dur_s * 0.95)
 
-        # Measure tonal SNR around 440 Hz + 880 Hz in noisy input vs studio-muxed output.
-        def _tonal_snr_db(path: Path) -> float:
-            samples = _decode_mono_float(path, sample_rate=sr)
-            # Trim 0.5s edges to ignore codec priming / fade edges.
-            mid = samples[int(0.5 * sr) : int((dur_s - 0.5) * sr)]
-            spec = np.abs(np.fft.rfft(mid * np.hanning(len(mid)))) ** 2
-            freqs = np.fft.rfftfreq(len(mid), d=1.0 / sr)
-            sig_mask = (np.abs(freqs - 440.0) <= 15.0) | (np.abs(freqs - 880.0) <= 15.0)
-            sig_power = float(np.sum(spec[sig_mask]))
-            noise_power = float(np.sum(spec[~sig_mask])) + 1e-12
-            return 10.0 * math.log10(sig_power / noise_power)
-
-        noisy_snr = _tonal_snr_db(visual_mp4)
-        muxed_snr = _tonal_snr_db(out_mp4)
-        self.assertLess(noisy_snr, -5.0)
-        self.assertGreater(muxed_snr, 15.0)
-        self.assertGreater(muxed_snr - noisy_snr, 20.0)
-
-        # Also verify chorus-fallback fade mode produces a valid muxed MP4.
-        out_fade_mp4 = self.root / "muxed_chorus_fade.mp4"
-        studio_audio.mux_studio_audio(
-            visual_mp4,
-            studio_m4a,
-            out_fade_mp4,
-            offset_s=5.0,
-            aligned=False,
-        )
-        self.assertTrue(out_fade_mp4.is_file())
-        fade_samples = _decode_mono_float(out_fade_mp4, sample_rate=sr)
-        head_rms = float(np.sqrt(np.mean(fade_samples[: int(0.05 * sr)] ** 2)))
-        body_rms = float(np.sqrt(np.mean(fade_samples[int(2.0 * sr) : int(4.0 * sr)] ** 2)))
-        self.assertGreater(body_rms, head_rms * 3.0)
+        # Output loudness matches the studio track level.
+        studio_samples = _decode_mono_float(studio_m4a, sample_rate=sr)
+        out_samples = _decode_mono_float(out_mp4, sample_rate=sr)
+        s0 = int(round(alignment.offset_s * sr)) + int(0.5 * sr)
+        s1 = s0 + int((dur_s - 1.0) * sr)
+        studio_rms = float(np.sqrt(np.mean(studio_samples[s0:s1] ** 2)))
+        out_rms = float(np.sqrt(np.mean(out_samples[int(0.5 * sr) : int((dur_s - 0.5) * sr)] ** 2)))
+        self.assertLess(abs(out_rms - studio_rms) / max(studio_rms, 1e-6), 0.25)
 
 
 class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
@@ -603,36 +636,173 @@ class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
         offline_url = studio_audio.resolve_studio_audio_url(song, offline=True, cache_dir=audio_dir)
         self.assertEqual(offline_url, "https://www.youtube.com/watch?v=topic333333")
 
-    def test_cache_cleanup_cleans_studio_intermediates_and_preserves_protected_audio(self):
-        clips_dir = self.root / "clips"
+    def test_search_rejects_zero_title_overlap_even_with_topic_bonus(self):
+        from render import studio_audio
+
+        cases = [
+            (
+                {"title": "Pink Venom", "artist": "BLACKPINK", "url": "https://www.youtube.com/watch?v=vispv000001"},
+                {
+                    "id": "shutdn00001",
+                    "title": "Shut Down",
+                    "uploader": "BLACKPINK - Topic",
+                    "channel": "BLACKPINK - Topic",
+                    "description": "Provided to YouTube by YG Entertainment\n\nShut Down · BLACKPINK",
+                    "duration": 176,
+                },
+            ),
+            (
+                {"title": "Whistle", "artist": "BLACKPINK", "url": "https://www.youtube.com/watch?v=viswh000001"},
+                {
+                    "id": "readyfl0001",
+                    "title": "Ready For Love",
+                    "uploader": "BLACKPINK - Topic",
+                    "channel": "BLACKPINK - Topic",
+                    "description": "Provided to YouTube by YG Entertainment\n\nReady For Love · BLACKPINK",
+                    "duration": 184,
+                },
+            ),
+            (
+                {"title": "BLACKPINK - Pink Venom", "artist": "BLACKPINK", "url": "https://www.youtube.com/watch?v=vispv000002"},
+                {
+                    "id": "shutdn00002",
+                    "title": "BLACKPINK - Shut Down (Official Audio)",
+                    "uploader": "BLACKPINK",
+                    "channel": "BLACKPINK",
+                    "description": "",
+                    "duration": 176,
+                },
+            ),
+        ]
+        for idx, (song, entry) in enumerate(cases):
+            with self.subTest(song=song["title"], candidate=entry["title"]):
+                audio_dir = self.root / f"audio_zero_{idx}"
+                audio_dir.mkdir()
+                ok_proc = subprocess.CompletedProcess([], 0, json.dumps(entry), "")
+                with mock.patch.object(ytdlp_throttle, "run_with_fallback", return_value=(ok_proc, None)):
+                    url = studio_audio.resolve_studio_audio_url(song, offline=False, cache_dir=audio_dir)
+                self.assertIsNone(url)
+
+    def test_should_pair_studio_audio_uses_raw_title_when_cleaned_title_loses_markers(self):
+        from render import studio_audio
+
+        empty_cache = self.root / "empty_audio_cache"
+        empty_cache.mkdir()
+
+        # Cleaned title alone ("Go Go", "Typa Girl") does not trigger needs_studio_audio.
+        self.assertFalse(mv_filter.needs_studio_audio("Go Go"))
+        self.assertFalse(mv_filter.needs_studio_audio("Typa Girl"))
+
+        # Case 1: song carries _raw_title alongside the cleaned title.
+        song_with_raw = {
+            "title": "Go Go",
+            "_raw_title": "BTS (방탄소년단) '고민보다 Go (Go Go)' Dance Practice (Halloween ver.)",
+            "url": "https://www.youtube.com/watch?v=Fl54gG0B8I0",
+        }
+        self.assertTrue(
+            studio_audio.should_pair_studio_audio(
+                song_with_raw, cache_dir=empty_cache, db_path=self.root / "missing.db",
+            )
+        )
+
+        # Case 2: CSV-loaded song has only cleaned title; raw title is resolved from local registry DB.
+        reg_path = self.root / "registry.db"
+        conn = sqlite3.connect(reg_path)
+        try:
+            conn.executescript(db._SCHEMA)
+            for migration in db._MIGRATIONS:
+                try:
+                    conn.execute(migration)
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e):
+                        raise
+            add_channel(conn, "UC_bp", genre="kpop", display_name="BLACKPINK")
+            add_video(conn, "coachella99", "UC_bp", title="BLACKPINK - Typa Girl (Live at Coachella 2023)")
+            add_video(conn, "pinkmv99999", "UC_bp", title="BLACKPINK - 'Pink Venom' M/V")
+            conn.commit()
+        finally:
+            conn.close()
+
+        coachella_csv_song = {
+            "title": "Typa Girl",
+            "url": "https://www.youtube.com/watch?v=coachella99",
+        }
+        mv_csv_song = {
+            "title": "Pink Venom",
+            "url": "https://www.youtube.com/watch?v=pinkmv99999",
+        }
+        self.assertTrue(
+            studio_audio.should_pair_studio_audio(
+                coachella_csv_song, cache_dir=empty_cache, db_path=reg_path,
+            )
+        )
+        self.assertFalse(
+            studio_audio.should_pair_studio_audio(
+                mv_csv_song, cache_dir=empty_cache, db_path=reg_path,
+            )
+        )
+
+    def test_cache_cleanup_prunes_unused_studio_audio_and_maps_at_threshold(self):
+        clips_dir = self.root / "clips_age"
         raw_dir = clips_dir / "raw"
         audio_dir = clips_dir / "audio"
         run_dir = clips_dir / "kpop_alltime"
-        data_dir = self.root / "data"
+        data_dir = self.root / "data_age"
         charts_dir = data_dir / "charts"
         for d in (raw_dir, audio_dir, run_dir, charts_dir):
             d.mkdir(parents=True)
 
-        # Protected audio assets that must NEVER be deleted.
-        zero_bg = audio_dir / "zero_release_bg.m4a"
-        zero_meta = audio_dir / "zero_release_bg.m4a.meta.json"
-        rose_bg = audio_dir / "rose_gone_inst.m4a"
-        rose_meta = audio_dir / "rose_gone_inst.m4a.meta.json"
-        studio_cached = audio_dir / "studio_UhxW9Njqqu0.m4a"
-        studio_map = audio_dir / "studio_map_Fl54gG0B8I0.json"
+        (charts_dir / "kpop_alltime.csv").write_text(
+            "rank,title,url,audio_url\n"
+            "1,Protected Visual,https://www.youtube.com/watch?v=protvis0001,https://www.youtube.com/watch?v=protaud0001\n"
+            "2,Mapped Visual,https://www.youtube.com/watch?v=mapvis00001,\n",
+            encoding="utf-8",
+        )
 
-        # Temporary studio audio staging/render intermediates that MUST be cleaned.
-        audio_tmp = audio_dir / ".studio_UhxW9Njqqu0.m4a.1234.tmp.m4a"
-        audio_part = audio_dir / "studio_AX3Bsiq-13k.m4a.part"
+        # Protected by chart CSV -> keep even if old.
+        prot_audio = audio_dir / "studio_protaud0001.m4a"
+        prot_map = audio_dir / "studio_map_protvis0001.json"
+        # Protected transitively via studio_map of a chart CSV visual ID -> keep.
+        mapped_audio = audio_dir / "studio_mapaud00001.m4a"
+        mapped_map = audio_dir / "studio_map_mapvis00001.json"
+        # Used 64 days ago -> keep.
+        recent_audio = audio_dir / "studio_recnt000001.m4a"
+        recent_map = audio_dir / "studio_map_recntvis001.json"
+        # Unused 65 days ago and not protected -> prune.
+        stale_audio = audio_dir / "studio_stale000001.m4a"
+        stale_map = audio_dir / "studio_map_stalevis001.json"
+        # Leftover staging and render intermediates -> clean.
+        audio_tmp = audio_dir / ".studio_protaud0001.m4a.1234.tmp.m4a"
+        audio_part = audio_dir / "studio_part0000001.m4a.part"
         run_studio_raw = run_dir / "studio_raw_rank120.mp4"
         run_studio_intro = run_dir / "studio_intro_raw_rank1.mp4"
         final_mp4 = run_dir / "final_compilation.mp4"
 
         for p in (
-            zero_bg, zero_meta, rose_bg, rose_meta, studio_cached, studio_map,
-            audio_tmp, audio_part, run_studio_raw, run_studio_intro, final_mp4,
+            prot_audio, prot_map, mapped_audio, recent_audio, recent_map,
+            stale_audio, stale_map, audio_tmp, audio_part,
+            run_studio_raw, run_studio_intro, final_mp4,
         ):
             p.write_bytes(b"data")
+        mapped_map.write_text(
+            json.dumps({
+                "audio_id": "mapaud00001",
+                "audio_url": "https://www.youtube.com/watch?v=mapaud00001",
+            }),
+            encoding="utf-8",
+        )
+
+        encoding.record_clip_usage(
+            ["protvis0001", "protaud0001", "mapvis00001", "mapaud00001"],
+            used_date=date(2026, 8, 1),
+            raw_cache_dir=raw_dir,
+        )
+        encoding.record_clip_usage(
+            ["recnt000001", "recntvis001"], used_date=date(2026, 10, 2), raw_cache_dir=raw_dir,
+        )
+        encoding.record_clip_usage(
+            ["stale000001", "stalevis001"], used_date=date(2026, 10, 1), raw_cache_dir=raw_dir,
+        )
 
         plan = cache_cleanup.plan_cleanup(
             clips_dir=clips_dir,
@@ -641,17 +811,24 @@ class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
             charts_dir=charts_dir,
             songs_csv=data_dir / "songs.csv",
             temp_dirs=[],
+            today=date(2026, 12, 5),
+            unused_days=65,
             staging_grace_seconds=0.0,
         )
+        self.assertEqual(
+            {item.path for item in plan.intermediates},
+            {audio_tmp, audio_part, run_studio_raw, run_studio_intro},
+        )
+        self.assertEqual({item.path for item in plan.unused_raw_clips}, {stale_audio, stale_map})
         scheduled = {item.path for item in plan.deletion_items}
+        for kept in (prot_audio, prot_map, mapped_audio, mapped_map, recent_audio, recent_map, final_mp4):
+            self.assertNotIn(kept, scheduled)
 
-        self.assertIn(audio_tmp, scheduled)
-        self.assertIn(audio_part, scheduled)
-        self.assertIn(run_studio_raw, scheduled)
-        self.assertIn(run_studio_intro, scheduled)
-
-        for protected in (zero_bg, zero_meta, rose_bg, rose_meta, studio_cached, studio_map, final_mp4):
-            self.assertNotIn(protected, scheduled)
+        cache_cleanup.apply_cleanup(plan, dry_run=False, raw_cache_dir=raw_dir, today=date(2026, 12, 5))
+        self.assertFalse(stale_audio.exists())
+        self.assertFalse(stale_map.exists())
+        for kept in (prot_audio, prot_map, mapped_audio, mapped_map, recent_audio, recent_map, final_mp4):
+            self.assertTrue(kept.exists())
 
     @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg is required for pipeline studio pairing test")
     def test_pipeline_pairs_cached_studio_audio_offline_and_cleans_intermediate(self):
@@ -745,6 +922,99 @@ class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
         # Raw visual cache and studio audio cache remain intact.
         self.assertTrue(raw_clip.is_file())
         self.assertTrue((audio_dir / f"studio_{studio_id}.m4a").is_file())
+
+    @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg is required for pipeline cleaned-title studio pairing test")
+    def test_pipeline_offline_csv_pairs_cleaned_title_via_cached_map_and_raw_registry_title(self):
+        sr = 16000
+        clips_dir = self.root / "clips_cleaned"
+        raw_dir = clips_dir / "raw"
+        audio_dir = clips_dir / "audio"
+        raw_dir.mkdir(parents=True)
+        audio_dir.mkdir(parents=True)
+
+        master = _synthesize_structured_track(duration_s=30.0, sample_rate=sr, seed=13)
+        corrupted = _simulate_room_reverb_and_noise(master[int(5.0 * sr) : int(20.0 * sr)], sample_rate=sr, seed=29)
+
+        vid = "hallow00001"
+        studio_id = "studgo00001"
+        raw_clip = _encode_mp4_from_float(corrupted, raw_dir / f"{vid}_64p.mp4", sample_rate=sr)
+        _encode_m4a_from_float(master, audio_dir / f"studio_{studio_id}.m4a", sample_rate=sr)
+        (audio_dir / f"studio_map_{vid}.json").write_text(
+            json.dumps({
+                "audio_url": f"https://www.youtube.com/watch?v={studio_id}",
+                "audio_id": studio_id,
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(encoding._forget_duration, str(raw_clip))
+
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)):
+            encoding.write_raw_window(str(raw_clip), "5.00", "20.00")
+
+        # CSV has only the cleaned title ("Go Go") and no audio_url column;
+        # mv_filter.needs_studio_audio("Go Go") is False on the cleaned title alone.
+        self.assertFalse(mv_filter.needs_studio_audio("Go Go"))
+        csv_path = self.root / "songs_cleaned.csv"
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=chart_state.FIELDNAMES)
+            writer.writeheader()
+            writer.writerow({
+                "rank": "1",
+                "title": "Go Go",
+                "artist": "BTS",
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "peak": "1",
+                "is_new_entry": "false",
+                "start": "5.00",
+                "end": "20.00",
+                "years_on_chart": "5",
+                "release_date": "2017.09.18",
+                "last_views": "1000000",
+                "last_rank": "1",
+                "views_baseline": "",
+                "views_baseline_at": "",
+            })
+
+        concat_pieces = []
+
+        def fake_encode(style, clip_path, **kwargs):
+            seg = Path(kwargs["clips_dir"]) / f"seg_{kwargs['rank']}.mp4"
+            seg.write_bytes(b"seg")
+            return str(seg)
+
+        def fake_concat(pieces, output_path, **kwargs):
+            concat_pieces.extend(pieces)
+            Path(output_path).write_bytes(b"final-compilation")
+
+        from render import studio_audio
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
+            stack.enter_context(mock.patch.object(studio_audio, "AUDIO_CACHE_DIR", audio_dir))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                    bookends=False,
+                )
+
+        self.assertEqual(len(concat_pieces), 1)
+        paired_path = Path(concat_pieces[0].raw_clip)
+        self.assertEqual(paired_path.name, "studio_raw_rank1.mp4")
 
 
 if __name__ == "__main__":

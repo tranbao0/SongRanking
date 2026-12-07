@@ -1551,82 +1551,26 @@ def _download_outro_audio_section(
     """Download and cache a 25 s outro audio section once via guest-first yt-dlp + ffmpeg."""
     start_s = max(0.0, float(audio_start))
     end_s = start_s + max(float(clip_window), 18.0)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="outro_audio_") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        out_tmpl = str(tmp_root / "dl.%(ext)s")
-
-        def _clear_tmp() -> None:
-            for item in tmp_root.iterdir():
-                if item.is_file():
-                    item.unlink(missing_ok=True)
-
-        def _downloaded_files() -> list[Path]:
-            return [
-                p for p in sorted(tmp_root.iterdir())
-                if p.is_file() and p.stat().st_size > 0 and not p.name.endswith(".part")
-            ]
-
-        def _attempt(extra_args: list[str]) -> subprocess.CompletedProcess:
-            _clear_tmp()
-            res = ytdlp_throttle.run_attempt(
-                *extra_args,
-                "--no-playlist",
-                "--no-warnings",
-                "--format", "bestaudio/best",
-                "--download-sections", f"*{start_s:.2f}-{end_s:.2f}",
-                "-o", out_tmpl,
-                audio_url,
-            )
-            if res.returncode == 0 and not _downloaded_files():
-                return subprocess.CompletedProcess(
-                    res.args, 1, res.stdout, res.stderr or "yt-dlp produced no audio file",
-                )
-            return res
-
-        try:
-            res, err_kind = ytdlp_throttle.run_with_fallback(_attempt)
-        except (OSError, subprocess.SubprocessError) as err:
+    def _on_error(kind: str, err: Exception | None) -> None:
+        if kind == "failed":
             print(f"  [outro] Outro audio download failed ({err}); using synthesized chord.")
-            return None
-        if err_kind is ytdlp_throttle.YtdlpErrorKind.INTERRUPTED or shutdown.requested():
-            return None
-        if res.returncode != 0:
+        else:
             print("  [outro] Outro audio download unavailable; using synthesized chord.")
-            return None
 
-        downloaded = _downloaded_files()
-        if not downloaded:
-            return None
-
-        tmp_cache = cache_path.parent / f".{cache_path.name}.{os.getpid()}.tmp.m4a"
-        try:
-            ff = subprocess.run(
-                [
-                    "ffmpeg", "-v", "error", "-y",
-                    "-i", str(downloaded[0]),
-                    "-vn",
-                    "-t", f"{end_s - start_s:.3f}",
-                    "-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "160k",
-                    str(tmp_cache),
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-            if ff.returncode != 0 or not tmp_cache.is_file() or tmp_cache.stat().st_size <= 0:
-                tmp_cache.unlink(missing_ok=True)
-                return None
-            os.replace(tmp_cache, cache_path)
-            _write_audio_cache_meta(cache_path, audio_url, start_s)
-            return cache_path
-        except (OSError, subprocess.SubprocessError):
-            tmp_cache.unlink(missing_ok=True)
-            return None
+    result = encoding.download_audio_m4a(
+        cache_path,
+        audio_url,
+        section=(start_s, end_s),
+        tmp_prefix="outro_audio_",
+        sample_rate=_AUDIO_SAMPLE_RATE,
+        timeout=timeout,
+        faststart=False,
+        on_error=_on_error,
+    )
+    if result is not None:
+        _write_audio_cache_meta(cache_path, audio_url, start_s)
+    return result
 
 
 def _prepare_outro_audio_wav(

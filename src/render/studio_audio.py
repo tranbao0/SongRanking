@@ -5,26 +5,26 @@ choreography clips, arena tours, and live concert recordings).
 Resolves a studio audio track from a song-group sibling URL or a cached
 YouTube Topic / Official Audio search, caches the audio-only M4A under
 assets/clips/audio/studio_<id>.m4a, aligns it against the visual clip via
-8 kHz multi-band log-RMS and onset-flux cross-correlation (falling back to
-the studio track's best chorus window when confidence is weak), and muxes
-the clean studio audio onto the original HD video stream.
+16 kHz multi-band log-RMS and onset-flux cross-correlation with a half-clip
+tempo-drift check, and muxes the studio audio onto the original HD video
+stream only when alignment is confirmed.
 """
 
 from __future__ import annotations
 
-import array
 import json
 import math
 import os
 import re
+import sqlite3
 import subprocess
-import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from registry import db
 from render import encoding, song_section
 from shared import config, mv_filter, shutdown, ytdlp_throttle
 from shared.text_norm import normalize_text
@@ -32,9 +32,9 @@ from shared.youtube_api import extract_video_id
 
 AUDIO_CACHE_DIR = config.CLIPS_DIR / "audio"
 
-ALIGN_SAMPLE_RATE = 8000
-_FRAME_LEN = 512
-_HOP_LEN = 160
+ALIGN_SAMPLE_RATE = song_section.SAMPLE_RATE
+_FRAME_LEN = 1024
+_HOP_LEN = 320
 _BAND_EDGES_HZ = (
     (60.0, 250.0),
     (250.0, 800.0),
@@ -43,9 +43,11 @@ _BAND_EDGES_HZ = (
 )
 MIN_CORRELATION = 0.22
 MIN_PEAK_Z = 5.0
+MIN_HALF_CORRELATION = 0.18
+MAX_HALF_LAG_DRIFT_S = 0.10
+_HALF_SEARCH_WINDOW_S = 2.0
 
 _AUDIO_SAMPLE_RATE = 48000
-_DEFAULT_CHORUS_FADE_S = 0.35
 _DOWNLOAD_TIMEOUT_S = 180
 
 _NOISE_TAG_RE = re.compile(
@@ -123,6 +125,50 @@ def _write_studio_map(visual_video_id: str, audio_url: str, cache_dir: Path) -> 
         tmp_path.unlink(missing_ok=True)
 
 
+def _lookup_registry_raw_title(video_id: str, db_path: str | Path | None = None) -> str | None:
+    path = Path(db.LOCAL_WORKING_DB_PATH) if db_path is None else Path(db_path)
+    if not path.is_file():
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        row = conn.execute("SELECT title FROM videos WHERE video_id = ?", (video_id,)).fetchone()
+        if row and isinstance(row[0], str) and row[0].strip():
+            return row[0].strip()
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    return None
+
+
+def should_pair_studio_audio(
+    song: dict,
+    *,
+    cache_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    """Return True when `song` should attempt studio-audio pairing."""
+    if (song.get("audio_url") or "").strip():
+        return True
+    visual_id = None
+    visual_url = (song.get("url") or "").strip()
+    if visual_url:
+        try:
+            visual_id = extract_video_id(visual_url)
+        except ValueError:
+            visual_id = None
+    if visual_id and _read_studio_map(visual_id, _resolve_cache_dir(cache_dir)):
+        return True
+    raw_title = (song.get("_raw_title") or song.get("raw_title") or "").strip()
+    if not raw_title and visual_id:
+        raw_title = _lookup_registry_raw_title(visual_id, db_path=db_path) or ""
+    if not raw_title:
+        raw_title = (song.get("title") or "").strip()
+    return mv_filter.needs_studio_audio(raw_title)
+
+
 def _clean_search_title(title: str) -> str:
     cleaned = _NOISE_TAG_RE.sub(" ", normalize_text(title))
     cleaned = _NOISE_PHRASE_RE.sub(" ", cleaned)
@@ -167,6 +213,13 @@ def _score_search_candidate(
     uploader_lower = uploader.lower()
     orig_lower = normalize_text(song_title).lower()
 
+    title_toks = _tokens(song_title) or set(_TOKEN_RE.findall(orig_lower))
+    artist_toks = _tokens(artist)
+    required_title_toks = (title_toks - artist_toks) or title_toks
+    cand_title_toks = _tokens(title) or set(_TOKEN_RE.findall(title_lower))
+    if not required_title_toks or not (required_title_toks & cand_title_toks):
+        return None
+
     score = 0
     if "provided to youtube" in desc_lower:
         score += 50
@@ -181,15 +234,9 @@ def _score_search_candidate(
     elif kind in ("mv", "performance"):
         score += 10
 
-    title_toks = _tokens(song_title)
-    cand_title_toks = _tokens(title)
-    if title_toks:
-        overlap = len(title_toks & cand_title_toks) / len(title_toks)
-        score += int(round(overlap * 20))
-        if overlap == 0.0:
-            score -= 25
+    overlap = len(required_title_toks & cand_title_toks) / len(required_title_toks)
+    score += int(round(overlap * 20))
 
-    artist_toks = _tokens(artist)
     cand_artist_toks = _tokens(f"{title} {uploader}")
     if artist_toks and (artist_toks & cand_artist_toks):
         score += 10
@@ -321,104 +368,21 @@ def download_studio_audio(
     if offline:
         return None
 
-    resolved_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="studio_audio_") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        out_tmpl = str(tmp_root / "dl.%(ext)s")
-
-        def _clear_tmp() -> None:
-            for item in tmp_root.iterdir():
-                if item.is_file():
-                    item.unlink(missing_ok=True)
-
-        def _downloaded_files() -> list[Path]:
-            return [
-                p for p in sorted(tmp_root.iterdir())
-                if p.is_file() and p.stat().st_size > 0 and not p.name.endswith(".part")
-            ]
-
-        def _attempt(extra_args: list[str]) -> subprocess.CompletedProcess:
-            _clear_tmp()
-            res = ytdlp_throttle.run_attempt(
-                *extra_args,
-                "--no-playlist",
-                "--no-warnings",
-                "--format", "bestaudio[ext=m4a]/bestaudio/best",
-                "-o", out_tmpl,
-                audio_url,
-            )
-            if res.returncode == 0 and not _downloaded_files():
-                return subprocess.CompletedProcess(
-                    res.args, 1, res.stdout, res.stderr or "yt-dlp produced no studio audio file",
-                )
-            return res
-
-        try:
-            res, err_kind = ytdlp_throttle.run_with_fallback(_attempt)
-        except (OSError, subprocess.SubprocessError):
-            return None
-
-        if err_kind is ytdlp_throttle.YtdlpErrorKind.INTERRUPTED or shutdown.requested():
-            raise RuntimeError("stopped by user (Ctrl+C)")
-        if res.returncode != 0:
-            return None
-
-        downloaded = _downloaded_files()
-        if not downloaded:
-            return None
-
-        tmp_cache = resolved_dir / f".{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.m4a"
-        try:
-            ff = subprocess.run(
-                [
-                    "ffmpeg", "-v", "error", "-y",
-                    "-i", str(downloaded[0]),
-                    "-vn",
-                    "-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "160k",
-                    "-movflags", "+faststart",
-                    str(tmp_cache),
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-            if ff.returncode != 0 or not tmp_cache.is_file() or tmp_cache.stat().st_size <= 0:
-                tmp_cache.unlink(missing_ok=True)
-                return None
-            os.replace(tmp_cache, cache_path)
-            return cache_path
-        except (OSError, subprocess.SubprocessError):
-            tmp_cache.unlink(missing_ok=True)
-            return None
-
-
-def _decode_pcm_8khz(path: str | Path) -> np.ndarray:
-    """Decode mono 8 kHz s16le PCM normalized to [-1, 1] float64."""
-    result = subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-i", str(path),
-            "-af", f"aresample={ALIGN_SAMPLE_RATE}:first_pts=0",
-            "-vn", "-ac", "1", "-ar", str(ALIGN_SAMPLE_RATE),
-            "-f", "s16le", "pipe:1",
-        ],
-        capture_output=True,
+    return encoding.download_audio_m4a(
+        cache_path,
+        audio_url,
+        format_selector="bestaudio[ext=m4a]/bestaudio/best",
+        tmp_prefix="studio_audio_",
+        sample_rate=_AUDIO_SAMPLE_RATE,
+        timeout=timeout,
+        raise_on_interrupt=True,
     )
-    if result.returncode != 0:
-        stderr = (result.stderr or b"").decode("utf-8", errors="replace")[-300:]
-        raise RuntimeError(f"ffmpeg 8 kHz PCM decode failed for {path}: {stderr}")
-    usable = len(result.stdout) - (len(result.stdout) % 2)
-    pcm = array.array("h")
-    pcm.frombytes(result.stdout[:usable])
-    return np.asarray(pcm, dtype=np.float64) / 32768.0
 
 
 def _extract_alignment_features(samples: np.ndarray) -> np.ndarray:
     """
     Extract multi-band log-RMS and positive onset-flux envelopes at 50 Hz
-    (20 ms hop) from 8 kHz mono audio. Returns shape (num_channels, num_frames).
+    (20 ms hop) from 16 kHz mono audio. Returns shape (num_channels, num_frames).
     """
     if len(samples) < _FRAME_LEN + _HOP_LEN:
         return np.empty((0, 0), dtype=np.float64)
@@ -486,22 +450,46 @@ def _ncc_single_channel(studio: np.ndarray, clip: np.ndarray) -> np.ndarray | No
     return np.clip(out, -1.0, 1.0)
 
 
-def pick_studio_chorus_offset(
-    studio_audio: str | Path,
-    clip_duration: float = 15.0,
-) -> float:
-    """Pick the studio track's best musical chorus start offset via song_section."""
-    profile = song_section.analyze_audio(str(studio_audio))
-    if profile is not None:
-        window = song_section.pick_best_song_window(profile, clip_duration=clip_duration)
-        if window is not None:
-            return max(0.0, float(window[0]))
-        if profile.duration > clip_duration:
-            return max(0.0, (profile.duration - clip_duration) * 0.35)
-    dur = encoding._probe_duration(str(studio_audio))
-    if dur is not None and dur > clip_duration:
-        return max(0.0, (dur - clip_duration) * 0.35)
-    return 0.0
+def _ncc_multi_channel(s_feat: np.ndarray, v_feat: np.ndarray) -> np.ndarray | None:
+    n_lags = s_feat.shape[1] - v_feat.shape[1] + 1
+    if n_lags <= 0:
+        return None
+    accum = np.zeros(n_lags, dtype=np.float64)
+    active_channels = 0
+    for ch_idx in range(v_feat.shape[0]):
+        ncc = _ncc_single_channel(s_feat[ch_idx], v_feat[ch_idx])
+        if ncc is not None:
+            accum += ncc
+            active_channels += 1
+    return (accum / active_channels) if active_channels > 0 else None
+
+
+def _halves_agree(s_feat: np.ndarray, v_feat: np.ndarray, best_idx: int) -> bool:
+    """Verify both halves of the clip lock to consistent lags without tempo drift."""
+    m = v_feat.shape[1]
+    half = m // 2
+    if half < 10 or (m - half) < 10:
+        return False
+    hop_s = _HOP_LEN / float(ALIGN_SAMPLE_RATE)
+    win = int(round(_HALF_SEARCH_WINDOW_S / hop_s))
+
+    s1_lo = max(0, best_idx - win)
+    s1_hi = min(s_feat.shape[1], best_idx + win + half)
+    score1 = _ncc_multi_channel(s_feat[:, s1_lo:s1_hi], v_feat[:, :half])
+
+    s2_lo = max(0, best_idx + half - win)
+    s2_hi = min(s_feat.shape[1], best_idx + half + win + (m - half))
+    score2 = _ncc_multi_channel(s_feat[:, s2_lo:s2_hi], v_feat[:, half:])
+    if score1 is None or score2 is None:
+        return False
+
+    rel1 = int(np.argmax(score1))
+    rel2 = int(np.argmax(score2))
+    if float(score1[rel1]) < MIN_HALF_CORRELATION or float(score2[rel2]) < MIN_HALF_CORRELATION:
+        return False
+    idx1 = s1_lo + rel1
+    idx2 = s2_lo + rel2
+    return abs((idx2 - half) - idx1) * hop_s <= MAX_HALF_LAG_DRIFT_S
 
 
 def align_studio_audio(
@@ -511,43 +499,31 @@ def align_studio_audio(
     hint_offset_s: float | None = None,
 ) -> AlignmentResult:
     """
-    Find where `visual_clip` sits inside `studio_audio` using 8 kHz multi-band
+    Find where `visual_clip` sits inside `studio_audio` using 16 kHz multi-band
     log-RMS and onset-flux cross-correlation.
 
-    Returns `aligned=True` with the exact offset when the correlation peak is
-    strong and prominent; otherwise falls back to the studio track's best
-    chorus window with `aligned=False`.
+    Returns `aligned=True` only when the full-clip correlation peak is strong
+    and prominent and both halves of the clip agree within MAX_HALF_LAG_DRIFT_S.
     """
-    visual_pcm = _decode_pcm_8khz(visual_clip)
-    studio_pcm = _decode_pcm_8khz(studio_audio)
-    visual_dur = len(visual_pcm) / float(ALIGN_SAMPLE_RATE)
+    visual_pcm = np.asarray(song_section.decode_audio_pcm(str(visual_clip)), dtype=np.float64) / 32768.0
+    studio_pcm = np.asarray(song_section.decode_audio_pcm(str(studio_audio)), dtype=np.float64) / 32768.0
 
     v_feat = _extract_alignment_features(visual_pcm)
     s_feat = _extract_alignment_features(studio_pcm)
     if v_feat.size == 0 or s_feat.size == 0 or s_feat.shape[1] < v_feat.shape[1]:
-        chorus_s = pick_studio_chorus_offset(studio_audio, clip_duration=max(2.0, visual_dur))
         return AlignmentResult(
-            offset_s=chorus_s, confidence=0.0, peak_z=0.0,
-            aligned=False, method="chorus_fallback",
+            offset_s=0.0, confidence=0.0, peak_z=0.0,
+            aligned=False, method="unaligned",
         )
 
-    n_lags = s_feat.shape[1] - v_feat.shape[1] + 1
-    accum = np.zeros(n_lags, dtype=np.float64)
-    active_channels = 0
-    for ch_idx in range(v_feat.shape[0]):
-        ncc = _ncc_single_channel(s_feat[ch_idx], v_feat[ch_idx])
-        if ncc is not None:
-            accum += ncc
-            active_channels += 1
-
-    if active_channels == 0:
-        chorus_s = pick_studio_chorus_offset(studio_audio, clip_duration=max(2.0, visual_dur))
+    score = _ncc_multi_channel(s_feat, v_feat)
+    if score is None:
         return AlignmentResult(
-            offset_s=chorus_s, confidence=0.0, peak_z=0.0,
-            aligned=False, method="chorus_fallback",
+            offset_s=0.0, confidence=0.0, peak_z=0.0,
+            aligned=False, method="unaligned",
         )
 
-    score = accum / active_channels
+    n_lags = len(score)
     best_idx = int(np.argmax(score))
     peak_corr = float(score[best_idx])
 
@@ -571,23 +547,31 @@ def align_studio_audio(
     else:
         peak_z = 0.0
 
-    if peak_corr >= MIN_CORRELATION and peak_z >= MIN_PEAK_Z:
-        offset_s = best_idx * (_HOP_LEN / float(ALIGN_SAMPLE_RATE))
+    if peak_corr < MIN_CORRELATION or peak_z < MIN_PEAK_Z:
         return AlignmentResult(
-            offset_s=offset_s,
+            offset_s=0.0,
             confidence=peak_corr,
             peak_z=peak_z,
-            aligned=True,
-            method="correlation",
+            aligned=False,
+            method="unaligned",
         )
 
-    chorus_s = pick_studio_chorus_offset(studio_audio, clip_duration=max(2.0, visual_dur))
+    if not _halves_agree(s_feat, v_feat, best_idx):
+        return AlignmentResult(
+            offset_s=0.0,
+            confidence=peak_corr,
+            peak_z=peak_z,
+            aligned=False,
+            method="drift",
+        )
+
+    offset_s = best_idx * (_HOP_LEN / float(ALIGN_SAMPLE_RATE))
     return AlignmentResult(
-        offset_s=chorus_s,
+        offset_s=offset_s,
         confidence=peak_corr,
         peak_z=peak_z,
-        aligned=False,
-        method="chorus_fallback",
+        aligned=True,
+        method="correlation",
     )
 
 
@@ -596,55 +580,36 @@ def mux_studio_audio(
     studio_audio: str | Path,
     out_clip: str | Path,
     *,
-    offset_s: float | None = None,
-    aligned: bool | None = None,
-    duration_s: float | None = None,
-    fade_duration: float = _DEFAULT_CHORUS_FADE_S,
-    normalize_loudness: bool = True,
     hint_offset_s: float | None = None,
 ) -> AlignmentResult:
     """
-    Mux the aligned (or chorus-fallback) studio audio onto `visual_clip`'s
-    video stream without re-encoding video (`-map 0:v:0 -map 1:a:0 -c:v copy`).
+    Align and mux studio audio onto `visual_clip`'s video stream without
+    re-encoding video (`-map 0:v:0 -map 1:a:0 -c:v copy`).
+
+    Leaves `out_clip` untouched and returns the unaligned result when
+    alignment is not confirmed.
     """
     visual_path = Path(visual_clip)
     studio_path = Path(studio_audio)
     out_path = Path(out_clip)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    target_dur = duration_s if (duration_s is not None and duration_s > 0) else encoding._probe_duration(str(visual_path))
+    alignment = align_studio_audio(visual_path, studio_path, hint_offset_s=hint_offset_s)
+    if not alignment.aligned:
+        return alignment
+
+    target_dur = encoding._probe_duration(str(visual_path))
     if target_dur is None or target_dur <= 0:
         raise RuntimeError(f"Could not probe visual clip duration for {visual_path}")
 
-    if offset_s is None:
-        alignment = align_studio_audio(visual_path, studio_path, hint_offset_s=hint_offset_s)
-    else:
-        is_aligned = True if aligned is None else bool(aligned)
-        alignment = AlignmentResult(
-            offset_s=max(0.0, float(offset_s)),
-            confidence=1.0 if is_aligned else 0.0,
-            peak_z=0.0,
-            aligned=is_aligned,
-            method="correlation" if is_aligned else "chorus_fallback",
-        )
-
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     start_s = max(0.0, alignment.offset_s)
-    af_parts = [
+    af_chain = ",".join([
         f"aresample={_AUDIO_SAMPLE_RATE}:first_pts=0",
         f"aformat=sample_fmts=fltp:sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo",
         "apad",
         f"atrim=0:{target_dur:.3f}",
         "asetpts=PTS-STARTPTS",
-    ]
-    if normalize_loudness:
-        af_parts.append("loudnorm=I=-14:TP=-1.5:LRA=11")
-        af_parts.append(f"aresample={_AUDIO_SAMPLE_RATE}")
-    if not alignment.aligned and fade_duration > 0:
-        fade = min(float(fade_duration), target_dur / 4.0)
-        fade_out_start = max(0.0, target_dur - fade)
-        af_parts.append(f"afade=t=in:st=0:d={fade:.3f}:curve=qsin")
-        af_parts.append(f"afade=t=out:st={fade_out_start:.3f}:d={fade:.3f}:curve=qsin")
-    af_chain = ",".join(af_parts)
+    ])
 
     tmp_out = out_path.with_name(f".{out_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.mp4")
     cmd = [
@@ -691,8 +656,9 @@ def pair_clip_with_studio_audio(
     Fail-soft entry point for pipeline clip preparation.
 
     Resolves and caches studio audio for `song`, aligns and muxes it onto
-    `visual_clip` at `out_clip`, and returns `str(out_clip)`. On any failure
-    or offline cache miss, logs a warning and returns `str(visual_clip)`.
+    `visual_clip` at `out_clip`, and returns `str(out_clip)`. On any failure,
+    unconfirmed alignment, or offline cache miss, logs a message and returns
+    `str(visual_clip)`.
     """
     visual_str = str(visual_clip)
     rank = song.get("rank", "?")
@@ -703,9 +669,6 @@ def pair_clip_with_studio_audio(
         reason = "offline with no cached studio audio" if offline else "no studio audio match found"
         encoding._log(f"  [rank {rank}] Studio audio skipped ({reason}); keeping original clip audio.")
         return visual_str
-
-    if not song.get("audio_url"):
-        song["audio_url"] = audio_url
 
     studio_path = download_studio_audio(audio_url, offline=offline, cache_dir=cache_dir)
     if studio_path is None:
@@ -732,10 +695,19 @@ def pair_clip_with_studio_audio(
         )
         return visual_str
 
-    mode_label = (
-        f"aligned @{alignment.offset_s:.2f}s (corr={alignment.confidence:.2f}, z={alignment.peak_z:.1f})"
-        if alignment.aligned
-        else f"chorus fallback @{alignment.offset_s:.2f}s (corr={alignment.confidence:.2f})"
+    if not alignment.aligned:
+        encoding._log(
+            f"  [rank {rank}] Studio audio alignment rejected for {title!r} "
+            f"({alignment.method}, corr={alignment.confidence:.2f}, z={alignment.peak_z:.1f}); "
+            "keeping original clip audio."
+        )
+        return visual_str
+
+    if not song.get("audio_url"):
+        song["audio_url"] = audio_url
+
+    encoding._log(
+        f"  [rank {rank}] Paired studio audio "
+        f"(aligned @{alignment.offset_s:.2f}s, corr={alignment.confidence:.2f}, z={alignment.peak_z:.1f})"
     )
-    encoding._log(f"  [rank {rank}] Paired studio audio ({mode_label})")
     return str(out_clip)

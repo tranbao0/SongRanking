@@ -19,7 +19,8 @@ from render.chart_state import (
     determine_badges, save_run_state, load_songs, clean_csv_titles,
     songs_from_csv,
 )
-from shared import config, mv_filter, shutdown
+from shared import config, shutdown
+from shared.cache_cleanup import is_render_intermediate_name
 from shared.title_cleaner import format_bilingual_name, has_uncleaned_metadata
 
 _DEFAULT_START = "00:01:00"
@@ -61,24 +62,6 @@ def _avg(times):
     return sum(times) / len(times) if times else 0.0
 
 
-def _is_render_intermediate_name(name: str) -> bool:
-    lower = name.lower()
-    if lower.endswith(".mp4"):
-        return (
-            lower.startswith("seg_")
-            or lower.startswith("trans_")
-            or lower.startswith("intro_raw_")
-            or lower.startswith("studio_raw_")
-            or lower.startswith("studio_intro_raw_")
-            or (".tmp." in lower and "studio_" in lower)
-            or lower == "outro.mp4"
-            or lower.startswith("outro_")
-        )
-    if lower.endswith(".mov"):
-        return lower.startswith("intro_")
-    return False
-
-
 def _write_render_meta(clips_dir: str, payload: dict) -> Path:
     meta_path = Path(clips_dir) / "render_meta.json"
     tmp_path = meta_path.parent / f".{meta_path.name}.{os.getpid()}.tmp"
@@ -104,7 +87,7 @@ def _cleanup_render_intermediates(clips_dir: str, assembly_songs: list[SongPiece
             print(f"WARNING - Could not list intermediates in {clips_dir}: {err}")
             entries = []
         for entry in entries:
-            if _is_render_intermediate_name(entry):
+            if is_render_intermediate_name(entry):
                 candidates.append(os.path.join(clips_dir, entry))
 
     for piece in assembly_songs:
@@ -116,7 +99,7 @@ def _cleanup_render_intermediates(clips_dir: str, assembly_songs: list[SongPiece
                 resolved = path.resolve()
             except OSError:
                 continue
-            if resolved.parent == clips_root and _is_render_intermediate_name(path.name):
+            if resolved.parent == clips_root and is_render_intermediate_name(path.name):
                 candidates.append(str(path))
 
     seen: set[Path] = set()
@@ -751,8 +734,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     shorter_output = effective_clip_duration < CLIP_DURATION
 
     def _maybe_pair_studio_audio(song, clip_path, *, intro=False):
-        raw_title = song.get("_raw_title") or song.get("title") or ""
-        if not (song.get("audio_url") or "").strip() and not mv_filter.needs_studio_audio(raw_title):
+        if not studio_audio.should_pair_studio_audio(song):
             return clip_path
         if not clip_path or not os.path.isfile(clip_path):
             return clip_path
@@ -1494,11 +1476,16 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         print(f"Updated {csv_path} for next run.\n")
 
         if not shutdown.requested() and os.path.isfile(compilation_path) and os.path.getsize(compilation_path) > 0:
-            used_ids = [
-                encoding.video_id_for_clip(original_raw_by_rank.get(song["rank"]) or song.get("url") or "")
-                for song in surviving
-            ]
-            used_ids = [vid for vid in used_ids if vid]
+            used_ids = []
+            for song in surviving:
+                vis_id = encoding.video_id_for_clip(original_raw_by_rank.get(song["rank"]) or song.get("url") or "")
+                if vis_id:
+                    used_ids.append(vis_id)
+                aud_url = (song.get("audio_url") or "").strip()
+                if aud_url:
+                    aud_id = encoding.video_id_for_clip(aud_url)
+                    if aud_id:
+                        used_ids.append(aud_id)
             try:
                 encoding.record_clip_usage(used_ids)
             except OSError as e:
