@@ -1,558 +1,288 @@
-# Song Ranking Video Automation Engine
+# SongRanking
 
-Pipeline for tracking music video popularity across genres and rendering countdown-style compilation videos from the results.
-Three components: a discovery/data layer, a chart engine, and a render pipeline.
+SongRanking tracks music video views by genre, computes music charts, renders 16:9 countdown videos and 9:16 YouTube Shorts, generates thumbnails, and uploads finished videos to YouTube.
 
 ## Table of contents
 
-- [Before you start](#before-you-start)
-- [Architecture](#architecture)
+- [Overview](#overview)
 - [Prerequisites](#prerequisites)
 - [Setup](#setup)
-- [Git-synced registry database](#git-synced-registry-database)
 - [Commands](#commands)
-- [Guide: adding a new genre](#guide-adding-a-new-genre)
-- [Guide: adding or customizing a chart](#guide-adding-or-customizing-a-chart)
-- [Guide: manual channel curation](#guide-manual-channel-curation)
-- [Guide: pinning individual videos](#guide-pinning-individual-videos)
-- [Guide: keeping song grouping accurate](#guide-keeping-song-grouping-accurate)
+- [Charts configuration](#charts-configuration)
+- [Channel curation and genres](#channel-curation-and-genres)
+- [Git-synced registry database](#git-synced-registry-database)
+- [YouTube upload and thumbnails](#youtube-upload-and-thumbnails)
+- [Song grouping and audits](#song-grouping-and-audits)
 - [API spend safeguards](#api-spend-safeguards)
-- [yt-dlp bot-check fallback](#yt-dlp-bot-check-fallback)
-- [Automated grouping audits](#automated-grouping-audits)
-- [Data files](#data-files)
+- [Clip selection and yt-dlp fallback](#clip-selection-and-yt-dlp-fallback)
 - [Tuning worker pools](#tuning-worker-pools)
+- [Data files](#data-files)
 - [Tests](#tests)
+- [License and policies](#license-and-policies)
 
-## Before you start
+## Overview
 
-This is a working pipeline, not a turnkey product. Cloning it and running `sync` produces *something*, but not something good, until a few things are done by hand - none of these are bugs waiting to be fixed later, they're inherent to what this project is doing:
+SongRanking has four stages:
 
-- **Channel coverage requires manual curation, not just Wikidata.** Wikidata only links artists to their *own* channel; label, distributor, and broadcaster channels - which carry a large share of real uploads - have no entry there at all and have to be added to `data/channels/<genre>_manual.yaml` by hand. Skip this and your registry is missing most of what actually charts. See [manual channel curation](#guide-manual-channel-curation).
-- **The automated grouping tiers alone are not good enough for a fresh channel.** They merge the easy cases; a channel's first sync still leaves real duplicates (the same song as separate chart entries) that need an actual read-through to catch, especially cross-channel duplicates and judgment-heavy presentation-format calls no regex or one-shot AI chunk can resolve. Budget for either running the manual review process yourself (see [keeping song grouping accurate](#guide-keeping-song-grouping-accurate)) or setting up the [automated audit hook](#automated-grouping-audits) - which itself needs a coding-agent CLI installed and authenticated separately, it is not covered by your `.env` API keys.
-- **API keys have separate quotas.**
-  Google sets the YouTube API quota, and `sync` requires `YOUTUBE_API_KEY`.
-  Chart updates, CSV runs, and searches use yt-dlp if the key is missing or Google rejects the key or quota.
-  `GEMINI_API_KEY` is optional and improves song grouping on a large first sync.
-  See [API spend safeguards](#api-spend-safeguards).
-- **YouTube can ask you to sign in to confirm that you are not a bot.**
-  When this happens, the pipeline tries other player clients before using cookies.
-  See [yt-dlp bot-check fallback](#yt-dlp-bot-check-fallback).
-- **You have to define your own charts.** `data/charts.yaml` ships empty - see [adding or customizing a chart](#guide-adding-or-customizing-a-chart).
-- **Render workers need tuning to your own hardware/connection**, or the render step bottlenecks somewhere you didn't expect - see [tuning worker pools](#tuning-worker-pools).
-
-If you only do the [Setup](#setup) steps below and nothing else, `sync` will run without erroring - it just won't produce a registry worth charting from.
-
-## Architecture
-
-### 1. Discovery & data layer
-
-Tracks genre-tagged artists and their view-count history. Everything it produces lives in a private git repo, as SQL text - see [Git-synced registry database](#git-synced-registry-database) - shared across every machine that runs `sync`/`chart`.
-
-Channel discovery, per genre:
-
-- **Wikidata** - SPARQL query for artists tagged with the genre and a linked YouTube channel (`P2397`). Includes solo artists, not just groups/bands. The only automated source, and authoritative.
-- **Manual yaml** - `data/channels/<genre>_manual.yaml` (additions) and `data/channels/<genre>_exclude.yaml` (exclusions).
-  Wikidata links an artist to their *own* channel, so label, distributor and broadcaster channels have no entry there however much of the genre they carry. Those are curated by hand.
-
-> Channel discovery decides genre membership per channel via Wikidata and the two yaml files, because official label uploads cannot be separated by genre from their titles alone.
-
-`catalog.py`:
-- Walks each channel's uploads via the YouTube Data API.
-- Filters to official MVs (`mv_filter.py`: duration window, blocklist for compilations/playlists/etc).
-- Groups uploads that are the same underlying song (`song_grouping.py`) so their views aggregate into one chart entry.
-  Additive: a video's `song_id` is set once and never re-derived, so a sync only classifies that channel's new uploads, not its full history.
-  Three tiers, cheapest first: exact normalized-title match against existing videos, local clustering among new uploads, then a Gemini pass for whatever is left.
-  The first two tiers are free and deterministic, and normalization strips upload-type markers whether or not they are bracketed (`'Dynamite' Official MV` and `'Dynamite' Dance Practice` resolve to the same key), so most same-song pairs never reach the AI at all.
-  On large multi-artist channels the AI tier also tags each title with its Wikidata-confirmed artist, to keep different artists' same-titled songs from merging.
-  A re-arranged or other-language version counts as the same song: remixes, acoustic, instrumental, sped-up and language versions add their views to the original's entry.
-
-`snapshot.py` records each tracked video's current view count once per run (`view_snapshots` table).
-
-Run with `python run.py sync`.
-
-### 2. Chart engine
-
-A chart = genre + metric + time window, defined in `data/charts.yaml`, computed by `charts.py` from the local database after refreshing view counts for its candidate videos.
-
-| Metric | Meaning |
-|---|---|
-| `cumulative` | All-time view count, highest first. |
-| `gained` | Views gained over the last `window_days` days, highest first. |
-| `newest` | Most recently published, regardless of views. |
-
-A song group's `url`/`title` for rendering come from its highest-individual-views member. Adding a chart is a config change - see [the customization guide](#guide-adding-or-customizing-a-chart).
-
-### 3. Render pipeline
-
-Given a ranked list of songs: download a clip of each, overlay rank/title/artist/badge graphics, concatenate into `final_compilation.mp4`.
-Same renderer regardless of ranking source (chart engine, live search, or manual CSV). Each source keeps its own run-history CSV for rank-change/new-entry/re-entry badges: `data/songs.csv` (legacy manual/search workflow) or `data/charts/<chart_name>.csv` (per named chart).
+1. **Discovery and registry** (`src/registry/`): Discovers genre channels from Wikidata and manual YAML lists, indexes official music uploads through the YouTube Data API, groups uploads of the same song so their views combine into one entry, and records daily view snapshots in a git-synced SQLite registry.
+2. **Chart engine** (`src/charts.py`): Computes named charts from `data/charts.yaml` by all-time views (`cumulative`), views gained over a rolling window (`gained`), or release date (`newest`).
+3. **Render pipeline** (`src/render/`): Downloads high-resolution clips, selects sung-chorus sections using loudness profiles, SponsorBlock exclusions, replay heatmaps, and optional YAMNet audio classification, renders 16:9 long-form videos with intro and outro bookends or 9:16 vertical Shorts, and generates 1280x720 thumbnails.
+4. **YouTube uploader** (`src/shared/youtube_upload.py`): Uploads rendered MP4 files through the YouTube Data API v3 with OAuth 2.0 Desktop App credentials, chapter timestamps, song links, tags, custom thumbnails, and scheduled publish times.
 
 ```
-Wikidata ─┐
-manual    ─┼─> discovery.py ─> channels table ─┐
-exclude   ─┘                                    │
-                                                 v
-                                          catalog.py ─> videos + songs tables
-                                                 │
-                                                 v
-                                          snapshot.py ─> view_snapshots table
-                                                 │
-                                                 v
-                                          charts.py ─> ranked song list (per data/charts.yaml)
-                                                 │
-                                                 v
-                                   render pipeline ─> final_compilation.mp4
-                          (same renderer also used directly by `csv` / `search`)
+Wikidata   -+
+manual YAML +-> discovery.py -> channels table -> catalog.py -> videos + songs
+exclude    -+                                                          |
+                                                                       v
+                                                 snapshot.py -> view_snapshots
+                                                                       |
+                                                                       v
+                                                    charts.py -> ranked song list
+                                                                       |
+                                                                       v
+                    render pipeline -> MP4 + thumbnail -> youtube_upload.py
+                    (the render pipeline also accepts `csv` and `search` inputs)
 ```
 
 ## Prerequisites
 
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed as `yt-dlp[default,deno]` through `requirements.txt`)
-- [FFmpeg](https://ffmpeg.org/)
 - Python 3.10+
-- [Node.js](https://nodejs.org/) ≥ 22 (optional; yt-dlp uses Deno first and falls back to Node.js).
-- [Git](https://git-scm.com/) - the registry database itself is git-synced (see below), so `sync`/`pull`/`push` shell out to it directly.
+- [FFmpeg](https://ffmpeg.org/) on `PATH`
+- [Git](https://git-scm.com/) for registry sync (`sync`, `pull`, `push`)
+- [Node.js](https://nodejs.org/) 22+ (optional fallback runtime for yt-dlp; `requirements.txt` installs `yt-dlp[default,deno]` with bundled Deno)
 
 ## Setup
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/SongRanking.git
+git clone https://github.com/tranbao0/SongRanking.git
 cd SongRanking
-cp .env.example .env   # add your GEMINI_API_KEY, YOUTUBE_API_KEY, and REGISTRY_DATA_REPO_URL
-pip install -r requirements.txt   # install all Python dependencies
+cp .env.example .env
+pip install -r requirements.txt
 ```
 
-`YOUTUBE_API_KEY`: required for `sync`; optional for `chart`, `csv`, and `search`.
-`GEMINI_API_KEY`: optional, used for AI title cleanup and song grouping; both fall back to non-AI behavior if unset.
-`REGISTRY_DATA_REPO_URL`: required for `sync`, `pull`, and `push` - see below.
+Set these environment variables in `.env`:
 
-## Git-synced registry database
-
-The registry (`channels`, `videos`, `songs`, `view_snapshots`, `rejected_videos`) lives in a private git repo (the "data repo") as deterministic SQL text.
-The data repo has one writer, and everyone else pulls a read-only copy.
-
-Text, not a binary database file, is what actually makes git a good fit here: an unchanged row produces a byte-identical line, so git's own diffing/delta compression carries the "what actually changed" signal - a raw SQLite file's binary layout re-diffs almost entirely on nearly any change, which would make the repo's history balloon fast at this registry's scale (hundreds of thousands of rows). `channels`/`songs`/`videos` are small and re-dumped in full on every push; `rejected_videos`/`view_snapshots` are the two tables with real long-term growth, so those are append-only chunk files (one per calendar month) that a routine push only appends to, never rewrites. See `src/registry/db.py`'s module docstring for the full reasoning.
-
-Registry commands work against a local SQLite working copy (`data/.registry_working.db`) at local-disk speed with zero git operations during catalog or grouping work.
-`sync` is the only work command that pulls and pushes on its own: it pulls the data repo into `data/.registry_working.db` at the start and commits and pushes the updated state at the end.
-Apart from `sync`, `pull`, and `push`, all other registry commands work on `data/.registry_working.db` only and do not pull or push.
-Their changes stay local until you run `python run.py push`.
-Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (after saving a pre-pull backup).
-
-**One-time setup** (once per registry, not per machine): create a new private git repo (e.g. on GitHub) to hold the registry data - it starts empty, `push_from_local()` populates it on the first `sync`/`push`.
-
-Add its URL to `.env`:
-
-```bash
-REGISTRY_DATA_REPO_URL=git@github.com:your-org/your-registry-data-repo.git
-```
-
-**Every other machine** just needs the same `.env` value and read access to that repo - no shared local file, no per-machine setup beyond that; `pull` (or `sync` on the writer machine) builds a fresh working copy for itself.
-
-**Read-only demo access** - for people who want to try the system without building their own registry from scratch - is self-service: [tools/demo-access](tools/demo-access) is a small Cloudflare Worker that auto-invites anyone who signs in with GitHub as a pull-only collaborator on the data repo, no manual per-person invite needed. See that directory's README for one-time setup.
-
-`decouple`'s backup (see [Redoing grouping](#redoing-grouping)) is a plain copy of `data/.registry_working.db` taken before `decouple` changes it.
-Restoring it means copying it back to `data/.registry_working.db`, then running `python run.py push` if you already pushed the decoupled state.
-
-`sync` pulls and pushes automatically, while `pull` and `push` run the two halves on their own (including publishing local edits from any other command):
-
-```bash
-python run.py pull    # rebuild the local working copy from the data repo's current state
-python run.py push    # publish the local working copy's current state to the data repo
-```
-
-`pull` (and `sync` at startup) writes a timestamped backup of `data/.registry_working.db` (`data/registry.<timestamp>.pre-pull.db`) before rebuilding it, keeping only the 3 most recent backups - restoring one means putting it back at `data/.registry_working.db` before `push` runs.
-`push` has no equivalent backup on the data-repo side, since the data repo's own git history is the durable copy - its commit log is itself a point-in-time record of every previous state.
+- `YOUTUBE_API_KEY`: Required for `sync`; optional for `chart`, `csv`, and `search` (these fall back to yt-dlp when the key is missing or over quota).
+- `GEMINI_API_KEY`: Optional; enables Gemini song grouping and bilingual or romanized title cleanup.
+- `REGISTRY_DATA_REPO_URL`: Required for `sync`, `pull`, and `push` (see [Git-synced registry database](#git-synced-registry-database)).
 
 ## Commands
 
-### Legacy manual workflow (unaffected by the genre system below)
+### Registry sync and chart rendering
 
 ```bash
-python run.py csv                                   # rank and render all songs in data/songs.csv
-python run.py csv --limit 10                        # top 10 from that CSV only
+python run.py sync                                  # refresh channels, videos, and snapshots for active genres
+python run.py sync --genre kpop                     # refresh one genre (repeatable)
+python run.py sync --published-after 2026-12-01     # check only uploads published on or after this date
+python run.py sync --no-ai --skip-audit             # skip Gemini grouping and post-sync audit
 
-python run.py search                                # search YouTube for "kpop songs"
-python run.py search --q "blackpink songs"          # custom query, top 20
-python run.py search --q "blackpink songs" --limit 10
-
-python run.py clean                                  # re-run AI title cleanup over data/songs.csv in place
+python run.py chart --name kpop_alltime             # compute and render a chart from data/charts.yaml
+python run.py chart --name kpop_alltime --limit 20  # cap the chart at 20 songs
+python run.py chart --name kpop_released_today --date 2026-12-06  # render a date-scoped Short
+python run.py chart --name kpop_new_week --no-bookends            # skip intro and outro bookends
 ```
 
-### Genre-aware workflow
+A `sync` without `--genre` updates every genre already in the registry, or all supported genres when the registry is empty.
+`sync` updates the registry without downloading clips or rendering video.
+
+### Thumbnails and YouTube upload
 
 ```bash
-python run.py sync                          # refresh channels, videos, and view counts for active genres
-python run.py sync --genre kpop              # refresh a single genre (repeatable: --genre kpop --genre jpop)
+python run.py thumbnail --chart kpop_new_week
+python run.py thumbnail --chart kpop_new_week --date 2026-12-06 --no-remote
 
-python run.py chart --name kpop_alltime      # compute + render a named chart from data/charts.yaml
-python run.py chart --name kpop_alltime --limit 10
-python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart video from its saved CSV with no network calls
+python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "Top K-Pop Songs" --tracklist-csv data/charts/kpop_alltime.csv --chart-name kpop_alltime --dry-run
+python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "Top K-Pop Songs" --tracklist-csv data/charts/kpop_alltime.csv --chart-name kpop_alltime --thumbnail assets/clips/kpop_alltime/thumbnail.jpg --privacy unlisted
 ```
 
-A sync with no genre uses the genres already in the registry.
-An empty registry starts with all supported genres.
-Use `--genre <name>` to add a genre.
-A chart CSV under `data/charts/` in `csv` mode keeps that chart's active songs, saved order, and `ranked` setting.
-
-### Redoing grouping
+### CSV and search workflows
 
 ```bash
-python run.py decouple                  # clear song assignments for every genre
-python run.py decouple --genre kpop     # one genre only
-python run.py decouple --yes            # skip the confirmation (scripts)
+python run.py csv                                                 # rank and render data/songs.csv
+python run.py csv --limit 10                                      # render the top 10 rows
+python run.py csv --file data/charts/kpop_alltime.csv --offline   # rebuild a chart video from its saved CSV with zero network calls
 
-python run.py regroup                   # re-derive groupings decouple cleared
-python run.py regroup --genre kpop      # one genre only
-python run.py regroup --ai              # use Gemini for uploads that need it
-
-python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs
-python run.py merge-versions --genre kpop  # one genre only
-
-python run.py audit                     # force a grouping-quality audit on the local working DB
-python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
+python run.py search --q "blackpink songs" --limit 10             # search YouTube and render results
+python run.py clean                                               # clean titles in data/songs.csv in place
 ```
 
-### Clean the local registry
+Render commands (`chart`, `csv`, `search`) accept `--limit`, `--style`, `--clip-duration`, `--header-title`, `--download-workers`, `--encode-workers`, and `--no-bookends`.
+`search` also accepts `--no-filter` to skip MV title and duration filtering.
+
+### Registry maintenance and cache cleanup
 
 ```bash
-python run.py clean-db                  # back up and clean the local registry
+python run.py pull                           # rebuild data/.registry_working.db from the data repo
+python run.py push                           # publish data/.registry_working.db to the data repo
+
+python run.py clean-db                       # normalize titles, clean duplicates, and archive legacy non-song rows
+python run.py merge-versions --genre kpop    # merge already-grouped version pairs (remix, acoustic, language)
+python run.py decouple --genre kpop          # clear song assignments for a genre (writes a local backup first)
+python run.py regroup --genre kpop           # run free grouping and the configured CLI audit
+python run.py regroup --genre kpop --ai      # run free grouping and Gemini classification
+python run.py audit                          # run a grouping audit on data/.registry_working.db
+python run.py audit --prompt "..."           # append extra instructions to the audit prompt
+
+python run.py clean-cache                    # preview rebuildable cache, unused clip, and backup cleanup
+python run.py clean-cache --apply            # delete planned cache items and record untracked clips
 ```
 
-Run `python run.py clean-db` to normalize titles, clear duplicate rejected records, and move legacy non-song uploads out of the video list.
-Review the counts and sample titles before confirming, or use `--yes` to apply the cleanup directly.
-The command saves a timestamped backup before changing the local registry.
-It updates `data/.registry_working.db` locally without pulling or pushing; run `python run.py push` when ready to publish the cleaned state.
-If an ungrouped upload has a snapshot from the newest date, run `regroup` before retrying the legacy upload cleanup.
+Only `sync`, `pull`, and `push` communicate with the remote data repository.
+Every other registry command updates `data/.registry_working.db` locally until you run `python run.py push`.
+Pass `--yes` to `clean-db`, `merge-versions`, or `decouple` to skip interactive confirmation.
 
-### Manual registry pull/push
+Press `Ctrl+C` once during a run to finish the current step cleanly before exiting.
+Press `Ctrl+C` a second time to stop immediately and terminate helper processes.
 
-Only `sync`, `pull`, and `push` reach the data repo; `sync` pulls and pushes around its work.
-Every other registry command works on `data/.registry_working.db` only, so local changes stay there until you run `python run.py push`.
-Running `pull` or `sync` before pushing rebuilds `data/.registry_working.db` from the data repo and overwrites unpushed local changes in the working copy (saving a pre-pull backup first).
-Use `pull` and `push` directly to sync the local working copy, publish local edits, or inspect and restore the registry:
+## Charts configuration
 
-```bash
-python run.py pull                      # rebuild the local working copy from the data repo's current state
-python run.py push                      # publish the local working copy's current state to the data repo
-```
-
-Grouping is additive: a video's `song_id` is set once and never re-derived, which is what keeps a daily `sync` cheap.
-The consequence is that a registry grouped under settings you have since changed - or grouped without the AI tier because a budget ran out mid-run - cannot be improved by syncing again, because a sync only looks at videos it has never seen.
-`decouple` is the escape hatch: it clears the assignments so grouping can be made afresh.
-
-It never deletes videos. Only the grouping goes.
-
-**Read the confirmation before answering.** The cost is asymmetric:
-
-- A song holding one video loses nothing - re-deriving it is a local normalisation pass.
-- A song holding several videos is a real decision, and any made by the AI tier cost API calls to make again.
-
-The prompt reports both counts, and requires you to type `decouple` rather than accept a `y`.
-A timestamped local backup (`data/registry.<timestamp>.pre-decouple.db`) is written before anything changes, so an accidental run costs no quota to undo (see [Git-synced registry database](#git-synced-registry-database) for how to restore it).
-
-`regroup` finds songs for unassigned videos already in the registry.
-By default, it matches titles locally and sends new songs to the configured CLI agent for review.
-With `--ai`, Gemini classifies uploads that local matching cannot resolve and records rejected uploads separately.
-Gemini uses the daily request budget, and videos from failed requests stay available for a later run.
-
-- `sync` only updates the registry - no download/render.
-- `chart` refreshes view counts for the videos it needs from the local registry.
-- A channel's first `sync` walks its full upload history; later syncs only check for new uploads (see [API spend safeguards](#api-spend-safeguards)).
-
-Shared flags: `--limit` (cap song count), `--download-workers` / `--encode-workers` (see [Tuning worker pools](#tuning-worker-pools)), `--no-filter` (search mode only, skips MV/duration filtering).
-
-## Guide: adding a new genre
-
-1. **Find the genre's Wikidata QID.** [wikidata.org](https://www.wikidata.org) (e.g. "K-pop" is `Q213665`). Add it to `GENRE_QIDS` in `src/registry/providers/wikidata.py`.
-2. **Create manual curation files:** `data/channels/<genre>_manual.yaml` and `data/channels/<genre>_exclude.yaml` (copy structure from existing `kpop_*`/`jpop_*` files).
-3. **Run discovery:** `python run.py sync --genre <genre>`.
-4. **Review results**, then curate. Wikidata gives you artists; add the genre's label/distributor channels to the manual file yourself, since those carry a large share of the catalogue and Wikidata has no entry for them.
-5. **Add chart definitions** in `data/charts.yaml`.
-
-No other code changes required - catalog sync, view snapshots, chart computation, and rendering are genre-generic.
-
-## Guide: adding or customizing a chart
-
-Charts are configuration in `data/charts.yaml`. Each entry:
+Named charts live in `data/charts.yaml`.
+The repository ships with eight K-pop and J-pop charts (`kpop_alltime`, `kpop_weekly_gainers`, `kpop_newest`, `kpop_new_week`, `kpop_released_today`, `kpop_top_year`, `jpop_alltime`, and `jpop_newest`).
 
 ```yaml
-- name: kpop_weekly_gainers   # used as: python run.py chart --name kpop_weekly_gainers
-  genre: kpop                 # must match a genre channels are tracked under
-  metric: gained               # cumulative | gained | newest
-  window_days: 7                # only used by "gained"; use null otherwise
-  published_within_days: null   # optional; keep only songs released in the last N days
-  views_delta_days: null        # overlay "views gained" baseline retention; 30 = monthly
-  ranked: true                  # optional; false treats the chart as an ordered list without badges
-  required_video_kinds: null    # optional; keep only songs with an upload of a listed kind
-  limit: 50                     # how many songs to include
-```
-
-`views_delta_days` controls the CSV overlay delta, not chart ranking.
-`null` (default) rewrites the baseline every chart run, so gained is only since the last run.
-A value like `30` keeps one fixed `views_baseline` for that many days so gained accumulates across runs in the period, then resets.
-`ranked` defaults to `true`.
-Set `ranked: false` for an ordered list that skips rank movement, peaks, and badges.
-`required_video_kinds` takes a list of video kinds (`mv`, `live_clip`, `audio`, `performance`, `dance_practice`, `stage`, `lyric`, `visualizer`, `other`) and keeps only songs with at least one matching upload.
-
-Adding a chart = adding an entry, for any combination of an existing genre + metric.
-
-```yaml
-- name: jpop_monthly_gainers
-  genre: jpop
-  metric: gained
-  window_days: 30
-  limit: 50
-
-- name: kpop_yearly_gainers
+- name: kpop_released_today
   genre: kpop
-  metric: gained
-  window_days: 365
-  limit: 100
+  metric: cumulative                  # cumulative | gained | newest
+  window_days: null                   # rolling days for "gained"; null otherwise
+  published_within_days: null         # optional inclusive calendar-day release window
+  latest_release_date_only: false     # optional; keep only the newest eligible release date
+  target_date_only: true              # optional; match songs released on the target date
+  empty_slate: true                   # optional; render the zero-release Short slate when empty
+  ranked: false                       # true (default) shows ranks, movement, and badges
+  required_video_kinds: [mv, live_clip]
+  min_unconfirmed_distributor_views: 2000
+  views_delta_days: null              # baseline retention in days for overlay views-gained text
+  style: style_shorts.json            # template under assets/templates/ or a file path
+  clip_duration: 9.0                  # clip length in seconds (default 15.0)
+  header_title: "NEW K-POP TODAY"     # header text for vertical layouts
+  playback_order: forward             # reverse (default countdown) | forward
+  description_links: true             # include original song links in upload descriptions
+  limit: 6
 ```
 
-`gained`'s `window_days` accuracy is bounded by how long `sync` has been run daily - a new 90-day window needs 90 days of recorded history first.
+Each song group selects its representative upload for rendering from its eligible uploads, preferring visual formats and highest views.
+`required_video_kinds` accepts `mv`, `live_clip`, `audio`, `performance`, `dance_practice`, `stage`, `lyric`, `visualizer`, and `other`.
+For `gained` charts, `window_days` depends on daily snapshot history accumulated by `sync`.
 
-Adding a new **metric** (not "sum," "delta," or "most recent") requires a code change in `charts.py`'s `compute_chart()`.
+## Channel curation and genres
 
-## Guide: manual channel curation
+Wikidata (`P2397`) supplies artist channels for each genre.
+Official label, distributor, and broadcaster channels are maintained in YAML files under `data/channels/`:
 
-`data/channels/<genre>_manual.yaml` / `_exclude.yaml` are hand-edited directly; `sync` re-reads them every run.
+- `data/channels/<genre>_manual.yaml`: Official artist, label, distributor, and broadcaster channels (set `shared: true` on multi-artist channels such as `1theK` or `HYBE LABELS`).
+- `data/channels/<genre>_exclude.yaml`: Channel IDs excluded from the genre, removing each channel and its videos from the registry and re-anchoring affected songs.
+- `data/channels/<genre>_exclude_artists.yaml`: Artists excluded from shared-channel ingestion and charts.
+- `data/channels/<genre>_aliases.yaml`: Solo members, subunits, and stage-name aliases mapped to a tracked artist's display name for shared-channel attribution.
+- `data/channels/<genre>_manual_videos.yaml`: Individual pinned video IDs hosted on off-genre channels (such as film studio soundtrack uploads) without indexing the rest of that channel.
 
-**Manual additions:**
+Precedence is Wikidata, then manual additions, then exclusions.
 
-```yaml
-- channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
-  display_name: Artist Name
-```
+To add a new genre:
 
-Set `shared: true` on an entry in `data/channels/kpop_manual.yaml` for a channel that hosts several artists.
-For example, `1theK` is a shared channel and MEOVV is an artist channel.
+1. Find the genre's Wikidata QID on [wikidata.org](https://www.wikidata.org) (for example, `Q213665` for K-pop) and add entries for the genre to both `GENRE_QIDS` and `_GENRE_ANCHORS` (`country_qid`, `lang_qid`, and `wiki_prefix`) in `src/registry/providers/wikidata.py`.
+2. Create `data/channels/<genre>_manual.yaml` and `data/channels/<genre>_exclude.yaml` using the existing `kpop_*` or `jpop_*` files as templates.
+3. Run `python run.py sync --genre <genre>`.
+4. Add chart entries for the new genre in `data/charts.yaml`.
 
-**Exclusions** (drops a channel regardless of source):
+## Git-synced registry database
 
-```yaml
-- channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
-```
+The registry (`channels`, `videos`, `songs`, `view_snapshots`, and `rejected_videos`) is stored as deterministic SQL text in a private Git repository (`REGISTRY_DATA_REPO_URL`).
+`channels`, `songs`, and `videos` are written in sorted key order, while `view_snapshots` and `rejected_videos` are stored in append-only monthly chunk files.
+One writer machine pushes updates and any other machine pulls a read-only copy.
 
-Precedence: manual additions override Wikidata; exclusions are applied last and win over everything.
+All commands operate on a local SQLite working copy (`data/.registry_working.db`).
+`pull` and `sync` save a timestamped pre-pull backup (`data/registry.<timestamp>.pre-pull.db`, retaining the 3 most recent backups) before rebuilding `data/.registry_working.db` from the data repository.
+Push local edits with `python run.py push` before running `pull` or `sync`.
 
-Excluding a channel also deletes it and everything catalogued from it - its videos, and any song left with no videos.
-That matters because charts read videos joined to channels, so an excluded channel's uploads would otherwise keep charting under the genre they were wrongly tagged with.
+To set up a new registry data repository:
 
-Only official artist, label, distributor or broadcaster channels belong in the manual file.
-Fan lyric-video channels and re-uploaders carry the right genre but the wrong uploads: their views are separate from the official release, so counting them splits a song's audience across copies instead of measuring it.
+1. Create an empty private Git repository.
+2. Add `REGISTRY_DATA_REPO_URL=<your-repo-url>` to `.env`.
+3. Run `python run.py sync` or `python run.py push` to populate it.
 
-## Guide: pinning individual videos
+For self-service read-only access to a shared registry, see [tools/demo-access](tools/demo-access).
 
-Sometimes exactly one song lives on a channel that's mostly a *different* genre entirely - a movie studio's channel, a late-night talk show's channel - so adding it to `<genre>_manual.yaml` would also adopt everything else that channel has ever posted (trailers, unrelated interviews, other shows' clips). `data/channels/<genre>_manual_videos.yaml` pins the individual video ID(s) instead:
+## YouTube upload and thumbnails
 
-```yaml
-- video_id: xxxxxxxxxxx
-  channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
-  display_name: Free-text label, for readability only
-```
+`python run.py thumbnail --chart <name>` renders a 1280x720 JPEG thumbnail featuring the chart's top song, preferring a sharp centered frame from the cached chorus clip and falling back to the official YouTube thumbnail (pass `--no-remote` to stay local).
 
-`sync` still needs a `channels` row for the video's real channel (videos have a foreign key to it), so one is created automatically with `source: manual_video` - but that channel's upload history is never walked, and its pinned video(s) skip the MV title/duration filter entirely (a pinned video is already a deliberate, one-by-one choice, not something a heuristic should second-guess).
+`python run.py upload` uploads rendered videos directly from your computer to the YouTube Data API v3 using the `https://www.googleapis.com/auth/youtube.upload` scope.
 
-Keep this to the same *kind* of channel `<genre>_manual.yaml` already allows - a label, distributor, or other channel acting as the release's own official source - not a talk show or awards show's performance clip of it. No song in the registry has its broadcaster performances tracked, since that content isn't reachable through any artist's own or label channel; pinning it for one song but not the rest would count that song by a looser standard than everything else on the chart. (If a pinned song's official upload and another pinned upload of the same song end up on two different channels regardless, `sync` does still share grouping context across every `manual_video` channel in a genre, so they merge into one entry rather than charting separately.)
+1. Create an OAuth 2.0 Desktop App client in Google Cloud Console with the YouTube Data API v3 enabled and download `client_secret.json`.
+2. Save `client_secret.json` in `~/.config/SongRanking/` (or the directory set in `SONGRANKING_CONFIG_DIR`), or pass `--client-secret PATH`.
+3. Run `python run.py upload ... --dry-run` to validate titles, tags, chapter timestamps, and descriptions before uploading.
+4. Run `python run.py upload` without `--dry-run` to authorize in your browser on the first run and store `youtube_token.json` locally.
 
-Real example, from `data/channels/kpop_manual_videos.yaml`: the *KPop Demon Hunters* soundtrack sits on Sony Pictures Animation's channel, which otherwise posts unrelated film content and would never be added there as a full manual channel.
+See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md) for Google user data handling and terms of service.
 
-## Guide: keeping song grouping accurate
+## Song grouping and audits
 
-`sync`'s deterministic + AI grouping tiers (see [Architecture](#architecture)) handle the common case cheaply, but they are structurally limited, not just imperfectly tuned:
+Catalog sync assigns each video a `song_id` once so daily syncs process only new uploads:
 
-- The AI tier only ever sees one chunk of one channel at a time, so it cannot catch the same song uploaded to a *different* channel (an artist's own channel and a label/aggregator channel like a broadcaster both posting the same MV).
-- Neither tier can judge genuinely ambiguous titles directly, such as whether a bracketed `[Artist TV Behind]` show name is behind-the-scenes footage or a real performance video released under a branded show.
-  Those calls come from reading the title and any native-script text directly.
+1. Deterministic normalization matches new uploads against existing songs and clusters new uploads locally.
+2. When `GEMINI_API_KEY` is set, Gemini classifies remaining ambiguous uploads and tags shared-channel uploads with their confirmed artist.
+3. All presentation formats, arrangements, remixes, live stages, and language or `Ver.` variants of the same song by the same artist merge into one song entry.
 
-`docs/manual-grouping-prompt.md` holds the grouping rules, a "Worked examples" section, and the exact SQL for applying a fix.
-Paste its prompt into a coding-agent session (Claude Code or similar) pointed at `data/.registry_working.db`.
-
-**When you need this:**
-- After a channel's *first* sync (its whole catalog is unreviewed).
-- After any sync that adds an unusually large batch to one channel (e.g. a full back-catalog dump).
-- Periodically, regardless of volume, to catch cross-channel duplicates the per-channel tiers structurally can't see.
-
-[Automated grouping audits](#automated-grouping-audits) use those triggers during `sync`, and the same agent also runs on demand via `python run.py audit` or at the end of default `python run.py regroup`.
-It reads `docs/manual-grouping-prompt.md` and applies the same rules a manual session uses.
+`src/registry/grouping_audit.py` can also run a headless CLI agent (`GROUPING_AGENT_CLI`, defaulting to `claude -p`) using the rules in `docs/manual-grouping-prompt.md` to catch cross-channel duplicates and ambiguous titles.
+During `sync`, an audit triggers when a new channel is added, when one channel exceeds `GROUPING_AUDIT_VOLUME_THRESHOLD` new uploads, or every `GROUPING_AUDIT_EVERY_N_SYNCS` syncs.
+If the configured CLI is absent or unauthenticated, the audit logs a warning and skips cleanly.
 
 ## API spend safeguards
 
-`src/shared/api_budget.py` tracks daily usage for the YouTube Data API and Gemini API in `data/.api_usage.json` (resets at midnight, git-ignored).
-`sync` and AI-assisted steps (title cleanup, song grouping) stop before exceeding budget instead of erroring mid-run.
-
-Set daily budgets in `.env` (copied from `.env.example`):
+`src/shared/api_budget.py` tracks daily YouTube Data API units and Gemini API requests in `data/.api_usage.json` and stops cleanly before exceeding limits.
+Configure both caps in `.env`:
 
 ```bash
 YOUTUBE_DAILY_QUOTA=10000
 GEMINI_DAILY_LIMIT=100
 ```
 
-`api_budget.py` only reads those env vars (fallback: YouTube 10,000 units/day, Gemini 100 requests/day if unset).
+Leave `GEMINI_API_KEY` unset to run with deterministic local grouping and raw or cached titles.
+A budget-stopped `sync` resumes from the least-recently-synced channel on the next run.
 
-`YOUTUBE_DAILY_QUOTA` matches YouTube's standard free-tier allocation.
-That allocation is fixed - raising it goes through a quota extension request rather than billing - so cloud credit does not lift it and there is rarely a reason to change this value.
+## Clip selection and yt-dlp fallback
 
-`GEMINI_DAILY_LIMIT` is a spend guard, not an estimate of any tier's rate limit.
-The default is sized to sit under a typical Gemini API free-tier Flash RPD (check your project's live RPD in Google AI Studio; raise the env var if yours is higher).
-Gemini bills per token, so the request count isn't the cost directly, but capping requests bounds a runaway loop - which is the failure worth insuring against on a small prepaid balance.
-`regroup --ai` uses this budget.
-On a first full `sync` this value, not wall-clock speed, is what caps how many channels complete per day - raise it if the bootstrap keeps stopping before you want it to.
+Clip downloads prefer HLS streams up to 2160p and verify each raw clip against `YTDLP_MIN_RAW_HEIGHT` or the template canvas height (1440p default).
+Cached clips track their best known source height for seven days and reuse the selected section window across runs.
 
-### Running without Gemini at all
+When picking a song section, the renderer combines 100 ms RMS loudness profiles, SponsorBlock non-music exclusions, YouTube replay heatmaps, and optional YAMNet vocal/music scoring (cached under `~/.cache/SongRanking/models/yamnet.onnx`, overridable via `SONGRANKING_CACHE_DIR`).
 
-Leave `GEMINI_API_KEY` unset and the AI steps are skipped entirely, reporting once rather than per call.
-Grouping still runs its two free tiers; anything they can't match stays its own song, and nothing is dropped.
+Metadata, search, and clip downloads share this retry order on YouTube client errors or bot checks:
 
-On the current registry that costs less than it sounds.
-The free tiers already merge the predictable cases, and the residue the AI tier would judge is dominated by different songs by one artist whose titles overlap because the artist's name dominates them.
+`default client -> web_embedded -> cookies`
 
-A budget-stopped `sync` resumes from the least-recently-synced channel on the next run - no completed work is redone.
+Configure fallback behavior in `.env`:
 
-## yt-dlp bot-check fallback
+- `YTDLP_COOKIES_FILE`: Path to a Netscape-format `cookies.txt` export, which stays git-ignored because it holds a live YouTube session (recommended on Windows, where browsers lock and encrypt profile cookies).
+- `YTDLP_COOKIES_BROWSER`: Browser name for `--cookies-from-browser` when `YTDLP_COOKIES_FILE` is unset (default `edge`; set empty to disable).
+- `YTDLP_POT_BASE_URL`: Custom URL for a local `bgutil-ytdlp-pot-provider` server (default `http://127.0.0.1:4416`).
+- `YTDLP_MIN_REQUEST_INTERVAL`: Minimum seconds between yt-dlp launches (default `8`).
+- `YTDLP_DOWNLOAD_ATTEMPT_TIMEOUT`: Per-attempt timeout in seconds (default `60`).
 
-The install includes Deno and the JavaScript scripts yt-dlp needs for YouTube.
-yt-dlp uses Deno first and falls back to Node.js.
-Clip downloads prefer HLS streams up to 2160p so guest runs fetch high-resolution sections directly.
-
-Metadata, search, and clip downloads share the same retry order when the default client fails:
-
-`web_embedded` -> cookies
-
-Set `YTDLP_COOKIES_FILE` to use an exported cookie file, or set `YTDLP_COOKIES_BROWSER` to choose a browser (default `edge`).
-Set `YTDLP_COOKIES_BROWSER` to an empty value to disable browser cookies.
-
-`YTDLP_DOWNLOAD_ATTEMPT_TIMEOUT` sets the time limit for each attempt (default 60 seconds).
-`YTDLP_MIN_REQUEST_INTERVAL` sets the minimum time between launches (default 8 seconds) to stay under YouTube's guest rate limit.
-A YouTube rate limit stops retries for that request and increases the interval for later requests.
-A private or removed video, missing media tools, or a stop request also ends retries.
-
-The replay heatmap comes from the watch page and retries once with cookies if YouTube shows a bot check.
-If the heatmap is unavailable, the clip uses its default start time.
-
-The pipeline checks whether a cached clip meets `YTDLP_MIN_RAW_HEIGHT` or the canvas height, whichever is greater (1440p by default).
-If the clip falls short, it checks for a taller source and keeps the best clip.
-The cache records the highest source it found, so repeat runs can reuse that clip for up to seven days.
-The cache also saves the section window so a quality upgrade uses the same time range.
-
-### Optional PO Token provider
-
-Guest clip downloads use yt-dlp's default HLS clients directly.
-If you run a local `bgutil-ytdlp-pot-provider` HTTP server on a custom URL, set `YTDLP_POT_BASE_URL` in `.env` (default `http://127.0.0.1:4416`).
-The pipeline uses the yt-dlp and PO Token plugin installed in the active Python environment.
-
-### Cookies fallback (last resort)
-
-That last resort needs a one-time export, since reading cookies directly out of a running browser's profile is unreliable on Windows: the profile's cookie DB is locked while the browser is open, and recent Chrome/Edge encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt from a separate process ([yt-dlp#10927](https://github.com/yt-dlp/yt-dlp/issues/10927)) even once the lock is out of the way.
-
-**One-time setup:**
-
-1. Install the **"Get cookies.txt LOCALLY"** extension (Chrome Web Store, also installs on Chromium Edge).
-2. Log into YouTube in that browser, go to youtube.com, click the extension, export cookies for the site. It writes Netscape format directly (starts with `# Netscape HTTP Cookie File`) - no conversion needed.
-3. Save the export as `cookies.txt` in the repo root (git-ignored already).
-4. Add to `.env`:
-   ```bash
-   YTDLP_COOKIES_FILE=cookies.txt
-   ```
-
-Never commit that file - it carries a live YouTube session. If `YTDLP_COOKIES_FILE` is unset, the fallback instead tries `--cookies-from-browser` on `YTDLP_COOKIES_BROWSER` (default `edge`), which works only if that browser is closed and its cookies aren't App-Bound-encrypted - the file-based export is the reliable path.
-
-## Automated grouping audits
-
-`src/registry/grouping_audit.py` hands the local registry to a subscription-based coding-agent CLI (Claude Code by default) for the judgment-heavy review described in [keeping song grouping accurate](#guide-keeping-song-grouping-accurate).
-It runs automatically during `sync` when a trigger fires, on demand via `python run.py audit` (with `--prompt "..."` for extra one-off instructions), and at the end of default `python run.py regroup` when free-tier grouping creates new songs.
-
-**This needs its own one-time setup and does nothing out of the box.**
-It shells out to a CLI (`claude -p` by default) that must be installed and authenticated on the machine running the audit; the subprocess inherits that CLI's login state and uses no `.env` API key.
-The agent reads and writes the local SQLite working copy (`data/.registry_working.db`, see [Git-synced registry database](#git-synced-registry-database)) directly with no git operations.
-If the agent CLI is unavailable, the audit logs a warning and is skipped without failing the calling command.
-
-During `sync`, three independent triggers are checked before pushing, any one of which is enough:
-
-| Trigger | Fires when | Scope handed to the agent |
-|---|---|---|
-| New channel | A channel appeared in `channels` this sync | Just that channel's full catalog |
-| Volume spike | One channel's new-upload count this sync ≥ `GROUPING_AUDIT_VOLUME_THRESHOLD` | Just that channel |
-| Periodic backstop | `GROUPING_AUDIT_EVERY_N_SYNCS` syncs have passed since the last audit | A general cross-channel duplicate sweep |
-
-Override in `.env`:
-
-```bash
-GROUPING_AGENT_CLI=claude -p          # which CLI to invoke - point elsewhere if you use a different agent
-GROUPING_AUDIT_EVERY_N_SYNCS=7        # periodic backstop cadence, in number of syncs
-GROUPING_AUDIT_VOLUME_THRESHOLD=50    # new uploads on one channel in one sync that counts as a "spike"
-GROUPING_AGENT_TIMEOUT=3600           # seconds to wait before giving up on the agent
-```
-
-The agent runs headless (prompt piped over stdin, one shot), reads `docs/manual-grouping-prompt.md` for the grouping rules, and applies fixes directly to the local working copy.
-During `sync`, those edits are included when `sync` pushes to the data repo.
-After `python run.py audit` or `python run.py regroup`, the edits stay local until you run `python run.py push`.
-It also adds any new judgment call not already covered to that doc's "Worked examples" section, so later audits apply it instead of re-deriving it.
-
-It's safe to run alongside routine syncs, and safe to skip a cycle if the agent CLI isn't available: a missed correction just sits as a minor chart inaccuracy until the next audit catches it. `view_snapshots` keys on `video_id`, not `song_id`, and a chart re-aggregates through `videos.song_id` at render time - so a late grouping fix never loses or corrupts anything already collected.
-
-State (which trigger last fired, how many quiet syncs since) lives in `data/.grouping-audit/state.json`, git-ignored like the other sidecar caches under `data/.grouping-audit/`.
-
-### What a run actually spends
-
-**YouTube** costs 1 unit per 50 videos walked, and again 1 unit per 50 durations checked.
-A channel's first sync walks its entire upload history, so a 4,000-upload channel costs ~160 units on its own; later syncs cost 1 unit when the video count hasn't changed.
-Titles the blocklist already rejects are dropped before their durations are fetched, so no quota is spent resolving videos that cannot qualify.
-
-**Gemini** is billed per token, and a request's instruction preamble, candidate-song list and thinking cost are all paid per call regardless of how many titles it carries.
-Grouping therefore sends large chunks (`CHUNK_SIZE` in `src/shared/gemini_client.py`) rather than many small ones - see the measured table in that file.
-Failures are retried at the transport layer inside `gemini_client`.
-If a Gemini request fails after retries, the videos stay unassigned for a later `regroup` or `regroup --ai` run.
-Rate limits and transient server errors use jittered backoff.
-Grouping requests pass a JSON Schema via Interactions `response_format`, so the API enforces parseable output.
-Errors that cannot succeed - a bad key, a malformed request - are not retried at all, since every attempt is a billed request.
-
-## Data files
-
-| Path | What it is |
-|---|---|
-| Data repo (`REGISTRY_DATA_REPO_URL`) | channels, videos, songs (same-song groupings), view_snapshots, rejected_videos - the durable source of truth, as SQL text. See [Git-synced registry database](#git-synced-registry-database). |
-| `data/.registry-data/` | Local checkout of the data repo `sync`/`pull`/`push` use. Its own separate git repository. Git-ignored. |
-| `data/.registry_working.db` | Local SQLite working copy used by registry commands and `chart`. `pull` and `sync` rebuild it from the data repo; `push` and `sync` publish it back; every other command that uses it works locally without pulling or pushing. Safe to delete once local changes are pushed. Git-ignored. |
-| `data/registry.<timestamp>.pre-decouple.db` | Local backup written before a `decouple`. Git-ignored. |
-| `data/registry.<timestamp>.pre-pull.db` | Local backup of the working copy written before `pull` or `sync` overwrites it. Only the 3 most recent are kept. Git-ignored. |
-| `data/channels/<genre>_manual.yaml` | Hand-curated channel additions per genre. Tracked in git. |
-| `data/channels/<genre>_exclude.yaml` | Hand-curated channel exclusions per genre. Tracked in git. |
-| `data/channels/<genre>_manual_videos.yaml` | Hand-curated individually pinned videos per genre. Tracked in git. |
-| `data/charts.yaml` | Named chart definitions. Tracked in git. |
-| `data/songs.csv` | Legacy manual/search workflow's working file and run-history. Tracked in git. |
-| `data/charts/<chart_name>.csv` | Per-chart working file and run-history, one per entry in `charts.yaml`. |
-| `data/.api_usage.json` | Today's API spend counters. Git-ignored, resets daily. |
+Online `chart`, `csv`, and `search` runs check PyPI once every 24 hours and print an upgrade command when a newer `yt-dlp` release is available.
 
 ## Tuning worker pools
 
-Sync and `regroup --ai` send Gemini requests in sequence for each channel.
-Each request can match songs created by earlier requests.
+`src/render/pipeline.py` uses separate download and encode thread pools (`--download-workers`, default `2`; `--encode-workers`, default `3`).
 
-### Download and encode
-
-`src/render/pipeline.py` downloads and encodes clips through two independent thread pools: `download_workers` (default 2) and `encode_workers` (default 3).
-
-- **Download workers**: bounded by YouTube's per-IP guest rate limit (`YTDLP_MIN_REQUEST_INTERVAL`, default 8 seconds) and network bandwidth.
-- **Encode workers**: bounded by hardware - GPU encode session capacity (NVENC/QSV/AMF) or CPU core count (`libx264` fallback).
-
-### Rule of thumb by workload
-
-For guest runs (no cookies), keep `--download-workers` at 1-2 so launches stay under YouTube's hourly guest limit.
-Raise `--download-workers` or lower `YTDLP_MIN_REQUEST_INTERVAL` only when clips are already cached or you use authenticated cookies.
-
-| Connection / session | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU only) | Bottleneck |
+| Session type | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU) | Primary limit |
 |---|:---:|:---:|:---:|---|
-| Guest (no cookies) | 1-2 (default 2) | 3 (default) | 2-3 | YouTube guest rate limit |
+| Guest (no cookies) | 1-2 | 3 | 2-3 | YouTube guest rate limit |
 | Cached clips or cookies | 4-6 | 3-4 | 2-3 | Encode hardware |
 
-### Estimating manually
+## Data files
 
-- Per-clip download time ≈ `clip_size_MB × 8 / per_connection_mbps` + ~3-5s fixed overhead (connection setup, format negotiation).
-- Per-clip encode time ≈ 2-5s on GPU, 10-30s on CPU (`libx264 -preset fast`).
-- Encode workers beyond `download_workers × (download_time_per_clip / encode_time_per_clip)` sit idle.
+| Path | Purpose | Tracked in Git |
+|---|---|---|
+| `data/charts.yaml` | Named chart definitions | Yes |
+| `data/channels/<genre>_*.yaml` | Manual channels, exclusions, artist exclusions, aliases, and pinned videos | Yes |
+| `data/songs.csv` | Manual and search workflow input and history | Yes |
+| `data/charts/<chart_name>.csv` | Per-chart run state and history | Yes |
+| `data/.registry-data/` | Local checkout of the registry data repository | No |
+| `data/.registry_working.db` | Local SQLite working copy of the registry | No |
+| `data/registry.*.pre-*.db` | Timestamped local registry backups | No |
+| `data/.api_usage.json` | Daily API budget counters | No |
+| `data/.grouping-audit/` | Grouping audit state, logs, and session files | No |
 
 ## Tests
 
@@ -560,17 +290,11 @@ Raise `--download-workers` or lower `YTDLP_MIN_REQUEST_INTERVAL` only when clips
 python -m unittest discover -s tests -t .
 ```
 
-Standard library `unittest`, no extra dependencies and no test runner to install.
+The test suite uses the Python standard library `unittest` runner with in-memory databases and stubbed network, YouTube, and Gemini calls.
+Running tests makes zero network requests, spends zero API quota, and leaves `data/.registry_working.db` untouched.
 
-No test reaches the network, spends API quota, or touches `data/.registry_working.db` - every one builds its own in-memory database, and the YouTube and Gemini calls are stubbed.
-The suite is therefore safe to run while a `sync` is in progress.
+## License and policies
 
-Several tests are differential: they keep a simple reference implementation as an oracle and assert the production implementation matches it across randomized inputs.
-That is how the SQL view lookup and the artist-matching index are pinned, and any test whose docstring says *"Do not optimise"* is one of those oracles.
-
-> **Note:** Video clips and databases are excluded from version control via `.gitignore` (GitHub file size limits).
->
-> Online `csv`, `search`, and `chart` runs check PyPI for a newer yt-dlp release.
-> A successful check is cached for 24 hours.
-> If a newer release is available, the run prints `pip install -U "yt-dlp[default,deno]"` so you can upgrade when ready.
-> Other dependencies: `pip install -r requirements.txt --upgrade`.
+- [MIT License](LICENSE)
+- [Privacy Policy](PRIVACY.md)
+- [Terms of Service](TERMS.md)

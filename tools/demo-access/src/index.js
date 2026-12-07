@@ -1,20 +1,12 @@
-/**
- * Self-service read-only access to the private registry data repo
- * (see SongRanking's README "Git-synced registry database" section).
- *
- * "Sign in with GitHub" -> the visitor is auto-invited as a pull-only
- * collaborator on DATA_REPO_OWNER/DATA_REPO_NAME. No email, no manual
- * review - GitHub's own OAuth login is the only gate, which is enough to
- * keep this off anonymous scrapers without needing the repo to be public.
- *
- * Two credentials are involved and must not be confused: the visitor's
- * own OAuth token (requested with no scopes - it's only ever used to look
- * up *their* username via GET /user, never to touch the repo) and
- * GITHUB_INVITE_PAT, a separate credential that belongs to the repo
- * owner and is what actually performs the invite. A visitor's token could
- * not grant themselves access even if they tried - inviting requires the
- * owner's own PAT, which never leaves this Worker.
- */
+/*
+Self-service read-only access to the private registry data repository
+(see SongRanking's README "Git-synced registry database" section).
+
+Signing in with GitHub invites the visitor as a pull-only collaborator on
+DATA_REPO_OWNER/DATA_REPO_NAME. The visitor's OAuth token has no scopes and
+only reads their username via GET /user. GITHUB_INVITE_PAT stays inside this
+Worker and performs the collaborator invite.
+*/
 
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -56,12 +48,8 @@ function handleIndex(url, env) {
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      // HttpOnly + the callback comparing it against GitHub's returned
-      // `state` is the CSRF defense here - a forged callback request
-      // can't also forge this cookie. SameSite=Lax (not Strict) because
-      // the browser arrives at /callback via a cross-site top-level
-      // navigation (the redirect back from github.com), which Strict
-      // would drop the cookie on.
+      // SameSite=Lax preserves the CSRF state cookie on the top-level
+      // redirect back from github.com to /callback.
       "set-cookie": `oauth_state=${state}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
     },
   });
@@ -118,10 +106,7 @@ async function handleCallback(request, url, env) {
   );
 
   if (!inviteResp.ok) {
-    // Surface GitHub's own reason (e.g. "422 - cannot add the repository
-    // owner as a collaborator") rather than a generic message - most
-    // failures here are self-explanatory once you can see it, and hiding
-    // it just turns every failure into a guessing game.
+    // Surface GitHub's response reason (such as 422 when the user owns the repo).
     const inviteData = await inviteResp.json().catch(() => ({}));
     const reason = inviteData.message || "no further detail from GitHub";
     return errorPage(
