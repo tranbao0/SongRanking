@@ -267,6 +267,8 @@ class ComputeChartTest(unittest.TestCase):
         with self._define(metric="gained", window_days=7, limit=10), \
              mock.patch.object(charts.snapshot, "take_snapshot"):
             gained = charts.compute_chart("t", target_date="2026-12-05")
+            rolling = charts.compute_chart("t", today=date(2026, 12, 5))
+        self.assertEqual([r["id"] for r in rolling], [r["id"] for r in gained])
         self.assertIn("old_base", [r["id"] for r in gained])
         self.assertNotIn("late_base", [r["id"] for r in gained])
 

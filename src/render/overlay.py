@@ -1767,8 +1767,7 @@ def _allocate_bar_segment_widths(percentages: list[int], total_width: int, gap: 
 
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change="", ranked=True,
-                      item_index=None, total_items=None, view_sources=None,
-                      show_rank_change=True):
+                      item_index=None, total_items=None, view_sources=None):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -1838,7 +1837,6 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     vs_cfg = style.get("view_sources", {})
     spine_w = bar.get("spine_width", 0)
 
-    has_movement_col = bool(ranked and (show_rank_change or bool(rank_change)))
     rank_font = None
     rank_text = ""
     rank_w = 0
@@ -1864,12 +1862,9 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         pad_move = 20
         gap_after_div2 = 28
         rank_col_x0 = spine_w + pad_rank
-        if has_movement_col:
-            div1_x = rank_col_x0 + max_rank_w + pad_rank
-            move_col_x0 = div1_x + d_w + pad_move
-            div2_x = move_col_x0 + move_col_w + pad_move
-        else:
-            div2_x = rank_col_x0 + max_rank_w + pad_rank
+        div1_x = rank_col_x0 + max_rank_w + pad_rank
+        move_col_x0 = div1_x + d_w + pad_move
+        div2_x = move_col_x0 + move_col_w + pad_move
         text_x = div2_x + d_w + gap_after_div2
 
         # Enforce one shared badge-clearance right boundary across all three info rows.
@@ -1988,7 +1983,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
             ImageDraw.Draw(rank_layer), rank_x, rank_center_y,
             rank_text, rank_font, _rgba(r["color"]), ref_text="0",
         )
-        if rc_img is not None and has_movement_col:
+        if rc_img is not None:
             lane_left = div1_x + int(d["width"])
             lane_w = div2_x - lane_left
             if rc_img.width <= move_col_w:
@@ -2146,8 +2141,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     if ranked:
-        if has_movement_col and div1_x is not None:
-            _draw_divider_on(content_plane, div1_x, div1_top, div1_bot, d)
+        _draw_divider_on(content_plane, div1_x, div1_top, div1_bot, d)
         _draw_divider_on(content_plane, div2_x, div2_top, div2_bot, d)
         content_plane.alpha_composite(rank_layer, (0, 0))
     content_plane.alpha_composite(row1_layer, (0, 0))
@@ -2272,8 +2266,7 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
-                         item_index=None, total_items=None, view_sources=None,
-                         show_rank_change=True):
+                         item_index=None, total_items=None, view_sources=None):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -2284,7 +2277,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources, show_rank_change=show_rank_change,
+        view_sources=view_sources,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -2328,8 +2321,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
                          header_title=None, header_date=None,
-                         include_frame=True, view_sources=None,
-                         show_rank_change=True):
+                         include_frame=True, view_sources=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
     canvas. Uses the shared bar layer builder so the static hold matches the
@@ -2340,7 +2332,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources, show_rank_change=show_rank_change,
+        view_sources=view_sources,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]

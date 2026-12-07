@@ -245,7 +245,7 @@ class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
         static_strip = img.crop((0, ranked_layers["band_top"], ranked_layers["cw"], ranked_layers["band_top"] + ranked_layers["band_h"]))
         self.assertEqual(f_end.tobytes(), static_strip.tobytes())
 
-    def test_period_free_rank_and_debut_chart_movement_collapse(self):
+    def test_period_free_rank_and_fixed_scoreboard_width_without_rank_change(self):
         drawn = []
         real_text = ImageDraw.ImageDraw.text
 
@@ -268,16 +268,16 @@ class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
             self.style,
             rank=2, title="How You Like That", artist="BLACKPINK", peak=2,
             release_date="2020.06.26", months_on_chart=78, views=3_489_804_943,
-            rank_change="", show_rank_change=True,
+            rank_change="↑2",
         )
-        debut_collapsed = overlay._build_bar_layers(
+        without_move = overlay._build_bar_layers(
             self.style,
             rank=2, title="How You Like That", artist="BLACKPINK", peak=2,
             release_date="2020.06.26", months_on_chart=78, views=3_489_804_943,
-            rank_change="", show_rank_change=False,
+            rank_change="",
         )
-        # Collapsed debut chart narrows the rank panel cleanly compared to established charts.
-        self.assertFalse(np.array_equal(np.array(with_move["base_plane"]), np.array(debut_collapsed["base_plane"])))
+        # Ranked bars keep the exact same left scoreboard grid width even when rank_change is empty.
+        self.assertTrue(np.array_equal(np.array(with_move["base_plane"]), np.array(without_move["base_plane"])))
 
     def test_worst_case_all_three_rows_clear_circular_badge(self):
         layers = overlay._build_bar_layers(
