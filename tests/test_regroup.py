@@ -262,6 +262,44 @@ class RegroupAllTest(unittest.TestCase):
         self.assertEqual(anchors["v_golden"], "UC_sony")
         self.assertEqual(anchors["v_takedown"], "UC_sony")
 
+    def test_regroup_preserves_video_kind_for_bare_art_tracks_and_variant_guard(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK", "wikidata")
+        add_channel(self.conn, "UC_bb", "kpop", "BIGBANG", "wikidata")
+        existing = (
+            (1, "UC_bp", "mv_stay", "BLACKPINK - 'STAY' M/V", "at_stay", "STAY"),
+            (2, "UC_bp", "mv_jump", "BLACKPINK - ‘뛰어(JUMP)’ M/V", "at_jump", "JUMP"),
+            (3, "UC_bp", "mv_ice", "BLACKPINK - 'Ice Cream (with Selena Gomez)' M/V", "at_ice", "Ice Cream"),
+            (4, "UC_bb", "mv_sober", "BIGBANG - 맨정신(SOBER) M/V", "at_sober", "SOBER"),
+            (5, "UC_bb", "mv_haru", "BIGBANG - 하루하루(HARU HARU) M/V", "at_haru", "Haru Haru"),
+        )
+        for sid, cid, mv_id, mv_title, at_id, at_title in existing:
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, mv_title),
+            )
+            add_video(self.conn, mv_id, cid, title=mv_title, song_id=sid)
+            db.upsert_video(
+                self.conn, at_id, cid, at_title, f"https://www.youtube.com/watch?v={at_id}",
+                "2020-01-01T00:00:00Z", "2026-01-01", song_id=None, video_kind="audio",
+            )
+        db.upsert_video(
+            self.conn, "at_haru_live", "UC_bb", "Haru Haru (Live)",
+            "https://www.youtube.com/watch?v=at_haru_live",
+            "2020-01-01T00:00:00Z", "2026-01-01", song_id=None, video_kind="audio",
+        )
+        self.conn.commit()
+
+        changed = regroup.regroup_all(genre="kpop", use_ai=False)
+
+        self.assertTrue(changed)
+        song_ids = self._song_ids()
+        for sid, _, _, _, at_id, _ in existing:
+            self.assertEqual(song_ids[at_id], sid, at_id)
+        self.assertIsNone(song_ids["at_haru_live"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 5)
+        self.handoff.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,9 @@ Usage:
   python run.py merge-versions            # merge already-grouped remix/acoustic/language/etc. version pairs
   python run.py merge-versions --genre kpop  # one genre only
 
+  python run.py sync-art-tracks           # discover and sync official YouTube Music Art Tracks
+  python run.py recheck-rejected          # re-evaluate rejected uploads against current title rules
+
   python run.py audit                     # force a grouping-quality audit on the local working DB
   python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
 
@@ -199,6 +202,17 @@ def main():
     ai = regroup.add_mutually_exclusive_group()
     ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
     ai.add_argument("--no-ai", action="store_false", dest="ai", help="Use free grouping only")
+
+    sync_art_tracks = commands.add_parser("sync-art-tracks")
+    recheck_rejected = commands.add_parser("recheck-rejected")
+    for sub in (sync_art_tracks, recheck_rejected):
+        sub.add_argument("--genre", default="kpop", metavar="GENRE", help="Genre to process (default: kpop)")
+        sub.add_argument("--channel", action="append", metavar="CHANNEL_ID",
+                         help="Channel ID to process. Repeat to filter to specific channels.")
+        sub_ai = sub.add_mutually_exclusive_group()
+        sub_ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
+        sub_ai.add_argument("--no-ai", action="store_false", dest="ai",
+                            help="Use free grouping only (default)")
 
     audit = commands.add_parser("audit")
     audit.add_argument("--prompt", metavar="TEXT", help="Extra instructions for the grouping audit")
@@ -468,6 +482,33 @@ def main():
         from registry import db_hygiene
 
         _print_push_reminder(db_hygiene.clean_db(assume_yes=args.yes))
+        return
+
+    if args.command == "sync-art-tracks":
+        from registry import art_tracks
+
+        summary = art_tracks.sync_art_tracks(
+            args.genre, channel_ids=args.channel, use_ai=args.ai,
+        )
+        print(
+            f"  [art_tracks] {summary['channels_checked']} channel(s) checked, "
+            f"{summary['discovered']} candidate(s), {summary['added']} added, "
+            f"{summary['unmatched']} unmatched, {summary['rejected']} rejected."
+        )
+        _print_push_reminder(bool(summary["added"] or summary["rejected"]))
+        return
+
+    if args.command == "recheck-rejected":
+        from registry import catalog
+
+        summary = catalog.recheck_rejected_videos(
+            args.genre, channel_ids=args.channel, use_ai=args.ai,
+        )
+        print(
+            f"  [recheck] {summary['channels_checked']} channel(s) checked, "
+            f"{summary['candidates']} candidate(s), {summary['rescued']} rescued."
+        )
+        _print_push_reminder(bool(summary["rescued"]))
         return
 
     if args.command == "audit":

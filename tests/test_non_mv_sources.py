@@ -1,0 +1,996 @@
+"""
+Offline unit tests for widened non-MV sources, broadcast/Art Track grouping,
+videos.video_kind schema & chart behavior, Art Track discovery/sync, and
+recheck-rejected recovery. All network calls are mocked.
+"""
+
+import io
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+from unittest import mock
+
+import requests
+
+from .context import add_channel, add_snapshot, add_video, make_db
+
+import charts
+import run
+from registry import catalog, db, song_grouping
+from shared import mv_filter
+
+
+class _FakeResponse:
+    def __init__(self, payload, status_code=200, json_error=False):
+        self._payload = payload
+        self.status_code = status_code
+        self._json_error = json_error
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    def json(self):
+        if self._json_error:
+            raise ValueError("Invalid JSON")
+        return self._payload
+
+
+class MvFilterNonMvSourcesTest(unittest.TestCase):
+    def test_newly_allowed_dance_live_broadcast_and_concert_titles_pass(self):
+        cases = (
+            ("TWICE 'FANCY' Dance Video", "performance"),
+            ("BLACKPINK - 'How You Like That' DANCE VIDEO", "performance"),
+            ("IU - 'Through the Night' (Live Ver.)", "stage"),
+            ("BTS - 'Spring Day' Live Version", "stage"),
+            ("TAEYEON - 'INVU' Live Session", "stage"),
+            ("NewJeans 'Ditto' Live Video", "stage"),
+            ("BIGBANG - 'FANTASTIC BABY' Live Concert", "stage"),
+            ("BLACKPINK - 'STAY' 1106 SBS Inkigayo", "stage"),
+            ("ROSÉ - 'Gone' 0314 SBS Inkigayo", "stage"),
+            ("PSY_0722_SBS Inkigayo_GANGNAM STYLE (강남스타일)", "stage"),
+            ("EXO 'Love Shot' M COUNTDOWN", "stage"),
+            ("EXO 'Tempo' MCOUNTDOWN", "stage"),
+            ("IVE 'I AM' Show! Music Core", "stage"),
+            ("BTS 'Dynamite' SBS Gayo Daejun", "stage"),
+            ("SEVENTEEN 'Super' CDTV Live! Live!", "stage"),
+            ("TWICE 'Talk that Talk' MUSIC BLOOD", "stage"),
+            ("Stray Kids 'S-Class' Mnet K-CON", "stage"),
+            ("BIGBANG - 'BANG BANG BANG' JAPAN DOME TOUR", "stage"),
+            ("BLACKPINK - 'DDU-DU DDU-DU' (WORLD TOUR IN SEOUL)", "stage"),
+            ("TWICE 'TT' DOME TOUR 2019", "stage"),
+            ("aespa 'Next Level' ARENA TOUR 2023", "stage"),
+            ("BTS 'IDOL' @ Tokyo Dome", "stage"),
+            ("PSY 'Gangnam Style' @ Seoul Plaza", "stage"),
+            ("NewJeans 'OMG' @ Lollapalooza", "stage"),
+            ("BLACKPINK 'Kill This Love' @ Coachella", "stage"),
+            ("BTS 'Mikrokosmos' @ MUSTER", "stage"),
+            ("BTS 'Yet To Come' @ Proof", "stage"),
+            ("Artist 'Song' @ GNTM", "stage"),
+            ("TXT '0X1=LOVESONG' @ 0XFESTA", "stage"),
+            ("IVE 'LOVE DIVE' @ Comeback Showcase", "stage"),
+        )
+        for title, expected_kind in cases:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 210))
+                self.assertEqual(mv_filter.video_kind(title), expected_kind)
+
+    def test_bare_live_on_and_promos_behinds_member_focus_stay_rejected(self):
+        blocked = (
+            "BLACKPINK Live On YouTube",
+            "BTS Live on V LIVE",
+            "BLACKPINK SBS Inkigayo Behind",
+            "EXO M Countdown Behind",
+            "IVE Music Bank Behind",
+            "aespa Show! Music Core Behind",
+            "BTS 2024 SBS Gayo Daejun Behind",
+            "SEVENTEEN CDTV Live! Live! Behind",
+            "BLACKPINK Coachella Festival Behind",
+            "TWICE World Tour in Seoul Behind",
+            "BLACKPINK Tour Report | Dance Video",
+            "TWICE Tour Cam | Stage",
+            "IVE Tour Vlog | Live Video",
+            "aespa Tour Diary | Live Video",
+            "BTS Tour Spot | Japan Dome Tour",
+            "EXO Tour Announcement | Dome Tour 2024",
+            "Stray Kids Tour Highlight | Live Concert",
+            "NCT Tour Recap | Arena Tour 2024",
+            "BLACKPINK World Tour in Seoul Spot",
+            "TWICE Japan Dome Tour 2024 Diary",
+            "aespa Arena Tour 2023 Report",
+            "IVE MC Clip | Show! Music Core",
+            "aespa Comeback Intro | M Countdown",
+            "NewJeans Photobooth | Live Video",
+            "TWICE Sneak Peek | Dance Video",
+            "EXO 'Love Shot' Fancam | SBS Inkigayo",
+            "블랙핑크 인기가요 대기실 SBS Inkigayo",
+            "아이브 퇴근길 Show! Music Core",
+            "방탄소년단 응원 멘트 SBS Gayo Daejun",
+            "에스파 공식 예고 M Countdown",
+            "트와이스 콘서트에 초대합니다 Japan Dome Tour",
+            "[#CHANYEOL Focus] EXO 엑소 'Love Shot' Dance Practice",
+            "[#KAI Focus] EXO 엑소 'Tempo' Stage",
+            "[CHANYEOL Focus] EXO 'Love Shot' Performance Video",
+            "(#KAI Focus) EXO 'Love Shot' Dance Practice",
+        )
+        for title in blocked:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_blocked_title(title))
+                self.assertFalse(mv_filter.is_valid_mv(title, 210))
+
+    def test_show_and_tour_chatter_without_song_marker_or_with_promo_markers_are_blocked(self):
+        blocked = (
+            '[Off_the_NIK] Behind story for "M COUNTDOWN"',
+            "ZB1 at M COUNTDOWN X MEGA CONCERT",
+            "15& DEBUT SPOT [120930 SBS Inkigayo]",
+            "[Secret Cut] Artist M COUNTDOWN Green Room",
+            "MCOUNTDOWN RIDE - We Girls",
+            "TWICE LIVE DVD & Blu-ray 『TWICE ＜THIS IS FOR＞ WORLD TOUR IN JAPAN』 Digest Video",
+            "TWICE WORLD TOUR IN JAPAN - Message from CHAEYOUNG",
+            'BIGBANG - 2012 LIVE CONCERT DVD "ALIVE TOUR IN SEOUL" Spot',
+            "#TWICE_THISISFOR_WORLD_TOUR_IN_SEOUL",
+            "[BANGTAN BOMB] BTS won the 1st & Piggyback @190425 M COUNTDOWN - BTS (방탄소년단)",
+        )
+        for title in blocked:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_blocked_title(title))
+                self.assertFalse(mv_filter.is_valid_mv(title, 210))
+
+    def test_unquoted_artist_dash_song_with_show_or_tour_and_real_spot_or_message_titles_pass(self):
+        allowed = (
+            "BLACKPINK - STAY M COUNTDOWN",
+            "BIGBANG - BANG BANG BANG JAPAN DOME TOUR",
+            "ZICO (지코) ‘SPOT! (feat. JENNIE)’ Official MV",
+            "세상의 끝이라도 : A Single Message Live clip(swan Ver.)",
+        )
+        for title in allowed:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 210))
+        self.assertFalse(mv_filter.is_explicitly_blocked_title("SPOT! (feat. JENNIE)"))
+
+    def test_commute_home_song_titles_survive_while_promo_shapes_are_blocked(self):
+        allowed = (
+            '박진영 (J.Y. Park) "Happy Hour (퇴근길) (With 권진아)" M/V',
+            "100% V(백퍼센트 V)_퇴근길(Missing you) M/V",
+            "[DANCE PRACTICE] '퇴근길' 라이브 안무 연습영상",
+            "Artist '퇴근길 영상' Official MV",
+        )
+        for title in allowed:
+            with self.subTest(allowed=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 210))
+
+        blocked = (
+            "아이브 'I AM' 퇴근길 직캠 Show! Music Core",
+            "아이브 'I AM' 퇴근길 영상 Live Video",
+            "아이브 'I AM' 퇴근길 브이로그 Dance Video",
+        )
+        for title in blocked:
+            with self.subTest(blocked=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(mv_filter.is_blocked_title(title))
+
+    def test_full_focus_is_allowed_while_member_focus_is_explicitly_blocked(self):
+        full_focus = "[#FULL Focus] EXO 엑소 'Love Shot' Dance Practice"
+        member_focus = "[#CHANYEOL Focus] EXO 엑소 'Love Shot' Dance Practice"
+        self.assertFalse(mv_filter.is_explicitly_blocked_title(full_focus))
+        self.assertFalse(mv_filter.is_blocked_title(full_focus))
+        self.assertEqual(mv_filter.video_kind(full_focus), "dance_practice")
+        self.assertTrue(mv_filter.is_explicitly_blocked_title(member_focus))
+        self.assertEqual(mv_filter.video_kind(member_focus), "other")
+
+    def test_promo_and_fancam_markers_block_clips_across_all_admitted_formats(self):
+        blocked = (
+            "웬디 (WENDY) X 멜로망스 (MeloMance) '안부 (Miracle)' Live Video Behind",
+            "TAEMIN 태민 '2 KIDS' Live Video Behind 📽  널 그리도록",
+            "A.C.E(에이스) - 5TAR LIVE VIDEO Behind",
+            "SF9 Special Album [About Love] 'Broken Way' LIVE VIDEO BEHIND",
+            "[HAPPY CAM] 💗TAEYEON 'Happy' Live Video shooting day-log💗",
+            "[BANGTAN BOMB] '봄날(Spring Day)' Win & 1st place pledge @ M Countdown - BTS (방탄소년단)",
+            "IZ*ONE 에너지 캠 플러스(ENOZI Cam +) 'La Vie en Rose' 1st Win! @M Countdown",
+            "GOT the beat 갓 더 비트 ‘Stamp On It’ M COUNTDOWN & SEOUL MUSIC AWARDS Behind",
+            "WONHO WORLD TOUR in JAPAN 'STAY AWAKE' Practice film 📸",
+            "[GHOST9] 'Peace' Opening Video @COMEBACK SHOWCASE 'W.ALL' in Busan",
+            "[0to1CAM] 'Puzzle Moon' Show! Music Core Last Broadcast Mini Fan-Meeting!",
+            "브레이브걸스(Brave Girls) - 치맛바람 (Chi Mat Ba Ram) Next Week on M COUNTDOWN",
+            "LIGHTSUM(라잇썸) - SUMIT! See you at M COUNTDOWN!",
+            "더보이즈 (THE BOYZ) 'THE BLAZE' WORLD TOUR in SEOUL QR Special Contents Highlight",
+            "ONEWE 3rd Live Concert 'O! NEW E!volution Ⅲ’ D-1 #원위 #ONEWE",
+            "緊急告知!MISAMO JAPAN DOME TOUR 2024 “HAUTE COUTURE” 追加公演開催決定!",
+            "MISAMO JAPAN DOME TOUR 2024 “HAUTE COUTURE”を輝かせてくださったONCEの皆さん本当にありがとうございました🥰✨",
+            "[찐'HYUK] ♨핫♨했던 아기태양의 열기 | 2023 LEE JIN HYUK LIVE CONCERT [4eVer] BEHIND",
+            "[찐'HYUK] 브이단 청춘 속 진혁이 한 스푼🫶🏻 | 2023 LEE JIN HYUK LIVE CONCERT [4eVer] in TAIPEI BEHIND",
+            "KickFlip ‘FREEZE’ 직캠 @Lollapalooza Chicago 2025",
+            "[BANGTAN BOMB] Follow Cam of 'Not Today' @ M countdown - BTS (방탄소년단)",
+            "LIGHTSUM(라잇썸) - 'Whoopie' (유정 Focus) @ COMEBACK SHOWCASE",
+            "[Cam/직캠] DRIPPIN - ZERO @ Comeback Showcase",
+            "[BANGTAN BOMB] 'Dynamite' Stage CAM (SUGA focus) @ 2020 AMAs - BTS (방탄소년단)",
+            "[ONF직캠] 온앤오프(ONF) 민균 - Open The Door l Special Stage 260620",
+            "TEMPEST - Bad At Love|Debut Showcase Stage Video [4K 직캠]",
+            "ILLIT (아일릿) 'oops!' | #MOKA Focus | GLITTERDAY ENCORE",
+            "진(JIN) Focus | 러블리즈(Lovelyz) 'Obliviate' Stage Cam | 'Unforgettable' Comeback Showcase",
+            "NCT 127 DANCE PRACTICE FOCUS ON ver. #YUTA",
+            "[Special Clips] 천지(TEEN TOP), 은하(GFRIEND) - Hold Your Hand (왼손 오른손) M COUNTDOWN 은하 Focus",
+            "[IRENE Focus] Red Velvet - IRENE & SEULGI 'Monster' (Top Note Ver.) @IRENE & SEULGI THE STAGE",
+        )
+        for title in blocked:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_blocked_title(title))
+                self.assertFalse(mv_filter.is_valid_mv(title, 210))
+
+    def test_zico_spot_stages_and_real_live_performances_are_allowed(self):
+        allowed = (
+            'ZICO "SPOT!" Stage @ M COUNTDOWN',
+            "ZICO 'SPOT!' Stage @ M COUNTDOWN",
+            "ZICO 'SPOT! (feat. JENNIE)' Concert Live Video",
+            "ZICO(지코) - SPOT! (feat. JENNIE) 0505 SBS Inkigayo",
+            "BAEKHYUN 백현 '놀이공원 (Amusement Park)' Live Video",
+            "KYUHYUN 규현 '연애소설 (Love Story)' Live Video",
+            "BIGBANG 0317 M COUNTDOWN 'TONIGHT'",
+            "WINNER - ‘센치해(SENTIMENTAL)’ 0221 SBS Inkigayo",
+            "j-hope 'MORE' @ Lollapalooza Berlin 2025",
+            "[BANGTAN BOMB] 'Dynamite' Stage CAM (BTS focus) @ 2020 iHeartRadio Music Festival - BTS (방탄소년단)",
+            "TXT (투모로우바이투게더) '5시 53분의 하늘에서 발견한 너와 나 (Blue Hour)' (TXT focus) @ CDTV Live! Live! Christmas Special",
+            "ENHYPEN (엔하이픈) 'Given-Taken' (ENHYPEN focus) @ CDTV Live! Live!",
+            "[#FULL Focus] EXO 엑소 'Love Shot' @0xFESTA with EXO",
+            "[MV] Highlight(하이라이트) _ Alone",
+            "TAN(티에이엔) - Fix You Dance Practice Film(field sound)",
+            "[MV] NIEL(니엘) (TEEN TOP) _ BEHIND YOU(너의 뒤에서)",
+        )
+        for title in allowed:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 210))
+
+        promo_spots = (
+            "공원소녀(GWSN) - Pinky Star (RUN) Choreography MV Spot Ver.",
+            "15& DEBUT SPOT [120930 SBS Inkigayo]",
+            "BTS Tour Spot | Japan Dome Tour",
+            "BIGBANG - '2015 WORLD TOUR IN SEOUL' SPOT",
+        )
+        for title in promo_spots:
+            with self.subTest(promo_spot=title):
+                self.assertTrue(mv_filter.is_blocked_title(title))
+                self.assertFalse(mv_filter.is_valid_mv(title, 210))
+
+
+class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db()
+        self.addCleanup(self.conn.close)
+
+    def _seed_song(self, channel_id, song_id, video_id, title):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (?, ?, ?, '2026-01-01')",
+            (song_id, channel_id, title),
+        )
+        add_video(self.conn, video_id, channel_id, title=title, song_id=song_id)
+
+    def test_broadcast_date_and_show_markers_match_existing_mvs_deterministically(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK")
+        add_channel(self.conn, "UC_rose", "kpop", "ROSÉ")
+        add_channel(self.conn, "UC_psy", "kpop", "PSY")
+        self._seed_song("UC_bp", 1, "bp_mv", "BLACKPINK - 'STAY' M/V")
+        self._seed_song("UC_rose", 2, "rose_mv", "ROSÉ - 'Gone' M/V")
+        self._seed_song("UC_psy", 3, "psy_mv", "PSY - GANGNAM STYLE(강남스타일) M/V")
+        self.conn.commit()
+
+        bp_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_bp",
+            catalog._existing_videos(self.conn, "UC_bp"),
+            [
+                {"video_id": "bp_inki", "title": "BLACKPINK - 'STAY' 1106 SBS Inkigayo"},
+                {"video_id": "bp_no1", "title": "BLACKPINK - 'STAY' 1106 SBS Inkigayo : NO.1 OF THE WEEK"},
+                {"video_id": "bp_plus", "title": "BLACKPINK - 'STAY' 1106 SBS Inkigayo + NO.1 OF THE WEEK"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(bp_map, {"bp_inki": 1, "bp_no1": 1, "bp_plus": 1})
+
+        rose_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_rose",
+            catalog._existing_videos(self.conn, "UC_rose"),
+            [{"video_id": "rose_inki", "title": "ROSÉ - 'Gone' 0314 SBS Inkigayo"}],
+            use_ai=False,
+        )
+        self.assertEqual(rose_map, {"rose_inki": 2})
+
+        psy_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_psy",
+            catalog._existing_videos(self.conn, "UC_psy"),
+            [{"video_id": "psy_inki", "title": "PSY_0722_SBS Inkigayo_GANGNAM STYLE (강남스타일)"}],
+            use_ai=False,
+        )
+        self.assertEqual(psy_map, {"psy_inki": 3})
+
+    def test_bare_art_tracks_match_existing_anchor_songs_including_bilingual_reordering(self):
+        add_channel(self.conn, "UC_exo", "kpop", "EXO")
+        add_channel(self.conn, "UC_psy", "kpop", "PSY")
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK")
+        add_channel(self.conn, "UC_snsd", "kpop", "Girls' Generation")
+
+        self._seed_song("UC_exo", 10, "exo_ls_mv", "EXO 엑소 'Love Shot' MV")
+        self._seed_song("UC_exo", 11, "exo_gr_mv", "EXO 엑소 '으르렁 (Growl)' MV (Korean Ver.)")
+        self._seed_song("UC_psy", 12, "psy_gs_mv", "PSY - GANGNAM STYLE(강남스타일) M/V")
+        self._seed_song("UC_bp", 13, "bp_ps_aud", "BLACKPINK - 'Pretty Savage' (Official Audio)")
+        self._seed_song("UC_snsd", 14, "snsd_gee_mv", "Girls' Generation 소녀시대 'Gee' MV")
+        self.conn.commit()
+
+        exo_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_exo",
+            catalog._existing_videos(self.conn, "UC_exo"),
+            [
+                {"video_id": "at_ls", "title": "Love Shot", "video_kind": "audio"},
+                {"video_id": "at_gr", "title": "으르렁 Growl", "video_kind": "audio"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(exo_map, {"at_ls": 10, "at_gr": 11})
+
+        psy_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_psy",
+            catalog._existing_videos(self.conn, "UC_psy"),
+            [{"video_id": "at_gs", "title": "강남스타일 (Gangnam Style)", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(psy_map, {"at_gs": 12})
+
+        bp_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_bp",
+            catalog._existing_videos(self.conn, "UC_bp"),
+            [{"video_id": "at_ps", "title": "Pretty Savage", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(bp_map, {"at_ps": 13})
+
+        snsd_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_snsd",
+            catalog._existing_videos(self.conn, "UC_snsd"),
+            [{"video_id": "at_gee", "title": "Gee", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(snsd_map, {"at_gee": 14})
+
+    def test_art_track_matcher_guards_variants_instrumentals_and_shared_channels(self):
+        add_channel(self.conn, "UC_exo", "kpop", "EXO")
+        add_channel(self.conn, "UC_shared", "kpop", "Shared Label")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_shared'")
+        self._seed_song("UC_exo", 20, "exo_ls_mv", "EXO 엑소 'Love Shot' MV")
+        self._seed_song("UC_exo", 21, "bare_mv", "Tempo (Official MV)")
+        self._seed_song("UC_shared", 22, "sh_mv", "EXO 엑소 'Love Shot' MV")
+        self.conn.commit()
+
+        exo_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_exo",
+            catalog._existing_videos(self.conn, "UC_exo"),
+            [
+                {"video_id": "at_rmx", "title": "Love Shot (Remix)", "video_kind": "audio"},
+                {"video_id": "at_inst", "title": "Love Shot (Instrumental)", "video_kind": "audio"},
+                {"video_id": "at_jpn", "title": "Love Shot (Japanese Ver.)", "video_kind": "audio"},
+                {"video_id": "at_bare_rmx", "title": "Tempo (Remix)", "video_kind": "audio"},
+                {"video_id": "at_bare_inst", "title": "Tempo (Inst.)", "video_kind": "audio"},
+            ],
+            use_ai=False,
+        )
+        for vid in ("at_rmx", "at_inst", "at_jpn", "at_bare_rmx", "at_bare_inst"):
+            self.assertNotIn(vid, exo_map, vid)
+
+        shared_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_shared",
+            catalog._existing_videos(self.conn, "UC_shared"),
+            [{"video_id": "sh_at", "title": "Love Shot", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertNotIn("sh_at", shared_map)
+        song_ids = {r["song_id"] for r in self.conn.execute("SELECT song_id FROM songs")}
+        self.assertEqual(song_ids, {20, 21, 22})
+
+    def test_bare_art_tracks_match_bilingual_script_parts_and_ignore_existing_credits(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK")
+        add_channel(self.conn, "UC_bb", "kpop", "BIGBANG")
+        self._seed_song("UC_bp", 30, "bp_jump", "BLACKPINK - ‘뛰어(JUMP)’ M/V")
+        self._seed_song("UC_bp", 31, "bp_ice", "BLACKPINK - 'Ice Cream (with Selena Gomez)' M/V")
+        self._seed_song("UC_bb", 32, "bb_sober", "BIGBANG - 맨정신(SOBER) M/V")
+        self._seed_song("UC_bb", 33, "bb_haru", "BIGBANG - 하루하루(HARU HARU) M/V")
+        self._seed_song("UC_bb", 34, "bb_lie", "BIGBANG - 거짓말(LIE) M/V")
+        self.conn.commit()
+
+        bp_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_bp",
+            catalog._existing_videos(self.conn, "UC_bp"),
+            [
+                {"video_id": "at_jump", "title": "JUMP", "video_kind": "audio"},
+                {"video_id": "at_ice", "title": "Ice Cream", "video_kind": "audio"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(bp_map, {"at_jump": 30, "at_ice": 31})
+
+        bb_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_bb",
+            catalog._existing_videos(self.conn, "UC_bb"),
+            [
+                {"video_id": "at_sober", "title": "SOBER", "video_kind": "audio"},
+                {"video_id": "at_haru", "title": "Haru Haru", "video_kind": "audio"},
+                {"video_id": "at_haru_live", "title": "Haru Haru (Live)", "video_kind": "audio"},
+                {"video_id": "at_lies", "title": "Lies", "video_kind": "audio"},
+                {"video_id": "at_lies_rmx", "title": "Lies (Remix Version)", "video_kind": "audio"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(bb_map, {"at_sober": 32, "at_haru": 33})
+        song_ids = {r["song_id"] for r in self.conn.execute("SELECT song_id FROM songs")}
+        self.assertEqual(song_ids, {30, 31, 32, 33, 34})
+
+    def test_bilingual_script_part_matching_keeps_ambiguity_guard(self):
+        add_channel(self.conn, "UC_dup", "kpop", "Artist")
+        self._seed_song("UC_dup", 40, "mv_a", "Artist - '가(Echo)' M/V")
+        self._seed_song("UC_dup", 41, "mv_b", "Artist - '나(Echo)' M/V")
+        self.conn.commit()
+
+        result = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_dup",
+            catalog._existing_videos(self.conn, "UC_dup"),
+            [{"video_id": "at_echo", "title": "Echo", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(result, {})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 2)
+
+
+class DbVideoKindAndChartsTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_video_kind_migration_upsert_preservation_and_record_snapshot(self):
+        columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(videos)")}
+        self.assertIn("video_kind", columns)
+
+        add_channel(self.conn, "UC_exo", "kpop", "EXO")
+        db.upsert_video(
+            self.conn, "at1", "UC_exo", "Love Shot",
+            "https://www.youtube.com/watch?v=at1",
+            "2018-12-13T00:00:00Z", "2026-12-07",
+            song_id=None, tags="[]", video_kind="audio",
+        )
+        db.upsert_video(
+            self.conn, "at1", "UC_exo", "Love Shot",
+            "https://www.youtube.com/watch?v=at1",
+            "2018-12-13T00:00:00Z", "2026-12-07",
+            song_id=1, tags="[]", video_kind=None,
+        )
+        row = self.conn.execute("SELECT song_id, video_kind FROM videos WHERE video_id = 'at1'").fetchone()
+        self.assertEqual((row["song_id"], row["video_kind"]), (1, "audio"))
+
+        db.record_snapshot(self.conn, "at1", 145_000_000, snapshot_date="2026-12-07")
+        db.record_snapshot(self.conn, "at1", 999_999_999, snapshot_date="2026-12-07")
+        snaps = self.conn.execute(
+            "SELECT views FROM view_snapshots WHERE video_id = 'at1' AND snapshot_date = '2026-12-07'"
+        ).fetchall()
+        self.assertEqual([r["views"] for r in snaps], [145_000_000])
+
+    def test_charts_treat_art_track_as_static_audio_and_never_pick_over_mv(self):
+        add_channel(self.conn, "UC_exo", "kpop", "EXO")
+        today_iso = date.today().isoformat()
+        pub_iso = f"{today_iso}T00:00:00Z"
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES "
+            "(1, 'UC_exo', 'Love Shot', '2026-01-01'), "
+            "(2, 'UC_exo', 'Audio Only Track', '2026-01-01')"
+        )
+        db.upsert_video(
+            self.conn, "mv1", "UC_exo", "EXO 엑소 'Love Shot' MV",
+            "https://www.youtube.com/watch?v=mv1", pub_iso, today_iso, song_id=1,
+        )
+        db.upsert_video(
+            self.conn, "at1", "UC_exo", "Love Shot",
+            "https://www.youtube.com/watch?v=at1", pub_iso, today_iso, song_id=1, video_kind="audio",
+        )
+        db.upsert_video(
+            self.conn, "at_only", "UC_exo", "Audio Only Track",
+            "https://www.youtube.com/watch?v=at_only", pub_iso, today_iso, song_id=2, video_kind="audio",
+        )
+        add_snapshot(self.conn, "mv1", today_iso, 100_000_000)
+        add_snapshot(self.conn, "at1", today_iso, 200_000_000)
+        add_snapshot(self.conn, "at_only", today_iso, 50_000_000)
+        self.conn.commit()
+
+        unfiltered_def = {
+            "name": "alltime", "genre": "kpop", "metric": "cumulative",
+            "window_days": None, "limit": 10,
+        }
+        with mock.patch.object(charts, "_load_definition", return_value=unfiltered_def), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            results = charts.compute_chart("alltime")
+        self.assertEqual([(r["id"], r["views"]) for r in results], [("mv1", 300_000_000), ("at_only", 50_000_000)])
+
+        mv_only_def = {
+            "name": "new_week", "genre": "kpop", "metric": "cumulative",
+            "window_days": None, "limit": 10, "required_video_kinds": ["mv", "live_clip"],
+        }
+        with mock.patch.object(charts, "_load_definition", return_value=mv_only_def), \
+             mock.patch.object(charts.snapshot, "take_snapshot"):
+            filtered = charts.compute_chart("new_week")
+        self.assertEqual([(r["id"], r["views"]) for r in filtered], [("mv1", 300_000_000)])
+
+
+class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _song_item(video_id, title):
+        return {
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": video_id},
+                "flexColumns": [
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": {"runs": [{"text": title}]}
+                        }
+                    }
+                ],
+            }
+        }
+
+    def test_discover_channel_art_tracks_follows_more_playlist_dedupes_and_handles_errors(self):
+        from registry import art_tracks
+
+        artist_payload = {
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": "Top songs"}]},
+                                                "bottomEndpoint": {
+                                                    "browseEndpoint": {"browseId": "VLOLAK5uy_more123"}
+                                                },
+                                                "contents": [
+                                                    self._song_item("vid_a", "Love Shot"),
+                                                    self._song_item("vid_b", "으르렁 Growl"),
+                                                ],
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": "Albums"}]},
+                                                "contents": [self._song_item("vid_ignore", "Album Item")],
+                                            }
+                                        },
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        }
+        more_payload = {
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "musicPlaylistShelfRenderer": {
+                                    "contents": [
+                                        self._song_item("vid_b", "으르렁 Growl"),
+                                        self._song_item("vid_c", "Tempo"),
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        }
+
+        calls = []
+
+        class _FakeSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                calls.append((url, json["browseId"], json["context"]["client"]["clientName"]))
+                if json["browseId"] == "UC_exo":
+                    return _FakeResponse(artist_payload)
+                return _FakeResponse(more_payload)
+
+        found = art_tracks.discover_channel_art_tracks("UC_exo", session=_FakeSession())
+        self.assertEqual(
+            found,
+            [
+                {"video_id": "vid_a", "title": "Love Shot"},
+                {"video_id": "vid_b", "title": "으르렁 Growl"},
+                {"video_id": "vid_c", "title": "Tempo"},
+            ],
+        )
+        self.assertEqual(calls[0][1:], ("UC_exo", "WEB_REMIX"))
+        self.assertEqual(calls[1][1:], ("VLOLAK5uy_more123", "WEB_REMIX"))
+
+        class _ErrorSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                return _FakeResponse({}, status_code=500)
+
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(art_tracks.discover_channel_art_tracks("UC_exo", session=_ErrorSession()), [])
+
+        class _BadJsonSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                return _FakeResponse({}, status_code=200, json_error=True)
+
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(art_tracks.discover_channel_art_tracks("UC_exo", session=_BadJsonSession()), [])
+
+    def test_is_official_art_track_validates_description_duration_and_filters(self):
+        from registry import art_tracks
+
+        good_meta = {
+            "description": "Provided to YouTube by SM Entertainment\n\nLove Shot · EXO\n\nAuto-generated by YouTube.",
+            "duration": 200,
+            "tags": ["EXO", "Love Shot"],
+            "contains_synthetic_media": False,
+        }
+        self.assertTrue(art_tracks.is_official_art_track("Love Shot", good_meta))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "description": "Provided to YouTube only"}))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "description": "Auto-generated by YouTube only"}))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "duration": 30}))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "duration": 900}))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot (Instrumental)", good_meta))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "tags": ["Suno"]}))
+        self.assertFalse(art_tracks.is_official_art_track("Love Shot", {**good_meta, "tags": ["SM Classics"]}))
+
+    def test_sync_art_tracks_filters_channels_upserts_snapshots_and_groups(self):
+        from registry import art_tracks
+
+        add_channel(self.conn, "UC_exo", "kpop", "EXO", "wikidata")
+        add_channel(self.conn, "UC_shared", "kpop", "Shared", "manual")
+        add_channel(self.conn, "UC_manual", "kpop", "Manual", "manual_video")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_shared'")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_exo', 'EXO 엑소 ''Love Shot'' MV', '2026-01-01')"
+        )
+        add_video(self.conn, "mv_ls", "UC_exo", title="EXO 엑소 'Love Shot' MV", song_id=1)
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
+            "VALUES ('already_rej', 'UC_exo', 'Old', '2026-01-01')"
+        )
+        self.conn.commit()
+
+        discovered_calls = []
+
+        def _fake_discover(channel_id, session=None):
+            discovered_calls.append(channel_id)
+            return [
+                {"video_id": "mv_ls", "title": "Love Shot"},
+                {"video_id": "already_rej", "title": "Old"},
+                {"video_id": "at_ls", "title": "Love Shot"},
+                {"video_id": "at_unmatched", "title": "Album B-Side"},
+                {"video_id": "not_art", "title": "Fan Upload"},
+            ]
+
+        fake_meta = {
+            "https://www.youtube.com/watch?v=at_ls": {
+                "views": 145_000_000,
+                "duration": 200,
+                "release_date": "2018.12.13",
+                "tags": ["EXO"],
+                "description": "Provided to YouTube by SM\n\nAuto-generated by YouTube.",
+                "contains_synthetic_media": False,
+            },
+            "https://www.youtube.com/watch?v=at_unmatched": {
+                "views": 5_000_000,
+                "duration": 195,
+                "release_date": "2018.12.13",
+                "tags": ["EXO"],
+                "description": "Provided to YouTube by SM\n\nAuto-generated by YouTube.",
+                "contains_synthetic_media": False,
+            },
+            "https://www.youtube.com/watch?v=not_art": {
+                "views": 500,
+                "duration": 200,
+                "release_date": "2020.01.01",
+                "tags": [],
+                "description": "Regular user upload",
+                "contains_synthetic_media": False,
+            },
+        }
+
+        with mock.patch.object(art_tracks, "discover_channel_art_tracks", side_effect=_fake_discover), \
+             mock.patch.object(art_tracks.youtube_api, "batch_fetch_metadata", return_value=fake_meta) as fetch, \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            summary = art_tracks.sync_art_tracks("kpop", use_ai=False)
+
+        self.assertEqual(discovered_calls, ["UC_exo"])
+        self.assertEqual(
+            set(fetch.call_args[0][0]),
+            {
+                "https://www.youtube.com/watch?v=at_ls",
+                "https://www.youtube.com/watch?v=at_unmatched",
+                "https://www.youtube.com/watch?v=not_art",
+            },
+        )
+        self.assertEqual(summary["channels_checked"], 1)
+        self.assertEqual(summary["added"], 1)
+        self.assertEqual(summary["unmatched"], 1)
+        self.assertEqual(summary["rejected"], 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM videos WHERE video_id = 'at_unmatched'").fetchone()
+        )
+        self.assertIsNone(
+            self.conn.execute("SELECT 1 FROM rejected_videos WHERE video_id = 'at_unmatched'").fetchone()
+        )
+
+        row = self.conn.execute(
+            "SELECT song_id, video_kind, published_at FROM videos WHERE video_id = 'at_ls'"
+        ).fetchone()
+        self.assertEqual(row["song_id"], 1)
+        self.assertEqual(row["video_kind"], "audio")
+        self.assertEqual(row["published_at"], "2018-12-13T00:00:00Z")
+
+        snap = self.conn.execute(
+            "SELECT views FROM view_snapshots WHERE video_id = 'at_ls'"
+        ).fetchone()
+        self.assertEqual(snap["views"], 145_000_000)
+
+        rejected_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertIn("not_art", rejected_ids)
+        self.assertNotIn("at_ls", rejected_ids)
+
+
+class RecheckRejectedAndCliTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_recheck_rejected_videos_rescues_newly_allowed_and_respects_shared_gate(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK", "wikidata")
+        add_channel(self.conn, "UC_gated", "kpop", "Broadcast TV", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_gated'"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_bp', 'BLACKPINK - ''STAY'' M/V', '2026-01-01')"
+        )
+        add_video(self.conn, "bp_mv", "UC_bp", title="BLACKPINK - 'STAY' M/V", song_id=1)
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) VALUES (?, ?, ?, '2026-01-01')",
+            [
+                ("bp_inki", "UC_bp", "BLACKPINK - 'STAY' 1106 SBS Inkigayo"),
+                ("bp_behind", "UC_bp", "BLACKPINK SBS Inkigayo Behind"),
+                ("bp_short", "UC_bp", "BLACKPINK - 'STAY' Dance Video"),
+                ("sh_bp", "UC_gated", "BLACKPINK - 'STAY' 1106 SBS Inkigayo"),
+                ("sh_other", "UC_gated", "Untracked Act - 'Song' Dance Video"),
+            ],
+        )
+        self.conn.commit()
+
+        fetched_urls = []
+
+        def _fake_fetch(urls, **kwargs):
+            fetched_urls.extend(urls)
+            return {
+                "https://www.youtube.com/watch?v=bp_inki": {
+                    "views": 12_345_678,
+                    "duration": 230,
+                    "release_date": "2016.11.06",
+                    "tags": ["BLACKPINK"],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                },
+                "https://www.youtube.com/watch?v=bp_short": {
+                    "views": 1000,
+                    "duration": 25,
+                    "release_date": "2016.11.06",
+                    "tags": [],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                },
+                "https://www.youtube.com/watch?v=sh_bp": {
+                    "views": 5_000_000,
+                    "duration": 230,
+                    "release_date": "2016.11.06",
+                    "tags": [],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                },
+            }
+
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+
+        self.assertEqual(
+            set(fetched_urls),
+            {
+                "https://www.youtube.com/watch?v=bp_inki",
+                "https://www.youtube.com/watch?v=bp_short",
+                "https://www.youtube.com/watch?v=sh_bp",
+            },
+        )
+        self.assertEqual(summary["rescued"], 2)
+
+        rows = {
+            r["video_id"]: r["song_id"]
+            for r in self.conn.execute("SELECT video_id, song_id FROM videos")
+        }
+        self.assertEqual(rows["bp_inki"], 1)
+        self.assertEqual(rows["sh_bp"], 1)
+        self.assertNotIn("bp_short", rows)
+        self.assertNotIn("bp_behind", rows)
+        self.assertNotIn("sh_other", rows)
+
+        rejected = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        self.assertNotIn("bp_inki", rejected)
+        self.assertNotIn("sh_bp", rejected)
+        self.assertIn("bp_behind", rejected)
+        self.assertIn("bp_short", rejected)
+        self.assertIn("sh_other", rejected)
+
+        snaps = dict(self.conn.execute("SELECT video_id, views FROM view_snapshots"))
+        self.assertEqual(snaps["bp_inki"], 12_345_678)
+        self.assertEqual(snaps["sh_bp"], 5_000_000)
+
+    def test_recheck_rejected_skips_grouping_and_base_allowed_rows_and_rescues_title_rejections(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_bp', 'BLACKPINK - ''STAY'' M/V', '2026-01-01')"
+        )
+        add_video(self.conn, "bp_mv", "UC_bp", title="BLACKPINK - 'STAY' M/V", song_id=1)
+        columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(rejected_videos)")}
+        self.assertIn("reason", columns)
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-01-01', ?)",
+            [
+                ("grp_mv", "UC_bp", "BLACKPINK - 'STAY' M/V", "grouping"),
+                ("grp_new", "UC_bp", "BLACKPINK - 'STAY' Dance Video", "grouping"),
+                ("meta_row", "UC_bp", "BLACKPINK - 'STAY' Dance Video", "metadata"),
+                ("legacy_mv", "UC_bp", "[Making] BLACKPINK 'STAY' MV #1", None),
+                ("legacy_base_ok", "UC_bp", "Storyboards to Final MV", None),
+                ("legacy_title_new", "UC_bp", "BLACKPINK - 'STAY' 1106 SBS Inkigayo", None),
+                ("explicit_title", "UC_bp", "BLACKPINK - 'STAY' Dance Video", "title"),
+            ],
+        )
+        self.conn.commit()
+
+        fetched_urls = []
+
+        def _fake_fetch(urls, **kwargs):
+            fetched_urls.extend(urls)
+            return {
+                url: {
+                    "views": 1_000_000,
+                    "duration": 220,
+                    "release_date": "2016.11.06",
+                    "tags": ["BLACKPINK"],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                }
+                for url in urls
+            }
+
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+
+        self.assertEqual(
+            set(fetched_urls),
+            {
+                "https://www.youtube.com/watch?v=legacy_title_new",
+                "https://www.youtube.com/watch?v=explicit_title",
+            },
+        )
+        self.assertEqual(summary["rescued"], 2)
+        videos = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertIn("legacy_title_new", videos)
+        self.assertIn("explicit_title", videos)
+        for stayed in ("grp_mv", "grp_new", "meta_row", "legacy_mv", "legacy_base_ok"):
+            self.assertNotIn(stayed, videos, stayed)
+        rejected = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+        for stayed in ("grp_mv", "grp_new", "meta_row", "legacy_mv", "legacy_base_ok"):
+            self.assertIn(stayed, rejected, stayed)
+
+    def test_sync_videos_records_title_metadata_and_grouping_rejection_reasons(self):
+        add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK", "wikidata")
+        uploads = [
+            {"video_id": "keep_mv", "title": "BLACKPINK - 'STAY' M/V", "published_at": "2026-01-01T00:00:00Z"},
+            {"video_id": "rej_title", "title": "BLACKPINK - 'STAY' Teaser", "published_at": "2026-01-01T00:00:00Z"},
+            {"video_id": "rej_meta", "title": "BLACKPINK - 'STAY' Dance Video", "published_at": "2026-01-01T00:00:00Z"},
+            {"video_id": "rej_group", "title": "BLACKPINK - 'Talk' M/V", "published_at": "2026-01-01T00:00:00Z"},
+        ]
+        details = {
+            "keep_mv": {"duration": 220, "tags": [], "description": "", "contains_synthetic_media": False},
+            "rej_meta": {"duration": 25, "tags": [], "description": "", "contains_synthetic_media": False},
+            "rej_group": {"duration": 220, "tags": [], "description": "", "contains_synthetic_media": False},
+        }
+        response = '{"groups":[{"existing_id":null,"members":[1]}],"rejected":[2]}'
+        with mock.patch.object(catalog, "get_client"), \
+             mock.patch.object(catalog, "_prefetch_channel_statuses", return_value={"UC_bp": ("pl", 4)}), \
+             mock.patch.object(catalog, "_list_new_uploads", return_value=uploads), \
+             mock.patch.object(catalog, "_fetch_video_details", return_value=details), \
+             mock.patch.object(song_grouping, "call_gemini", return_value=response), \
+             redirect_stdout(io.StringIO()):
+            catalog.sync_videos(channel_ids=["UC_bp"], use_ai=True)
+
+        reasons = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
+        self.assertEqual(
+            reasons,
+            {"rej_title": "title", "rej_meta": "metadata", "rej_group": "grouping"},
+        )
+
+    def test_cli_wires_sync_art_tracks_and_recheck_rejected_subcommands(self):
+        from registry import art_tracks
+
+        with mock.patch("sys.argv", [
+            "run.py", "sync-art-tracks", "--genre", "kpop", "--channel", "UC_a", "--channel", "UC_b",
+        ]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(
+                 art_tracks, "sync_art_tracks",
+                 return_value={"channels_checked": 2, "discovered": 5, "added": 1, "unmatched": 4, "rejected": 0},
+             ) as sync_fn, \
+             redirect_stdout(io.StringIO()) as out:
+            run.main()
+
+        sync_fn.assert_called_once_with("kpop", channel_ids=["UC_a", "UC_b"], use_ai=False)
+        self.assertIn("4 unmatched", out.getvalue())
+        self.assertIn(run._PUSH_REMINDER, out.getvalue())
+
+        with mock.patch("sys.argv", [
+            "run.py", "recheck-rejected", "--genre", "kpop", "--channel", "UC_a", "--ai",
+        ]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(
+                 catalog, "recheck_rejected_videos",
+                 return_value={"channels_checked": 1, "candidates": 2, "rescued": 0},
+             ) as recheck_fn, \
+             redirect_stdout(io.StringIO()) as out2:
+            run.main()
+
+        recheck_fn.assert_called_once_with("kpop", channel_ids=["UC_a"], use_ai=True)
+        self.assertNotIn(run._PUSH_REMINDER, out2.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

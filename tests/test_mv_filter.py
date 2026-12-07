@@ -452,7 +452,6 @@ class BlockedTitleTest(unittest.TestCase):
             ("EVERGLOW - 'SLAY' M/V Performance", "performance"),
             ("포레스텔라(FORESTELLA) - 'Save our lives' M/V Bae Doohoon BEAT Cam (Moonlight/Fixed ver.)", "performance"),
             ("[CHEN-LOG] ‘우리 어떻게 할까요’ MV – Close Up Cam", "performance"),
-            ("VERIVERY - 반할 수밖에 (DIY M/V 상영회 직캠 ver.)", "performance"),
             ("정승환 '언제라도 어디에서라도' M/V Special Video (정승환 Focus) | Jung Seung Hwan 'Whenever Wherever'", "performance"),
             ("Dreamcatcher(드림캐쳐) 'BONVOYAGE (Farewell Ver.)' MV (Lyrics)", "lyric"),
             ("[MV] 차은우(CHAEUNWOO)(ASTRO) _ 'Focus on me' Official Music Video (Lyric ver.)", "lyric"),
@@ -494,6 +493,7 @@ class BlockedTitleTest(unittest.TestCase):
             "쉬는 시간 소울 형들이랑 'HIGH BEAM' MV 보기 | Xtra",
             "14년을 함께한 반려견과 MV 출연  (오래있어줘-조정민X아크)",
             "[OMG MV-번외편] SoYou(소유), Kwon Soonil(권순일), Park Yongin(박용인)(Urban Zakapa) _ The Space Between(틈)",
+            "VERIVERY - 반할 수밖에 (DIY M/V 상영회 직캠 ver.)",
         )
         for title in meta_or_cover:
             with self.subTest(title=title):

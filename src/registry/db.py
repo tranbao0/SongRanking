@@ -47,7 +47,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from shared import config, shutdown
@@ -155,6 +155,8 @@ _MIGRATIONS = [
     _ADD_OPEN_DISTRIBUTOR_FLAG,
     "ALTER TABLE channels ADD COLUMN confirmed_artist_digest TEXT",
     _ADD_ACT_TYPE_COLUMN,
+    "ALTER TABLE videos ADD COLUMN video_kind TEXT",
+    "ALTER TABLE rejected_videos ADD COLUMN reason TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
@@ -377,7 +379,7 @@ def _existing_append_pks(table: str, table_dir: Path) -> set[tuple]:
     scratch = sqlite3.connect(":memory:")
     scratch.row_factory = sqlite3.Row
     try:
-        scratch.executescript(_SCHEMA)
+        _apply_schema(scratch)
         for chunk in sorted(table_dir.glob("*.sql")):
             _load_dump_file(scratch, chunk)
         pk_cols = _PRIMARY_KEYS[table]
@@ -507,15 +509,67 @@ def push_from_local() -> None:
         local.close()
 
 
-def reject_ungrouped_videos(conn: sqlite3.Connection, rows: list[dict], checked_at: str) -> None:
+def upsert_video(
+    conn: sqlite3.Connection,
+    video_id: str,
+    channel_id: str,
+    title: str,
+    url: str,
+    published_at: str,
+    discovered_at: str,
+    *,
+    song_id: int | None = None,
+    tags: str | None = None,
+    video_kind: str | None = None,
+) -> None:
+    """Insert or update one video row, preserving any existing non-null video_kind."""
+    conn.execute(
+        """
+        INSERT INTO videos (
+            video_id, channel_id, title, url, published_at, discovered_at, song_id, tags, video_kind
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id) DO UPDATE SET
+            title = excluded.title,
+            song_id = COALESCE(excluded.song_id, videos.song_id),
+            tags = COALESCE(excluded.tags, videos.tags),
+            video_kind = COALESCE(excluded.video_kind, videos.video_kind)
+        """,
+        (video_id, channel_id, title, url, published_at, discovered_at, song_id, tags, video_kind),
+    )
+
+
+def record_snapshot(
+    conn: sqlite3.Connection,
+    video_id: str,
+    views: int,
+    snapshot_date: str | None = None,
+) -> None:
+    """Record a view_snapshots row idempotently for snapshot_date (defaults to today)."""
+    snap_date = snapshot_date or date.today().isoformat()
+    conn.execute(
+        "INSERT OR IGNORE INTO view_snapshots (video_id, snapshot_date, views) VALUES (?, ?, ?)",
+        (video_id, snap_date, int(views)),
+    )
+
+
+def reject_ungrouped_videos(
+    conn: sqlite3.Connection,
+    rows: list[dict],
+    checked_at: str,
+    *,
+    reason: str | None = None,
+) -> None:
     """Move ungrouped uploads and remove their snapshots in the caller's transaction."""
+    if not rows:
+        return
     conn.executemany(
         """
-        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(video_id) DO NOTHING
         """,
-        [(r["video_id"], r["channel_id"], r["title"], checked_at) for r in rows],
+        [(r["video_id"], r["channel_id"], r["title"], checked_at, r.get("reason", reason)) for r in rows],
     )
     ids = [(r["video_id"],) for r in rows]
     conn.executemany("DELETE FROM view_snapshots WHERE video_id = ?", ids)

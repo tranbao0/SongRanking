@@ -41,7 +41,10 @@ class PipelineGroupingTest(unittest.TestCase):
                 conn.close()
 
     def test_shared_channels_are_explicit_and_excluded_rejections_are_removed(self):
-        self.conn.execute("INSERT INTO rejected_videos VALUES ('r', 'label', 'Teaser', 'today')")
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
+            "VALUES ('r', 'label', 'Teaser', 'today')"
+        )
         with mock.patch.object(db, "get_connection", return_value=self.conn), \
              mock.patch.object(discovery.wikidata, "discover_channels", return_value=[]), \
              mock.patch.object(discovery, "_excluded_channel_ids", return_value={"label"}):
@@ -337,7 +340,10 @@ class PipelineGroupingTest(unittest.TestCase):
                 add_snapshot(conn, "old", "2026-08-04", 10)
                 add_snapshot(conn, "grouped", "2026-11-29", 11)
                 add_snapshot(conn, "new", "2026-11-29", 12)
-                conn.execute("INSERT INTO rejected_videos VALUES ('grouped', 'c', 'Overlap', 'today')")
+                conn.execute(
+                    "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
+                    "VALUES ('grouped', 'c', 'Overlap', 'today')"
+                )
                 conn.commit()
                 hygiene.clean_db(assume_yes=True)
                 self.assertEqual(conn.execute("SELECT title FROM videos WHERE video_id='grouped'").fetchone()[0], "한글")
