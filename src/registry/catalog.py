@@ -401,21 +401,135 @@ def _excluded_artist_index(genre: str):
     return song_grouping.build_artist_index(patterns)
 
 
-def _grouping_context(conn, row, videos, shared_index, artist_channels, own_videos):
+def _credited_artist(
+    titles, anchor_channel_id: str, artist_index, artist_channels, art_track_channels=(),
+) -> str | None:
+    """
+    The other tracked artist a song on an artist channel belongs to: every
+    title that names a performer names the same artist, and that artist's
+    own channels do not include the song's anchor. A solo release uploaded
+    to the group's channel ("MEMBER - 'Song' M/V") resolves to the member.
+    A title that also names an act of the anchor's channel is that act's
+    cover ("OTHER GROUP 'Song' Dance Stage | ANCHOR Performance"), and an
+    Art Track belongs to the artist whose channel hosts it, so a song with
+    either does not resolve to another artist.
+    """
+    performers = {artist_index.match_performer(title, strict=True) for title in titles if title} - {None}
+    if not performers or any(name not in artist_channels for name in performers):
+        return None
+    if len({artist_channels[name][0] for name in performers}) != 1:
+        return None
+    artist = min(performers)
+    homes = artist_channels[artist]
+    if anchor_channel_id in homes:
+        return None
+    if any(channel_id not in homes for channel_id in art_track_channels):
+        return None
+    anchor_names = {
+        name for name, name_homes in artist_channels.items()
+        if anchor_channel_id in name_homes
+        and not any(song_grouping.artist_pattern(name).search(performer) for performer in performers)
+    }
+    if any(artist_index.mentioned(title, anchor_names) for title in titles if title):
+        return None
+    return artist
+
+
+def _credited_song_videos(conn, genre: str, artist_index, artist_channels) -> list[tuple[str, object]]:
+    """(artist, video) for each video of a song on an artist channel that credits another tracked artist."""
+    rows = conn.execute(
+        """
+        SELECT v.video_id, v.title, v.url, v.published_at, v.discovered_at, v.song_id,
+               v.channel_id, v.video_kind, s.channel_id AS song_channel_id, s.canonical_title
+        FROM songs s
+        JOIN channels c ON c.channel_id = s.channel_id
+        JOIN videos v ON v.song_id = s.song_id
+        WHERE c.genre = ? AND c.is_shared = 0 AND c.source != 'manual_video'
+        """,
+        (genre,),
+    ).fetchall()
+    by_song: dict[int, list] = {}
+    for row in rows:
+        by_song.setdefault(row["song_id"], []).append(row)
+    credited = []
+    for members in by_song.values():
+        artist = _credited_artist(
+            [members[0]["canonical_title"], *(m["title"] for m in members)],
+            members[0]["song_channel_id"], artist_index, artist_channels,
+            [m["channel_id"] for m in members if m["video_kind"] == "audio"],
+        )
+        if artist is not None:
+            credited.extend((artist, m) for m in members)
+    return credited
+
+
+def _grouping_context(conn, row, videos, artist_index, artist_channels, own_videos):
+    """
+    Split `videos` into batches, each with the existing videos it is matched
+    against, and return them with the number of other channels checked and
+    the channel new songs anchor to. On a shared channel one batch sees this
+    channel's videos and the channels of every artist its titles mention. On
+    an artist channel each title is matched only within one artist: the
+    tracked artist it credits, else this channel's artist. That artist's
+    batch sees the songs of that artist on this channel, on its home
+    channels, and on other artist channels that credit it, and never
+    another artist's song, so a member's solo song on the group's channel
+    and on the member's own channel stays one song while another artist's
+    same-titled song or cover stays apart. A song that holds uploads of
+    this channel also belongs to every artist whose batch one of those
+    uploads would join as a new upload, so the next upload of that song
+    always reaches it.
+    """
     channel_id = row["channel_id"]
     home_ids = artist_channels.get(normalize_text(row["display_name"]).strip(), []) if not row["is_shared"] else []
     if channel_id not in home_ids:
         home_ids = []
-    related = set(home_ids)
-    if shared_index:
+    host = home_ids[0] if home_ids else channel_id
+    homes_by_owner = {homes[0]: homes for homes in artist_channels.values()}
+    by_credit = artist_index and not row["is_shared"]
+
+    def upload_owner(title, video_kind):
+        artist = _credited_artist(
+            [title], channel_id, artist_index, artist_channels,
+            [channel_id] if video_kind == "audio" else (),
+        ) if by_credit else None
+        return artist_channels[artist][0] if artist is not None else host
+
+    batches: dict[str, list] = {}
+    for video in videos:
+        batches.setdefault(upload_owner(video["title"], video.get("video_kind")), []).append(video)
+    mentioned = set()
+    if row["is_shared"]:
         for video in videos:
-            related.update(artist_channels.get(shared_index.match(video["title"]), []))
-    related.discard(channel_id)
-    existing = {video["video_id"]: video for video in own_videos}
-    for related_id in sorted(related):
-        for video in _existing_videos(conn, related_id):
-            existing.setdefault(video["video_id"], video)
-    return list(existing.values()), len(related), home_ids[0] if home_ids else channel_id
+            mentioned.update(artist_channels.get(artist_index.match(video["title"]), []))
+    credited = _credited_song_videos(conn, row["genre"], artist_index, artist_channels) if by_credit and videos else []
+    credit_owner = {video["video_id"]: artist_channels[artist][0] for artist, video in credited}
+    channel_owner = {channel: homes[0] for homes in artist_channels.values() for channel in homes}
+    upload_owners: dict[int, set] = {}
+    if by_credit and videos:
+        for video in conn.execute(
+            "SELECT title, song_id, video_kind FROM videos WHERE channel_id = ? AND song_id IS NOT NULL",
+            (channel_id,),
+        ):
+            upload_owners.setdefault(video["song_id"], set()).add(upload_owner(video["title"], video["video_kind"]))
+
+    result = []
+    checked = set()
+    for owner, batch in batches.items():
+        related = (set(homes_by_owner.get(owner, home_ids)) | mentioned) - {channel_id}
+        checked |= related
+        pool = list(own_videos)
+        for related_id in sorted(related):
+            pool.extend(_existing_videos(conn, related_id))
+        pool.extend(video for _, video in credited)
+        existing = {}
+        for video in pool:
+            song_channel = video["song_channel_id"]
+            song_owner = credit_owner.get(video["video_id"], channel_owner.get(song_channel, host))
+            if not by_credit or song_owner == owner or owner in upload_owners.get(video["song_id"], ()):
+                existing.setdefault(video["video_id"], video)
+        result.append((batch, list(existing.values())))
+    return result, len(checked), host
 
 
 def _prefilter_uploads(
@@ -870,18 +984,21 @@ def _sync_channel(
             for v in new_mvs
         ]
 
-        existing, related_count, primary = _grouping_context(
-            conn, row, new_video_dicts, shared_index, artist_channels, existing,
+        batches, related_count, primary = _grouping_context(
+            conn, row, new_video_dicts, artist_index_by_genre.get(row["genre"], no_artist_index),
+            artist_channels, existing,
         )
         if new_video_dicts:
             extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
             print(f"    grouping {len(new_video_dicts)} new video(s) into songs...{extra}")
         ai_rejected: set[str] = set()
-        song_map = song_grouping.group_channel_videos(
-            conn, channel_id, existing, new_video_dicts,
-            artist_patterns=shared_index, artist_home_channels=artist_channels,
-            rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
-        )
+        song_map: dict[str, int] = {}
+        for batch, existing in batches:
+            song_map.update(song_grouping.group_channel_videos(
+                conn, channel_id, existing, batch,
+                artist_patterns=shared_index, artist_home_channels=artist_channels,
+                rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+            ))
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
@@ -1197,15 +1314,16 @@ def recheck_rejected_videos(
             ai_rejected: set[str] = set()
             song_map: dict[str, int] = {}
             if new_video_dicts:
-                existing, _, primary = _grouping_context(
-                    conn, row, new_video_dicts, shared_index, artist_channels,
+                batches, _, primary = _grouping_context(
+                    conn, row, new_video_dicts, genre_artist_index, artist_channels,
                     _existing_videos(conn, channel_id),
                 )
-                song_map = song_grouping.group_channel_videos(
-                    conn, channel_id, existing, new_video_dicts,
-                    artist_patterns=shared_index, artist_home_channels=artist_channels,
-                    rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
-                )
+                for batch, existing in batches:
+                    song_map.update(song_grouping.group_channel_videos(
+                        conn, channel_id, existing, batch,
+                        artist_patterns=shared_index, artist_home_channels=artist_channels,
+                        rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+                    ))
 
             upserted, _, _ = _upsert_grouped_uploads(
                 conn, channel_id, new_video_dicts, song_map, ai_rejected, metadata_rejected,

@@ -685,6 +685,14 @@ def _normalize_feat_credit(parts: list[str]) -> str | None:
     return cleaned or None
 
 
+_LISTED_SONG_BEFORE_RE = re.compile(r"\s[-–\u2014]\s+[^,]+,\s*$")
+
+
+def _follows_listed_song(text: str, start: int) -> bool:
+    # "ARTIST - INTRO, 'Song'" lists two songs; a comma after the quote fails _QUOTED_SONG_AFTER_RE.
+    return bool(_LISTED_SONG_BEFORE_RE.search(text[:start]))
+
+
 def _is_valid_quoted_song_framing(text: str, start: int, end: int) -> bool:
     paren_depth = 0
     bracket_depth = 0
@@ -702,7 +710,7 @@ def _is_valid_quoted_song_framing(text: str, start: int, end: int) -> bool:
 
     before = text[:start].strip()
     after = text[end:].strip()
-    if _PROMO_QUOTE_BEFORE_RE.search(before):
+    if _PROMO_QUOTE_BEFORE_RE.search(before) or _follows_listed_song(text, start):
         return False
     if _NON_SONG_QUOTE_CONTEXT_RE.search(before) or _NON_SONG_QUOTE_CONTEXT_RE.search(after):
         return False
@@ -1308,6 +1316,14 @@ def _unit_candidate_forms(unit: str) -> list[str]:
     return forms
 
 
+def _strict_unit_forms(unit: str) -> list[str]:
+    # A quoted form is a song title, and a form with an unclosed parenthesis is a cut fragment.
+    return [
+        form for form in _unit_candidate_forms(unit)
+        if form[0] not in "'‘’\"“”" and form.count("(") == form.count(")")
+    ]
+
+
 def _split_at_matches(text: str, matches: list[re.Match]) -> list[str]:
     parts: list[str] = []
     start = 0
@@ -1450,7 +1466,7 @@ class _ArtistIndex:
         resolved_terms = getattr(patterns, "match_terms", None) if match_terms is None else match_terms
         self._match_terms = dict(resolved_terms or {})
         self._any_memo: dict[str, str | None] = {}
-        self._performer_memo: dict[str, str | None] = {}
+        self._performer_memo: dict[str | tuple[str, bool], str | None] = {}
         self._tracked_space: dict[str, str] = {}
         self._tracked_compact: dict[str, str] = {}
         self._alias_space: dict[str, str] = {}
@@ -1502,14 +1518,14 @@ class _ArtistIndex:
         """False for the no-confirmed-artists case, so `if artist_patterns:` still reads naturally."""
         return bool(self._patterns)
 
-    def _match_whole_form(self, form: str) -> tuple[bool, str] | None:
+    def _match_whole_form(self, form: str, strict: bool = False) -> tuple[bool, str] | None:
         sk = _space_key(form)
         if sk in self._tracked_space:
             return False, self._tracked_space[sk]
         ck = _compact_key(form)
         if ck in self._tracked_compact:
             return False, self._tracked_compact[ck]
-        if "-" in form:
+        if "-" in form and not strict:
             head, tail = form.split("-", 1)
             head = head.strip()
             if len(head) >= 3 and tail and _SUBUNIT_SUFFIX_RE.match("-" + tail):
@@ -1542,7 +1558,7 @@ class _ArtistIndex:
                     best_alias = (True, name)
         return best_alias
 
-    def _match_slot(self, slot: str) -> tuple[bool, str] | None:
+    def _match_slot(self, slot: str, strict: bool = False) -> tuple[bool, str] | None:
         best_alias = None
         for candidate in (
             slot,
@@ -1551,8 +1567,8 @@ class _ArtistIndex:
         ):
             if not candidate:
                 continue
-            for form in _unit_candidate_forms(candidate):
-                hit = self._match_whole_form(form)
+            for form in _strict_unit_forms(candidate) if strict else _unit_candidate_forms(candidate):
+                hit = self._match_whole_form(form, strict)
                 if hit is None:
                     continue
                 is_alias, name = hit
@@ -1614,13 +1630,18 @@ class _ArtistIndex:
         self._any_memo[title] = result
         return result
 
-    def match_performer(self, title: str) -> str | None:
-        """Confirmed main performer when the title's performer slot as a whole names that act."""
+    def match_performer(self, title: str, strict: bool = False) -> str | None:
+        """
+        Confirmed main performer when the title's performer slot as a whole
+        names that act. A strict match skips the parent act of a sub-unit
+        ("GROUP-D&E") and quoted or cut-off forms.
+        """
         if not self._patterns:
             return None
         title = normalize_text(title)
+        memo_key = (title, True) if strict else title
         try:
-            return self._performer_memo[title]
+            return self._performer_memo[memo_key]
         except KeyError:
             pass
         primary, secondary = _extract_performer_slots(title)
@@ -1628,7 +1649,7 @@ class _ArtistIndex:
         best_alias = None
         for slots in (primary, secondary):
             for slot in slots:
-                hit = self._match_slot(slot)
+                hit = self._match_slot(slot, strict)
                 if hit is None:
                     continue
                 is_alias, name = hit
@@ -1641,8 +1662,20 @@ class _ArtistIndex:
                 break
         if result is None:
             result = best_alias
-        self._performer_memo[title] = result
+        self._performer_memo[memo_key] = result
         return result
+
+    def mentioned(self, title: str, names) -> set[str]:
+        """Which of `names` the title names anywhere outside its quoted song titles."""
+        title = normalize_text(title)
+        quotes = _find_quoted_song_spans(title)
+        return {
+            name for name, pattern in self._regex_patterns
+            if name in names and any(
+                not any(start <= hit.start() and hit.end() <= end for start, end, _ in quotes)
+                for hit in pattern.finditer(title)
+            )
+        }
 
 
 def build_artist_index(patterns, aliases=None) -> _ArtistIndex:
@@ -2193,7 +2226,7 @@ def _match_bare_art_tracks(
             if len(spans) == 1:
                 span_base, _ = _strip_feat_credits(spans[0][2])
                 quoted_key = _finalize_title_key(span_base)
-                if len(quoted_key) >= 2:
+                if len(quoted_key) >= 2 and not _follows_listed_song(raw_title, spans[0][0]):
                     song_keys.add(quoted_key)
             elif norm_no_feat and not any(name in norm_no_feat for name in norm_artist_names):
                 song_keys.add(norm_no_feat)
@@ -2439,12 +2472,33 @@ def group_channel_videos(
             and any(_row_get(v, "video_kind") == "audio" for v in unresolved)
         ):
             channel_scope = scope_for_video(unresolved[0], is_new=True)
-            art_matches = _match_bare_art_tracks(
-                unresolved,
-                known_existing,
-                artist_names_for_scope(channel_scope),
-                existing_feats,
-            )
+            # Each pass also matches against the Art Tracks earlier passes
+            # placed, so one sync places what a rerun would.
+            art_matches: dict[str, int] = {}
+            while True:
+                remaining = [v for v in unresolved if v["video_id"] not in art_matches]
+                found = _match_bare_art_tracks(
+                    remaining,
+                    known_existing + [
+                        (v, art_matches[v["video_id"]], True)
+                        for v in unresolved if v["video_id"] in art_matches
+                    ],
+                    artist_names_for_scope(channel_scope),
+                    existing_feats,
+                )
+                for v in remaining:
+                    if v["video_id"] in found:
+                        mkey = _match_key(v["title"], artist_index)
+                        if mkey is not None:
+                            existing_by_key.setdefault(mkey, found[v["video_id"]])
+                for v in remaining:
+                    if v["video_id"] not in found:
+                        song_id = _tier1_match(v, artist_index, existing_by_key, existing_plain_sids)
+                        if song_id is not None:
+                            found[v["video_id"]] = song_id
+                if not found:
+                    break
+                art_matches.update(found)
             if art_matches:
                 video_song_map.update(art_matches)
                 unresolved = [v for v in unresolved if v["video_id"] not in art_matches]

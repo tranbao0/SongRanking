@@ -84,25 +84,29 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
                     conn, row["genre"], channel_id, new_video_dicts,
                     shared_index, artist_channels, _existing_videos(conn, channel_id),
                 )
+                batches = [(new_video_dicts, existing)]
                 primary = channel_id
             else:
                 shared_index = (
                     artist_index_by_genre.get(row["genre"], no_artist_index)
                     if row["is_shared"] else no_artist_index
                 )
-                existing, related_count, primary = _grouping_context(
-                    conn, row, new_video_dicts, shared_index, artist_channels,
+                batches, related_count, primary = _grouping_context(
+                    conn, row, new_video_dicts, artist_index_by_genre.get(row["genre"], no_artist_index),
+                    artist_channels,
                     _existing_videos(conn, channel_id),
                 )
             extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
             print(f"  {progress} {channel_id}: grouping {len(new_video_dicts)} video(s)...{extra}")
             ai_rejected: set[str] = set()
-            song_map = song_grouping.group_channel_videos(
-                conn, channel_id, existing, new_video_dicts,
-                artist_patterns=shared_index, artist_home_channels=artist_channels,
-                use_ai=use_ai, rejected_out=ai_rejected, primary_channel_id=primary,
-                video_anchor_channels=video_anchors, extra_candidate_channels=extra_candidates,
-            )
+            song_map: dict[str, int] = {}
+            for batch, existing in batches:
+                song_map.update(song_grouping.group_channel_videos(
+                    conn, channel_id, existing, batch,
+                    artist_patterns=shared_index, artist_home_channels=artist_channels,
+                    use_ai=use_ai, rejected_out=ai_rejected, primary_channel_id=primary,
+                    video_anchor_channels=video_anchors, extra_candidate_channels=extra_candidates,
+                ))
             if song_map:
                 conn.executemany(
                     "UPDATE videos SET song_id = :song_id WHERE video_id = :video_id",
