@@ -52,6 +52,111 @@ _MONTH_TITLE_ABBR = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
+_MONTH_TITLE_FULL = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+_GENRE_LABELS = {
+    "kpop": "K-pop",
+    "jpop": "J-pop",
+}
+
+
+def _build_ranked_description_intro(
+    genre_label: str,
+    *,
+    metric: str,
+    window_days: int | None = None,
+    published_within_days: int | None = None,
+) -> str:
+    if published_within_days is None:
+        scope = f"{genre_label} songs"
+    elif (
+        isinstance(published_within_days, int)
+        and not isinstance(published_within_days, bool)
+        and published_within_days > 0
+    ):
+        day_word = "day" if published_within_days == 1 else "days"
+        scope = f"{genre_label} songs released in the last {published_within_days} {day_word}"
+    else:
+        return ""
+
+    if metric == "cumulative":
+        return (
+            f"This chart ranks {scope} by total YouTube views across all official uploads "
+            "for each track. Each song's total combines its official music video, performance "
+            "video, dance practice, live clip, lyric video, and official audio from artist and "
+            "label channels. Official collaborations with international artists count when a "
+            f"{genre_label} artist is credited on the track."
+        )
+    if (
+        metric == "gained"
+        and isinstance(window_days, int)
+        and not isinstance(window_days, bool)
+        and window_days > 0
+    ):
+        day_word = "day" if window_days == 1 else "days"
+        return (
+            f"This chart ranks {scope} by YouTube views gained over the last {window_days} "
+            f"{day_word} across all official uploads for each track. Each song's count combines "
+            "its official music video, performance video, dance practice, live clip, lyric "
+            "video, and official audio from artist and label channels. Official collaborations "
+            f"with international artists count when a {genre_label} artist is credited on the track."
+        )
+    return ""
+
+
+RANKED_DESCRIPTION_INTRO = _build_ranked_description_intro("K-pop", metric="cumulative")
+
+
+def default_chart_title(
+    chart_name: str | None,
+    *,
+    active_count: int = 0,
+    target_date: date | str | None = None,
+) -> str | None:
+    """Return the default upload title for a chart when none is supplied."""
+    name = (chart_name or "").strip().lower()
+    if name == "kpop_alltime":
+        day = charts.parse_target_date(target_date)
+        month_year = f"{_MONTH_TITLE_FULL[day.month - 1]} {day.year}"
+        top_n = active_count if active_count > 0 else 200
+        return f"The ACTUAL Top {top_n} Most Viewed K-Pop Songs of All Time ({month_year})"
+    return None
+
+
+def default_chart_description_intro(
+    chart_name: str | None,
+    definition: dict | None = None,
+) -> str:
+    """Return the default opening description blurb when a ranked chart matches known rules."""
+    if definition is None:
+        name = (chart_name or "").strip().lower()
+        if not name:
+            return ""
+        definition = _load_charts_map(config.CHARTS_FILE).get(name)
+        if definition is None:
+            return ""
+
+    ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
+    if not ranked:
+        return ""
+    if definition.get("target_date_only") or definition.get("latest_release_date_only"):
+        return ""
+
+    genre_key = str(definition.get("genre") or "").strip().lower()
+    genre_label = _GENRE_LABELS.get(genre_key)
+    if not genre_label:
+        return ""
+
+    metric = str(definition.get("metric") or "").strip().lower()
+    return _build_ranked_description_intro(
+        genre_label,
+        metric=metric,
+        window_days=definition.get("window_days"),
+        published_within_days=definition.get("published_within_days"),
+    )
 
 
 def format_empty_release_date(target_date: date | str | None = None) -> str:
@@ -729,7 +834,7 @@ def build_tracklist_lines(
             label = artist or song_title
 
         if effective_ranked:
-            line = f"{ts} #{rank_num} {label}" if label else f"{ts} #{rank_num}"
+            line = f"{ts} {rank_num}. {label}" if label else f"{ts} {rank_num}."
         else:
             line = f"{ts} {label}" if label else ts
         link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
@@ -737,6 +842,19 @@ def build_tracklist_lines(
         cursor += max(0.0, clip_len - effective_overlap)
 
     return lines
+
+
+def _compact_ranked_tracklist_lines(
+    tracklist_lines: list[tuple[str, str | None]],
+) -> list[tuple[str, str | None]] | None:
+    """Shorten `ts <rank>. Artist - Title` lines to `ts <rank>.` when all entries are ranked."""
+    compact: list[tuple[str, str | None]] = []
+    for chapter, _ in tracklist_lines:
+        parts = chapter.split(" ", 2)
+        if len(parts) < 2 or not (parts[1].endswith(".") and parts[1][:-1].isdigit()):
+            return None
+        compact.append((f"{parts[0]} {parts[1]}", None))
+    return compact
 
 
 def compose_description(
@@ -753,33 +871,45 @@ def compose_description(
     if not tracklist_lines:
         return base_desc, 0, 0, 0
 
-    chapter_count = 0
-    separator_bytes = 2 if base_desc else 0
-    for chapter, _ in tracklist_lines:
-        chapter_bytes = separator_bytes + len(chapter.encode("utf-8"))
-        if chapter_bytes > remaining_bytes:
-            break
-        remaining_bytes -= chapter_bytes
-        chapter_count += 1
-        separator_bytes = 1
+    def _fit_lines(entries: list[tuple[str, str | None]]) -> tuple[str, int, int, int]:
+        rem = remaining_bytes
+        count = 0
+        sep = 2 if base_desc else 0
+        for chapter, _ in entries:
+            c_bytes = sep + len(chapter.encode("utf-8"))
+            if c_bytes > rem:
+                break
+            rem -= c_bytes
+            count += 1
+            sep = 1
 
-    truncated_chapters = len(tracklist_lines) - chapter_count
-    omitted_links = sum(link is not None for _, link in tracklist_lines)
-    lines = []
-    keep_links = truncated_chapters == 0
-    for chapter, link in tracklist_lines[:chapter_count]:
-        lines.append(chapter)
-        if keep_links and link is not None:
-            link_bytes = 1 + len(link.encode("utf-8"))
-            if link_bytes <= remaining_bytes:
-                lines.append(link)
-                remaining_bytes -= link_bytes
-                omitted_links -= 1
-            else:
-                keep_links = False
+        dropped_chapters = len(entries) - count
+        dropped_links = sum(link is not None for _, link in entries)
+        out_lines = []
+        keep_links = dropped_chapters == 0
+        for chapter, link in entries[:count]:
+            out_lines.append(chapter)
+            if keep_links and link is not None:
+                l_bytes = 1 + len(link.encode("utf-8"))
+                if l_bytes <= rem:
+                    out_lines.append(link)
+                    rem -= l_bytes
+                    dropped_links -= 1
+                else:
+                    keep_links = False
 
-    tracklist = "\n".join(lines)
-    final_desc = f"{base_desc}\n\n{tracklist}" if base_desc and lines else base_desc or tracklist
+        tracklist = "\n".join(out_lines)
+        final_text = f"{base_desc}\n\n{tracklist}" if base_desc and out_lines else base_desc or tracklist
+        return final_text, count, dropped_chapters, dropped_links
+
+    final_desc, chapter_count, truncated_chapters, omitted_links = _fit_lines(tracklist_lines)
+    has_links = any(link is not None for _, link in tracklist_lines)
+    if truncated_chapters > 0 and not has_links:
+        compact_entries = _compact_ranked_tracklist_lines(tracklist_lines)
+        if compact_entries is not None:
+            compact_desc, compact_count, compact_trunc, compact_omitted = _fit_lines(compact_entries)
+            if compact_count > chapter_count:
+                return compact_desc, compact_count, compact_trunc, compact_omitted
     return final_desc, chapter_count, truncated_chapters, omitted_links
 
 
@@ -799,7 +929,7 @@ def build_video_body(
     video_path: str | Path | None = None,
     intro_duration: float | None = None,
 ) -> tuple[dict, dict]:
-    _, definition = _resolve_chart_entry(tracklist_csv, chart_name)
+    resolved_chart_name, definition = _resolve_chart_entry(tracklist_csv, chart_name)
     target_day = charts.resolve_chart_target_date(
         definition or {}, target_date, allow_incomplete_date=allow_incomplete_date,
     )
@@ -827,6 +957,22 @@ def build_video_body(
             resolved_title = default_title
         if not resolved_description.strip():
             resolved_description = default_description
+    else:
+        if resolved_title is None or not str(resolved_title).strip():
+            inferred_title = default_chart_title(
+                resolved_chart_name or chart_name,
+                active_count=len(tracklist_lines or ()),
+                target_date=target_day,
+            )
+            if inferred_title:
+                resolved_title = inferred_title
+        if not resolved_description.strip() and tracklist_lines:
+            inferred_intro = default_chart_description_intro(
+                resolved_chart_name or chart_name,
+                definition,
+            )
+            if inferred_intro:
+                resolved_description = inferred_intro
 
     clean_title = validate_title(resolved_title or "")
     clean_tags = parse_tags(tags)

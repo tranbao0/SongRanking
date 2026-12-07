@@ -314,6 +314,31 @@ class BadgeSmoothingTest(unittest.TestCase):
         crop = img.crop((bx, by, bx + box, by + box))
         self.assertIsNone(crop.getbbox())
 
+    def test_ranked_row2_stats_stay_clear_of_badge_box_across_large_counts(self):
+        import copy
+
+        style = copy.deepcopy(overlay.load_style())
+        style["bar"]["opacity"] = 0.0
+        box, bx, by = overlay.badge_geometry(style)
+        cases = [
+            dict(rank=1, title="GANGNAM STYLE", artist="PSY", peak=1, months_on_chart=173,
+                 views=5_900_000_000, views_gained=12_345_678),
+            dict(rank=200, title="A" * 200, artist="BABYMONSTER", peak=200, months_on_chart=200,
+                 views=99_999_999_999, views_gained=99_999_999),
+        ]
+        for case in cases:
+            with self.subTest(views=case["views"], views_gained=case["views_gained"]):
+                img_without = overlay.build_overlay_image(
+                    style, release_date="2024.05.13", entry_type="highest_jump",
+                    rank_change="↑3", include_badge=False, **case,
+                )
+                img_with = overlay.build_overlay_image(
+                    style, release_date="2024.05.13", entry_type="highest_jump",
+                    rank_change="↑3", include_badge=True, **case,
+                )
+                self.assertIsNone(img_without.crop((bx, by, bx + box, by + box)).getbbox())
+                self.assertIsNotNone(img_with.crop((bx, by, bx + box, by + box)).getbbox())
+
     def test_bar_left_spine_and_top_rail_render_cleanly(self):
         style = overlay.load_style()
         img = overlay.build_overlay_image(

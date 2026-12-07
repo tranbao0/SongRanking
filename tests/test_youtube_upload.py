@@ -815,9 +815,9 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
             # Order: rank 3 (0:00, len 15 -> +14.4), rank 2 (0:14, len 10 -> +9.4 = 23.8), rank 1 (0:23).
             self.assertEqual(ranked_lines, [
-                ("0:00 #3 Opening Act - Default Window", None),
-                ("0:14 #2 Short Clip", None),
-                ("0:23 #1 Lead ) Artist - Top (Song) Line2", None),
+                ("0:00 3. Opening Act - Default Window", None),
+                ("0:14 2. Short Clip", None),
+                ("0:23 1. Lead ) Artist - Top (Song) Line2", None),
             ])
 
             unranked_lines = youtube_upload.build_tracklist_lines(
@@ -882,9 +882,9 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
             # Forward order: rank 1 (0:00, len 15 -> +14.4), rank 2 (0:14, len 10 -> +9.4 = 23.8), rank 3 (0:23).
             self.assertEqual(lines, [
-                ("0:00 #1 Artist One - First Song", None),
-                ("0:14 #2 Artist Two - Second Song", None),
-                ("0:23 #3 Artist Three - Third Song", None),
+                ("0:00 1. Artist One - First Song", None),
+                ("0:14 2. Artist Two - Second Song", None),
+                ("0:23 3. Artist Three - Third Song", None),
             ])
 
             explicit_reverse = youtube_upload.build_tracklist_lines(
@@ -895,7 +895,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 style_file=style_file,
                 charts_dir=charts_dir,
             )
-            self.assertEqual(explicit_reverse[0], ("0:00 #3 Artist Three - Third Song", None))
+            self.assertEqual(explicit_reverse[0], ("0:00 3. Artist Three - Third Song", None))
 
             with self.assertRaises(ValueError):
                 youtube_upload.build_tracklist_lines(csv_path, playback_order="sideways")
@@ -979,7 +979,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     )
                     self.assertEqual(
                         body["snippet"]["description"].encode("utf-8"),
-                        b"Top songs.\n\n0:00 #2 Artist B - Song Two\n0:14 #1 Artist A - Song One",
+                        b"Top songs.\n\n0:00 2. Artist B - Song Two\n0:14 1. Artist A - Song One",
                     )
 
     def test_release_description_normalizes_links_and_skips_invalid_urls(self):
@@ -1082,8 +1082,8 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            first_chapter = "0:00 #120 Artist - 노래 120"
-            second_chapter = "0:14 #119 Artist - 노래 119"
+            first_chapter = "0:00 120. Artist - 노래 120"
+            second_chapter = "0:14 119. Artist - 노래 119"
             boundary = f"\n\n{first_chapter}\n{second_chapter}"
             base = "a" * (5000 - len(boundary.encode("utf-8")))
             body, info = youtube_upload.build_video_body(

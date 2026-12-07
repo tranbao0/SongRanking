@@ -178,7 +178,7 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
     return enriched
 
 
-def determine_badges(songs):
+def determine_badges(songs, history=None):
     """
     Assign _entry_type and finalise peak for each song.
 
@@ -186,8 +186,8 @@ def determine_badges(songs):
       highest_jump     - biggest positive rank improvement (needs last_rank)
       highest_increase - biggest views_gained (needs last_views); excludes best_jump
       re_entry         - has last_views but no last_rank (dropped off, now back)
-      new_entry        - no last_views (never charted before)
-      ""               - continuously charted, no special distinction
+      new_entry        - no last_views on an established chart within its prior rank range
+      ""               - continuously charted, debut run, or expanded-range slot
     """
     # Finalise peak: best (lowest-numbered) rank seen across all runs
     for song in songs:
@@ -197,6 +197,18 @@ def determine_badges(songs):
             song["peak"] = str(min(new_rank, int(hist_peak_str)))
         else:
             song["peak"] = song["rank"]
+
+    prior_rows = list(history.values()) if history is not None else songs
+    prior_ranks = [
+        int(raw)
+        for row in prior_rows
+        if (raw := str(row.get("last_rank") or "").strip()).isdigit()
+    ]
+    has_prior_chart = any(
+        str(row.get("last_views") or "").strip() or str(row.get("last_rank") or "").strip()
+        for row in prior_rows
+    )
+    prev_max_rank = max(prior_ranks) if prior_ranks else 0
 
     def rank_jump(s):
         raw = s.get("last_rank", "").strip()
@@ -215,6 +227,7 @@ def determine_badges(songs):
     for song in songs:
         last_views = song.get("last_views", "").strip()
         last_rank  = song.get("last_rank",  "").strip()
+        new_rank   = int(song["rank"])
 
         if song is best_jump:
             song["_entry_type"] = "highest_jump"
@@ -223,7 +236,11 @@ def determine_badges(songs):
         elif last_views and not last_rank:
             song["_entry_type"] = "re_entry"
         elif not last_views:
-            song["_entry_type"] = "new_entry"
+            # Suppress new_entry on debut charts and on newly expanded tail ranks.
+            if not has_prior_chart or (prev_max_rank > 0 and new_rank > prev_max_rank):
+                song["_entry_type"] = ""
+            else:
+                song["_entry_type"] = "new_entry"
         else:
             song["_entry_type"] = ""
 

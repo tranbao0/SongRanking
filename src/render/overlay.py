@@ -178,6 +178,87 @@ def _text_w(draw, font, text):
     return _measure(draw, font, text)[2]
 
 
+def _cap_center_y(draw, font, center_y, ref_text="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"):
+    """Return draw y (for top-left text drawing) centering fixed cap-height ink on `center_y`."""
+    _, ref_t, _, ref_h = _measure(draw, font, ref_text)
+    return center_y - ref_h / 2.0 - ref_t
+
+
+def _draw_fixed_centered_text(draw, x, center_y, text, font, fill, *, ref_text="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"):
+    """Draw `text` with left ink at `x` and vertical position locked to `font`'s cap center."""
+    text = normalize_text(text)
+    l, _, w, _ = _measure(draw, font, text)
+    y = _cap_center_y(draw, font, center_y, ref_text=ref_text)
+    draw.text((x - l, y), text, font=font, fill=fill)
+    return w
+
+
+def _fixed_rank_panel_metrics(draw, font_path, r_cfg, rc_cfg, d_cfg):
+    """Return fixed horizontal metrics for the ranked bar left panel so the divider never shifts."""
+    rank_font = _font(font_path, r_cfg["fontsize"])
+    max_rank_w = max(_text_w(draw, rank_font, f"{dig * 3}.") for dig in "0123456789")
+    max_rc_w = max(
+        _render_rank_change_mark(font_path, rc_cfg, "up", f"{dig * 2}", scale=1).width
+        for dig in "0123456789"
+    )
+    return max_rank_w, max_rc_w
+
+
+def _fixed_stat_value_width(draw, font, key):
+    """Return fixed tabular value column width for bounded Row 2 stats so labels never jump."""
+    if key == "released":
+        return max(_text_w(draw, font, f"{d * 4}.{d * 2}.{d * 2}") for d in "0123456789")
+    if key in ("peak", "months"):
+        return max(_text_w(draw, font, f"{d * 3}") for d in "0123456789")
+    return 0
+
+
+def _baseline_right_extent(draw, font, text):
+    """Return rightmost horizontal extent of `text` drawn with `anchor="ls"`."""
+    text = normalize_text(text)
+    adv = draw.textlength(text, font=font)
+    ink_r = draw.textbbox((0, 0), text, font=font, anchor="ls")[2]
+    return max(adv, float(ink_r))
+
+
+def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ranked=True):
+    """
+    Return fixed `(fontsize, group_gap, value_gap)` for landscape Row 2 so
+    tabular stat columns and worst-case views + delta fit within `max_width`
+    consistently across songs.
+    """
+    base_fs = int(st_cfg["fontsize"])
+    base_gg = float(st_cfg["group_gap"])
+    base_vg = float(st_cfg["value_gap"])
+    min_fs = max(14, int(round(base_fs * 0.55)))
+
+    def _ref_row_width(fs, gg, vg):
+        font = _font(font_path, fs)
+        total = 0.0
+        for idx, item in enumerate(stat_items):
+            key = item["key"]
+            total += draw.textlength(normalize_text(item["label"]), font=font) + vg
+            if key == "views" and ranked:
+                total += max(
+                    _baseline_right_extent(draw, font, f"{d},{d * 3},{d * 3},{d * 3} (+{d * 2},{d * 3},{d * 3})")
+                    for d in "0123456789"
+                )
+            else:
+                total += _fixed_stat_value_width(draw, font, key)
+            if idx < len(stat_items) - 1:
+                total += gg
+        return total
+
+    for fs in range(base_fs, min_fs - 1, -1):
+        scale = fs / base_fs
+        gg = base_gg * scale
+        vg = base_vg * scale
+        if _ref_row_width(fs, gg, vg) <= max_width:
+            return fs, gg, vg
+    scale = min_fs / base_fs
+    return min_fs, base_gg * scale, base_vg * scale
+
+
 def _draw_baseline(draw, x, baseline_y, text, font, fill):
     """
     Draw `text` with its left edge at x and its baseline at baseline_y, then
@@ -1117,12 +1198,14 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     cy = hh / 2.0
     cursor_x = float(margin_left)
     if display_title:
-        tw, th = _measure(fg_draw, title_font, display_title)[2:]
-        ty = cy - th / 2.0
-        _draw_text(sh_draw, cursor_x + shadow_off[0], ty + shadow_off[1],
-                   display_title, title_font, text_shadow_rgba)
-        _draw_text(fg_draw, cursor_x, ty, display_title, title_font,
-                   _rgba(header.get("color", [255, 255, 255])))
+        tw = _draw_fixed_centered_text(
+            sh_draw, cursor_x + shadow_off[0], cy + shadow_off[1],
+            display_title, title_font, text_shadow_rgba,
+        )
+        _draw_fixed_centered_text(
+            fg_draw, cursor_x, cy, display_title, title_font,
+            _rgba(header.get("color", [255, 255, 255])),
+        )
         cursor_x += tw
 
     if date_str:
@@ -1136,20 +1219,27 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             )
             fg_layer.alpha_composite(div_layer, (div_x, div_y))
             cursor_x = div_x + d_w + d_gap
-        _, dh = _measure(fg_draw, date_font, date_str)[2:]
-        dy = cy - dh / 2.0
-        _draw_text(sh_draw, cursor_x + shadow_off[0], dy + shadow_off[1],
-                   date_str, date_font, text_shadow_rgba)
-        _draw_text(fg_draw, cursor_x, dy, date_str, date_font,
-                   _rgba(header.get("date_color", [255, 199, 46])))
+        _draw_fixed_centered_text(
+            sh_draw, cursor_x + shadow_off[0], cy + shadow_off[1],
+            date_str, date_font, text_shadow_rgba,
+        )
+        _draw_fixed_centered_text(
+            fg_draw, cursor_x, cy, date_str, date_font,
+            _rgba(header.get("date_color", [255, 199, 46])),
+        )
 
     if resolved_counter:
         counter_x = right_x - counter_w
-        counter_y = cy - counter_h / 2.0
         counter_color = _rgba(header.get("counter_color", [220, 223, 235]))
-        _draw_text(sh_draw, counter_x + shadow_off[0], counter_y + shadow_off[1],
-                   resolved_counter, counter_font, text_shadow_rgba)
-        _draw_text(fg_draw, counter_x, counter_y, resolved_counter, counter_font, counter_color)
+        _draw_fixed_centered_text(
+            sh_draw, counter_x + shadow_off[0], cy + shadow_off[1],
+            resolved_counter, counter_font, text_shadow_rgba,
+            ref_text="0123456789/",
+        )
+        _draw_fixed_centered_text(
+            fg_draw, counter_x, cy, resolved_counter, counter_font, counter_color,
+            ref_text="0123456789/",
+        )
 
     strip.alpha_composite(sh_layer, (0, 0))
     strip.alpha_composite(fg_layer, (0, 0))
@@ -1278,26 +1368,25 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
         tmp_draw, fb, released_raw, released_max_w, meta_size, max(14, meta_size - 10),
     )
 
-    h1 = _measure(tmp_draw, title_font, display_title)[3] if display_title else 0
-    h2 = _measure(tmp_draw, artist_font, display_artist)[3] if display_artist else 0
-    h3_rel = _measure(tmp_draw, released_font, display_released)[3] if display_released else 0
-    h3 = max(h3_rel, counter_h)
+    nom_title_size = int(title_fontsize) if title_fontsize is not None else int(t_cfg.get("fontsize", 54))
+    nom_artist_size = int(subtitle_fontsize) if subtitle_fontsize is not None else int(t_cfg.get("artist_fontsize", 34))
+    nom_title_font = _font(fb, nom_title_size)
+    nom_artist_font = _font(fb, nom_artist_size)
+    nom_meta_font = _font(fb, meta_size)
 
-    gap12 = 14
-    gap23 = 18
-    rows = []
-    if display_title:
-        rows.append(("title", h1))
-    if display_artist:
-        rows.append(("artist", h2))
-    rows.append(("meta", h3))
+    # Lock vertical row slots to nominal font metrics so shrinking a long title
+    # or changing Hangul/Latin glyphs never shifts row baselines between clips.
+    h1_slot = sum(nom_title_font.getmetrics())
+    h2_slot = sum(nom_artist_font.getmetrics())
+    h3_slot = sum(nom_meta_font.getmetrics())
+    gap12 = 4
+    gap23 = 8
+    total_h = h1_slot + gap12 + h2_slot + gap23 + h3_slot
+    top_slot_y = bar_top_l + max(6.0, (solid_h - total_h) / 2.0)
 
-    total_h = sum(h for _, h in rows)
-    if display_title and display_artist:
-        total_h += gap12 + gap23
-    elif display_title or display_artist:
-        total_h += gap23
-    cur_y = bar_top_l + max(10.0, (solid_h - total_h) / 2.0)
+    row1_center_y = top_slot_y + h1_slot / 2.0
+    row2_center_y = top_slot_y + h1_slot + gap12 + h2_slot / 2.0
+    row3_center_y = top_slot_y + h1_slot + gap12 + h2_slot + gap23 + h3_slot / 2.0
 
     sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     sh_draw = ImageDraw.Draw(sh_layer)
@@ -1305,33 +1394,32 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     fg_draw = ImageDraw.Draw(fg_layer)
 
     if display_title:
-        _draw_text(sh_draw, left_x + shadow_off[0], cur_y + shadow_off[1],
-                   display_title, title_font, text_shadow_rgba)
-        _draw_text(fg_draw, left_x, cur_y, display_title, title_font,
-                   _rgba(t_cfg.get("color", [255, 255, 255])))
-        cur_y += h1 + (gap12 if display_artist else gap23)
+        r1_base = row1_center_y + (title_font.getmetrics()[0] - title_font.getmetrics()[1]) / 2.0
+        _draw_baseline(sh_draw, left_x + shadow_off[0], r1_base + shadow_off[1],
+                       display_title, title_font, text_shadow_rgba)
+        _draw_baseline(fg_draw, left_x, r1_base, display_title, title_font,
+                       _rgba(t_cfg.get("color", [255, 255, 255])))
 
     if display_artist:
-        _draw_text(sh_draw, left_x + shadow_off[0], cur_y + shadow_off[1],
-                   display_artist, artist_font, text_shadow_rgba)
-        _draw_text(fg_draw, left_x, cur_y, display_artist, artist_font,
-                   _rgba(t_cfg.get("artist_color", [220, 223, 235])))
-        cur_y += h2 + gap23
+        r2_base = row2_center_y + (artist_font.getmetrics()[0] - artist_font.getmetrics()[1]) / 2.0
+        _draw_baseline(sh_draw, left_x + shadow_off[0], r2_base + shadow_off[1],
+                       display_artist, artist_font, text_shadow_rgba)
+        _draw_baseline(fg_draw, left_x, r2_base, display_artist, artist_font,
+                       _rgba(t_cfg.get("artist_color", [220, 223, 235])))
 
-    row3_mid = cur_y + h3 / 2.0
-    rel_y = row3_mid - h3_rel / 2.0
+    r3_base = row3_center_y + (released_font.getmetrics()[0] - released_font.getmetrics()[1]) / 2.0
     date_color = _rgba(m_cfg.get("date_color", [255, 199, 46]))
-    _draw_text(sh_draw, left_x + shadow_off[0], rel_y + shadow_off[1],
-               display_released, released_font, text_shadow_rgba)
-    _draw_text(fg_draw, left_x, rel_y, display_released, released_font, date_color)
+    _draw_baseline(sh_draw, left_x + shadow_off[0], r3_base + shadow_off[1],
+                   display_released, released_font, text_shadow_rgba)
+    _draw_baseline(fg_draw, left_x, r3_base, display_released, released_font, date_color)
 
     if counter_text:
         counter_x = right_x - counter_w
-        counter_y = row3_mid - counter_h / 2.0
+        c_base = row3_center_y + (meta_font.getmetrics()[0] - meta_font.getmetrics()[1]) / 2.0
         counter_color = _rgba(m_cfg.get("counter_color", [220, 223, 235]))
-        _draw_text(sh_draw, counter_x + shadow_off[0], counter_y + shadow_off[1],
-                   counter_text, meta_font, text_shadow_rgba)
-        _draw_text(fg_draw, counter_x, counter_y, counter_text, meta_font, counter_color)
+        _draw_baseline(sh_draw, counter_x + shadow_off[0], c_base + shadow_off[1],
+                       counter_text, meta_font, text_shadow_rgba)
+        _draw_baseline(fg_draw, counter_x, c_base, counter_text, meta_font, counter_color)
 
     base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     base_plane.alpha_composite(backdrop, (0, 0))
@@ -1425,30 +1513,40 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     r = style["rank"]
     d = style["divider"]
     t = style["title"]
+    shadow_off = r["shadow_offset"]
+    text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
 
     rank_font = None
     rank_text = ""
-    rank_w = rank_h = 0
+    rank_w = 0
+    max_rank_w = 0
+    max_rc_w = 0
     rc_img = None
     div_x = None
     if ranked:
         rank_font = _font(fb, r["fontsize"])
         rank_text = f"{rank}."
-        rank_w, rank_h = _measure(tmp_draw, rank_font, rank_text)[2:]
-
-        next_x = left_x + rank_w
+        rank_w = _measure(tmp_draw, rank_font, rank_text)[2]
+        rc = style["rank_change"]
+        max_rank_w, max_rc_w = _fixed_rank_panel_metrics(tmp_draw, fb, r, rc, d)
         if rank_change:
-            rc = style["rank_change"]
             rc_dir, rc_amount = _parse_rank_change(rank_change)
             rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
-            next_x += rc["chip_gap"] + rc_img.width
 
-        div_x = next_x + d["gap"]
+        # Keep rank panel right edge, divider, and text_x fixed across all ranks and deltas.
+        div_x = left_x + max_rank_w + rc["chip_gap"] + max_rc_w + d["gap"]
         text_x = div_x + d["gap"]
-        max_title_w = right_x - text_x - t["max_width_reserve"]
+        content_right_x = right_x - t["max_width_reserve"]
+        if "badge" in style:
+            _, badge_bx, _ = badge_geometry(style)
+            content_right_x = min(content_right_x, badge_bx)
+        content_right_x -= max(0, shadow_off[0])
+        max_content_w = max(1, content_right_x - text_x)
     else:
         text_x = left_x
-        max_title_w = right_x - text_x
+        content_right_x = right_x - max(0, shadow_off[0])
+        max_content_w = max(1, content_right_x - text_x)
+    max_title_w = max_content_w
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
@@ -1465,9 +1563,13 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         display_title += "…"
 
     st = style["stats"]
-    label_font = _font(fb, st["fontsize"])
-    value_font = _font(fb, st["fontsize"])
-    delta_font = _font(fb, st["fontsize"])
+    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
+        tmp_draw, fb, st, stat_items, max_content_w, ranked=ranked,
+    )
+    label_font = _font(fb, stats_fs)
+    value_font = _font(fb, stats_fs)
+    delta_font = _font(fb, stats_fs)
 
     title_h = sum(title_font.getmetrics())
     value_h = sum(value_font.getmetrics())
@@ -1475,13 +1577,11 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     row1_y = content_top + max(0, (content_bottom - content_top - block_h) / 2)
     row1_baseline = row1_y + title_font.getmetrics()[0]
     row2_y = row1_y + title_h + style["row_gap"]
-    row2_center_y = row2_y + value_h / 2
+    row2_baseline = row2_y + value_font.getmetrics()[0]
     block_bottom = row2_y + value_h
 
-    rank_center_y = (row1_y + block_bottom) / 2
-    if ranked:
-        rank_y = max(content_top, min(rank_center_y - rank_h / 2, content_bottom - rank_h))
-        rank_center_y = rank_y + rank_h / 2
+    # Keep rank and movement vertical anchor fixed from Row 1 + Row 2 font metrics.
+    rank_center_y = (row1_y + block_bottom) / 2.0
 
     # Composite subtle rank panel and fading top/bottom rails onto backdrop.
     spine_w = bar.get("spine_width", 0)
@@ -1516,20 +1616,32 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         )
 
     # ── Rank + movement chevron layer ───────────────────────────────────────
-    shadow_off = r["shadow_offset"]
-    text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
     rank_layer = None
     if ranked:
         rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-        _draw_text(ImageDraw.Draw(sh_layer), left_x + shadow_off[0], rank_y + shadow_off[1],
-                   rank_text, rank_font, text_shadow_rgba)
+        rank_x = left_x + max_rank_w - rank_w
+        _draw_fixed_centered_text(
+            ImageDraw.Draw(sh_layer), rank_x + shadow_off[0], rank_center_y + shadow_off[1],
+            rank_text, rank_font, text_shadow_rgba, ref_text="0123456789.",
+        )
         rank_layer.alpha_composite(sh_layer, (0, 0))
-        _draw_text(ImageDraw.Draw(rank_layer), left_x, rank_y, rank_text, rank_font, _rgba(r["color"]))
+        _draw_fixed_centered_text(
+            ImageDraw.Draw(rank_layer), rank_x, rank_center_y,
+            rank_text, rank_font, _rgba(r["color"]), ref_text="0123456789.",
+        )
         if rc_img is not None:
             rc = style["rank_change"]
-            rc_x = int(round(left_x + rank_w + rc["chip_gap"]))
-            rc_y = int(round(rank_center_y - rc_img.height / 2))
+            rc_slot_left = left_x + max_rank_w + rc["chip_gap"]
+            rc_slot_right = div_x - d["gap"]
+            if rc_img.width <= max_rc_w:
+                rc_x = int(round(rc_slot_left))
+            else:
+                # Center wide 3-digit movement deltas inside the fixed slot without shifting div_x.
+                lane_left = left_x + max_rank_w
+                rc_x = int(round(lane_left + max(4.0, (div_x - lane_left - rc_img.width) / 2.0)))
+                rc_x = min(rc_x, int(round(div_x - 4 - rc_img.width)))
+            rc_y = int(round(rank_center_y - rc_img.height / 2.0))
             rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
     # ── Row 1 layer: title + "by" + artist ──────────────────────────────────
@@ -1559,30 +1671,27 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "months":   months_on_chart,
         "views":    f"{int(views):,}",
     }
-    cx = text_x
-    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    cx = float(text_x)
     for item in stat_items:
         key = item["key"]
         value_text = str(values[key])
-        lh = _measure(r2_draw, label_font, item["label"])[3]
-        _draw_text(r2_sh_draw, cx + shadow_off[0], row2_center_y - lh / 2 + shadow_off[1], item["label"], label_font, text_shadow_rgba)
-        lw, _ = _draw_text(r2_draw, cx, row2_center_y - lh / 2, item["label"], label_font, _rgba(st["label_color"]))
-        cx += lw + st["value_gap"]
+        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], item["label"], label_font, text_shadow_rgba)
+        lw = _draw_baseline(r2_draw, cx, row2_baseline, item["label"], label_font, _rgba(st["label_color"]))
+        cx += lw + stats_value_gap
 
-        vh = _measure(r2_draw, value_font, value_text)[3]
-        _draw_text(r2_sh_draw, cx + shadow_off[0], row2_center_y - vh / 2 + shadow_off[1], value_text, value_font, text_shadow_rgba)
-        vw, _ = _draw_text(r2_draw, cx, row2_center_y - vh / 2, value_text, value_font, _rgba(item["value_color"]))
-        cx += vw
+        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, value_font, text_shadow_rgba)
+        vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, value_font, _rgba(item["value_color"]))
+        col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if ranked else vw
+        cx += col_w
 
         if ranked and key == "views" and views_gained is not None:
             sign = "+" if views_gained >= 0 else ""
             delta_text = f" ({sign}{views_gained:,})"
             delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
-            dh = _measure(r2_draw, delta_font, delta_text)[3]
-            _draw_text(r2_sh_draw, cx + shadow_off[0], row2_center_y - dh / 2 + shadow_off[1], delta_text, delta_font, text_shadow_rgba)
-            dw, _ = _draw_text(r2_draw, cx, row2_center_y - dh / 2, delta_text, delta_font, _rgba(delta_color))
+            _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], delta_text, delta_font, text_shadow_rgba)
+            dw = _draw_baseline(r2_draw, cx, row2_baseline, delta_text, delta_font, _rgba(delta_color))
             cx += dw
-        cx += st["group_gap"]
+        cx += stats_group_gap
     row2_layer.alpha_composite(r2_sh, (0, 0))
     row2_layer.alpha_composite(r2_fg, (0, 0))
 

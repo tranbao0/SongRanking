@@ -447,15 +447,15 @@ class ChapterOffsetTest(unittest.TestCase):
                 csv_path, ranked=True, clip_duration=15.0, overlap=0.6, video_path=video_path,
             )
             # Song #2 starts at 0:00 and runs 15.0 + 6.0 - 0.6 = 20.4s -> Song #1 starts at 0:20!
-            self.assertEqual(lines[0][0], "0:00 #2 Artist B - Song Two")
-            self.assertEqual(lines[1][0], "0:20 #1 Artist A - Song One")
+            self.assertEqual(lines[0][0], "0:00 2. Artist B - Song Two")
+            self.assertEqual(lines[1][0], "0:20 1. Artist A - Song One")
 
             # Explicit intro_duration overrides sidecar.
             lines_no_intro = youtube_upload.build_tracklist_lines(
                 csv_path, ranked=True, clip_duration=15.0, overlap=0.6,
                 video_path=video_path, intro_duration=0.0,
             )
-            self.assertEqual(lines_no_intro[1][0], "0:14 #1 Artist A - Song One")
+            self.assertEqual(lines_no_intro[1][0], "0:14 1. Artist A - Song One")
 
 
 @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required for full 2-song landscape E2E compilation")
@@ -627,8 +627,8 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             lines = youtube_upload.build_tracklist_lines(
                 csv_path, ranked=True, clip_duration=15.0, overlap=0.6, video_path=final_mp4,
             )
-            self.assertEqual(lines[0][0], "0:00 #2 Debut Unit - Opening Track")
-            self.assertEqual(lines[1][0], "0:20 #1 Star Group - Hero Chorus")
+            self.assertEqual(lines[0][0], "0:00 2. Debut Unit - Opening Track")
+            self.assertEqual(lines[1][0], "0:20 1. Star Group - Hero Chorus")
 
             # Clip usage records only real song video IDs (never intro_raw_* or outro).
             usage = encoding.read_clip_usage(raw_dir)
