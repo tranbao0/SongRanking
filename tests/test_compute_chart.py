@@ -242,7 +242,8 @@ class ComputeChartTest(unittest.TestCase):
             "kpop",
             limit=10,
             published_within_days=7,
-            target_date="2026-12-05",
+            target_date=date(2026, 12, 5),
+            enforce_upper_bound=True,
         )
         self.assertEqual(set(candidates), {"start", "end"})
 

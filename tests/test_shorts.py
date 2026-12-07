@@ -546,10 +546,10 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
         yesterday = today - timedelta(days=1)
         add_channel(conn, "UC_k", genre="kpop")
         videos = [
-            ("previous001", "Previous Official MV", yesterday, 1, 9_000),
-            ("reupload001", "Previous Official MV", today, 1, 8_000),
-            ("current0001", "Current Official MV", today, 2, 1_000),
-            ("audio000001", "Newer Official Audio", today + timedelta(days=1), 3, 20_000),
+            ("previous001", "Previous Official MV", yesterday - timedelta(days=1), 1, 9_000),
+            ("reupload001", "Previous Official MV", yesterday, 1, 8_000),
+            ("current0001", "Current Official MV", yesterday, 2, 1_000),
+            ("audio000001", "Newer Official Audio", today, 3, 20_000),
         ]
         for video_id, title, day, song_id, views in videos:
             add_video(conn, video_id, "UC_k", title=title,
@@ -559,10 +559,10 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
 
         with mock.patch.object(db, "get_connection", return_value=conn), \
              mock.patch.object(charts.snapshot, "take_snapshot") as refresh:
-            results = charts.compute_chart("kpop_released_today")
+            results = charts.compute_chart("kpop_released_today", today=today)
 
         self.assertEqual([r["id"] for r in results], ["current0001"])
-        self.assertEqual(results[0]["release_date"], today.strftime("%Y.%m.%d"))
+        self.assertEqual(results[0]["release_date"], yesterday.strftime("%Y.%m.%d"))
         self.assertEqual(set(refresh.call_args.kwargs["video_ids"]), {"current0001"})
 
     def test_compute_chart_kpop_released_today_selects_highest_viewed_official_releases(self):
@@ -570,18 +570,17 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
         self.addCleanup(conn.really_close)
         today = date.today()
         today_iso = today.isoformat()
+        yesterday_iso = (today - timedelta(days=1)).isoformat()
         add_channel(conn, "UC_k", genre="kpop", display_name="K-Pop Channel")
 
-        # Older indie track uploaded later today (lower views) vs major comeback uploaded earlier today (higher views).
         add_video(conn, "indie000001", "UC_k", title="Indie Track MV",
-                  published_at=f"{today_iso}T14:00:00Z", song_id=1)
+                  published_at=f"{yesterday_iso}T14:00:00Z", song_id=1)
         add_video(conn, "major000001", "UC_k", title="Major Comeback Official MV",
-                  published_at=f"{today_iso}T09:00:00Z", song_id=2)
+                  published_at=f"{yesterday_iso}T09:00:00Z", song_id=2)
         add_video(conn, "live0000001", "UC_k", title="Vocalist Live Clip",
-                  published_at=f"{(today - timedelta(days=1)).isoformat()}T12:00:00Z", song_id=3)
-        # Excluded: audio-only (fails required_video_kinds) and 3-day-old hit (outside the latest release date).
+                  published_at=f"{(today - timedelta(days=2)).isoformat()}T12:00:00Z", song_id=3)
         add_video(conn, "audio000001", "UC_k", title="Audio Only (Official Audio)",
-                  published_at=f"{today_iso}T10:00:00Z", song_id=4)
+                  published_at=f"{yesterday_iso}T10:00:00Z", song_id=4)
         add_video(conn, "oldhit00001", "UC_k", title="Three Days Old MV",
                   published_at=f"{(today - timedelta(days=3)).isoformat()}T10:00:00Z", song_id=5)
 
@@ -594,7 +593,7 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
 
         with mock.patch.object(db, "get_connection", return_value=conn), \
              mock.patch.object(charts.snapshot, "take_snapshot"):
-            results = charts.compute_chart("kpop_released_today")
+            results = charts.compute_chart("kpop_released_today", today=today)
 
         self.assertEqual(
             [r["id"] for r in results],

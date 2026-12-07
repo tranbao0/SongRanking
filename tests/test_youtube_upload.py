@@ -1468,14 +1468,14 @@ class RunCliUploadTest(unittest.TestCase):
             desc_file.write_text("file text", encoding="utf-8")
 
             cases = [
-                (["run.py", "upload", "--title", "No Video"], "required: MP4"),
-                (["run.py", "upload", str(video)], "--title"),
+                (["run.py", "upload", "--title", "No Video"], "required: MP4", 2),
+                (["run.py", "upload", str(video)], "Video title must not be empty", 1),
                 ([
                     "run.py", "upload", str(video), "--title", "Both",
                     "--description", "inline", "--description-file", str(desc_file),
-                ], "not allowed with argument"),
+                ], "not allowed with argument", 2),
             ]
-            for argv, expected in cases:
+            for argv, expected, expected_exit in cases:
                 stderr = io.StringIO()
                 with mock.patch("sys.argv", argv), \
                      mock.patch.object(run.config, "load_env"), \
@@ -1484,7 +1484,7 @@ class RunCliUploadTest(unittest.TestCase):
                      contextlib.redirect_stderr(stderr), \
                      self.assertRaises(SystemExit) as ctx:
                     run.main()
-                self.assertEqual(ctx.exception.code, 2)
+                self.assertEqual(ctx.exception.code, expected_exit)
                 self.assertIn(expected, stderr.getvalue())
                 ytdlp_check.assert_not_called()
 

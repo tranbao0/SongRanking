@@ -26,6 +26,7 @@ import numpy as np
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
+import charts
 from render import encoding
 from render.overlay import _resolve_font_path
 from shared.text_norm import normalize_text
@@ -257,14 +258,18 @@ def resolve_chart_copy(
     title_lines: Sequence[str] | None = None,
     date_label: str | None = None,
     subtitle: str | None = None,
-    reference_date: date | None = None,
+    reference_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
 ) -> ThumbnailCopy:
     """Resolve preset typography and date labels for a chart, applying any overrides."""
     active = _active_rows(rows)
     count = len(active)
     release_dates = [d for r in active if (d := _row_release_date(r)) is not None]
-    ref_day = reference_date or date.today()
     name = (chart_name or "").strip().lower()
+    definition = charts.load_definition(name, allow_unknown=True)
+    ref_day = charts.resolve_chart_target_date(
+        definition, reference_date, allow_incomplete_date=allow_incomplete_date,
+    ) or date.today()
 
     if name == "kpop_new_week":
         default_kicker = "WEEKLY CHART"
@@ -1527,7 +1532,8 @@ def generate_chart_thumbnail(
     title_lines: Sequence[str] | None = None,
     date_label: str | None = None,
     subtitle: str | None = None,
-    reference_date: date | None = None,
+    reference_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
     font_path: str = DEFAULT_FONT_PATH,
     quality: int = DEFAULT_JPEG_QUALITY,
 ) -> Path:
@@ -1540,6 +1546,7 @@ def generate_chart_thumbnail(
         date_label=date_label,
         subtitle=subtitle,
         reference_date=reference_date,
+        allow_incomplete_date=allow_incomplete_date,
     )
     image = (
         hero_image
@@ -1564,7 +1571,8 @@ def generate_chart_thumbnail_from_csv(
     title_lines: Sequence[str] | None = None,
     date_label: str | None = None,
     subtitle: str | None = None,
-    reference_date: date | None = None,
+    reference_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
     font_path: str = DEFAULT_FONT_PATH,
     quality: int = DEFAULT_JPEG_QUALITY,
 ) -> Path:
@@ -1580,6 +1588,7 @@ def generate_chart_thumbnail_from_csv(
         date_label=date_label,
         subtitle=subtitle,
         reference_date=reference_date,
+        allow_incomplete_date=allow_incomplete_date,
         font_path=font_path,
         quality=quality,
     )

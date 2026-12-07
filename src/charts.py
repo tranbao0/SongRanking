@@ -62,6 +62,41 @@ def parse_target_date(target_date: date | str | None = None) -> date:
     raise ValueError(f"target_date must be a YYYY-MM-DD date string or date object: {target_date!r}")
 
 
+def _completed_days_only(definition: dict) -> bool:
+    completed_days_only = definition.get("completed_days_only", False)
+    if not isinstance(completed_days_only, bool):
+        raise ValueError(
+            f"Chart {definition['name']!r} completed_days_only must be a boolean: {completed_days_only!r}"
+        )
+    return completed_days_only
+
+
+def resolve_chart_target_date(
+    definition: dict,
+    target_date: date | str | None = None,
+    *,
+    allow_incomplete_date: bool = False,
+    today: date | None = None,
+) -> date | None:
+    """Resolve the chart date, leaving omitted rolling dates unset."""
+    completed_days_only = _completed_days_only(definition)
+    current_day = today if today is not None else date.today()
+    if target_date is None:
+        if completed_days_only:
+            return current_day - timedelta(days=1)
+        return current_day if definition.get("target_date_only") else None
+
+    target_day = parse_target_date(target_date)
+    if completed_days_only and target_day >= current_day and not allow_incomplete_date:
+        latest = current_day - timedelta(days=1)
+        raise ValueError(
+            f"Chart {definition['name']!r} requires a completed calendar date "
+            f"(latest completed date is {latest}, got {target_day}). "
+            "Pass --allow-incomplete-date to override."
+        )
+    return target_day
+
+
 def _validate_published_within_days(
     value, *, chart_name: str | None = None
 ) -> int | None:
@@ -88,7 +123,7 @@ def _validate_min_unconfirmed_distributor_views(
     return value
 
 
-def load_definition(name: str) -> dict:
+def load_definition(name: str, *, allow_unknown: bool = False) -> dict:
     """Return the named chart entry from data/charts.yaml."""
     definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8"))
     for entry in definitions:
@@ -121,11 +156,14 @@ def load_definition(name: str) -> dict:
             for flag in ("target_date_only", "empty_slate", "latest_release_date_only"):
                 if out.get(flag) is not None and not isinstance(out[flag], bool):
                     raise ValueError(f"Chart {name!r} {flag} must be a boolean: {out[flag]!r}")
+            _completed_days_only(out)
             if out.get("target_date_only") and out.get("latest_release_date_only"):
                 raise ValueError(
                     f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
             return out
+    if allow_unknown:
+        return {"name": name}
     raise ValueError(f"No chart named {name!r} in {CHARTS_FILE}")
 
 
@@ -267,7 +305,11 @@ def _eligible_groups(
     *,
     target_date: date | None = None,
     enforce_upper_bound: bool = False,
+    completed_days_only: bool = False,
 ) -> dict[int, list]:
+    if completed_days_only:
+        end_iso = target_date.isoformat()
+        rows = [row for row in rows if row["published_at"][:10] <= end_iso]
     groups = _filter_by_video_kinds(
         _filter_by_published_within(
             _group_videos(rows),
@@ -433,7 +475,10 @@ def _candidate_video_ids(
     excluded_index=None,
     verify_live: bool = False,
     target_date_only: bool = False,
-    target_date: date | str | None = None,
+    target_date: date | None = None,
+    *,
+    enforce_upper_bound: bool = False,
+    completed_days_only: bool = False,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -459,21 +504,16 @@ def _candidate_video_ids(
     consistently rather than mixing one fresh member with stale ones.
     """
     rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
-    has_explicit_target_date = target_date is not None
-    target_day = (
-        parse_target_date(target_date)
-        if (has_explicit_target_date or target_date_only)
-        else None
-    )
-    target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
+    target_date_iso = target_date.isoformat() if (target_date_only and target_date is not None) else None
     groups = _eligible_groups(
         rows,
         published_within_days,
         required_video_kinds,
         latest_release_date_only=False,
         target_date_iso=target_date_iso,
-        target_date=target_day,
-        enforce_upper_bound=has_explicit_target_date,
+        target_date=target_date,
+        enforce_upper_bound=enforce_upper_bound,
+        completed_days_only=completed_days_only,
     )
     groups = {
         sid: members
@@ -506,7 +546,7 @@ def _candidate_video_ids(
                 if release_dates[sid] >= cutoff_date
             }
 
-    recent_cutoff = ((target_day or date.today()) - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
+    recent_cutoff = ((target_date or date.today()) - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
 
     for members in groups.values():
@@ -704,6 +744,9 @@ def compute_chart(
     limit: int | None = None,
     verify_live: bool = False,
     target_date: date | str | None = None,
+    *,
+    allow_incomplete_date: bool = False,
+    today: date | None = None,
 ) -> list[dict]:
     """
     `limit`, when given, overrides the chart definition's own limit (e.g.
@@ -712,8 +755,7 @@ def compute_chart(
     `verify_live` is True, selected representatives are checked live via
     `youtube_api.batch_fetch_metadata` with sibling failover and backfill.
     When the chart sets `target_date_only`, eligible songs are restricted
-    strictly to `target_date` (defaulting to local today) without walking
-    backward to older dates.
+    strictly to the resolved target date.
     """
     definition = _load_definition(name)
     genre                 = definition["genre"]
@@ -726,11 +768,10 @@ def compute_chart(
     required_video_kinds  = definition.get("required_video_kinds")
     latest_release_date_only = bool(definition.get("latest_release_date_only", False))
     target_date_only      = bool(definition.get("target_date_only", False))
-    has_explicit_target_date = target_date is not None
-    target_day = (
-        parse_target_date(target_date)
-        if (has_explicit_target_date or target_date_only)
-        else None
+    completed_days_only = definition.get("completed_days_only", False)
+    enforce_upper_bound = target_date is not None or completed_days_only
+    target_day = resolve_chart_target_date(
+        definition, target_date, allow_incomplete_date=allow_incomplete_date, today=today,
     )
     target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
     min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
@@ -761,7 +802,9 @@ def compute_chart(
             excluded_index=excluded_index,
             verify_live=verify_live,
             target_date_only=target_date_only,
-            target_date=(target_day if has_explicit_target_date else None),
+            target_date=target_day,
+            enforce_upper_bound=enforce_upper_bound,
+            completed_days_only=completed_days_only,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
@@ -779,7 +822,8 @@ def compute_chart(
             latest_release_date_only=False,
             target_date_iso=target_date_iso,
             target_date=target_day,
-            enforce_upper_bound=has_explicit_target_date,
+            enforce_upper_bound=enforce_upper_bound,
+            completed_days_only=completed_days_only,
         )
 
         # "gained" is the only metric that needs a baseline snapshot; the
