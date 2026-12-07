@@ -241,6 +241,37 @@ def _empty_csv_date_path(csv_path) -> Path:
     return Path(f"{csv_path}.empty_date")
 
 
+def _pending_titles_cache_path(csv_path) -> Path:
+    run_slug = os.path.splitext(os.path.basename(csv_path))[0]
+    return Path(CLIPS_DIR) / run_slug / ".pending_titles.json"
+
+
+def _load_pending_titles(csv_path) -> dict[str, dict[str, str]]:
+    try:
+        pending = json.loads(_pending_titles_cache_path(csv_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return pending if isinstance(pending, dict) else {}
+
+
+def _save_pending_titles(csv_path, pending_titles, songs) -> None:
+    merged = dict(pending_titles)
+    for song in songs:
+        if song.get("url") and song.get("title_cleaned") == "true":
+            merged[song["url"]] = {
+                "title": song["title"], "artist": song["artist"], "title_cleaned": "true",
+            }
+    if merged:
+        path = _pending_titles_cache_path(csv_path)
+        tmp_path = path.with_suffix(".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, path)
+        except OSError as exc:
+            print(f"WARNING - Could not save cleaned titles to {path}: {exc}")
+
+
 def _write_empty_chart_csv(
     csv_path,
     *,
@@ -260,6 +291,7 @@ def _write_empty_chart_csv(
         date_path.write_text(target_date.isoformat(), encoding="utf-8")
     else:
         date_path.unlink(missing_ok=True)
+    _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
 
 
 def _read_empty_csv_date(csv_path) -> date | None:
@@ -547,6 +579,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 cached_rows = {
                     row["url"]: row for row in load_songs(csv_path)
                 } if os.path.exists(csv_path) else {}
+                pending_titles = _load_pending_titles(csv_path)
 
                 pending_cleanup = []
                 for song in songs:
@@ -566,11 +599,23 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                             if was_cleaned and not missing_name:
                                 song["title_cleaned"] = "true"
                                 continue
+                    pending = pending_titles.get(song["url"])
+                    if isinstance(pending, dict) and pending.get("title_cleaned") == "true":
+                        title, artist = pending.get("title"), pending.get("artist")
+                        if (isinstance(title, str) and isinstance(artist, str)
+                                and not has_uncleaned_metadata(title, artist)):
+                            title = format_bilingual_name(title, is_title=True)
+                            artist = format_bilingual_name(artist, is_title=False)
+                            if not needs_latin_name(title) and not needs_latin_name(artist, is_title=False):
+                                song["title"], song["artist"] = title, artist
+                                song["title_cleaned"] = "true"
+                                continue
                     pending_cleanup.append(song)
 
                 if pending_cleanup:
                     print(f"Cleaning up titles via Gemini for {len(pending_cleanup)} song(s)...")
                     clean_titles_fn(pending_cleanup)
+                    _save_pending_titles(csv_path, pending_titles, songs)
                 else:
                     print("Reusing cleaned titles for all songs on this chart.\n")
         raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
@@ -1410,6 +1455,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
                        track_title_cleanup=bool(chart_name))
+        _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
         _empty_csv_date_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 
