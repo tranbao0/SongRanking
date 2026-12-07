@@ -213,6 +213,52 @@ def _fixed_stat_value_width(draw, font, key):
     return 0
 
 
+def _baseline_right_extent(draw, font, text):
+    """Return rightmost horizontal extent of `text` drawn with `anchor="ls"`."""
+    text = normalize_text(text)
+    adv = draw.textlength(text, font=font)
+    ink_r = draw.textbbox((0, 0), text, font=font, anchor="ls")[2]
+    return max(adv, float(ink_r))
+
+
+def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ranked=True):
+    """
+    Return fixed `(fontsize, group_gap, value_gap)` for landscape Row 2 so
+    tabular stat columns and worst-case views + delta fit within `max_width`
+    consistently across songs.
+    """
+    base_fs = int(st_cfg["fontsize"])
+    base_gg = float(st_cfg["group_gap"])
+    base_vg = float(st_cfg["value_gap"])
+    min_fs = max(14, int(round(base_fs * 0.55)))
+
+    def _ref_row_width(fs, gg, vg):
+        font = _font(font_path, fs)
+        total = 0.0
+        for idx, item in enumerate(stat_items):
+            key = item["key"]
+            total += draw.textlength(normalize_text(item["label"]), font=font) + vg
+            if key == "views" and ranked:
+                total += max(
+                    _baseline_right_extent(draw, font, f"{d},{d * 3},{d * 3},{d * 3} (+{d * 2},{d * 3},{d * 3})")
+                    for d in "0123456789"
+                )
+            else:
+                total += _fixed_stat_value_width(draw, font, key)
+            if idx < len(stat_items) - 1:
+                total += gg
+        return total
+
+    for fs in range(base_fs, min_fs - 1, -1):
+        scale = fs / base_fs
+        gg = base_gg * scale
+        vg = base_vg * scale
+        if _ref_row_width(fs, gg, vg) <= max_width:
+            return fs, gg, vg
+    scale = min_fs / base_fs
+    return min_fs, base_gg * scale, base_vg * scale
+
+
 def _draw_baseline(draw, x, baseline_y, text, font, fill):
     """
     Draw `text` with its left edge at x and its baseline at baseline_y, then
@@ -1467,6 +1513,8 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     r = style["rank"]
     d = style["divider"]
     t = style["title"]
+    shadow_off = r["shadow_offset"]
+    text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
 
     rank_font = None
     rank_text = ""
@@ -1488,10 +1536,17 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         # Keep rank panel right edge, divider, and text_x fixed across all ranks and deltas.
         div_x = left_x + max_rank_w + rc["chip_gap"] + max_rc_w + d["gap"]
         text_x = div_x + d["gap"]
-        max_title_w = right_x - text_x - t["max_width_reserve"]
+        content_right_x = right_x - t["max_width_reserve"]
+        if "badge" in style:
+            _, badge_bx, _ = badge_geometry(style)
+            content_right_x = min(content_right_x, badge_bx)
+        content_right_x -= max(0, shadow_off[0])
+        max_content_w = max(1, content_right_x - text_x)
     else:
         text_x = left_x
-        max_title_w = right_x - text_x
+        content_right_x = right_x - max(0, shadow_off[0])
+        max_content_w = max(1, content_right_x - text_x)
+    max_title_w = max_content_w
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
@@ -1508,9 +1563,13 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         display_title += "…"
 
     st = style["stats"]
-    label_font = _font(fb, st["fontsize"])
-    value_font = _font(fb, st["fontsize"])
-    delta_font = _font(fb, st["fontsize"])
+    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
+        tmp_draw, fb, st, stat_items, max_content_w, ranked=ranked,
+    )
+    label_font = _font(fb, stats_fs)
+    value_font = _font(fb, stats_fs)
+    delta_font = _font(fb, stats_fs)
 
     title_h = sum(title_font.getmetrics())
     value_h = sum(value_font.getmetrics())
@@ -1557,8 +1616,6 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         )
 
     # ── Rank + movement chevron layer ───────────────────────────────────────
-    shadow_off = r["shadow_offset"]
-    text_shadow_rgba = (*_rgb(r["shadow_color"]), r["shadow_alpha"])
     rank_layer = None
     if ranked:
         rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
@@ -1615,27 +1672,50 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "views":    f"{int(views):,}",
     }
     cx = float(text_x)
-    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
     for item in stat_items:
         key = item["key"]
         value_text = str(values[key])
         _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], item["label"], label_font, text_shadow_rgba)
         lw = _draw_baseline(r2_draw, cx, row2_baseline, item["label"], label_font, _rgba(st["label_color"]))
-        cx += lw + st["value_gap"]
+        cx += lw + stats_value_gap
 
-        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, value_font, text_shadow_rgba)
-        vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, value_font, _rgba(item["value_color"]))
-        col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if ranked else vw
-        cx += col_w
-
+        item_value_font = value_font
+        item_delta_font = delta_font
+        delta_text = None
         if ranked and key == "views" and views_gained is not None:
             sign = "+" if views_gained >= 0 else ""
             delta_text = f" ({sign}{views_gained:,})"
+        if ranked and key == "views":
+            avail_views_w = max(1.0, content_right_x - cx)
+
+            def _views_span(cand_font):
+                if delta_text is not None:
+                    return (
+                        r2_draw.textlength(normalize_text(value_text), font=cand_font)
+                        + _baseline_right_extent(r2_draw, cand_font, delta_text)
+                    )
+                return _baseline_right_extent(r2_draw, cand_font, value_text)
+
+            if _views_span(item_value_font) > avail_views_w:
+                for fit_fs in range(stats_fs - 1, 11, -1):
+                    cand = _font(fb, fit_fs)
+                    if _views_span(cand) <= avail_views_w:
+                        item_value_font = item_delta_font = cand
+                        break
+                else:
+                    item_value_font = item_delta_font = _font(fb, 12)
+
+        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, item_value_font, text_shadow_rgba)
+        vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, item_value_font, _rgba(item["value_color"]))
+        col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if ranked else vw
+        cx += col_w
+
+        if delta_text is not None:
             delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
-            _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], delta_text, delta_font, text_shadow_rgba)
-            dw = _draw_baseline(r2_draw, cx, row2_baseline, delta_text, delta_font, _rgba(delta_color))
+            _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], delta_text, item_delta_font, text_shadow_rgba)
+            dw = _draw_baseline(r2_draw, cx, row2_baseline, delta_text, item_delta_font, _rgba(delta_color))
             cx += dw
-        cx += st["group_gap"]
+        cx += stats_group_gap
     row2_layer.alpha_composite(r2_sh, (0, 0))
     row2_layer.alpha_composite(r2_fg, (0, 0))
 
