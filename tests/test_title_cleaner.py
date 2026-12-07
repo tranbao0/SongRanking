@@ -1,5 +1,7 @@
+import csv
 import json
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +9,7 @@ from unittest import mock
 
 from . import context
 
+from render import pipeline
 from shared import config, gemini_client, title_cleaner
 
 
@@ -428,15 +431,15 @@ class CleanTitlesTest(unittest.TestCase):
             ("임영웅 (Lim Young Woong)", "Lim Young Woong (임영웅)"),
             ("백예린 (Yerin Baek)", "Yerin Baek (백예린)"),
             ("밴더러스 (Wanderus)", "Wanderus (밴더러스)"),
-            ("버벌진트 (Verbal Jint)", "Verbal Jint (버벌진트)"),
+            ("버벌진트 (Verbal Jint)", "Verbal Jint"),
             ("조영 (Cho Young)", "Cho Young (조영)"),
             ("아이유 (IU)", "IU (아이유)"),
             ("J_ust(그_냥)", "J_ust (그_냥)"),
             ("음율 UmYull", "UmYull (음율)"),
             ("유영현 Yoo Younghyun", "Yoo Younghyun (유영현)"),
             ("초원 CHOWON", "CHOWON (초원)"),
-            ("방탄소년단 (BTS)", "BTS (방탄소년단)"),
-            ("트리플에스 (tripleS)", "tripleS (트리플에스)"),
+            ("방탄소년단 (BTS)", "BTS"),
+            ("트리플에스 (tripleS)", "tripleS"),
             ("서다현 (tripleS)", "서다현 (tripleS)"),
             ("도은 (YOUNG POSSE)", "도은 (YOUNG POSSE)"),
             ("정국 (BTS)", "정국 (BTS)"),
@@ -449,8 +452,8 @@ class CleanTitlesTest(unittest.TestCase):
             ("서다현 (Seo Dahyun) (tripleS)", "Seo Dahyun (서다현) (tripleS)"),
             ("Seo Dahyun (서다현) (tripleS)", "Seo Dahyun (서다현) (tripleS)"),
             ("(G)I-DLE", "(G)I-DLE"),
-            ("(G)I-DLE ((여자)아이들)", "(G)I-DLE ((여자)아이들)"),
-            ("(여자)아이들 ((G)I-DLE)", "(G)I-DLE ((여자)아이들)"),
+            ("(G)I-DLE ((여자)아이들)", "(G)I-DLE"),
+            ("(여자)아이들 ((G)I-DLE)", "(G)I-DLE"),
             ("SUNGTAE(POSTMEN)(성태(포스트맨))", "SUNGTAE (POSTMEN) (성태 (포스트맨))"),
             ("KIM JAE WON(김재원(Kimis06))", "KIM JAE WON (김재원 (Kimis06))"),
             ("YEJAN (Gavy NJ)(예잔 (가비엔제이))", "YEJAN (Gavy NJ) (예잔 (가비엔제이))"),
@@ -498,8 +501,8 @@ class CleanTitlesTest(unittest.TestCase):
             ("음율 UmYull x Baek Yeseul", "음율 UmYull x Baek Yeseul"),
             ("폴킴 feat. Baek Yeseul", "폴킴 feat. Baek Yeseul"),
             ("폴킴 & Baek Yeseul", "폴킴 & Baek Yeseul"),
-            ("투모로우바이투게더 Tomorrow X Together", "Tomorrow X Together (투모로우바이투게더)"),
-            ("몬스타엑스 Monsta X", "Monsta X (몬스타엑스)"),
+            ("투모로우바이투게더 Tomorrow X Together", "Tomorrow X Together"),
+            ("몬스타엑스 Monsta X", "Monsta X"),
             ("투엑스 Two X", "Two X (투엑스)"),
             ("오메가엑스 OMEGA X", "OMEGA X (오메가엑스)"),
             ("김 & 이 Kim & Lee", "Kim & Lee (김 & 이)"),
@@ -518,11 +521,14 @@ class CleanTitlesTest(unittest.TestCase):
             ("IVE", "IVE"),
             ("Wendy", "Wendy"),
         )
-        for raw, expected in cases:
-            with self.subTest(raw=raw):
-                formatted = title_cleaner.format_bilingual_name(raw, is_title=False)
-                self.assertEqual(formatted, expected)
-                self.assertEqual(title_cleaner.format_bilingual_name(formatted, is_title=False), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_db = Path(tmp) / "missing.db"
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", missing_db):
+                for raw, expected in cases:
+                    with self.subTest(raw=raw):
+                        formatted = title_cleaner.format_bilingual_name(raw, is_title=False)
+                        self.assertEqual(formatted, expected)
+                        self.assertEqual(title_cleaner.format_bilingual_name(formatted, is_title=False), expected)
 
     def test_needs_latin_name_handles_group_affiliation_and_year_tags(self):
         artist_cases = (
@@ -628,7 +634,7 @@ class CleanTitlesTest(unittest.TestCase):
                 {"title": "White Snow (흰눈) (2027)", "artist": "Artist", "title_cleaned": "true"},
                 {
                     "title": "Boy With Luv (작은 것들을 위한 시) (feat. Halsey)",
-                    "artist": "BTS (방탄소년단)",
+                    "artist": "BTS",
                     "title_cleaned": "true",
                 },
                 {"title": "White Snow (흰눈) [2027]", "artist": "Artist", "title_cleaned": "true"},
@@ -657,3 +663,369 @@ class CleanTitlesTest(unittest.TestCase):
                     "서다현 (tripleS)",
                 )
                 self.assertTrue(title_cleaner.needs_latin_name("서다현 (tripleS)", is_title=False))
+
+    def _create_temp_registry_db(self, path: Path, channels: list[tuple[str, str, str, int]]) -> Path:
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE channels (
+                    channel_id TEXT PRIMARY KEY,
+                    genre TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    is_shared INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT INTO channels (channel_id, genre, display_name, source, is_shared) VALUES (?, 'kpop', ?, ?, ?)",
+                channels,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return path
+
+    def test_canonical_artist_strips_redundant_hangul_and_keeps_korean_only_and_titles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = self._create_temp_registry_db(
+                Path(tmp) / "registry.db",
+                [
+                    ("UC_bts", "BTS", "wikidata", 0),
+                    ("UC_hwasa", "Hwasa", "wikidata", 0),
+                    ("UC_zico", "ZICO", "manual", 0),
+                    ("UC_wendy", "Wendy", "wikidata", 0),
+                    ("UC_oyeon", "OYEON", "manual", 0),
+                    ("UC_siso", "siso", "manual", 0),
+                    ("UC_latency", "Latency", "wikidata", 0),
+                    ("UC_narsha", "Narsha", "wikidata", 0),
+                    ("UC_kimnayoung", "Kim Na-young", "wikidata", 0),
+                    ("UC_yoonjongshin", "Yoon Jong Shin", "wikidata", 0),
+                    ("UC_baekjiyoung", "Baek Ji-young", "wikidata", 0),
+                    ("UC_handonggeun", "Han Dong Geun", "manual", 0),
+                    ("UC_leejinah", "Lee Jin Ah", "manual", 0),
+                    ("UC_iu", "IU", "wikidata", 0),
+                    ("UC_kimjohan", "김조한", "manual", 0),
+                    ("UC_hybe", "HYBE LABELS", "manual", 1),
+                    ("UC_sony", "Sony Pictures Animation", "manual_video", 0),
+                ],
+            )
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_path):
+                artist_cases = (
+                    ("BTS (방탄소년단)", "BTS"),
+                    ("방탄소년단 (BTS)", "BTS"),
+                    ("Jung Kook (정국)", "Jung Kook"),
+                    ("정국 (Jung Kook)", "Jung Kook"),
+                    ("Jung Kook (정국) feat. Latto", "Jung Kook feat. Latto"),
+                    ("Jung Kook (정국) (BTS)", "Jung Kook (BTS)"),
+                    ("Jimin (지민)", "Jimin"),
+                    ("SUGA (슈가)", "SUGA"),
+                    ("HWASA (화사)", "HWASA"),
+                    ("ZICO (지코)", "ZICO"),
+                    ("WENDY (웬디)", "WENDY"),
+                    ("OYEON (오연)", "OYEON"),
+                    ("siso (시소)", "siso"),
+                    ("LATENCY (레이턴시)", "LATENCY"),
+                    ("Narsha(나르샤)", "Narsha"),
+                    ("아이유 (IU)", "IU"),
+                    ("트리플에스 (tripleS)", "tripleS"),
+                    ("(G)I-DLE ((여자)아이들)", "(G)I-DLE"),
+                    ("(여자)아이들 ((G)I-DLE)", "(G)I-DLE"),
+                    ("Verbal Jint (버벌진트)", "Verbal Jint"),
+                    # Romanized Korean personal names and untracked acts keep Romanized (Hangul).
+                    ("김나영 (Kim Na Young)", "Kim Na Young (김나영)"),
+                    ("Kim Na Young (김나영)", "Kim Na Young (김나영)"),
+                    ("Yoon Jong Shin (윤종신)", "Yoon Jong Shin (윤종신)"),
+                    ("Baek Ji-young (백지영)", "Baek Ji-young (백지영)"),
+                    ("Han Dong Geun (한동근)", "Han Dong Geun (한동근)"),
+                    ("Lee Jin Ah (이진아)", "Lee Jin Ah (이진아)"),
+                    ("Lee So-ra (이소라)", "Lee So-ra (이소라)"),
+                    ("이소라 (Lee So-ra)", "Lee So-ra (이소라)"),
+                    ("Kim Jo-han (김조한)", "Kim Jo-han (김조한)"),
+                    ("J_ust (그_냥)", "J_ust (그_냥)"),
+                    ("BUMJIN (범진)", "BUMJIN (범진)"),
+                    ("Dosie (도시)", "Dosie (도시)"),
+                    # Collaborations, group affiliation tags, and featured credits stay intact.
+                    ("Coldplay X BTS", "Coldplay X BTS"),
+                    ("Coldplay X BTS (방탄소년단)", "Coldplay X BTS"),
+                    ("ROSÉ & Bruno Mars", "ROSÉ & Bruno Mars"),
+                    ("gitae (순순희 (기태)), Baek Yeseul (백예슬)", "gitae (순순희 (기태)), Baek Yeseul (백예슬)"),
+                    ("Seo Dahyun (서다현) (tripleS)", "Seo Dahyun (서다현) (tripleS)"),
+                    ("YongHoon (ONEWE)", "YongHoon (ONEWE)"),
+                    ("WENDY (레드벨벳)", "WENDY (레드벨벳)"),
+                    ("김민석 (멜로망스) Kim Min Seok", "Kim Min Seok (김민석 (멜로망스))"),
+                    ("순순희 (기태) gitae feat. Baek Yeseul (백예슬)", "gitae (순순희 (기태)) feat. Baek Yeseul (백예슬)"),
+                    ("IU (아이유) (with YooA)", "IU (with YooA)"),
+                )
+                for raw, expected in artist_cases:
+                    with self.subTest(artist=raw):
+                        formatted = title_cleaner.format_bilingual_name(raw, is_title=False)
+                        self.assertEqual(formatted, expected)
+                        self.assertEqual(
+                            title_cleaner.format_bilingual_name(formatted, is_title=False),
+                            expected,
+                        )
+
+                # Bilingual song titles remain untouched.
+                title_cases = (
+                    ("FIRE (불타오르네)", "FIRE (불타오르네)"),
+                    ("GANGNAM STYLE (강남스타일)", "GANGNAM STYLE (강남스타일)"),
+                    ("피 땀 눈물 (Blood Sweat & Tears)", "Blood Sweat & Tears (피 땀 눈물)"),
+                )
+                for raw, expected in title_cases:
+                    with self.subTest(title=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=True), expected)
+
+    def test_cached_title_cleaned_rows_heal_and_unify_artist_spellings_across_chart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = self._create_temp_registry_db(
+                tmp_path / "registry.db",
+                [
+                    ("UC_bts", "BTS", "wikidata", 0),
+                    ("UC_hwasa", "Hwasa", "wikidata", 0),
+                    ("UC_zico", "ZICO", "manual", 0),
+                    ("UC_wendy", "Wendy", "wikidata", 0),
+                    ("UC_oyeon", "OYEON", "manual", 0),
+                ],
+            )
+            csv_path = tmp_path / "chart.csv"
+            with csv_path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(("rank", "title", "artist", "url", "peak", "last_views", "release_date", "title_cleaned"))
+                writer.writerow(("1", "Dynamite", "BTS (방탄소년단)", "https://www.youtube.com/watch?v=1", "1", "100", "2020.08.21", "true"))
+                writer.writerow(("2", "FIRE (불타오르네)", "BTS (방탄소년단)", "https://www.youtube.com/watch?v=2", "2", "90", "2016.05.02", "true"))
+                writer.writerow(("3", "Spring Day (봄날)", "BTS", "https://www.youtube.com/watch?v=3", "3", "80", "2017.02.13", "true"))
+                writer.writerow(("4", "Good Goodbye", "HWASA (화사)", "https://www.youtube.com/watch?v=4", "4", "70", "2025.01.01", "true"))
+                writer.writerow(("5", "SPOT! (feat. JENNIE)", "ZICO (지코)", "https://www.youtube.com/watch?v=5", "5", "60", "2024.04.26", "true"))
+                writer.writerow(("6", "Wish You Hell", "Wendy", "https://www.youtube.com/watch?v=6", "6", "50", "2024.03.12", "true"))
+                writer.writerow(("7", "Shadows", "WENDY (웬디)", "https://www.youtube.com/watch?v=7", "7", "45", "2026.01.01", "true"))
+                writer.writerow(("8", "Track A", "OYEON", "https://www.youtube.com/watch?v=8", "8", "40", "2026.01.01", "true"))
+                writer.writerow(("9", "Track B", "OYEON (오연)", "https://www.youtube.com/watch?v=9", "9", "35", "2026.01.01", "true"))
+                writer.writerow(("10", "Neol (널)", "Lee So-ra (이소라)", "https://www.youtube.com/watch?v=10", "10", "30", "2026.01.01", "true"))
+                writer.writerow(("11", "Love Shot", "EXO", "https://www.youtube.com/watch?v=11", "11", "25", "2018.12.13", "true"))
+                writer.writerow(("12", "MAMA", "EXO-K", "https://www.youtube.com/watch?v=12", "12", "20", "2012.04.08", "true"))
+
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_path), \
+                 mock.patch.object(title_cleaner, "call_gemini", side_effect=AssertionError("0 Gemini calls allowed")):
+                songs = pipeline._load_offline(csv_path, limit=None, label="songs")
+
+            artists = [s["artist"] for s in songs]
+            self.assertEqual(
+                artists,
+                [
+                    "BTS",
+                    "BTS",
+                    "BTS",
+                    "HWASA",
+                    "ZICO",
+                    "Wendy",
+                    "Wendy",
+                    "OYEON",
+                    "OYEON",
+                    "Lee So-ra (이소라)",
+                    "EXO",
+                    "EXO-K",
+                ],
+            )
+            self.assertEqual(songs[1]["title"], "FIRE (불타오르네)")
+            # No act appears under two conflicting spellings across the chart.
+            seen_by_key: dict[str, set[str]] = {}
+            for artist in artists:
+                base = re.sub(r"\s*\([^A-Za-z()]*[\uAC00-\uD7A3][^A-Za-z()]*\)\s*$", "", artist).strip()
+                key = re.sub(r"[\s\-]+", "", base).lower()
+                seen_by_key.setdefault(key, set()).add(artist)
+            conflicts = {k: v for k, v in seen_by_key.items() if len(v) > 1}
+            self.assertEqual(conflicts, {})
+
+    def test_prompt_template_strips_redundant_hangul_for_official_latin_artists(self):
+        prompt = title_cleaner._PROMPT_TEMPLATE
+        self.assertIn("BTS (방탄소년단) -> BTS", prompt)
+        self.assertIn("official", prompt.lower())
+
+    def test_normalize_chart_artists_handles_untracked_conflicts_and_corrupt_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corrupt_db = Path(tmp) / "corrupt.db"
+            corrupt_db.write_bytes(b"not a sqlite file")
+            songs = [
+                {"rank": "1", "title": "Song 1", "artist": "Taeyeon", "title_cleaned": "true"},
+                {"rank": "2", "title": "Song 2", "artist": "TAEYEON", "title_cleaned": "true"},
+                {"rank": "3", "title": "Song 3", "artist": "IndieAct", "title_cleaned": "true"},
+                {"rank": "4", "title": "Song 4", "artist": "IndieAct (인디액트)", "title_cleaned": "true"},
+                {"rank": "5", "title": "Song 5", "artist": "Coldplay X BTS (방탄소년단)", "title_cleaned": "true"},
+                {"rank": "6", "title": "Song 6", "artist": "BTS (방탄소년단)", "title_cleaned": "false"},
+            ]
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", corrupt_db):
+                title_cleaner.normalize_chart_artists(songs, only_cleaned=True)
+
+        self.assertEqual(
+            [s["artist"] for s in songs],
+            [
+                "Taeyeon",
+                "Taeyeon",
+                "IndieAct",
+                "IndieAct",
+                "Coldplay X BTS",
+                "BTS (방탄소년단)",
+            ],
+        )
+
+    def test_romanized_personal_names_unchanged_when_added_to_registry(self):
+        personal_cases = (
+            ("Lee So-ra (이소라)", "Lee So-ra (이소라)"),
+            ("Kim Na Young (김나영)", "Kim Na Young (김나영)"),
+            ("Yoon Jong Shin (윤종신)", "Yoon Jong Shin (윤종신)"),
+            ("Baek Ji-young (백지영)", "Baek Ji-young (백지영)"),
+            ("Han Dong Geun (한동근)", "Han Dong Geun (한동근)"),
+            ("Lee Jin Ah (이진아)", "Lee Jin Ah (이진아)"),
+            ("Yerin Baek (백예린)", "Yerin Baek (백예린)"),
+            ("Seo Dahyun (서다현)", "Seo Dahyun (서다현)"),
+            ("Sunwoo Jung A (선우정아)", "Sunwoo Jung A (선우정아)"),
+        )
+        stage_cases = (
+            ("BTS (방탄소년단)", "BTS"),
+            ("HWASA (화사)", "HWASA"),
+            ("ZICO (지코)", "ZICO"),
+            ("WENDY (웬디)", "WENDY"),
+            ("LATENCY (레이턴시)", "LATENCY"),
+            ("Narsha(나르샤)", "Narsha"),
+            ("siso (시소)", "siso"),
+            ("OYEON (오연)", "OYEON"),
+            ("The Rose (더로즈)", "The Rose"),
+            ("Jay Park (박재범)", "Jay Park"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_without = self._create_temp_registry_db(
+                tmp_path / "without.db",
+                [
+                    ("UC_bts", "BTS", "wikidata", 0),
+                    ("UC_hwasa", "Hwasa", "wikidata", 0),
+                    ("UC_zico", "ZICO", "manual", 0),
+                    ("UC_wendy", "Wendy", "wikidata", 0),
+                    ("UC_latency", "Latency", "wikidata", 0),
+                    ("UC_narsha", "Narsha", "wikidata", 0),
+                    ("UC_siso", "siso", "manual", 0),
+                    ("UC_oyeon", "OYEON", "manual", 0),
+                    ("UC_therose", "The Rose", "wikidata", 0),
+                    ("UC_jaypark", "Jay Park", "wikidata", 0),
+                ],
+            )
+            db_with = self._create_temp_registry_db(
+                tmp_path / "with.db",
+                [
+                    ("UC_bts", "BTS", "wikidata", 0),
+                    ("UC_hwasa", "Hwasa", "wikidata", 0),
+                    ("UC_zico", "ZICO", "manual", 0),
+                    ("UC_wendy", "Wendy", "wikidata", 0),
+                    ("UC_latency", "Latency", "wikidata", 0),
+                    ("UC_narsha", "Narsha", "wikidata", 0),
+                    ("UC_siso", "siso", "manual", 0),
+                    ("UC_oyeon", "OYEON", "manual", 0),
+                    ("UC_therose", "The Rose", "wikidata", 0),
+                    ("UC_jaypark", "Jay Park", "wikidata", 0),
+                    ("UC_leesora", "Lee So-ra", "wikidata", 0),
+                    ("UC_kimnayoung", "Kim Na-young", "wikidata", 0),
+                    ("UC_yoonjongshin", "Yoon Jong Shin", "wikidata", 0),
+                    ("UC_baekjiyoung", "Baek Ji-young", "wikidata", 0),
+                    ("UC_handonggeun", "Han Dong Geun", "manual", 0),
+                    ("UC_leejinah", "Lee Jin Ah", "manual", 0),
+                    ("UC_yerinbaek", "Yerin Baek", "wikidata", 0),
+                    ("UC_seodahyun", "Seo Dahyun", "wikidata", 0),
+                    ("UC_sunwoojunga", "Sunwoo Jung A", "manual", 0),
+                ],
+            )
+            empty_channels = tmp_path / "empty_channels"
+            empty_channels.mkdir()
+            with mock.patch.object(config, "CHANNELS_DIR", empty_channels), \
+                 mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_without):
+                before_results = {
+                    raw: title_cleaner.format_bilingual_name(raw, is_title=False)
+                    for raw, _ in personal_cases
+                }
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_with):
+                for raw, expected in personal_cases:
+                    with self.subTest(personal=raw):
+                        after = title_cleaner.format_bilingual_name(raw, is_title=False)
+                        self.assertEqual(after, expected)
+                        self.assertEqual(after, before_results[raw])
+                for raw, expected in stage_cases:
+                    with self.subTest(stage=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=False), expected)
+
+    def test_aliased_stage_names_strip_before_personal_name_rule(self):
+        kept_personal = (
+            "Lee So-ra (이소라)",
+            "Kim Na Young (김나영)",
+            "Han Dong Geun (한동근)",
+            "Lee Jin Ah (이진아)",
+            "Yoon Jong Shin (윤종신)",
+            "Baek Ji-young (백지영)",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = self._create_temp_registry_db(
+                tmp_path / "registry.db",
+                [
+                    ("UC_leesora", "Lee So-ra", "wikidata", 0),
+                    ("UC_kimnayoung", "Kim Na-young", "wikidata", 0),
+                    ("UC_handonggeun", "Han Dong Geun", "manual", 0),
+                    ("UC_leejinah", "Lee Jin Ah", "manual", 0),
+                    ("UC_yoonjongshin", "Yoon Jong Shin", "wikidata", 0),
+                    ("UC_baekjiyoung", "Baek Ji-young", "wikidata", 0),
+                    ("UC_junjin", "Jun Jin", "wikidata", 0),
+                ],
+            )
+            with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_path):
+                for raw, expected in (
+                    ("Jung Kook (정국)", "Jung Kook"),
+                    ("정국 (Jung Kook)", "Jung Kook"),
+                    ("Jung Kook (정국) feat. Latto", "Jung Kook feat. Latto"),
+                    ("Jung Kook (방탄소년단)", "Jung Kook (방탄소년단)"),
+                    ("Jun Jin (전진)", "Jun Jin (전진)"),
+                ):
+                    with self.subTest(real_alias=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=False), expected)
+                for raw in kept_personal:
+                    with self.subTest(kept=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=False), raw)
+
+                songs = [
+                    {"rank": "1", "title": "Dynamite", "artist": "BTS (방탄소년단)", "title_cleaned": "true"},
+                    {"rank": "2", "title": "Seven", "artist": "Jung Kook (정국)", "title_cleaned": "true"},
+                    {"rank": "3", "title": "3D", "artist": "정국 (Jung Kook)", "title_cleaned": "true"},
+                    {"rank": "4", "title": "Who", "artist": "Jimin (지민)", "title_cleaned": "true"},
+                ]
+                title_cleaner.normalize_chart_artists(songs, only_cleaned=True)
+                self.assertEqual(
+                    [s["artist"] for s in songs],
+                    ["BTS", "Jung Kook", "Jung Kook", "Jimin"],
+                )
+
+            custom_channels = tmp_path / "custom_channels"
+            custom_channels.mkdir()
+            (custom_channels / "kpop_aliases.yaml").write_text(
+                "- artist: Shinhwa\n"
+                "  aliases:\n"
+                "    - name: Jun Jin\n"
+                "      match: [\"Jun Jin\", \"전진\"]\n"
+                "- artist: BTS\n"
+                "  aliases:\n"
+                "    - name: Jung Kook\n"
+                "      match: [\"정국 (Jung Kook)\"]\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(config, "CHANNELS_DIR", custom_channels), \
+                 mock.patch.object(config, "LOCAL_WORKING_DB_PATH", db_path):
+                for raw, expected in (
+                    ("Jun Jin (전진)", "Jun Jin"),
+                    ("전진 (Jun Jin)", "Jun Jin"),
+                    ("Jung Kook (정국)", "Jung Kook"),
+                    ("정국 (Jung Kook)", "Jung Kook"),
+                ):
+                    with self.subTest(custom_alias=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=False), expected)
+                for raw in kept_personal:
+                    with self.subTest(custom_kept=raw):
+                        self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=False), raw)
