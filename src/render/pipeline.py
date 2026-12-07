@@ -7,7 +7,7 @@ import concurrent.futures
 from datetime import date, timedelta
 from pathlib import Path
 
-from render import encoding, song_section
+from render import encoding, song_section, studio_audio
 from render.heatmap import CLIP_DURATION
 from render.overlay import format_header_date, is_vertical_stack, load_style
 from render.encoding import (
@@ -19,7 +19,7 @@ from render.chart_state import (
     determine_badges, save_run_state, load_songs, clean_csv_titles,
     songs_from_csv,
 )
-from shared import config, shutdown
+from shared import config, mv_filter, shutdown
 from shared.title_cleaner import format_bilingual_name, has_uncleaned_metadata
 
 _DEFAULT_START = "00:01:00"
@@ -68,6 +68,9 @@ def _is_render_intermediate_name(name: str) -> bool:
             lower.startswith("seg_")
             or lower.startswith("trans_")
             or lower.startswith("intro_raw_")
+            or lower.startswith("studio_raw_")
+            or lower.startswith("studio_intro_raw_")
+            or (".tmp." in lower and "studio_" in lower)
             or lower == "outro.mp4"
             or lower.startswith("outro_")
         )
@@ -747,6 +750,29 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     shorter_output = effective_clip_duration < CLIP_DURATION
 
+    def _maybe_pair_studio_audio(song, clip_path, *, intro=False):
+        raw_title = song.get("_raw_title") or song.get("title") or ""
+        if not (song.get("audio_url") or "").strip() and not mv_filter.needs_studio_audio(raw_title):
+            return clip_path
+        if not clip_path or not os.path.isfile(clip_path):
+            return clip_path
+        prefix = "studio_intro_raw" if intro else "studio_raw"
+        out_path = os.path.join(clips_dir, f"{prefix}_rank{song['rank']}.mp4")
+        hint_offset_s = None
+        start_str = song.get("start")
+        if start_str:
+            try:
+                hint_offset_s = encoding._parse_time_to_seconds(str(start_str))
+            except ValueError:
+                hint_offset_s = None
+        return studio_audio.pair_clip_with_studio_audio(
+            song,
+            clip_path,
+            out_path,
+            offline=offline,
+            hint_offset_s=hint_offset_s,
+        )
+
     def _download(song):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
@@ -804,8 +830,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                         song["start"], song["end"], _ = _cap_window(start, end, effective_clip_duration)
                 post_reason = _clip_failure_reason(raw_clip)
                 if post_reason is None:
+                    original_raw_by_rank[song["rank"]] = raw_clip
+                    paired_clip = _maybe_pair_studio_audio(song, raw_clip)
                     dl_times[song["rank"]] = time.monotonic() - t0
-                    return raw_clip
+                    return paired_clip
                 failure_reason = post_reason
                 cached = raw_clip
 
@@ -886,10 +914,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             song["start"], song["end"], _ = _cap_window(
                 raw_start, raw_end, effective_clip_duration,
             )
+        original_raw_by_rank[song["rank"]] = raw_clip
+        paired_clip = _maybe_pair_studio_audio(song, raw_clip)
         dl_times[song["rank"]] = time.monotonic() - t0
-        return raw_clip
+        return paired_clip
 
-    def _prepare_first_song_intro(song, cached_raw_clip, tail_trim):
+    def _prepare_first_song_intro(song, cached_raw_clip, tail_trim, *, fallback_raw=None):
         """
         Extend Song #0 with its pre-chorus lead-in (online) or safely fit the
         cold-open intro onto the cached clip (offline/fallback), snap its exit
@@ -908,7 +938,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         except ValueError:
             start_chorus = 0.0
 
-        active_raw = cached_raw_clip
+        active_raw = fallback_raw or cached_raw_clip
         extended_downloaded = False
         if not offline:
             if start_chorus >= min_pre_roll:
@@ -929,11 +959,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     min_height=min_raw_height,
                 )
                 extended_downloaded = True
+                active_raw = _maybe_pair_studio_audio(song, active_raw, intro=True)
             except RuntimeError as err:
                 if shutdown.requested():
                     raise
                 _log(f"  [rank {rank}] Extended intro download failed ({err}); using cached clip.")
-                active_raw = cached_raw_clip
+                active_raw = fallback_raw or cached_raw_clip
 
         actual_dur = encoding._cached_duration(active_raw)
         if actual_dur is None:
@@ -1069,7 +1100,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 continue
             dl_done += 1
             _log(f"  [rank {song['rank']}] Downloaded in {dl_times[song['rank']]:.1f}s ({dl_done}/{n})")
-            original_raw_by_rank[song["rank"]] = raw_clip
+            orig_raw = original_raw_by_rank.get(song["rank"], raw_clip)
+            original_raw_by_rank[song["rank"]] = orig_raw
             idx = rank_to_index[song["rank"]]
             head_trim = 0.0 if idx == 0 else transition_duration
             tail_trim = final_tail_trim if idx == n - 1 else transition_duration
@@ -1083,7 +1115,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     (
                         active_raw, intro_mov, intro_frames,
                         pre_roll_s, song_max_dur, chapter_extra_s,
-                    ) = _prepare_first_song_intro(song, raw_clip, tail_trim)
+                    ) = _prepare_first_song_intro(song, orig_raw, tail_trim, fallback_raw=raw_clip)
                     if intro_mov and intro_frames > 0:
                         video_fade_in = float(bookends_cfg["video_fade_in"])
                         intro_state_by_rank[song["rank"]] = (intro_frames, pre_roll_s, chapter_extra_s)
@@ -1170,7 +1202,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     (
                         active_raw, intro_mov, intro_frames,
                         pre_roll_s, song_max_dur, chapter_extra_s,
-                    ) = _prepare_first_song_intro(song, original_raw_by_rank[rank], tail_trim)
+                    ) = _prepare_first_song_intro(
+                        song, original_raw_by_rank[rank], tail_trim, fallback_raw=raw_by_rank[rank],
+                    )
                     raw_by_rank[rank] = active_raw
                     song_max_duration_by_rank[rank] = song_max_dur
                     if intro_mov and intro_frames > 0:

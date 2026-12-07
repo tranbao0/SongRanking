@@ -76,6 +76,14 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 ** 3):.2f} GB"
 
 
+_PROTECTED_AUDIO_CACHE_FILES = frozenset({
+    "zero_release_bg.m4a",
+    "zero_release_bg.m4a.meta.json",
+    "rose_gone_inst.m4a",
+    "rose_gone_inst.m4a.meta.json",
+})
+
+
 def _is_render_intermediate_name(name: str) -> bool:
     lower = name.lower()
     if lower.endswith(".mp4"):
@@ -83,12 +91,27 @@ def _is_render_intermediate_name(name: str) -> bool:
             lower.startswith("seg_")
             or lower.startswith("trans_")
             or lower.startswith("intro_raw_")
+            or lower.startswith("studio_raw_")
+            or lower.startswith("studio_intro_raw_")
+            or (".tmp." in lower and "studio_" in lower)
             or lower == "outro.mp4"
             or lower.startswith("outro_")
         )
     if lower.endswith(".mov"):
         return lower.startswith("intro_")
     return False
+
+
+def _is_audio_cache_intermediate(name: str) -> bool:
+    lower = name.lower()
+    if lower in _PROTECTED_AUDIO_CACHE_FILES:
+        return False
+    return (
+        lower.endswith(".part")
+        or lower.endswith(".ytdl")
+        or lower.endswith(".tmp")
+        or ".tmp." in lower
+    )
 
 
 def _is_raw_staging_or_part(name: str) -> bool:
@@ -295,6 +318,23 @@ def plan_cleanup(
                             if include_finals
                             else "kept (pass --include-finals to delete)"
                         ),
+                    )
+                )
+
+    audio_cache_dir = clips_path / "audio"
+    if audio_cache_dir.is_dir():
+        for entry in sorted(audio_cache_dir.iterdir()):
+            if (
+                entry.is_file()
+                and _is_audio_cache_intermediate(entry.name)
+                and _is_older_than_grace(entry, current_ts, staging_grace_seconds)
+            ):
+                intermediates.append(
+                    CleanupItem(
+                        category="intermediates",
+                        path=entry,
+                        size_bytes=_file_size(entry),
+                        reason="leftover studio audio intermediate",
                     )
                 )
 

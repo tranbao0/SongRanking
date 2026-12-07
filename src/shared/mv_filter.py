@@ -493,7 +493,47 @@ _LYRIC_RE = re.compile(r"\blyrics?\b", re.IGNORECASE)
 _STAGE_RE = re.compile(r"(?:\bstage\b|\bencore\b|\blive\s+(?:at|from|in)\b|\bperformance\b)", re.IGNORECASE)
 
 
+_STUDIO_AUDIO_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visualizer", "live_clip"})
+_STUDIO_LIVE_SESSION_RE = re.compile(
+    r"(?:\bstudio\s+(?:live|session|ver\.?|version)\b"
+    r"|\blive\s+studio(?:\s+session)?\b"
+    r"|\blive\s+(?:at|from|in)\s+(?:the\s+)?studio\b"
+    r"|\btiny\s+desk\b|\bit'?s\s+live\b|\bkilling\s+voice\b|\bthe\s+first\s+take\b)",
+    re.IGNORECASE,
+)
+_LOW_FIDELITY_TITLE_RE = re.compile(
+    r"(?:"
+    r"\bdance\s+practice\b|\bchoreograph\w*\b|안무\s*영상"
+    r"|\bmoving\s+ver(?:sion|\.)?\b"
+    r"|\bhalloween\s+ver(?:sion|\.)?\b"
+    r"|\b(?:arena|world|dome|stadium|live|asia|encore)\s+tour\b"
+    r"|\b(?:coachella|lollapalooza|glastonbury|summer\s+sonic)\b"
+    r"|\b(?:concert|festival|rehearsal)\b|콘서트|페스티벌"
+    r"|\blive\s+(?:at|from|in)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def video_kind(title: str) -> str:
     """Classify an upload title into one of VIDEO_KINDS."""
     norm, format_text = _prepare_title(title)
     return _classify_kind(norm, format_text)
+
+
+def needs_studio_audio(raw_title: str | None, video_kind: str | None = None) -> bool:
+    """Return True when a clip likely carries room-mic or live-crowd audio instead of studio audio."""
+    title = raw_title or ""
+    norm, format_text = _prepare_title(title) if title else ("", "")
+    text = format_text.replace("_", " ")
+    kind = (video_kind or "").strip().lower() or (_classify_kind(norm, format_text) if title else "other")
+
+    if kind in _STUDIO_AUDIO_KINDS:
+        return False
+    if kind == "dance_practice":
+        return True
+    if text and _STUDIO_LIVE_SESSION_RE.search(text):
+        return False
+    if kind == "stage":
+        return True
+    return bool(text and _LOW_FIDELITY_TITLE_RE.search(text))
