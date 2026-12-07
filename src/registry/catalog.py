@@ -40,7 +40,7 @@ import re
 from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
-from shared import api_budget, metadata, shutdown
+from shared import api_budget, metadata, shutdown, youtube_api
 from shared.mv_filter import is_blocked_title, is_valid_mv, matches_base_allowed_types
 from shared.text_norm import normalize_text
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
@@ -673,6 +673,145 @@ def _manual_video_grouping_context(
     return list(existing.values()), len(related_artist_ids), video_anchor_channels, siblings
 
 
+def _pending_manual_video_audios(
+    conn,
+    entries: list[dict],
+) -> tuple[list[dict], list[tuple[int, str]]]:
+    """
+    Resolve manual-video entries that pin an audio_url against the registry.
+
+    Returns (to_fetch, to_link):
+      - to_fetch: audio uploads not yet in videos whose parent already has a song_id.
+      - to_link: (parent_song_id, audio_id) for existing ungrouped rows.
+    """
+    candidates: list[tuple[dict, str]] = []
+    seen_audio_ids: set[str] = set()
+    for entry in entries:
+        audio_id = discovery.manual_video_audio_id(entry)
+        if not audio_id or audio_id in seen_audio_ids:
+            continue
+        seen_audio_ids.add(audio_id)
+        candidates.append((entry, audio_id))
+    if not candidates:
+        return [], []
+
+    parent_ids = list(dict.fromkeys(entry["video_id"] for entry, _ in candidates))
+    parent_ph = ",".join("?" for _ in parent_ids)
+    parent_by_id = {
+        r["video_id"]: r
+        for r in conn.execute(
+            f"SELECT video_id, channel_id, song_id FROM videos WHERE video_id IN ({parent_ph})",
+            parent_ids,
+        )
+        if r["song_id"] is not None
+    }
+    if not parent_by_id:
+        return [], []
+
+    audio_ids = [audio_id for entry, audio_id in candidates if entry["video_id"] in parent_by_id]
+    audio_ph = ",".join("?" for _ in audio_ids)
+    existing_audio = {
+        r["video_id"]: r["song_id"]
+        for r in conn.execute(
+            f"SELECT video_id, song_id FROM videos WHERE video_id IN ({audio_ph})",
+            audio_ids,
+        )
+    }
+
+    to_fetch: list[dict] = []
+    to_link: list[tuple[int, str]] = []
+    for entry, audio_id in candidates:
+        parent = parent_by_id.get(entry["video_id"])
+        if parent is None:
+            continue
+        if audio_id not in existing_audio:
+            to_fetch.append({
+                "audio_id": audio_id,
+                "url": f"https://www.youtube.com/watch?v={audio_id}",
+                "channel_id": parent["channel_id"],
+                "song_id": parent["song_id"],
+            })
+        elif existing_audio[audio_id] is None:
+            to_link.append((parent["song_id"], audio_id))
+    return to_fetch, to_link
+
+
+def _persist_manual_video_audios(
+    conn,
+    to_link: list[tuple[int, str]],
+    fetched_rows: list[dict],
+) -> int:
+    """Persist fetched or linked pinned audio uploads in the caller's transaction."""
+    cleared_ids: list[tuple[str]] = []
+    for song_id, audio_id in to_link:
+        conn.execute(
+            "UPDATE videos SET song_id = ? WHERE video_id = ? AND song_id IS NULL",
+            (song_id, audio_id),
+        )
+        cleared_ids.append((audio_id,))
+    for row in fetched_rows:
+        db.upsert_video(
+            conn,
+            row["video_id"],
+            row["channel_id"],
+            row["title"],
+            row["url"],
+            row["published_at"],
+            row["discovered_at"],
+            song_id=row["song_id"],
+            tags=row.get("tags"),
+            video_kind="audio",
+        )
+        cleared_ids.append((row["video_id"],))
+    if cleared_ids:
+        conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", cleared_ids)
+    return len(to_link) + len(fetched_rows)
+
+
+def sync_manual_video_audios(
+    conn,
+    entries: list[dict],
+    *,
+    today: str | None = None,
+) -> tuple[int, int]:
+    """
+    Ingest and snapshot pinned audio_url uploads under their parent song.
+
+    Returns (discovered, added). Existing rows keep their video_kind; only
+    newly inserted rows receive video_kind='audio'.
+    """
+    to_fetch, to_link = _pending_manual_video_audios(conn, entries)
+    if not to_fetch and not to_link:
+        return 0, 0
+
+    today = today or date.today().isoformat()
+    fetched = (
+        youtube_api.batch_fetch_metadata([item["url"] for item in to_fetch])
+        if to_fetch else {}
+    )
+    fetched_rows = []
+    for item in to_fetch:
+        meta = fetched.get(item["url"])
+        if meta is None:
+            continue
+        fetched_rows.append({
+            "video_id": item["audio_id"],
+            "channel_id": item["channel_id"],
+            "title": normalize_text(meta["title"]),
+            "url": item["url"],
+            "published_at": meta["published_at"],
+            "discovered_at": today,
+            "song_id": item["song_id"],
+            "tags": json.dumps(meta.get("tags", [])),
+        })
+    added = _persist_manual_video_audios(conn, to_link, fetched_rows)
+    for row in fetched_rows:
+        db.record_snapshot(conn, row["video_id"], fetched[row["url"]]["views"], snapshot_date=today)
+    if added:
+        conn.commit()
+    return len(to_fetch) + len(to_link), added
+
+
 def _sync_manual_video_channel(
     conn, youtube, channel_id: str, genre: str, sibling_channel_ids: list[str] | None = None,
     *, use_ai: bool = True, artist_index=None, artist_channels=None,
@@ -693,9 +832,12 @@ def _sync_manual_video_channel(
     and any confirmed artist home channels resolved via explicit YAML
     targets or strict main-performer title matching. Skips MV title/
     duration filtering because each pinned video is curated individually.
+    Any entry that also pins a studio `audio_url` ingests any new upload
+    with `video_kind='audio'` under its parent video's song.
     """
     pinned = discovery.manual_videos(genre)
-    own_pinned_ids = list(dict.fromkeys(v["video_id"] for v in pinned if v["channel_id"] == channel_id))
+    own_entries = [v for v in pinned if v["channel_id"] == channel_id]
+    own_pinned_ids = list(dict.fromkeys(v["video_id"] for v in own_entries))
     if not own_pinned_ids:
         return 0
     if rescue_rejected:
@@ -707,56 +849,58 @@ def _sync_manual_video_channel(
         existing = _existing_videos(conn, channel_id)
         known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
     new_ids = [vid for vid in own_pinned_ids if vid not in known_ids]
-    if not new_ids:
-        return 0
-    if rescue_rejected:
-        existing = _existing_videos(conn, channel_id)
 
-    details: dict[str, dict] = {}
-    for chunk in chunked_ids(new_ids):
-        response = youtube.videos().list(part="snippet", id=",".join(chunk)).execute()
-        api_budget.record_youtube_units(1)
-        for item in response.get("items", []):
-            details[item["id"]] = item["snippet"]
+    upserted = 0
+    if new_ids:
+        if rescue_rejected:
+            existing = _existing_videos(conn, channel_id)
 
-    new_video_dicts = [
-        {
-            "video_id":      vid,
-            "title":         normalize_text(details[vid]["title"]),
-            "url":           f"https://www.youtube.com/watch?v={vid}",
-            "published_at":  details[vid]["publishedAt"],
-            "discovered_at": date.today().isoformat(),
-            "tags":          json.dumps(details[vid].get("tags", [])),
-        }
-        for vid in new_ids if vid in details
-    ]
-    if not new_video_dicts:
-        return 0
+        details: dict[str, dict] = {}
+        for chunk in chunked_ids(new_ids):
+            response = youtube.videos().list(part="snippet", id=",".join(chunk)).execute()
+            api_budget.record_youtube_units(1)
+            for item in response.get("items", []):
+                details[item["id"]] = item["snippet"]
 
-    if artist_index is None or artist_channels is None:
-        patterns_by_genre, channels_by_genre = _confirmed_artists(conn)
-        if artist_index is None:
-            artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
-        if artist_channels is None:
-            artist_channels = channels_by_genre.get(genre, {})
+        new_video_dicts = [
+            {
+                "video_id":      vid,
+                "title":         normalize_text(details[vid]["title"]),
+                "url":           f"https://www.youtube.com/watch?v={vid}",
+                "published_at":  details[vid]["publishedAt"],
+                "discovered_at": date.today().isoformat(),
+                "tags":          json.dumps(details[vid].get("tags", [])),
+            }
+            for vid in new_ids if vid in details
+        ]
+        if new_video_dicts:
+            if artist_index is None or artist_channels is None:
+                patterns_by_genre, channels_by_genre = _confirmed_artists(conn)
+                if artist_index is None:
+                    artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
+                if artist_channels is None:
+                    artist_channels = channels_by_genre.get(genre, {})
 
-    existing_context, _, video_anchor_channels, siblings = _manual_video_grouping_context(
-        conn, genre, channel_id, new_video_dicts, artist_index, artist_channels, existing,
-        sibling_channel_ids=sibling_channel_ids,
-    )
+            existing_context, _, video_anchor_channels, siblings = _manual_video_grouping_context(
+                conn, genre, channel_id, new_video_dicts, artist_index, artist_channels, existing,
+                sibling_channel_ids=sibling_channel_ids,
+            )
 
-    ai_rejected: set[str] = set()
-    song_map = song_grouping.group_channel_videos(
-        conn, channel_id, existing_context, new_video_dicts,
-        artist_patterns=artist_index, artist_home_channels=artist_channels,
-        rejected_out=ai_rejected, primary_channel_id=channel_id, use_ai=use_ai,
-        video_anchor_channels=video_anchor_channels, extra_candidate_channels=siblings,
-    )
-    upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
-    upserted_ids = [(v["video_id"],) for v in new_video_dicts if v["video_id"] not in ai_rejected]
-    if upserted_ids:
-        conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", upserted_ids)
-    conn.commit()
+            ai_rejected: set[str] = set()
+            song_map = song_grouping.group_channel_videos(
+                conn, channel_id, existing_context, new_video_dicts,
+                artist_patterns=artist_index, artist_home_channels=artist_channels,
+                rejected_out=ai_rejected, primary_channel_id=channel_id, use_ai=use_ai,
+                video_anchor_channels=video_anchor_channels, extra_candidate_channels=siblings,
+            )
+            upserted, _, _ = _upsert_grouped_uploads(conn, channel_id, new_video_dicts, song_map, ai_rejected, [])
+            upserted_ids = [(v["video_id"],) for v in new_video_dicts if v["video_id"] not in ai_rejected]
+            if upserted_ids:
+                conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", upserted_ids)
+            conn.commit()
+
+    _, audio_added = sync_manual_video_audios(conn, own_entries)
+    upserted += audio_added
     return upserted
 
 
@@ -902,11 +1046,13 @@ def _sync_channel(
         for upload in new_uploads:
             upload["title"] = normalize_text(upload["title"])
         if new_uploads:
-            own_pinned_ids = {
-                v["video_id"]
-                for v in discovery.manual_videos(row["genre"])
-                if v["channel_id"] == channel_id
-            }
+            own_pinned_ids = set()
+            for v in discovery.manual_videos(row["genre"]):
+                if v["channel_id"] == channel_id:
+                    own_pinned_ids.add(v["video_id"])
+                    audio_id = discovery.manual_video_audio_id(v)
+                    if audio_id:
+                        own_pinned_ids.add(audio_id)
             if own_pinned_ids:
                 # Defer pinned uploads to _sync_overrides() so they use manual-video grouping context.
                 new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]

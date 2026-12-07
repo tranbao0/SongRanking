@@ -13,7 +13,7 @@ from datetime import date
 
 import requests
 
-from registry import catalog, db, song_grouping
+from registry import catalog, db, discovery, song_grouping
 from shared import metadata, mv_filter, shutdown, youtube_api
 from shared.text_norm import normalize_text
 
@@ -181,7 +181,7 @@ def sync_art_tracks(
     channel_ids: list[str] | None = None,
     use_ai: bool = False,
 ) -> dict:
-    """Discover, verify, upsert, snapshot, and group official Art Tracks for artist channels."""
+    """Discover, verify, upsert, snapshot, and group official Art Tracks and pinned manual-video audios."""
     conn = db.get_connection()
     today = date.today().isoformat()
     summary = {"channels_checked": 0, "discovered": 0, "added": 0, "unmatched": 0, "rejected": 0}
@@ -286,6 +286,14 @@ def sync_art_tracks(
                 summary["rejected"] += rejected_count
 
                 conn.commit()
+        if not shutdown.requested():
+            entries = discovery.manual_videos(genre)
+            if channel_ids:
+                allowed = set(channel_ids)
+                entries = [entry for entry in entries if entry["channel_id"] in allowed]
+            discovered, added = catalog.sync_manual_video_audios(conn, entries, today=today)
+            summary["discovered"] += discovered
+            summary["added"] += added
         return summary
     finally:
         conn.close()

@@ -23,11 +23,14 @@ def _title_updates(conn, table, key, title_column):
 
 def _pinned_video_ids(conn) -> set[str]:
     genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
-    return {
-        v["video_id"]
-        for genre in genres
-        for v in discovery.manual_videos(genre)
-    }
+    pinned: set[str] = set()
+    for genre in genres:
+        for v in discovery.manual_videos(genre):
+            pinned.add(v["video_id"])
+            audio_id = discovery.manual_video_audio_id(v)
+            if audio_id:
+                pinned.add(audio_id)
+    return pinned
 
 
 def _legacy_uploads(conn):
