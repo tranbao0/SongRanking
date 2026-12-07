@@ -41,9 +41,9 @@ _THINKING_LEVEL = "medium"
 _PROMPT_TEMPLATE = """\
 You clean up YouTube video metadata for a K-pop song ranking overlay.
 Rules:
-- Song title: keep only the clean song name (and genuine remix or featuring tags \
-when the remix or collab IS the popular main release, such as "MIC Drop (Steve Aoki Remix)", \
-"Savage Love (Laxed - Siren Beat) [BTS Remix]", or "(feat. X)"). \
+- Song title: keep the song name and its featuring, producer, and version tags \
+(such as (feat. X), (Prod. X), (2026 ver.), (Orchestra Ver.), (Acoustic Version), \
+and (Dance Remix)). \
 Remove leading video-tag brackets like "[MV]", "[M/V]", "[CHOREOGRAPHY]", \
 "[BANGTAN BOMB]", and "[STATION]". Remove video-edition, live-venue/tour, and \
 language-version suffixes such as "Official MV", "M/V", "Official Music Video", \

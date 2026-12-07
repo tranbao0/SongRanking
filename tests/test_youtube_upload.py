@@ -999,9 +999,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     body, info = youtube_upload.build_video_body(
                         title="New releases", tracklist_csv=csv_path, chart_name=chart_name,
                     )
-                    prefix, _, tracklist = body["snippet"]["description"].partition("\n\n")
-                    self.assertEqual(prefix, youtube_upload.WEEKLY_NEW_RELEASES_INTRO)
-                    lines = tracklist.splitlines()
+                    lines = body["snippet"]["description"].splitlines()
                     self.assertEqual(lines[1], "https://youtu.be/Abcde-_0123")
                     self.assertEqual(lines[3], "https://youtu.be/zyxwvutsrq0")
                     self.assertEqual(

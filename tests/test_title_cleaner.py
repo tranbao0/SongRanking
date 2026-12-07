@@ -352,6 +352,34 @@ class CleanTitlesTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
 
+    def test_prompt_template_keeps_version_tags_and_strips_edition_live_language_tags(self):
+        prompt = title_cleaner._PROMPT_TEMPLATE
+        song_title_rule = prompt.split("- Artist name:", 1)[0]
+        self.assertNotIn("keep only the clean song name", song_title_rule)
+        self.assertIn(
+            "keep the song name and its featuring, producer, and version tags",
+            song_title_rule,
+        )
+        for keep_example in (
+            "(Prod. X)",
+            "(2026 ver.)",
+            "(Orchestra Ver.)",
+            "(Acoustic Version)",
+            "(Dance Remix)",
+        ):
+            with self.subTest(keep_example=keep_example):
+                self.assertIn(keep_example, song_title_rule)
+        for strip_example in (
+            "(Performance ver.1)",
+            "(MOVING VER.)",
+            "(Halloween ver.)",
+            "(Live at Coachella 2023)",
+            "(Korean Ver.)",
+            "(KOR Ver.)",
+        ):
+            with self.subTest(strip_example=strip_example):
+                self.assertIn(strip_example, song_title_rule)
+
     def test_format_bilingual_name_titles(self):
         cases = (
             ("널 (Neol)", "Neol (널)"),

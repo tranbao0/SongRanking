@@ -57,22 +57,57 @@ _MONTH_TITLE_FULL = (
     "July", "August", "September", "October", "November", "December",
 )
 
-RANKED_DESCRIPTION_INTRO = (
-    "This chart ranks K-pop songs by total YouTube views across all official uploads "
-    "for each track. Each song's total combines its official music video, performance "
-    "video, dance practice, live clip, lyric video, and official audio from artist and "
-    "label channels. Official collaborations with international artists count when a "
-    "K-pop artist is credited on the track."
-)
-WEEKLY_NEW_RELEASES_INTRO = (
-    "This video highlights official K-pop music videos and live clips released during "
-    "this week. Use the timestamps and links below to watch each full release on its "
-    "official channel."
-)
-DAILY_SHORT_RELEASES_INTRO = (
-    "Official K-pop music videos and live clips released on this day. Use the links "
-    "below to watch each full release on its official channel."
-)
+_GENRE_LABELS = {
+    "kpop": "K-pop",
+    "jpop": "J-pop",
+}
+
+
+def _build_ranked_description_intro(
+    genre_label: str,
+    *,
+    metric: str,
+    window_days: int | None = None,
+    published_within_days: int | None = None,
+) -> str:
+    if published_within_days is None:
+        scope = f"{genre_label} songs"
+    elif (
+        isinstance(published_within_days, int)
+        and not isinstance(published_within_days, bool)
+        and published_within_days > 0
+    ):
+        day_word = "day" if published_within_days == 1 else "days"
+        scope = f"{genre_label} songs released in the last {published_within_days} {day_word}"
+    else:
+        return ""
+
+    if metric == "cumulative":
+        return (
+            f"This chart ranks {scope} by total YouTube views across all official uploads "
+            "for each track. Each song's total combines its official music video, performance "
+            "video, dance practice, live clip, lyric video, and official audio from artist and "
+            "label channels. Official collaborations with international artists count when a "
+            f"{genre_label} artist is credited on the track."
+        )
+    if (
+        metric == "gained"
+        and isinstance(window_days, int)
+        and not isinstance(window_days, bool)
+        and window_days > 0
+    ):
+        day_word = "day" if window_days == 1 else "days"
+        return (
+            f"This chart ranks {scope} by YouTube views gained over the last {window_days} "
+            f"{day_word} across all official uploads for each track. Each song's count combines "
+            "its official music video, performance video, dance practice, live clip, lyric "
+            "video, and official audio from artist and label channels. Official collaborations "
+            f"with international artists count when a {genre_label} artist is credited on the track."
+        )
+    return ""
+
+
+RANKED_DESCRIPTION_INTRO = _build_ranked_description_intro("K-pop", metric="cumulative")
 
 
 def default_chart_title(
@@ -95,19 +130,33 @@ def default_chart_description_intro(
     chart_name: str | None,
     definition: dict | None = None,
 ) -> str:
-    """Return the default opening description blurb for ranked, weekly, or daily charts."""
-    name = (chart_name or "").strip().lower()
-    ranked = True if definition is None else bool(definition.get("ranked", True))
-    has_links = bool(definition is not None and definition.get("description_links"))
-    if not ranked or has_links:
-        if name == "kpop_released_today" or (
-            definition is not None and str(definition.get("style") or "").strip().lower() == "style_shorts.json"
-        ):
-            return DAILY_SHORT_RELEASES_INTRO
-        return WEEKLY_NEW_RELEASES_INTRO
-    if name or definition is not None:
-        return RANKED_DESCRIPTION_INTRO
-    return ""
+    """Return the default opening description blurb when a ranked chart matches known rules."""
+    if definition is None:
+        name = (chart_name or "").strip().lower()
+        if not name:
+            return ""
+        definition = _load_charts_map(config.CHARTS_FILE).get(name)
+        if definition is None:
+            return ""
+
+    ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
+    if not ranked:
+        return ""
+    if definition.get("target_date_only") or definition.get("latest_release_date_only"):
+        return ""
+
+    genre_key = str(definition.get("genre") or "").strip().lower()
+    genre_label = _GENRE_LABELS.get(genre_key)
+    if not genre_label:
+        return ""
+
+    metric = str(definition.get("metric") or "").strip().lower()
+    return _build_ranked_description_intro(
+        genre_label,
+        metric=metric,
+        window_days=definition.get("window_days"),
+        published_within_days=definition.get("published_within_days"),
+    )
 
 
 def format_empty_release_date(target_date: date | str | None = None) -> str:

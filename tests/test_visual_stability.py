@@ -208,33 +208,80 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             self.assertNotIn("#200", desc)
             self.assertNotIn("https://", desc)
 
-    def test_description_intro_matches_ranked_vs_new_release_charts(self):
+    def test_description_intro_matches_each_chart_genre_metric_and_window(self):
+        import yaml
+
+        self.assertFalse(hasattr(youtube_upload, "WEEKLY_NEW_RELEASES_INTRO"))
+        self.assertFalse(hasattr(youtube_upload, "DAILY_SHORT_RELEASES_INTRO"))
+
+        definitions = {
+            entry["name"]: entry
+            for entry in yaml.safe_load(config.CHARTS_FILE.read_text(encoding="utf-8"))
+        }
+        expectations = {
+            "kpop_alltime": {
+                "must_include": ("K-pop", "total YouTube views"),
+                "must_exclude": ("J-pop", "views gained", "7 days", "365 days", "this week", "Use the timestamps", "Use the links"),
+            },
+            "jpop_alltime": {
+                "must_include": ("J-pop", "total YouTube views"),
+                "must_exclude": ("K-pop", "views gained", "7 days", "365 days", "this week", "Use the timestamps", "Use the links"),
+            },
+            "kpop_top_year": {
+                "must_include": ("K-pop", "total YouTube views", "365 days"),
+                "must_exclude": ("J-pop", "views gained", "7 days", "this week", "Use the timestamps", "Use the links"),
+            },
+            "kpop_weekly_gainers": {
+                "must_include": ("K-pop", "views gained", "7 days"),
+                "must_exclude": ("J-pop", "total YouTube views", "365 days", "this week", "Use the timestamps", "Use the links"),
+            },
+            "kpop_newest": {"empty": True},
+            "jpop_newest": {"empty": True},
+            "kpop_new_week": {"empty": True},
+            "kpop_released_today": {"empty": True},
+        }
+        self.assertEqual(set(expectations.keys()), set(definitions.keys()))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "sample.csv"
+            csv_path.write_text(
+                "rank,title,artist,url,start,end\n"
+                "1,Song One,Artist One,https://www.youtube.com/watch?v=vid00000001,60,75\n",
+                encoding="utf-8",
+            )
+            for chart_id, spec in expectations.items():
+                with self.subTest(chart_id=chart_id):
+                    intro = youtube_upload.default_chart_description_intro(chart_id, definitions[chart_id])
+                    body, _ = youtube_upload.build_video_body(
+                        title="Test Chart",
+                        tracklist_csv=csv_path,
+                        chart_name=chart_id,
+                    )
+                    desc = body["snippet"]["description"]
+                    if spec.get("empty"):
+                        self.assertEqual(intro, "")
+                        self.assertTrue(desc.startswith("0:00 "))
+                    else:
+                        self.assertTrue(desc.startswith(intro))
+                        for phrase in spec["must_include"]:
+                            self.assertIn(phrase, intro)
+                        for phrase in spec["must_exclude"]:
+                            self.assertNotIn(phrase, intro)
+
+        self.assertEqual(youtube_upload.default_chart_description_intro(None, None), "")
         self.assertEqual(
-            youtube_upload.default_chart_description_intro("kpop_alltime", {"ranked": True}),
-            youtube_upload.RANKED_DESCRIPTION_INTRO,
+            youtube_upload.default_chart_description_intro("custom", {"ranked": True}),
+            "",
         )
         self.assertEqual(
             youtube_upload.default_chart_description_intro(
-                "kpop_top10_short", {"ranked": True, "style": "style_shorts.json"},
+                "custom_cpop", {"ranked": True, "genre": "cpop", "metric": "cumulative"},
             ),
-            youtube_upload.RANKED_DESCRIPTION_INTRO,
-        )
-        self.assertEqual(
-            youtube_upload.default_chart_description_intro(
-                "kpop_new_week", {"ranked": False, "description_links": True},
-            ),
-            youtube_upload.WEEKLY_NEW_RELEASES_INTRO,
-        )
-        self.assertEqual(
-            youtube_upload.default_chart_description_intro(
-                "kpop_released_today",
-                {"ranked": False, "description_links": True, "style": "style_shorts.json"},
-            ),
-            youtube_upload.DAILY_SHORT_RELEASES_INTRO,
+            "",
         )
 
 
-class TitleEditionStripperAndOutlierTest(unittest.TestCase):
+class TitleEditionStripperAndMovementTest(unittest.TestCase):
     def test_strips_upload_edition_live_and_language_tags_while_keeping_remixes(self):
         cases = [
             ("OMG (Performance ver.1)", "OMG"),
@@ -256,33 +303,8 @@ class TitleEditionStripperAndOutlierTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=True), expected)
 
-    def test_validate_chart_outliers_sanitizes_impossible_rank_moves_and_peaks(self):
-        songs = [
-            {
-                "rank": "200",
-                "title": "BILLIONAIRE",
-                "peak": "250",
-                "last_rank": "325",
-                "_rank_change": "↑125",
-                "_entry_type": "highest_jump",
-                "_views_gained": -500,
-            },
-            {
-                "rank": "26",
-                "title": "Blood Sweat & Tears",
-                "peak": "15",
-                "last_rank": "22",
-                "_rank_change": "↓4",
-                "_entry_type": "",
-                "_views_gained": 100000,
-            },
-        ]
-        warnings = chart_state.validate_chart_outliers(songs, chart_limit=200)
-        self.assertGreaterEqual(len(warnings), 3)
-        self.assertEqual(songs[0]["peak"], "200")
-        self.assertEqual(songs[0]["_rank_change"], "")
-        self.assertEqual(songs[0]["_entry_type"], "")
-        self.assertEqual(songs[1]["_rank_change"], "↓4")
+    def test_outlier_mutator_is_removed(self):
+        self.assertFalse(hasattr(chart_state, "validate_chart_outliers"))
 
 
 if __name__ == "__main__":

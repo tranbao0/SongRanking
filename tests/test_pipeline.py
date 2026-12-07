@@ -1725,5 +1725,119 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
         self.assertEqual(thumb_kwargs.get("reference_date").isoformat(), "2026-12-06")
 
 
+class PipelineMovementAndBadgeIntegrityTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.charts_dir = self.root / "charts"
+        self.charts_dir.mkdir()
+        self.clips_dir = self.root / "clips"
+        self.clips_dir.mkdir()
+
+    def _write_prior_csv(self, csv_path: Path, count: int):
+        fieldnames = [
+            "rank", "title", "artist", "url", "peak", "is_new_entry",
+            "start", "end", "years_on_chart", "release_date",
+            "last_views", "last_rank", "views_baseline", "views_baseline_at",
+            "title_cleaned",
+        ]
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for i in range(1, count + 1):
+                writer.writerow({
+                    "rank": str(i),
+                    "title": f"Old Song {i}",
+                    "artist": "Artist",
+                    "url": f"https://www.youtube.com/watch?v=old{i:08d}",
+                    "peak": str(i),
+                    "is_new_entry": "false",
+                    "start": "00:01:00",
+                    "end": "00:01:15",
+                    "years_on_chart": "2",
+                    "release_date": "2024.01.01",
+                    "last_views": str(10_000_000 - i * 1000),
+                    "last_rank": str(i),
+                    "views_baseline": "",
+                    "views_baseline_at": "",
+                    "title_cleaned": "true",
+                })
+
+    def _run_chart(self, results: list[dict], *, limit: int | None = None) -> dict[str, dict]:
+        encoded_by_rank: dict[str, dict] = {}
+
+        def fake_encode(style, raw_clip, **kwargs):
+            encoded_by_rank[kwargs["rank"]] = dict(kwargs)
+            return f"seg_{kwargs['rank']}.mp4"
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", self.charts_dir))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 0.6},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch("render.thumbnail.generate_chart_thumbnail"))
+            stack.enter_context(mock.patch("charts.compute_chart", return_value=results))
+            stack.enter_context(mock.patch("shared.title_cleaner.clean_titles", side_effect=lambda songs: songs))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    chart_name="kpop_alltime",
+                    limit=limit,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+        return encoded_by_rank
+
+    def _result(self, url: str, views: int, title: str) -> dict:
+        return {
+            "url": url,
+            "title": title,
+            "uploader": "Artist",
+            "views": views,
+            "release_year": 2024,
+            "release_date": "2024.01.01",
+            "years_on_chart": 2,
+            "months_on_chart": 18,
+        }
+
+    def test_limit_run_preserves_rank_change_from_below_limit(self):
+        self._write_prior_csv(self.charts_dir / "kpop_alltime.csv", 200)
+        results = [
+            self._result(f"https://www.youtube.com/watch?v=old{i:08d}", 10_100_000 - i * 1000, f"Old Song {i}")
+            for i in range(1, 5)
+        ] + [
+            self._result("https://www.youtube.com/watch?v=old00000025", 10_095_000, "Old Song 25")
+        ] + [
+            self._result(f"https://www.youtube.com/watch?v=old{i:08d}", 10_090_000 - i * 1000, f"Old Song {i}")
+            for i in range(5, 20)
+        ]
+        encoded = self._run_chart(results, limit=20)
+        self.assertEqual(encoded["5"]["rank_change"], "↑20")
+        self.assertEqual(encoded["5"]["entry_type"], "highest_jump")
+
+    def test_chart_run_preserves_new_entry_at_bottom_slot_of_same_size_chart(self):
+        self._write_prior_csv(self.charts_dir / "kpop_alltime.csv", 5)
+        results = [
+            self._result(f"https://www.youtube.com/watch?v=old{i:08d}", 10_100_000 - i * 1000, f"Old Song {i}")
+            for i in range(1, 5)
+        ] + [
+            self._result("https://www.youtube.com/watch?v=new00000005", 5_000_000, "New Song 5")
+        ]
+        encoded = self._run_chart(results)
+        self.assertEqual(encoded["5"]["entry_type"], "new_entry")
+
+
 if __name__ == "__main__":
     unittest.main()

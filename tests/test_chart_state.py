@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import context  # noqa: F401  puts src/ on sys.path
 
-from render.chart_state import determine_badges, pre_fetch_all, save_run_state
+from render.chart_state import determine_badges, load_history, pre_fetch_all, save_run_state, songs_from_search
 
 
 def _song(url, views, last_rank="", last_views="", title="Song", artist="Artist"):
@@ -327,6 +327,107 @@ class SaveRunStateClipWindowTest(unittest.TestCase):
             self.assertEqual(by_url["u_upd"]["end"], "75.00")
             self.assertEqual(by_url["u_kept"]["start"], "32.00")
             self.assertEqual(by_url["u_kept"]["end"], "")
+
+
+class NewEntryWithHistoryTest(unittest.TestCase):
+    def _save_prior_chart(self, csv_path: Path, count: int) -> dict:
+        prior = [
+            _song(f"https://youtu.be/old{i:04d}", 10_000_000 - i * 1000, title=f"Old {i}")
+            for i in range(1, count + 1)
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            prior = determine_badges(pre_fetch_all(prior, lambda urls: {}, preserve_order=True), history={})
+        save_run_state(prior, csv_path)
+        return load_history(csv_path)
+
+    def _result(self, url: str, views: int, title: str = "Song"):
+        return {
+            "url": url,
+            "title": title,
+            "uploader": "Artist",
+            "views": views,
+            "release_year": 2024,
+            "release_date": "2024.01.01",
+            "years_on_chart": 2,
+            "months_on_chart": 18,
+        }
+
+    def test_new_song_replacing_bottom_of_same_size_chart_keeps_new_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_alltime.csv"
+            history = self._save_prior_chart(csv_path, 200)
+            results = [
+                self._result(f"https://youtu.be/old{i:04d}", 10_100_000 - i * 1000, f"Old {i}")
+                for i in range(1, 200)
+            ] + [self._result("https://youtu.be/new0200", 5_000_000, "New 200")]
+            with contextlib.redirect_stdout(io.StringIO()):
+                songs = pre_fetch_all(songs_from_search(results, history), lambda urls: {}, preserve_order=True)
+            determine_badges(songs, history=history)
+            self.assertEqual(songs[199]["rank"], "200")
+            self.assertEqual(songs[199]["_entry_type"], "new_entry")
+
+    def test_two_new_songs_at_bottom_of_200_chart_keep_new_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_alltime.csv"
+            history = self._save_prior_chart(csv_path, 200)
+            results = [
+                self._result(f"https://youtu.be/old{i:04d}", 10_100_000 - i * 1000, f"Old {i}")
+                for i in range(1, 199)
+            ] + [
+                self._result("https://youtu.be/new0199", 5_100_000, "New 199"),
+                self._result("https://youtu.be/new0200", 5_000_000, "New 200"),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()):
+                songs = pre_fetch_all(songs_from_search(results, history), lambda urls: {}, preserve_order=True)
+            determine_badges(songs, history=history)
+            self.assertEqual(songs[198]["_entry_type"], "new_entry")
+            self.assertEqual(songs[199]["_entry_type"], "new_entry")
+
+    def test_weekly_gainers_50_new_bottom_song_keeps_new_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_weekly_gainers.csv"
+            history = self._save_prior_chart(csv_path, 50)
+            results = [
+                self._result(f"https://youtu.be/old{i:04d}", 10_100_000 - i * 1000, f"Old {i}")
+                for i in range(1, 50)
+            ] + [self._result("https://youtu.be/new0050", 5_000_000, "New 50")]
+            with contextlib.redirect_stdout(io.StringIO()):
+                songs = pre_fetch_all(songs_from_search(results, history), lambda urls: {}, preserve_order=True)
+            determine_badges(songs, history=history)
+            self.assertEqual(songs[49]["rank"], "50")
+            self.assertEqual(songs[49]["_entry_type"], "new_entry")
+
+    def test_chart_expansion_suppresses_new_entry_in_expanded_tail_with_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "expanding.csv"
+            history = self._save_prior_chart(csv_path, 5)
+            results = [
+                self._result("https://youtu.be/old0001", 10_100_000, "Old 1"),
+                self._result("https://youtu.be/old0002", 10_050_000, "Old 2"),
+                self._result("https://youtu.be/old0003", 10_040_000, "Old 3"),
+                self._result("https://youtu.be/new0004", 10_030_000, "New 4"),
+                self._result("https://youtu.be/new0005", 10_020_000, "New 5"),
+            ] + [
+                self._result(f"https://youtu.be/tail{i:04d}", 9_000_000 - i * 1000, f"Tail {i}")
+                for i in range(6, 11)
+            ]
+            with contextlib.redirect_stdout(io.StringIO()):
+                songs = pre_fetch_all(songs_from_search(results, history), lambda urls: {}, preserve_order=True)
+            determine_badges(songs, history=history)
+            self.assertEqual(songs[3]["_entry_type"], "new_entry")
+            self.assertEqual(songs[4]["_entry_type"], "new_entry")
+            for idx in range(5, 10):
+                self.assertEqual(songs[idx]["_entry_type"], "")
+
+    def test_debut_chart_with_empty_history_assigns_no_new_entry_badges(self):
+        results = [
+            self._result(f"https://youtu.be/debut{i:04d}", 10_000_000 - i * 1000, f"Debut {i}")
+            for i in range(1, 11)
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            songs = pre_fetch_all(songs_from_search(results, {}), lambda urls: {}, preserve_order=True)
+        determine_badges(songs, history={})
+        self.assertEqual([s["_entry_type"] for s in songs], [""] * 10)
 
 
 if __name__ == "__main__":

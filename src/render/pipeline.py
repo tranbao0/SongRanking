@@ -16,7 +16,7 @@ from render.encoding import (
 )
 from render.chart_state import (
     DATA_FILE, FIELDNAMES, load_history, songs_from_search, pre_fetch_all,
-    determine_badges, validate_chart_outliers, save_run_state, load_songs, clean_csv_titles,
+    determine_badges, save_run_state, load_songs, clean_csv_titles,
     songs_from_csv,
 )
 from shared import config, shutdown
@@ -381,6 +381,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             offline = True
             csv_only_rebuild = target_date is None
 
+    history = None
     if chart_name:
         from charts import compute_chart, load_definition, resolve_chart_target_date
         from shared.title_cleaner import (
@@ -678,10 +679,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         ranked=ranked,
     )
     if ranked:
-        determine_badges(songs)
-        outlier_warnings = validate_chart_outliers(songs, chart_limit=limit or len(songs))
-        for msg in outlier_warnings:
-            print(f"  [outlier] {msg}")
+        if history is None:
+            history = load_history(csv_path)
+        determine_badges(songs, history=history)
 
     if not ranked:
         print("Chart order:")

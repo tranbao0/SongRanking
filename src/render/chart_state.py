@@ -178,7 +178,7 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
     return enriched
 
 
-def determine_badges(songs):
+def determine_badges(songs, history=None):
     """
     Assign _entry_type and finalise peak for each song.
 
@@ -198,14 +198,15 @@ def determine_badges(songs):
         else:
             song["peak"] = song["rank"]
 
+    prior_rows = list(history.values()) if history is not None else songs
     prior_ranks = [
         int(raw)
-        for s in songs
-        if (raw := s.get("last_rank", "").strip()).isdigit()
+        for row in prior_rows
+        if (raw := str(row.get("last_rank") or "").strip()).isdigit()
     ]
     has_prior_chart = any(
-        s.get("last_views", "").strip() or s.get("last_rank", "").strip()
-        for s in songs
+        str(row.get("last_views") or "").strip() or str(row.get("last_rank") or "").strip()
+        for row in prior_rows
     )
     prev_max_rank = max(prior_ranks) if prior_ranks else 0
 
@@ -244,53 +245,6 @@ def determine_badges(songs):
             song["_entry_type"] = ""
 
     return songs
-
-
-def validate_chart_outliers(songs, *, chart_limit: int | None = None) -> list[str]:
-    """
-    Validate rank movement, peak bounds, and view-delta sanity before rendering.
-    Sanitizes impossible rank deltas or peak inversions in place and returns a
-    list of human-readable warning strings for logging.
-    """
-    warnings: list[str] = []
-    effective_limit = int(chart_limit) if chart_limit else len(songs)
-    for song in songs:
-        rank_str = str(song.get("rank") or "").strip()
-        if not rank_str.isdigit():
-            continue
-        rank = int(rank_str)
-        title = song.get("title", "")
-
-        peak_str = str(song.get("peak") or "").strip()
-        if peak_str.isdigit() and int(peak_str) > rank:
-            warnings.append(
-                f"Rank {rank} ({title}): peak {peak_str} > rank {rank}; clamped peak to {rank}."
-            )
-            song["peak"] = str(rank)
-
-        raw_last_rank = str(song.get("last_rank") or "").strip()
-        if raw_last_rank.isdigit():
-            last_rank = int(raw_last_rank)
-            if effective_limit > 0 and last_rank > effective_limit:
-                warnings.append(
-                    f"Rank {rank} ({title}): impossible last_rank {last_rank} > limit {effective_limit}; cleared movement."
-                )
-                song["_rank_change"] = ""
-                if song.get("_entry_type") == "highest_jump":
-                    song["_entry_type"] = ""
-            else:
-                jump = last_rank - rank
-                if abs(jump) >= 50:
-                    warnings.append(
-                        f"Rank {rank} ({title}): large rank move {last_rank} -> {rank} ({jump:+d})."
-                    )
-
-        gained = song.get("_views_gained")
-        if gained is not None and gained < 0:
-            warnings.append(
-                f"Rank {rank} ({title}): negative views delta ({gained:,})."
-            )
-    return warnings
 
 
 def _update_views_baseline(row: dict, song: dict, current_views: int,
