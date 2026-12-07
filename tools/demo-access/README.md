@@ -1,17 +1,13 @@
 # Demo registry access
 
-A small Cloudflare Worker that gives anyone with a GitHub account self-service, read-only access to the private registry data repo (see the main README's "Git-synced registry database" section).
-Requiring a real GitHub login keeps the private data repo off-limits to automated crawlers while letting visitors invite themselves.
+This Cloudflare Worker gives visitors with a GitHub account self-service, read-only access to the private registry data repository (see the main README "Git-synced registry database" section).
+Requiring a GitHub login keeps the private data repository protected from anonymous crawlers while letting visitors invite themselves.
 
-"Sign in with GitHub" on the page this Worker serves auto-invites the visitor as a pull-only collaborator on the data repo, using a separate configured credential (`GITHUB_INVITE_PAT`) to perform the invite.
-The visitor's own OAuth token is only used to read their username, never to touch the repo.
+When a visitor clicks "Sign in with GitHub", the Worker reads their GitHub username using an OAuth token with no repository scopes and sends a pull-only collaborator invite using a separate configured token (`GITHUB_INVITE_PAT`).
 
 ## One-time setup
 
-You'll go back and forth once between deploying and registering the
-OAuth App, since each needs something from the other.
-
-**1. Deploy once with placeholder secrets, to get the Worker's real URL:**
+1. Deploy the Worker once to obtain its `*.workers.dev` URL:
 
 ```bash
 cd tools/demo-access
@@ -19,49 +15,29 @@ npm install
 npx wrangler deploy
 ```
 
-Note the `*.workers.dev` URL wrangler prints - you need it for step 2.
+2. Register a GitHub OAuth App under GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App:
 
-**2. Register a GitHub OAuth App:**
+- Set Homepage URL to your SongRanking repository URL.
+- Set Authorization callback URL to `https://<your-worker>.workers.dev/callback`.
+- Save the app, copy the **Client ID**, and generate a **Client Secret**.
 
-GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.
+3. Create a fine-grained Personal Access Token under GitHub -> Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens:
 
-- Homepage URL: anything (e.g. the main SongRanking repo's URL).
-- Authorization callback URL: `https://<your-worker>.workers.dev/callback`
+- Under Repository access, select **Only select repositories** and choose your registry data repository.
+- Under Repository permissions, grant **Administration: Read and write** so the token can invite pull-only collaborators.
 
-Save it, then note the **Client ID** and generate a **Client Secret**.
-
-**3. Generate the invite-capable PAT:**
-
-GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
-
-- Repository access: **Only select repositories** → your registry data repo.
-- Repository permissions → **Administration: Read and write** (this is what
-  the "add a collaborator" API call requires - nothing else needs write
-  access, and this token can't touch any other repository).
-
-**4. Set the real secrets and edit `wrangler.toml`'s `[vars]` to your repo's owner/name:**
+4. Store the secrets, set `DATA_REPO_OWNER` and `DATA_REPO_NAME` in `wrangler.toml`, and deploy again:
 
 ```bash
 npx wrangler secret put GITHUB_CLIENT_ID
 npx wrangler secret put GITHUB_CLIENT_SECRET
 npx wrangler secret put GITHUB_INVITE_PAT
-```
-
-`wrangler.toml`'s `DATA_REPO_OWNER`/`DATA_REPO_NAME` aren't secret (they're
-visible in the authorize/invite URLs anyway) - edit them directly, then:
-
-```bash
 npx wrangler deploy
 ```
 
-Share the Worker's URL however you'd like people to find it - it's not
-indexed or discoverable on its own, so pointing to it (a link in the main
-README, a message, whatever) is what actually makes it "self-service"
-rather than secret.
+Share the deployed Worker URL with anyone who needs read-only demo access to the registry data repository.
 
 ## Rotating credentials
 
-Both the OAuth Client Secret and the invite PAT can be regenerated/revoked
-independently, any time, without affecting anyone who already accepted an
-invite - re-run the relevant `wrangler secret put` command with the new
-value.
+Regenerate or revoke the OAuth Client Secret or `GITHUB_INVITE_PAT` at any time without affecting existing collaborators.
+Run the matching `npx wrangler secret put` command with the new value to update the Worker.
