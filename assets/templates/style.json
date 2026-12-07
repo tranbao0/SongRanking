@@ -112,6 +112,8 @@
     "beat_snap_window":          0.45,
     "video_fade_in":             0.50,
     "audio_fade_in":             0.85,
+    "intro_slab_alpha_left":     0.78,
+    "intro_slab_alpha_right":    0.52,
     "outro_duration":            15.0,
     "outro_transition_duration": 1.0,
     "outro_video_fade_out":      1.0,
