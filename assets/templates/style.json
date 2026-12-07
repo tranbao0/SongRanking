@@ -103,5 +103,22 @@
     "re_entry":          {"line1": "RE",      "line2": "ENTRY",    "color": [183, 43, 148]},
     "highest_increase":  {"line1": "HIGHEST", "line2": "INCREASE", "color": [238, 117, 16]},
     "highest_jump":      {"line1": "HIGHEST", "line2": "JUMP",     "color": [8, 168, 111]}
+  },
+
+  "bookends": {
+    "enabled":                   true,
+    "intro_duration":            6.0,
+    "min_pre_roll":              4.5,
+    "beat_snap_window":          0.45,
+    "video_fade_in":             0.50,
+    "audio_fade_in":             0.85,
+    "outro_duration":            15.0,
+    "outro_transition_duration": 1.0,
+    "outro_video_fade_out":      1.0,
+    "outro_audio_fade_out":      1.6,
+    "outro_audio_cache_path":    "assets/clips/audio/rose_gone_inst.m4a",
+    "outro_audio_url":           "https://www.youtube.com/watch?v=Ri8WF0yGjp8",
+    "outro_audio_start":         0.0,
+    "channel_name":              "K-POP SONGS RANKINGS"
   }
 }

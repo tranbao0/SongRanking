@@ -1870,6 +1870,7 @@ def build_song_filter_complex(
     in_start_frame, in_end_frame, out_start_frame, out_end_frame,
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, has_frame_overlay=False,
+    has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0,
 ):
     """
     One-pass video graph for a full song segment.
@@ -1882,13 +1883,18 @@ def build_song_filter_complex(
       input 3 = bar exit clip        [out_start_frame, out_end_frame)
       input 4 = optional badge clip  [badge_start_frame, badge_end_frame)
       next    = optional static frame overlay PNG (vertical_stack header + borders)
+      next    = optional cold-open intro RGBA clip [0, intro_frames)
     """
     next_idx = 4
     badge_idx = None
     if badge_pos is not None:
         badge_idx = next_idx
         next_idx += 1
-    frame_idx = next_idx if has_frame_overlay else None
+    frame_idx = None
+    if has_frame_overlay:
+        frame_idx = next_idx
+        next_idx += 1
+    intro_idx = next_idx if (has_intro_overlay and not is_vertical_stack(style)) else None
 
     if is_vertical_stack(style):
         base_tag = "vbase" if frame_idx is not None else "v0"
@@ -1898,33 +1904,41 @@ def build_song_filter_complex(
         if frame_idx is not None:
             parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[v0]")
     else:
+        fade_step = (
+            f",fade=t=in:st=0:d={float(video_fade_in_duration):.3f}"
+            if video_fade_in_duration and float(video_fade_in_duration) > 0.0
+            else ""
+        )
+        base_tag = "vbase" if intro_idx is not None else "v0"
         parts = [
             (
                 f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
                 f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,"
                 f"fps={fps},trim=end_frame={total_frames},"
-                f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1[v0]"
+                f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1{fade_step}[{base_tag}]"
             ),
         ]
+        if intro_idx is not None:
+            parts.append(f"[{intro_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS[introov]")
+            intro_enable = (
+                f":enable='between(n,0,{max(0, int(intro_frames) - 1)})'"
+                if intro_frames and int(intro_frames) > 0
+                else ""
+            )
+            parts.append(f"[vbase][introov]overlay=x=0:y=0{intro_enable}:eof_action=pass:format=auto[v0]")
 
     parts.extend([
         f"[1:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS[ovhold]",
         f"[2:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{in_start_frame}[barin]",
         f"[3:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{out_start_frame}[barout]",
     ])
-    # PTS-shifted finite bar_in/bar_out clips gate themselves cleanly via
+    # PTS-shifted finite bar_in/bar_out/badge clips gate themselves cleanly via
     # eof_action=pass across FFmpeg 6.x and 8.x (FFmpeg 6.1 offsets timeline
     # `n` on delayed secondary inputs when `enable='between(n,...)'` is set).
-    if is_vertical_stack(style):
-        in_enable = ""
-        out_enable = ""
-    else:
-        in_enable = f"enable='between(n,{in_start_frame},{in_end_frame - 1})':"
-        out_enable = f"enable='between(n,{out_start_frame},{out_end_frame - 1})':"
     parts.extend([
         (
             f"[v0][barin]overlay=x=0:y={bar_y}:"
-            f"{in_enable}eof_action=pass:format=auto[v1]"
+            f"eof_action=pass:format=auto[v1]"
         ),
         (
             f"[v1][ovhold]overlay=x=0:y=0:"
@@ -1935,16 +1949,12 @@ def build_song_filter_complex(
     bar_final_tag = "vbar" if badge_pos is not None else "vout"
     parts.append(
         f"[v2][barout]overlay=x=0:y={bar_y}:"
-        f"{out_enable}eof_action=pass:format=auto[{bar_final_tag}]"
+        f"eof_action=pass:format=auto[{bar_final_tag}]"
     )
     if badge_pos is not None:
         bx, by = badge_pos
         parts.append(f"[{badge_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
-        enable = (
-            f":enable='between(n,{badge_start_frame},{badge_end_frame - 1})'"
-            if badge_end_frame is not None else ""
-        )
-        parts.append(f"[vbar][bdg]overlay=x={bx}:y={by}{enable}:eof_action=pass:format=auto[vout]")
+        parts.append(f"[vbar][bdg]overlay=x={bx}:y={by}:eof_action=pass:format=auto[vout]")
     return ";\n".join(parts)
 
 

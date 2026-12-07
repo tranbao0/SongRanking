@@ -1,5 +1,6 @@
 import csv
 import inspect
+import json
 import os
 import time
 import concurrent.futures
@@ -62,7 +63,28 @@ def _avg(times):
 
 def _is_render_intermediate_name(name: str) -> bool:
     lower = name.lower()
-    return (lower.startswith("seg_") or lower.startswith("trans_")) and lower.endswith(".mp4")
+    if lower.endswith(".mp4"):
+        return (
+            lower.startswith("seg_")
+            or lower.startswith("trans_")
+            or lower.startswith("intro_raw_")
+            or lower == "outro.mp4"
+            or lower.startswith("outro_")
+        )
+    if lower.endswith(".mov"):
+        return lower.startswith("intro_")
+    return False
+
+
+def _write_render_meta(clips_dir: str, payload: dict) -> Path:
+    meta_path = Path(clips_dir) / "render_meta.json"
+    tmp_path = meta_path.parent / f".{meta_path.name}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp_path, meta_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return meta_path
 
 
 def _cleanup_render_intermediates(clips_dir: str, assembly_songs: list[SongPiece]) -> tuple[int, int]:
@@ -315,7 +337,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                   download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
-                  target_date=None):
+                  target_date=None, bookends=None):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly.
@@ -586,6 +608,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     style = _resolve_style(style_path, definition)
     vertical_stack = is_vertical_stack(style)
+    from render import bookends as bookends_mod
+    bookends_enabled = bookends_mod.is_bookends_enabled(style, override=bookends)
+    bookends_cfg = bookends_mod.get_bookends_config(style)
 
     effective_clip_duration = definition.get("clip_duration") if definition else None
     if effective_clip_duration is None:
@@ -655,6 +680,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     transition_cfg      = style.get("transition", {})
     video_transition     = transition_cfg.get("video_type", "fade")
     transition_duration  = transition_cfg.get("duration", 1.0)
+    outro_transition_duration = float(bookends_cfg["outro_transition_duration"]) if bookends_enabled else 0.0
+    final_tail_trim = outro_transition_duration if bookends_enabled else 0.0
     cw  = style.get("canvas", {}).get("width", 1920)
     ch  = style.get("canvas", {}).get("height", 1080)
     fps = style.get("canvas", {}).get("fps", 30)
@@ -814,7 +841,112 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         dl_times[song["rank"]] = time.monotonic() - t0
         return raw_clip
 
-    def _encode(song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None):
+    def _prepare_first_song_intro(song, cached_raw_clip, tail_trim):
+        """
+        Extend Song #0 with its pre-chorus lead-in (online) or safely fit the
+        cold-open intro onto the cached clip (offline/fallback), snap its exit
+        to the local beat drop, and render the transparent RGBA intro overlay.
+        Returns `(active_raw, intro_mov, intro_frames, pre_roll, song_max_dur, chapter_extra_dur)`.
+        """
+        rank = song["rank"]
+        intro_target = float(bookends_cfg["intro_duration"])
+        min_pre_roll = float(bookends_cfg["min_pre_roll"])
+        snap_window = float(bookends_cfg["beat_snap_window"])
+
+        saved_window = read_raw_window(cached_raw_clip)
+        raw_start_str = saved_window[0] if saved_window else (song.get("start") or _DEFAULT_START)
+        try:
+            start_chorus = encoding._parse_time_to_seconds(str(raw_start_str))
+        except ValueError:
+            start_chorus = 0.0
+
+        active_raw = cached_raw_clip
+        extended_downloaded = False
+        if not offline:
+            if start_chorus >= min_pre_roll:
+                intro_start = max(0.0, start_chorus - intro_target)
+                ext_end = start_chorus + effective_clip_duration
+            else:
+                intro_start = 0.0
+                ext_end = max(
+                    start_chorus + effective_clip_duration,
+                    min_pre_roll + effective_clip_duration,
+                )
+            ext_path = os.path.join(clips_dir, f"intro_raw_rank{rank}.mp4")
+            try:
+                active_raw = encoding.download_extended_clip(
+                    rank, song["url"],
+                    f"{intro_start:.2f}", f"{ext_end:.2f}",
+                    ext_path,
+                    min_height=min_raw_height,
+                )
+                extended_downloaded = True
+            except RuntimeError as err:
+                if shutdown.requested():
+                    raise
+                _log(f"  [rank {rank}] Extended intro download failed ({err}); using cached clip.")
+                active_raw = cached_raw_clip
+
+        actual_dur = encoding._cached_duration(active_raw)
+        if actual_dur is None:
+            return active_raw, None, 0, 0.0, effective_clip_duration, 0.0
+
+        bar_in_dur = float(transition_cfg.get("overlay_duration", 0.7))
+        bar_out_dur = float(transition_cfg.get("overlay_exit_duration", bar_in_dur))
+        max_safe_pre = max(0.0, actual_dur - tail_trim - (bar_in_dur + bar_out_dur + 0.5))
+
+        if extended_downloaded:
+            extra_available = max(0.0, actual_dur - effective_clip_duration)
+            if start_chorus < min_pre_roll:
+                nominal_pre = min(intro_target, max(min_pre_roll, extra_available))
+            else:
+                nominal_pre = min(intro_target, extra_available)
+            nominal_pre = min(nominal_pre, max_safe_pre)
+        else:
+            nominal_pre = min(intro_target, max_safe_pre)
+
+        if nominal_pre < 0.5:
+            return active_raw, None, 0, 0.0, effective_clip_duration, 0.0
+
+        pre_roll = bookends_mod.snap_intro_to_beat_drop(
+            active_raw,
+            nominal_pre,
+            window_s=snap_window,
+            fps=fps,
+            min_pre_roll=max(0.5, nominal_pre - snap_window),
+            max_pre_roll=max_safe_pre,
+        )
+
+        from render.thumbnail import DEFAULT_FONT_PATH, resolve_chart_copy
+        copy_obj = resolve_chart_copy(
+            chart_name or run_slug,
+            songs,
+            reference_date=resolved_target_date,
+        )
+        intro_mov_path = os.path.join(clips_dir, f"intro_rank{rank}.mov")
+        _, intro_frames = bookends_mod.render_intro_animation(
+            copy_obj,
+            intro_mov_path,
+            cw=cw,
+            ch=ch,
+            fps=fps,
+            duration=pre_roll,
+            font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
+            channel_name=bookends_cfg["channel_name"],
+        )
+        effective_pre_roll = intro_frames / float(fps)
+        song_max_dur = (
+            effective_clip_duration + effective_pre_roll
+            if extended_downloaded
+            else effective_clip_duration
+        )
+        chapter_extra_dur = max(0.0, min(actual_dur, song_max_dur) - effective_clip_duration)
+        return active_raw, intro_mov_path, intro_frames, effective_pre_roll, song_max_dur, chapter_extra_dur
+
+    def _encode(
+        song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None,
+        max_duration=None, intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
+    ):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
         meta       = song["_meta"]
@@ -829,19 +961,32 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "header_title": resolved_header_title,
                 "header_date": header_date,
             }
-        result = encode_song(
-            style, raw_clip,
-            rank=song["rank"], title=song["title"], artist=song["artist"],
-            peak=peak, entry_type=entry_type,
-            views=meta["views"], release_date=meta["release_date"],
-            months_on_chart=meta["months_on_chart"],
-            views_gained=song["_views_gained"],
-            rank_change=song["_rank_change"],
-            codec=codec, head_trim=head_trim, tail_trim=tail_trim,
-            clips_dir=clips_dir, ranked=ranked,
-            max_duration=effective_clip_duration,
-            **extra_encode_kwargs,
-        )
+        elif intro_mov or video_fade_in_duration:
+            extra_encode_kwargs = {
+                "intro_mov": intro_mov,
+                "intro_frames": intro_frames,
+                "video_fade_in_duration": video_fade_in_duration,
+            }
+        try:
+            result = encode_song(
+                style, raw_clip,
+                rank=song["rank"], title=song["title"], artist=song["artist"],
+                peak=peak, entry_type=entry_type,
+                views=meta["views"], release_date=meta["release_date"],
+                months_on_chart=meta["months_on_chart"],
+                views_gained=song["_views_gained"],
+                rank_change=song["_rank_change"],
+                codec=codec, head_trim=head_trim, tail_trim=tail_trim,
+                clips_dir=clips_dir, ranked=ranked,
+                max_duration=effective_clip_duration if max_duration is None else max_duration,
+                **extra_encode_kwargs,
+            )
+        finally:
+            if intro_mov and os.path.exists(intro_mov):
+                try:
+                    os.remove(intro_mov)
+                except OSError:
+                    pass
         enc_times[song["rank"]] = time.monotonic() - t0
         return result
 
@@ -852,6 +997,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # immediately; any boundary clip whose neighbor fails is repaired after
     # encoding completes.
     completed_by_rank, raw_by_rank, trims_by_rank, counter_by_rank, failed = {}, {}, {}, {}, []
+    original_raw_by_rank, song_max_duration_by_rank, intro_state_by_rank = {}, {}, {}
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
     dl_stage_start = time.monotonic()
@@ -872,17 +1018,41 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 continue
             dl_done += 1
             _log(f"  [rank {song['rank']}] Downloaded in {dl_times[song['rank']]:.1f}s ({dl_done}/{n})")
-            raw_by_rank[song["rank"]] = raw_clip
+            original_raw_by_rank[song["rank"]] = raw_clip
             idx = rank_to_index[song["rank"]]
             head_trim = 0.0 if idx == 0 else transition_duration
-            tail_trim = 0.0 if idx == n - 1 else transition_duration
+            tail_trim = final_tail_trim if idx == n - 1 else transition_duration
+            active_raw = raw_clip
+            song_max_dur = effective_clip_duration
+            intro_mov = None
+            intro_frames = 0
+            video_fade_in = 0.0
+            if bookends_enabled and idx == 0:
+                try:
+                    (
+                        active_raw, intro_mov, intro_frames,
+                        pre_roll_s, song_max_dur, chapter_extra_s,
+                    ) = _prepare_first_song_intro(song, raw_clip, tail_trim)
+                    if intro_mov and intro_frames > 0:
+                        video_fade_in = float(bookends_cfg["video_fade_in"])
+                        intro_state_by_rank[song["rank"]] = (intro_frames, pre_roll_s, chapter_extra_s)
+                except RuntimeError as e:
+                    _log(f"  WARNING: Rank {song['rank']} intro setup failed ({e}); continuing without intro.")
+                    active_raw = raw_clip
+                    song_max_dur = effective_clip_duration
+                    intro_mov = None
+                    intro_frames = 0
+                    video_fade_in = 0.0
+            raw_by_rank[song["rank"]] = active_raw
+            song_max_duration_by_rank[song["rank"]] = song_max_dur
             trims_by_rank[song["rank"]] = (head_trim, tail_trim)
             item_index = idx + 1
             counter_by_rank[song["rank"]] = (item_index, n)
             if enc_stage_start is None:
                 enc_stage_start = time.monotonic()
             encode_future = enc_pool.submit(
-                _encode, song, raw_clip, head_trim, tail_trim, item_index, n,
+                _encode, song, active_raw, head_trim, tail_trim, item_index, n,
+                song_max_dur, intro_mov, intro_frames, video_fade_in,
             )
             encode_futures[encode_future] = song
         dl_stage_end = time.monotonic()
@@ -901,8 +1071,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
         return
 
-    # Repair outer boundary trims (and vertical progress counters) to match the
-    # surviving sequence when any song failed download or encode.
+    # Repair outer boundary trims (and vertical progress counters / intro) to match
+    # the surviving sequence when any song failed download or encode.
     while True:
         if shutdown.requested():
             print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
@@ -924,24 +1094,49 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 for i, song in enumerate(surviving)
             ]
         elif m == 1:
-            repair_targets = [(surviving[0], (0.0, 0.0), (1, 1))]
+            repair_targets = [(surviving[0], (0.0, final_tail_trim), (1, 1))]
         else:
             repair_targets = [
                 (surviving[0], (0.0, transition_duration), (1, m)),
-                (surviving[-1], (transition_duration, 0.0), (m, m)),
+                (surviving[-1], (transition_duration, final_tail_trim), (m, m)),
             ]
         changed = False
         for song, expected_trims, expected_counter in repair_targets:
             rank = song["rank"]
             trims_ok = trims_by_rank[rank] == expected_trims
             counter_ok = (not vertical_stack) or (counter_by_rank.get(rank) == expected_counter)
-            if trims_ok and counter_ok:
+            needs_intro = bool(bookends_enabled and song is surviving[0] and rank not in intro_state_by_rank)
+            if trims_ok and counter_ok and not needs_intro:
                 continue
             head_trim, tail_trim = expected_trims
+            active_raw = raw_by_rank[rank]
+            song_max_dur = song_max_duration_by_rank.get(rank, effective_clip_duration)
+            intro_mov = None
+            intro_frames = 0
+            video_fade_in = 0.0
+            if bookends_enabled and song is surviving[0]:
+                try:
+                    (
+                        active_raw, intro_mov, intro_frames,
+                        pre_roll_s, song_max_dur, chapter_extra_s,
+                    ) = _prepare_first_song_intro(song, original_raw_by_rank[rank], tail_trim)
+                    raw_by_rank[rank] = active_raw
+                    song_max_duration_by_rank[rank] = song_max_dur
+                    if intro_mov and intro_frames > 0:
+                        video_fade_in = float(bookends_cfg["video_fade_in"])
+                        intro_state_by_rank[rank] = (intro_frames, pre_roll_s, chapter_extra_s)
+                    else:
+                        intro_state_by_rank[rank] = (0, 0.0, 0.0)
+                except RuntimeError as e:
+                    _log(f"  WARNING: Rank {rank} intro repair failed ({e}); continuing without intro.")
+                    intro_state_by_rank[rank] = (0, 0.0, 0.0)
             try:
                 completed_by_rank[rank] = _encode(
-                    song, raw_by_rank[rank], head_trim, tail_trim,
+                    song, active_raw, head_trim, tail_trim,
                     item_index=expected_counter[0], total_items=expected_counter[1],
+                    max_duration=song_max_dur,
+                    intro_mov=intro_mov, intro_frames=intro_frames,
+                    video_fade_in_duration=video_fade_in,
                 )
                 trims_by_rank[rank] = expected_trims
                 counter_by_rank[rank] = expected_counter
@@ -994,7 +1189,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         result = encode_transition(
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
-            max_duration=effective_clip_duration,
+            max_duration=song_max_duration_by_rank.get(rank_a, effective_clip_duration),
             **extra_trans_kwargs,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
@@ -1030,11 +1225,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     for i, song in enumerate(surviving):
         rank = song["rank"]
         if len(surviving) == 1:
-            expected_trims = (0.0, 0.0)
+            expected_trims = (0.0, final_tail_trim)
         else:
             expected_trims = (
                 0.0 if i == 0 else transition_duration,
-                0.0 if i == len(surviving) - 1 else transition_duration,
+                final_tail_trim if i == len(surviving) - 1 else transition_duration,
             )
         actual_trims = trims_by_rank.get(rank)
         if actual_trims != expected_trims:
@@ -1064,14 +1259,71 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 transition_after=transition_after,
             ))
 
+        outro_duration_rendered = 0.0
+        if bookends_enabled:
+            outro_mp4 = os.path.join(clips_dir, "outro.mp4")
+            seg_outro_mp4 = os.path.join(clips_dir, "seg_outro.mp4")
+            trans_outro_mp4 = os.path.join(clips_dir, "trans_outro.mp4")
+            print("Rendering YouTube End-Screen Outro...")
+            bookends_mod.render_outro_clip(
+                style,
+                outro_mp4,
+                codec=codec,
+                offline=offline,
+            )
+            bookends_mod.trim_outro_body_video(
+                outro_mp4,
+                seg_outro_mp4,
+                head_trim=outro_transition_duration,
+                fps=fps,
+                codec=codec,
+            )
+            last_rank = surviving[-1]["rank"]
+            encode_transition(
+                raw_by_rank[last_rank],
+                outro_mp4,
+                cw, ch, fps,
+                trans_outro_mp4,
+                codec=codec,
+                video_transition="fade",
+                duration=outro_transition_duration,
+                max_duration=song_max_duration_by_rank.get(last_rank, effective_clip_duration),
+            )
+            last_piece = assembly_songs[-1]
+            assembly_songs[-1] = SongPiece(
+                video_path=last_piece.video_path,
+                raw_clip=last_piece.raw_clip,
+                head_trim=last_piece.head_trim,
+                tail_trim=last_piece.tail_trim,
+                transition_after=trans_outro_mp4,
+            )
+            assembly_songs.append(SongPiece(
+                video_path=seg_outro_mp4,
+                raw_clip=outro_mp4,
+                head_trim=outro_transition_duration,
+                tail_trim=0.0,
+                transition_after=None,
+            ))
+            outro_duration_rendered = float(bookends_cfg["outro_duration"])
+
         if shutdown.requested():
             print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
             return
 
         t0 = time.monotonic()
         compilation_path = f"{clips_dir}/final_compilation.mp4"
+        concat_kwargs = (
+            {"fade_in_duration": float(bookends_cfg["audio_fade_in"])}
+            if bookends_enabled else {}
+        )
         try:
-            concatenate_clips(assembly_songs, output_path=compilation_path, codec=codec, cw=cw, ch=ch, fps=fps)
+            concatenate_clips(
+                assembly_songs,
+                output_path=compilation_path,
+                codec=codec,
+                cw=cw, ch=ch, fps=fps,
+                **concat_kwargs,
+            )
         except RuntimeError:
             if shutdown.requested():
                 try:
@@ -1091,6 +1343,24 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
+        first_rank = surviving[0]["rank"]
+        _, intro_overlay_s, chapter_extra_s = intro_state_by_rank.get(first_rank, (0, 0.0, 0.0))
+        meta_path = Path(clips_dir) / "render_meta.json"
+        if bookends_enabled or meta_path.is_file():
+            try:
+                _write_render_meta(
+                    clips_dir,
+                    {
+                        "bookends_enabled": bookends_enabled,
+                        "intro_duration": round(float(chapter_extra_s), 4) if bookends_enabled else 0.0,
+                        "intro_overlay_duration": round(float(intro_overlay_s), 4) if bookends_enabled else 0.0,
+                        "outro_duration": round(float(outro_duration_rendered), 4) if bookends_enabled else 0.0,
+                        "first_song_rank": first_rank,
+                    },
+                )
+            except OSError as err:
+                print(f"WARNING - Could not write render metadata: {err}")
+
         if not vertical_stack:
             thumbnail_path = os.path.join(clips_dir, "thumbnail.jpg")
             try:
@@ -1104,7 +1374,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
                 clip_paths_by_id = {}
                 for song in surviving:
-                    raw_path = raw_by_rank.get(song["rank"])
+                    raw_path = original_raw_by_rank.get(song["rank"]) or raw_by_rank.get(song["rank"])
                     if not raw_path:
                         continue
                     url = song.get("url") or ""
@@ -1137,7 +1407,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         print(f"Updated {csv_path} for next run.\n")
 
         if not shutdown.requested() and os.path.isfile(compilation_path) and os.path.getsize(compilation_path) > 0:
-            used_ids = [encoding.video_id_for_clip(piece.raw_clip) for piece in assembly_songs if piece.raw_clip]
+            used_ids = [
+                encoding.video_id_for_clip(original_raw_by_rank.get(song["rank"]) or song.get("url") or "")
+                for song in surviving
+            ]
+            used_ids = [vid for vid in used_ids if vid]
             try:
                 encoding.record_clip_usage(used_ids)
             except OSError as e:
