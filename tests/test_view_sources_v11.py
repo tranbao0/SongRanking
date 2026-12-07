@@ -36,6 +36,63 @@ class ViewSourcesCalculationTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(mv_filter.view_source_bucket(title), expected)
 
+    def test_view_source_bucket_routes_mv_performance_and_dance_editions_without_moving_song_titles(self):
+        perf_mvs = [
+            "NewJeans (뉴진스) 'OMG' Official MV (Performance ver.1)",
+            "NewJeans (뉴진스) 'Hype Boy' Official MV (Performance ver.2)",
+            "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' M/V (Performance Ver.)",
+            "aespa 에스파 'Armageddon' MV (Performance Ver.)",
+            "ATEEZ(에이티즈) - ‘HALA HALA (Hearts Awakened, Live Alive)’ Official MV (Performance ver.)",
+            "VICTON 빅톤 'EYEZ EYEZ' M/V (Performance.ver)",
+            "IZ*ONE (아이즈원) ‘Panorama’ MV Performance Ver.",
+        ]
+        dance_mvs = [
+            "BTS (방탄소년단) 'Dynamite' Official MV (Choreography ver.)",
+            "j-hope ‘Killin' It Girl (Solo Version)’ Official MV (Choreography ver.)",
+            "LE SSERAFIM (르세라핌) 'Perfect Night' OFFICIAL M/V with OVERWATCH 2 (Choreography ver.)",
+            "BTS (방탄소년단) 'Not Today' Official MV (Choreography Version)",
+            "BoA 보아 'Only One' MV (Dance ver.)",
+            "Girls' Generation 少女時代 'GALAXY SUPERNOVA' MV Dance ver.",
+            "[MV] GFRIEND(여자친구) _ FINGERTIP (Choreography A Ver.)",
+            "Girls' Generation 少女時代 'PAPARAZZI' MV Dance Edit GOLD",
+            "INFINITE BTD M/V DANCE FULL Ver",
+            "TEEN TOP '박수'  M/V 안무버전",
+            "TXT (투모로우바이투게더) '0X1=LOVESONG (I Know I Love You) feat. Seori' Official MV (Choreo Close-up ver.)",
+            "TXT (투모로우바이투게더) '0X1=LOVESONG (I Know I Love You) feat. Seori' Official MV (Choreo Full Shot ver.)",
+            "나인뮤지스A [9MUSES A] - '입술에 입술'(Lip 2 Lip) DanceVer mv",
+            "[Crayon Pop] 크레용팝 빠빠빠(Bar Bar Bar) - M/V (안무버젼)",
+        ]
+        plain_mvs = [
+            "BTS (방탄소년단) 'Permission to Dance' Official MV",
+            'TWICE "Dance The Night Away" M/V',
+            "BIGBANG - ‘LAST DANCE’ M/V",
+            "(MV)오마이걸(OH MY GIRL)_Dun Dun Dance",
+            "ILLIT (아일릿) '빌려온 고양이 (Do the Dance)' Official MV",
+            "(MV)온앤오프 (ONF)_춤춰 (Ugly Dance)",
+            "SNUPER-Shall We Dance(English version music video)",
+        ]
+
+        for title in perf_mvs:
+            with self.subTest(perf_mv=title):
+                self.assertEqual(mv_filter.video_kind(title), "mv")
+                self.assertFalse(mv_filter.needs_studio_audio(title))
+                self.assertEqual(mv_filter.view_source_bucket(title), "PERF")
+                self.assertEqual(mv_filter.view_source_bucket(title, video_kind="mv"), "PERF")
+
+        for title in dance_mvs:
+            with self.subTest(dance_mv=title):
+                self.assertEqual(mv_filter.video_kind(title), "mv")
+                self.assertFalse(mv_filter.needs_studio_audio(title))
+                self.assertEqual(mv_filter.view_source_bucket(title), "DANCE")
+                self.assertEqual(mv_filter.view_source_bucket(title, video_kind="mv"), "DANCE")
+
+        for title in plain_mvs:
+            with self.subTest(plain_mv=title):
+                self.assertEqual(mv_filter.video_kind(title), "mv")
+                self.assertFalse(mv_filter.needs_studio_audio(title))
+                self.assertEqual(mv_filter.view_source_bucket(title), "MV")
+                self.assertEqual(mv_filter.view_source_bucket(title, video_kind="mv"), "MV")
+
     def test_largest_remainder_percentages_sum_to_100_and_omit_zeros(self):
         # Three-way tie: 33.33% each -> canonical order gets the +1 remainder.
         eq = mv_filter.compute_view_source_percentages({"MV": 1, "DANCE": 1, "PERF": 1})

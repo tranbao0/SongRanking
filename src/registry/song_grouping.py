@@ -60,7 +60,7 @@ from collections import deque
 from datetime import datetime
 from enum import Enum, auto
 
-from shared import gemini_client
+from shared import gemini_client, mv_filter
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
 from shared.text_norm import normalize_text
 
@@ -107,24 +107,28 @@ _LANGUAGE_RE = re.compile(
 )
 
 _EVENT_BRACKET_RE = re.compile(
-    r"\b((?:opening|closing)\s+ceremony|ceremony|world\s+cup|championship|"
+    r"(?:\b(?:(?:opening|closing)\s+ceremony|ceremony|world\s+cup|championship|"
     r"(?:arena|world|japan|dome|concert|live|encore|asia|europe|us|usa)\s+tour|"
     r"tour\s+concert|fashion\s+show|soundtrack|awards?|coachella|lollapalooza|"
     r"glastonbury|waterbomb|summer\s+sonic|weverse\s+con|kyocera\s+dome|"
     r"tokyo\s+dome|gocheok|sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core|"
-    r"sbs\s+gayo\s+daejun|cdtv\s+live!?\s*live!?|music\s+blood|mnet\s+k-?con)\b",
+    r"sbs\s+gayo\s+daejun|cdtv\s+live!?\s*live!?|music\s+blood|mnet\s+k-?con|"
+    r"the\s+seasons|music\s+bank|golden\s+wave|k-?909|"
+    r"(?:sbs|kbs|mbc)\s+gayo(?:\s+dae\w+)?|inkigayo|(?:mbc\s+)?music\s+core)\b|"
+    r"더\s*시즌즈|뮤직뱅크|골든\s*웨이브|인기가요|쇼!?\s*음악중심|음악중심|가요대(?:전|축제|제전))",
     re.IGNORECASE,
 )
 _AT_EVENT_BRACKET_RE = re.compile(r"^\(\s*@\s*(?!me\s*\)$).+\)$", re.IGNORECASE)
 _LIVE_FROM_BRACKET_RE = re.compile(r"\blive\s+(?:from|at|in|on)\b", re.IGNORECASE)
 _BROADCAST_DATE_SHOW_RE = re.compile(
-    r"\b\d{4}(?:\d{2})?\s+(?:sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core"
+    r"\b\d{4}(?:\d{2})?\s+(?:sbs\s+inkigayo|inkigayo|m\s*countdown|show!?\s*music\s+core"
+    r"|(?:mbc\s+)?music\s+core|(?:kbs2?\s+)?music\s+bank(?!\s*(?:global\s+festival|gfj))"
     r"|sbs\s+gayo\s+daejun|mnet\s+k-?con(?:\s+\d{4})?)\b",
     re.IGNORECASE,
 )
 _BROADCAST_UNDERSCORE_RE = re.compile(
-    r"_\d{4}(?:\d{2})?_(?:sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core"
-    r"|sbs\s+gayo\s+daejun|mnet\s+k-?con(?:\s+\d{4})?)_",
+    r"_\d{4}(?:\d{2})?_(?:sbs\s+inkigayo|inkigayo|m\s*countdown|show!?\s*music\s+core"
+    r"|(?:mbc\s+)?music\s+core|(?:kbs2?\s+)?music\s+bank|sbs\s+gayo\s+daejun|mnet\s+k-?con(?:\s+\d{4})?)_",
     re.IGNORECASE,
 )
 _BROADCAST_NO1_RE = re.compile(r"(?::|\+)\s*no\.?\s*1\s+of\s+the\s+week\b", re.IGNORECASE)
@@ -158,6 +162,12 @@ _INLINE_VER_RE = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_HANDLE_RE = re.compile(r"(?:\s+@[\w.-]+)+\s*$")
+_SINGLE_TOKEN_AT_EVENT_RE = re.compile(
+    r"(?:coachella|lollapalooza|waterbomb|muster|0xfesta|stadium|arena|dome|festival|university|"
+    r"inkigayo|musicbank|musiccore|k-?909|대학교|페스티벌|워터밤|뮤직뱅크|인기가요|음악중심|가요대)",
+    re.IGNORECASE,
+)
+_AT_TAIL_PIPE_SEP_RE = re.compile(r"\s+[l|｜ㅣ]\s*$")
 _MV_TOKEN_RE = re.compile(r"\bm\s*/\s*v\b|\bmv\b", re.IGNORECASE)
 _PERFORMANCE_MV_SUFFIX = re.compile(r"\s+performance\s+(?:m\s*/\s*v|mv)\b\W*$", re.IGNORECASE)
 _PUNCT_RE = re.compile(r"[^\w\s]")
@@ -195,15 +205,18 @@ _PIPE_UPLOAD_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _PIPE_BROADCAST_CHANNEL_RE = re.compile(
-    r"\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|inkigayo|music\s+bank|music\s+core|m\s+countdown)\b",
+    r"(?:\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|jtbc4?|inkigayo|music\s+bank|music\s+core|"
+    r"m\s+countdown|k-?909|the\s+seasons|golden\s+wave)\b|"
+    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전))",
     re.IGNORECASE,
 )
 _PIPE_BROADCAST_OR_EVENT_RE = re.compile(
-    r"\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|inkigayo|music\s+bank|music\s+core|m\s*countdown|"
-    r"gayo\s+daejun|cdtv\s+live|music\s+blood|k-?con|"
+    r"(?:\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|jtbc4?|inkigayo|music\s+bank|music\s+core|m\s*countdown|"
+    r"gayo\s+daejun|cdtv\s+live|music\s+blood|k-?con|k-?909|the\s+seasons|golden\s+wave|"
     r"live\s+(?:from|at|in|on)|(?:opening|closing)\s+ceremony|ceremony|world\s+cup|"
     r"championship|fashion\s+show|awards?|festival|concert|tour|fan-?con|fan\s*meeting|"
-    r"showcase|finals?|in\s+[a-z][a-z\s]+\s+20\d{2})\b|^\s*@\s*\S",
+    r"showcase|finals?|in\s+[a-z][a-z\s]+\s+20\d{2})\b|"
+    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전)|^\s*@\s*\S)",
     re.IGNORECASE,
 )
 _PIPE_METADATA_TAIL_RE = re.compile(
@@ -232,7 +245,7 @@ _NON_SONG_QUOTE_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _QUOTED_SONG_AFTER_RE = re.compile(
-    r"^(?:[\|｜ㅣ\-–\u2014/:\(\[\{#@]|l\s+|"
+    r"^(?:[\|｜ㅣ\-–\u2014/:\(\[\{#@♪♬]|l\s+|"
     r"(?:official|m\s*/\s*v|mv|music\s+video|lyric(?:s)?|dance|choreography|"
     r"performance|practice|stage|live|clip|cam|audio|visualizer|special|"
     r"concert|showcase|film|video|ver(?:sion)?\.?|remix|mix|acoustic|"
@@ -559,7 +572,7 @@ def _strip_at_event_tail(text: str) -> tuple[str, bool]:
             and text[i - 1].isspace()
             and not any(qs <= i < qe for qs, qe in quote_spans)
         ):
-            prefix = text[:i].strip()
+            prefix = _AT_TAIL_PIPE_SEP_RE.sub("", text[:i].strip()).strip()
             if _has_song_before_event(prefix):
                 return prefix, True
     return text, False
@@ -590,7 +603,9 @@ def _preprocess_title(title: str) -> tuple[str, bool]:
         return "" if is_marker else match.group(0)
 
     text = normalize_text(title)
-    text = _TRAILING_HANDLE_RE.sub("", text)
+    handle_match = _TRAILING_HANDLE_RE.search(text)
+    if handle_match and not _SINGLE_TOKEN_AT_EVENT_RE.search(handle_match.group(0)):
+        text = text[:handle_match.start()]
     text = _INLINE_VER_RE.sub(" ", text)
     text = _BRACKET_RE.sub(_strip_bracket, text)
 
@@ -773,6 +788,15 @@ def event_song_core(
             if rhs_key and not _matches_any_artist_name(rhs, artist_names, norm_artist_names):
                 song_slot = rhs
                 dash_lhs = _finalize_title_key(lhs) or None
+            elif (
+                is_live_event
+                and rhs_key
+                and _matches_any_artist_name(rhs, artist_names, norm_artist_names)
+                and not _is_format_header(lhs)
+                and not _matches_any_artist_name(lhs, artist_names, norm_artist_names)
+            ):
+                song_slot = lhs
+                dash_lhs = rhs_key or None
         elif " _ " in text_nb:
             song_slot = text_nb.split(" _ ", 1)[1].strip()
         elif _PIPE_CHAR_RE.search(text_nb):
@@ -1412,8 +1436,15 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
         dash_parts = _SPACED_DASH_RE.split(first_pipe)
         if len(dash_parts) >= 2:
             left_of_last = " - ".join(dash_parts[:-1])
+            last_part = dash_parts[-1].strip()
             if _QUOTED_SONG.search(left_of_last):
-                secondary.append(dash_parts[-1].strip())
+                secondary.append(last_part)
+            else:
+                trailing_brkt = _TRAILING_BRACKET_RE.search(last_part)
+                if trailing_brkt and _EVENT_BRACKET_RE.search(trailing_brkt.group(0)):
+                    artist_rhs = last_part[:trailing_brkt.start()].strip()
+                    if artist_rhs:
+                        secondary.append(artist_rhs)
         first_slashes = _top_level_matches(first_pipe, _SPACED_SLASH_RE, exclude_mv_slash=True)
         for slash in first_slashes:
             if _QUOTED_SONG.search(first_pipe[:slash.start()]):
@@ -2358,6 +2389,7 @@ def group_channel_videos(
         existing_dash_lhs: dict[int, set[str]] = {}
         existing_studio_keys_by_sid: dict[int, set] = {}
         existing_by_core: dict[tuple, set[int]] = {}
+        existing_by_core_part: dict[tuple, set[int]] = {}
         known_existing = [
             (v, v["song_id"], False) for v in existing_videos if v["song_id"] is not None
         ] + [(v, sid, True) for v, sid in tier1_matched]
@@ -2376,6 +2408,8 @@ def group_channel_videos(
             if core is not None and scope is not None:
                 existing_has_core[song_id] = True
                 existing_by_core.setdefault((scope, core), set()).add(song_id)
+                for part in _bilingual_script_parts(core):
+                    existing_by_core_part.setdefault((scope, part), set()).add(song_id)
 
         existing_is_event_only = {
             sid: existing_all_event.get(sid, False) and existing_has_core.get(sid, False)
@@ -2404,6 +2438,14 @@ def group_channel_videos(
             matched_sid = None
             if core is not None and scope is not None:
                 candidates = existing_by_core.get((scope, core))
+                if not candidates and is_ev:
+                    part_candidates = existing_by_core_part.get((scope, core))
+                    if part_candidates:
+                        part_studio_sids = [
+                            sid for sid in part_candidates if not existing_is_event_only.get(sid, False)
+                        ]
+                        if len(part_studio_sids) == 1:
+                            candidates = {part_studio_sids[0]}
                 if candidates:
                     studio_sids = [sid for sid in candidates if not existing_is_event_only.get(sid, False)]
                     event_sids = [sid for sid in candidates if existing_is_event_only.get(sid, False)]
@@ -2543,9 +2585,22 @@ def group_channel_videos(
         if anchor is not None:
             song_anchors[song_id] = anchor
 
+    attach_only_ids = {
+        v["video_id"] for v in new_videos if mv_filter.is_attach_only_stage(v["title"])
+    }
+
+    def _reject_attach_only(members: list[dict]) -> None:
+        if rejected_out is not None:
+            rejected_out.update(m["video_id"] for m in members)
+
     ai_available = use_ai and (call_gemini is not gemini_client.call_gemini or gemini_client.is_available())
     cluster_members: dict[str, list[dict]] = {}
-    ai_items = list(singles)
+    ai_items = []
+    for v in singles:
+        if v["video_id"] in attach_only_ids and not (existing_songs and ai_available):
+            _reject_attach_only([v])
+        else:
+            ai_items.append(v)
     resolved: list[tuple[int | None, list[dict]]] = []
     if confident and existing_songs and ai_available:
         # Send one shortest-title representative per local cluster to tier 3
@@ -2555,7 +2610,11 @@ def group_channel_videos(
             cluster_members[rep["video_id"]] = members
             ai_items.append(rep)
     else:
-        resolved = [(None, members) for members in confident]
+        for members in confident:
+            if all(m["video_id"] in attach_only_ids for m in members):
+                _reject_attach_only(members)
+            else:
+                resolved.append((None, members))
 
     # Checked before any chunking work: with no key there is nothing for the
     # AI tier to do, and building prompts only to discard them would cost a
@@ -2566,27 +2625,31 @@ def group_channel_videos(
         # with growing backoff on a rate limit, and silence looks like a hang.
         print(f"    {len(ai_items)} title(s) need AI grouping ({len(chunks)} chunk(s))...")
 
-    if singles and not chunks:
+    mintable_singles = [v for v in singles if v["video_id"] not in attach_only_ids]
+    if mintable_singles and not chunks:
         if use_ai:
             # Gemini unavailable on a sync path: same outcome as a failed
             # call - leave song_id NULL so regroup (free tiers + CLI agent)
             # can finish without a decouple.
-            print(f"    {len(singles)} title(s) left with song_id NULL "
+            print(f"    {len(mintable_singles)} title(s) left with song_id NULL "
                   f"(AI unavailable; run regroup to finish)")
         else:
             # Free-tiers-only (regroup): still mint singletons so later
             # channels in the same run can tier-1 against them (wikidata-
             # first ordering). Gemini is skipped; the CLI agent merges
             # any false splits afterward.
-            print(f"    {len(singles)} title(s) minted as provisional songs "
+            print(f"    {len(mintable_singles)} title(s) minted as provisional songs "
                   f"(free tiers only; CLI agent will review)")
-            resolved.extend((None, [v]) for v in singles)
+            resolved.extend((None, [v]) for v in mintable_singles)
 
     now = datetime.now().isoformat()
 
     def assign(groups):
         for song_id, members in groups:
             if song_id is None:
+                if members and all(m["video_id"] in attach_only_ids for m in members):
+                    _reject_attach_only(members)
+                    continue
                 override_anchor = next(
                     (video_anchor_channels[m["video_id"]] for m in members if m["video_id"] in video_anchor_channels),
                     None,
@@ -2642,6 +2705,7 @@ def group_channel_videos(
             extra_candidate_channels=extra_candidate_channels,
         )
         anchors = {song_anchors[sid] for sid in candidates if sid in song_anchors}
+        requeued = False
         try:
             result = _ai_group_chunk(chunk, candidates, artist_index, label_existing_artists=len(anchors) != 1)
         except ResponseCutOff:
@@ -2650,6 +2714,7 @@ def group_channel_videos(
                 print(f"  [song_grouping] Gemini response cut off - splitting {len(chunk)} videos.")
                 pending.appendleft(chunk[middle:])
                 pending.appendleft(chunk[:middle])
+                requeued = True
             else:
                 print(f"  [song_grouping] Gemini response cut off - leaving {len(chunk)} "
                       "video(s) with song_id NULL for regroup.")
@@ -2671,6 +2736,11 @@ def group_channel_videos(
                         rejected_out.update(member["video_id"] for member in expanded)
                     else:
                         rejected_out.add(vid)
+        elif not requeued:
+            for video in chunk:
+                expanded = cluster_members.get(video["video_id"], [video])
+                if all(m["video_id"] in attach_only_ids for m in expanded):
+                    _reject_attach_only(expanded)
         if processed % 5 == 0:
             print(f"      ...chunk {processed}/{processed + len(pending)}")
 

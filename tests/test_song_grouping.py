@@ -1832,13 +1832,13 @@ class GroupChannelVideosTest(unittest.TestCase):
             with self.subTest(batch=label):
                 batch = [{"video_id": "v1", "title": left}, {"video_id": "v2", "title": right}]
                 result = song_grouping.group_channel_videos(self.conn, cid, [], batch, use_ai=False)
-                self.assertNotEqual(result["v1"], result["v2"], f"{label} falsely merged in batch")
+                self.assertNotEqual(result["v1"], result.get("v2"), f"{label} falsely merged in batch")
 
             with self.subTest(incremental=label):
                 existing = [{"video_id": "e1", "title": left, "song_id": 500, "song_channel_id": cid}]
                 incoming = [{"video_id": "n1", "title": right}]
                 result = song_grouping.group_channel_videos(self.conn, cid, existing, incoming, use_ai=False)
-                self.assertNotEqual(result["n1"], 500, f"{label} falsely merged incrementally")
+                self.assertNotEqual(result.get("n1"), 500, f"{label} falsely merged incrementally")
 
     def test_tier1_existing_and_batch_studio_ambiguity_keeps_featured_visualizer_separate(self):
         add_channel(self.conn, "UC_lsf", "kpop", "Le Sserafim", "wikidata")
