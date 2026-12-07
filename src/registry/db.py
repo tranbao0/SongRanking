@@ -47,7 +47,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from shared import config, shutdown
@@ -155,6 +155,7 @@ _MIGRATIONS = [
     _ADD_OPEN_DISTRIBUTOR_FLAG,
     "ALTER TABLE channels ADD COLUMN confirmed_artist_digest TEXT",
     _ADD_ACT_TYPE_COLUMN,
+    "ALTER TABLE videos ADD COLUMN video_kind TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
@@ -505,6 +506,50 @@ def push_from_local() -> None:
             _run_git("push", "-u", "origin", "HEAD", cwd=DATA_REPO_PATH)
     finally:
         local.close()
+
+
+def upsert_video(
+    conn: sqlite3.Connection,
+    video_id: str,
+    channel_id: str,
+    title: str,
+    url: str,
+    published_at: str,
+    discovered_at: str,
+    *,
+    song_id: int | None = None,
+    tags: str | None = None,
+    video_kind: str | None = None,
+) -> None:
+    """Insert or update one video row, preserving any existing non-null video_kind."""
+    conn.execute(
+        """
+        INSERT INTO videos (
+            video_id, channel_id, title, url, published_at, discovered_at, song_id, tags, video_kind
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id) DO UPDATE SET
+            title = excluded.title,
+            song_id = COALESCE(excluded.song_id, videos.song_id),
+            tags = COALESCE(excluded.tags, videos.tags),
+            video_kind = COALESCE(excluded.video_kind, videos.video_kind)
+        """,
+        (video_id, channel_id, title, url, published_at, discovered_at, song_id, tags, video_kind),
+    )
+
+
+def record_snapshot(
+    conn: sqlite3.Connection,
+    video_id: str,
+    views: int,
+    snapshot_date: str | None = None,
+) -> None:
+    """Record a view_snapshots row idempotently for snapshot_date (defaults to today)."""
+    snap_date = snapshot_date or date.today().isoformat()
+    conn.execute(
+        "INSERT OR IGNORE INTO view_snapshots (video_id, snapshot_date, views) VALUES (?, ?, ?)",
+        (video_id, snap_date, int(views)),
+    )
 
 
 def reject_ungrouped_videos(conn: sqlite3.Connection, rows: list[dict], checked_at: str) -> None:

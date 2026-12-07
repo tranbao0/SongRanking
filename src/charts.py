@@ -174,7 +174,7 @@ _load_definition = load_definition
 def _video_rows(conn, genre: str) -> list:
     return conn.execute(
         """
-        SELECT v.video_id, v.title, v.url, v.published_at, v.song_id, v.tags,
+        SELECT v.video_id, v.title, v.url, v.published_at, v.song_id, v.tags, v.video_kind,
                s.channel_id AS anchor_channel_id,
                c.is_shared AS channel_is_shared,
                c.open_distributor AS channel_open_distributor,
@@ -377,6 +377,11 @@ def _validate_required_video_kinds(
     return required
 
 
+def _member_video_kind(row) -> str:
+    explicit = row["video_kind"] if "video_kind" in row.keys() and row["video_kind"] else None
+    return explicit or mv_filter.video_kind(row["title"])
+
+
 def _filter_by_video_kinds(
     groups: dict[int, list],
     required_video_kinds: list[str] | set[str] | frozenset[str] | None,
@@ -388,7 +393,7 @@ def _filter_by_video_kinds(
     return {
         sid: members
         for sid, members in groups.items()
-        if any(mv_filter.video_kind(v["title"]) in required for v in members)
+        if any(_member_video_kind(v) in required for v in members)
     }
 
 
@@ -471,7 +476,7 @@ _CANDIDATE_RECENT_DAYS = 90  # a viral new release - the "APT." case - is how a 
 _CANDIDATE_BUFFER = 3        # top (limit * buffer) songs by last-known views: the only ones actually close enough to be competitive
 
 _CANDIDATE_ROWS_SQL = """
-    SELECT v.video_id, v.title, v.song_id, v.published_at, v.tags,
+    SELECT v.video_id, v.title, v.song_id, v.published_at, v.tags, v.video_kind,
            c.is_shared AS channel_is_shared,
            c.open_distributor AS channel_open_distributor,
            sc.is_shared AS anchor_is_shared,
@@ -612,7 +617,7 @@ def _ordered_representatives(
         data = views_by_id.get(v["video_id"])
         if data is None or data["latest"] is None:
             continue
-        kind = mv_filter.video_kind(v["title"])
+        kind = _member_video_kind(v)
         if required is not None:
             if kind in required:
                 primary.append(v)

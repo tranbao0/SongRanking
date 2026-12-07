@@ -46,8 +46,12 @@ BLOCKLIST = re.compile(
     # genuine OST/single titles) and a bare match would drop them. Add new
     # shapes here rather than loosening the anchor. The filler between
     # anchor and "behind" allows quote marks too (e.g. "'Live Clip' Behind").
-    r"|(?:mv|m/v|music\s+video|lyrics?(?:\s+video)?|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?)"
+    r"|(?:mv|m/v|music\s+video|lyrics?(?:\s+video)?|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?"
+    r"|inkigayo|m\s*countdown|music\s+bank|music\s+core|gayo|cdtv\s+live!?\s*live!?|festival|tour)"
     r"[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
+    r"|tour\s+(?:report|cam|vlog|diary|spot|announcement|highlight|recap)s?"
+    r"|(?:world|dome|arena|asia|live)\s+tour\b.*\b(?:spot|cam|vlog|diary|report|announcement)s?"
+    r"|mc\s+clip|comeback\s+intro|photobooth|sneak\s+peek|fancam"
     r"|behind\s+(?:the\s+)?(?:[\w']+\s+){0,2}?(?:stage|cut)\b"
     r"|mv\s*making|m/v\s*making|making\s+video|making\s+movie"
     r"|(?:mv|m/v|music\s+video)\s*[\(\[]\s*making\b"
@@ -70,6 +74,7 @@ BLOCKLIST = re.compile(
     r")\b"
     r"|#shorts\b"
     r"|한글\s*(?:자막|가사|번역)|가사\s*(?:번역|해석)"
+    r"|대기실|퇴근길|응원\s*멘트|공식\s*예고|초대합니다"
     r")",
     re.IGNORECASE,
 )
@@ -206,11 +211,23 @@ MAX_DURATION = 720
 # losing bare "Artist - Song" titles and numbered album-track uploads
 # like "01. REBEL HEART". Roughly half of short unmarked titles are of
 # that kind. Widen this pattern to accept more of those.
+_LIVE_FORMAT_PATTERN = r"\blive\s+(?:ver\b\.?|version\b|session\b|video\b|concert\b)"
+_BROADCAST_STAGE_PATTERN = (
+    r"\b(?:sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core"
+    r"|sbs\s+gayo\s+daejun|music\s+blood|mnet\s+k-?con)\b"
+    r"|\bcdtv\s+live!\s*live!(?!\w)"
+)
+_CONCERT_TOUR_STAGE_PATTERN = (
+    r"\b(?:japan\s+dome\s+tour|world\s+tour\s+in|(?:dome|arena)\s+tour\s+\d{4})\b"
+    r"|(?:^|\s)@\s*(?:tokyo\s+dome|seoul\s+plaza|lollapalooza|coachella"
+    r"|muster|proof|gntm|0xfesta|comeback\s+showcase)\b"
+)
+
 ALLOWED_TYPES = re.compile(
     r"("
     r"\bm\s*/\s*v\b|\bmv\b"
     r"|music\s+video|official\s+video"
-    r"|dance\s+practice|dance\s+version|choreograph"
+    r"|dance\s+practice|dance\s+version|\bdance\s+video\b|choreograph"
     r"|lyric"
     r"|encore"
     # Live formats are included because encore stages are - a single-song
@@ -221,11 +238,12 @@ ALLOWED_TYPES = re.compile(
     # "live at/from/in ..." catches award-show and broadcast performance
     # titles ("Live at the 68th Annual Grammy Awards", "live from 2024 MAMA
     # AWARDS") that name a venue/event rather than the word "clip" or
-    # "performance" itself. Bare "live" alone isn't matched - that would
-    # also catch "Livestream" in spirit and titles like "Live Q&A" - but
-    # BLOCKLIST already removes the vlog/reaction/etc. shapes that would
-    # otherwise slip through this wider net.
+    # "performance" itself. Bare "live" or "live on" isn't matched - that
+    # would catch livestreams ("Live On YouTube") and "Live Q&A".
     r"|performance|\bstage\b|live\s+clip|live\s+(?:at|from|in)\b"
+    rf"|{_LIVE_FORMAT_PATTERN}"
+    rf"|{_BROADCAST_STAGE_PATTERN}"
+    rf"|{_CONCERT_TOUR_STAGE_PATTERN}"
     r"|visualizer"          # static/looping visual, but the song is the content
     r"|official\s+audio|\baudio\b"
     r")",
@@ -268,9 +286,10 @@ def _strip_self_attribution(text: str, channel_name: str | None) -> str:
 
 def _prepare_title(title: str) -> tuple[str, str]:
     norm = _PIPE_SEPARATOR_RE.sub(" | ", normalize_text(title))
+    norm_spaced = norm.replace("_", " ")
 
     def mask_song_title(match):
-        return " | " if ALLOWED_TYPES.search(norm, match.end()) else match.group()
+        return " | " if ALLOWED_TYPES.search(norm_spaced, match.end()) else match.group()
 
     format_text = _QUOTED_TITLE.sub(mask_song_title, norm)
     format_text = _CHANT_CHOREOGRAPHY.sub(r"\1", format_text)
@@ -342,6 +361,7 @@ def _is_meta_title(norm: str, format_text: str) -> bool:
         BLOCKLIST.search(norm_spaced)
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
+        or _MEMBER_FOCUS_RE.search(norm_spaced)
         or _is_non_vocal_rendition(norm_spaced)
         or _AI_MUSIC_MARKER_RE.search(norm_spaced)
     )
@@ -416,7 +436,10 @@ def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
     name a type where the song is the focal point (ALLOWED_TYPES).
     """
     normalized = normalize_text(title)
-    return is_explicitly_blocked_title(normalized, channel_name=channel_name) or not ALLOWED_TYPES.search(normalized)
+    return (
+        is_explicitly_blocked_title(normalized, channel_name=channel_name)
+        or not ALLOWED_TYPES.search(normalized.replace("_", " "))
+    )
 
 
 def is_valid_mv(
@@ -474,8 +497,14 @@ _MV_VER_MODIFIER_RE = re.compile(
     r"[\(\[]\s*(?:m\s*/\s*v|mv)\s+(?:fix\s+)?ver\.?\s*[\)\]]",
     re.IGNORECASE,
 )
+_MEMBER_FOCUS_RE = re.compile(
+    r"(?:\[(?!\s*#?\s*full\b)[^\]]*\bfocus(?:\s+(?:cam|ver\.?|version))?\s*\]"
+    r"|\((?!\s*#\s*full\b)\s*#[^)]*\bfocus(?:\s+(?:cam|ver\.?|version))?\s*\))",
+    re.IGNORECASE,
+)
 _MV_CAM_FOCUS_RE = re.compile(
-    r"(?:\b(?:beat|close[\s-]up|performance)\s+cam\b|\bfocused\b|\(\s*[^)]*\bfocus\s*\)|직캠)",
+    r"(?:\b(?:beat|close[\s-]up|performance)\s+cam\b|\bfocused\b"
+    r"|\(\s*[^)]*\bfocus\s*\)|\[\s*#?[^\]]*\bfocus\s*\]|직캠)",
     re.IGNORECASE,
 )
 _MV_DERIVED_CLIP_RE = re.compile(
@@ -490,7 +519,11 @@ _CHOREO_RE = re.compile(r"choreograph", re.IGNORECASE)
 _PERFORMANCE_RE = re.compile(r"\bperformance\s+(?:version|ver\.?)\b", re.IGNORECASE)
 _AUDIO_RE = re.compile(r"(?:\bofficial\s+audio\b|\baudio\b)", re.IGNORECASE)
 _LYRIC_RE = re.compile(r"\blyrics?\b", re.IGNORECASE)
-_STAGE_RE = re.compile(r"(?:\bstage\b|\bencore\b|\blive\s+(?:at|from|in)\b|\bperformance\b)", re.IGNORECASE)
+_STAGE_RE = re.compile(
+    rf"(?:\bstage\b|\bencore\b|\blive\s+(?:at|from|in)\b|\bperformance\b"
+    rf"|{_LIVE_FORMAT_PATTERN}|{_BROADCAST_STAGE_PATTERN}|{_CONCERT_TOUR_STAGE_PATTERN})",
+    re.IGNORECASE,
+)
 
 
 _STUDIO_AUDIO_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visualizer", "live_clip"})
