@@ -169,6 +169,8 @@ def main():
         render.add_argument("--download-workers", type=int,
                             help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
         render.add_argument("--encode-workers", type=int, help="Concurrent ffmpeg overlay encodes (default: 3)")
+        render.add_argument("--no-bookends", action="store_true",
+                            help="Disable long-form cold-open intro and YouTube end-screen outro")
 
     decouple = commands.add_parser("decouple")
     regroup = commands.add_parser("regroup")
@@ -493,6 +495,8 @@ def main():
         render_overrides["clip_duration"] = args.clip_duration
     if args.header_title is not None:
         render_overrides["header_title"] = args.header_title
+    if getattr(args, "no_bookends", False):
+        render_overrides["bookends"] = False
 
     if args.command == "csv":
         run_pipeline(

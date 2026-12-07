@@ -78,7 +78,17 @@ def format_size(size_bytes: int) -> str:
 
 def _is_render_intermediate_name(name: str) -> bool:
     lower = name.lower()
-    return (lower.startswith("seg_") or lower.startswith("trans_")) and lower.endswith(".mp4")
+    if lower.endswith(".mp4"):
+        return (
+            lower.startswith("seg_")
+            or lower.startswith("trans_")
+            or lower.startswith("intro_raw_")
+            or lower == "outro.mp4"
+            or lower.startswith("outro_")
+        )
+    if lower.endswith(".mov"):
+        return lower.startswith("intro_")
+    return False
 
 
 def _is_raw_staging_or_part(name: str) -> bool:
@@ -248,6 +258,7 @@ def plan_cleanup(
     current_ts = time.time() if now_ts is None else float(now_ts)
 
     raw_resolved = raw_path.resolve()
+    audio_cache_resolved = (clips_path / "audio").resolve()
     intermediates: list[CleanupItem] = []
     finals: list[CleanupItem] = []
 
@@ -255,7 +266,8 @@ def plan_cleanup(
         for subdir in sorted(clips_path.iterdir()):
             if not subdir.is_dir():
                 continue
-            if subdir.resolve() == raw_resolved:
+            subdir_resolved = subdir.resolve()
+            if subdir_resolved == raw_resolved or subdir_resolved == audio_cache_resolved:
                 continue
             for entry in sorted(subdir.iterdir()):
                 if (

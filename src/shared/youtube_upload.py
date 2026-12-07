@@ -621,6 +621,30 @@ def _csv_has_zero_data_rows(csv_path: str | Path) -> bool:
         return next(reader, None) is None
 
 
+def read_render_intro_duration(video_path: str | Path | None) -> float:
+    """Read the persisted Song #0 intro pre-roll duration from a sibling render_meta.json."""
+    if video_path is None:
+        return 0.0
+    vpath = Path(video_path).expanduser()
+    meta_path = vpath.parent / "render_meta.json"
+    if not meta_path.is_file():
+        return 0.0
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0.0
+    if not isinstance(payload, dict):
+        return 0.0
+    raw = payload.get("intro_duration")
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) and val >= 0.0 else 0.0
+
+
 def build_tracklist_lines(
     csv_path: str | Path,
     *,
@@ -633,6 +657,8 @@ def build_tracklist_lines(
     templates_dir: Path | None = None,
     style_file: Path | None = None,
     charts_dir: Path | None = None,
+    intro_duration: float | None = None,
+    video_path: str | Path | None = None,
 ) -> list[tuple[str, str | None]]:
     if playback_order is not None:
         _validate_playback_order(playback_order)
@@ -690,15 +716,22 @@ def build_tracklist_lines(
         reverse=(effective_playback_order != "forward"),
     )
 
+    if intro_duration is not None:
+        effective_intro_duration = max(0.0, float(intro_duration))
+    else:
+        effective_intro_duration = read_render_intro_duration(video_path)
+
     cursor = 0.0
     lines: list[tuple[str, str | None]] = []
-    for rank_num, row in active_rows:
+    for idx, (rank_num, row) in enumerate(active_rows):
         start_s = _parse_secs(row.get("start"))
         end_s = _parse_secs(row.get("end"))
         if start_s is not None and end_s is not None and end_s > start_s:
             clip_len = min(end_s - start_s, effective_clip_duration)
         else:
             clip_len = effective_clip_duration
+        if idx == 0 and effective_intro_duration > 0.0:
+            clip_len += effective_intro_duration
 
         ts = format_chapter_timestamp(cursor)
         artist = _sanitize_tracklist_field(row.get("artist"))
@@ -775,11 +808,18 @@ def build_video_body(
     chart_name: str | None = None,
     target_date: date | str | None = None,
     now: datetime | None = None,
+    video_path: str | Path | None = None,
+    intro_duration: float | None = None,
 ) -> tuple[dict, dict]:
     if target_date is not None:
         _parse_upload_date(target_date)
     tracklist_lines = (
-        build_tracklist_lines(tracklist_csv, chart_name=chart_name)
+        build_tracklist_lines(
+            tracklist_csv,
+            chart_name=chart_name,
+            video_path=video_path,
+            intro_duration=intro_duration,
+        )
         if tracklist_csv is not None
         else None
     )
@@ -863,6 +903,7 @@ def upload_video(
     youtube_service=None,
     sleep_fn=time.sleep,
     now: datetime | None = None,
+    intro_duration: float | None = None,
 ) -> dict:
     if description is not None and description_file is not None:
         raise ValueError("Specify either description or description_file, not both")
@@ -899,6 +940,8 @@ def upload_video(
         chart_name=chart_name,
         target_date=target_date,
         now=now,
+        video_path=resolved_video,
+        intro_duration=intro_duration,
     )
 
     if dry_run:

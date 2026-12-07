@@ -713,9 +713,9 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         self.assertIn("trim=end_frame=540,settb=1/30,setpts=PTS-STARTPTS", fg)
         self.assertIn("settb=1/30,setpts=PTS-STARTPTS+0[barin]", fg)
         self.assertIn("settb=1/30,setpts=PTS-STARTPTS+526[barout]", fg)
-        self.assertIn("enable='between(n,0,20)'", fg)
+        self.assertIn("[v0][barin]overlay=x=0:y=813:eof_action=pass:format=auto[v1]", fg)
         self.assertIn("enable='between(n,21,525)'", fg)
-        self.assertIn("enable='between(n,526,539)'", fg)
+        self.assertIn("[v2][barout]overlay=x=0:y=813:eof_action=pass:format=auto[vout]", fg)
         self.assertNotIn("xfade", fg)
         self.assertEqual(
             [c.args[0] for c in self.remove_mock.call_args_list],
@@ -789,7 +789,8 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         fg = cmd[cmd.index("-filter_complex") + 1]
         self.assertIn("[vbar][bdg]overlay=", fg)
         self.assertIn("settb=1/30,setpts=PTS-STARTPTS+10[bdg]", fg)
-        self.assertIn("enable='between(n,10,538)'", fg)
+        self.assertIn(":eof_action=pass:format=auto[vout]", fg)
+        self.assertNotIn("enable='between(n,10,", fg)
         self.assertEqual(
             [c.args[0] for c in self.remove_mock.call_args_list],
             [

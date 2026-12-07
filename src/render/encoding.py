@@ -151,6 +151,7 @@ def _build_song_video_cmd(
     in_start_frame, in_end_frame, out_start_frame, out_end_frame,
     out_path, badge_mov=None, badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, frame_overlay_png=None,
+    intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
 ):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
@@ -158,6 +159,8 @@ def _build_song_video_cmd(
         extra_inputs += ["-i", badge_mov]
     if frame_overlay_png:
         extra_inputs += ["-i", frame_overlay_png]
+    if intro_mov:
+        extra_inputs += ["-i", intro_mov]
     return [
         "ffmpeg",
         *_trim_input_args(raw_clip, trim_start, trim_duration),
@@ -169,6 +172,9 @@ def _build_song_video_cmd(
             badge_pos=badge_pos, badge_start_frame=badge_start_frame,
             badge_end_frame=badge_end_frame,
             style=style, has_frame_overlay=bool(frame_overlay_png),
+            has_intro_overlay=bool(intro_mov),
+            intro_frames=intro_frames,
+            video_fade_in_duration=video_fade_in_duration,
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -1008,6 +1014,38 @@ def download_song(rank, url, start="00:01:00", end="00:01:15", min_height=None):
     )
 
 
+def download_extended_clip(rank, url, start, end, out_path, min_height=None):
+    """
+    Download an extended per-run pre-chorus clip (`[start, end]`) directly into
+    `out_path` inside the run's clips directory without touching or mutating
+    the shared 15 s cache in `RAW_CACHE_DIR`.
+    """
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staged = dest.parent / f".{dest.name}.{os.getpid()}.tmp.mp4"
+
+    def _attempt(extra_args):
+        _remove_raw_variant(str(staged))
+        return _download_section(url, str(staged), start, end, extra_args)
+
+    _log(f"  [rank {rank}] Downloading extended intro clip ({start}-{end})...")
+    try:
+        result, _ = run_with_fallback(_attempt, clients=download_fallback_clients, cookies=cookie_args)
+        if result.returncode != 0 or not staged.is_file():
+            raise RuntimeError(
+                f"EXTENDED DOWNLOAD failed (yt-dlp exit {result.returncode}): {result.stderr[-400:]}"
+            )
+        os.replace(staged, dest)
+        _forget_duration(str(dest))
+        dur = _probe_duration(str(dest))
+        if dur is not None:
+            with _duration_cache_lock:
+                _duration_cache[str(dest)] = dur
+        return str(dest)
+    finally:
+        _remove_raw_variant(str(staged))
+
+
 _AUDIO_SAMPLE_RATE = 48000
 _HARD_CUT_FADE_MS = 5
 
@@ -1035,7 +1073,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
                 codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True,
                 max_duration=None, item_index=None, total_items=None,
-                header_title=None, header_date=None):
+                header_title=None, header_date=None,
+                intro_mov=None, intro_frames=0, video_fade_in_duration=0.0):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1111,7 +1150,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
 
         # Derive every timeline boundary from whole integer frame numbers.
         total_frames    = max(1, round(window_dur * fps))
-        in_start_frame  = round(lead_bare * fps)
+        use_intro       = bool(not vertical and intro_mov and int(intro_frames) > 0)
+        in_start_frame  = int(intro_frames) if use_intro else round(lead_bare * fps)
         in_frames       = max(1, round(overlay_duration * fps))
         in_end_frame    = in_start_frame + in_frames
         out_frames      = max(1, round(overlay_exit_dur * fps))
@@ -1165,7 +1205,15 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             in_start_frame, in_end_frame, out_start_frame, out_end_frame,
             final_clip,
         )
-        if vertical:
+        if use_intro or (not vertical and video_fade_in_duration and float(video_fade_in_duration) > 0.0):
+            video_args = (
+                *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
+                style, frame_overlay_png,
+                intro_mov if use_intro else None,
+                int(intro_frames) if use_intro else 0,
+                float(video_fade_in_duration or 0.0),
+            )
+        elif vertical:
             video_args = (
                 *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
                 style, frame_overlay_png,
@@ -1292,7 +1340,7 @@ def _probe_frame_count(path):
         return None
 
 
-def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps):
+def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration=0.0):
     """
     Build the single assembly filter graph: video concat of every encoded
     segment and transition piece, plus one continuous 48 kHz stereo audio
@@ -1344,11 +1392,16 @@ def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps):
         out_tag = "aout" if len(songs) == 1 else f"a{i}"
         # first_pts=0 anchors sample 0 to container time 0 when a raw clip's
         # audio stream starts past 0; apad fills clips whose audio ends early.
+        fade_in_filter = (
+            f",afade=t=in:st=0:d={float(fade_in_duration):.3f}:curve=qsin"
+            if i == 0 and fade_in_duration and float(fade_in_duration) > 0.0
+            else ""
+        )
         parts.append(
             f"[{in_idx}:a]aresample={_AUDIO_SAMPLE_RATE}:first_pts=0,"
             f"aformat=sample_fmts=fltp:sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo,"
             f"apad,atrim=start_sample={start_sample}:end_sample={end_sample},"
-            f"asetpts=PTS-STARTPTS[{out_tag}]"
+            f"asetpts=PTS-STARTPTS{fade_in_filter}[{out_tag}]"
         )
 
     if len(songs) > 1:
@@ -1361,9 +1414,11 @@ def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps):
     return video_pieces, ";\n".join(parts)
 
 
-def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps):
+def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration=0.0):
     """Write the assembly filter graph to `path` and return the ordered video pieces."""
-    video_pieces, graph = _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps)
+    video_pieces, graph = _build_concat_filter_graph(
+        songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration=fade_in_duration,
+    )
     with open(path, "w", encoding="utf-8") as f:
         f.write(graph)
     return video_pieces
@@ -1385,7 +1440,8 @@ def _build_concat_filter_cmd(codec, input_paths, filter_script, fps, output_path
     ]
 
 
-def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30):
+def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30,
+                      fade_in_duration=0.0):
     """
     Assemble the final compilation in one ffmpeg run from `songs` (ordered
     SongPiece entries). Video pieces are concatenated and re-encoded into one
@@ -1410,7 +1466,10 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
             trans_frames.append(0)
 
     filter_script = f"{output_path}.filter.txt"
-    video_pieces = _write_concat_filter_script(filter_script, songs, seg_frames, trans_frames, cw, ch, fps)
+    video_pieces = _write_concat_filter_script(
+        filter_script, songs, seg_frames, trans_frames, cw, ch, fps,
+        fade_in_duration=fade_in_duration,
+    )
     _log(f"  Concatenating {len(video_pieces)} segment(s) -> {output_path}...")
     input_paths = video_pieces + [song.raw_clip for song in songs]
     try:
