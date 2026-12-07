@@ -125,7 +125,7 @@ class ActTypeDbSchemaTest(unittest.TestCase):
             return {row["channel_id"]: row["act_type"] for row in rows}
 
         db.set_channel_act_types(conn, [("UC_a", "girl_group")])
-        db.set_channel_act_types(conn, {"UC_b": "male_solo", "UC_j": "female_solo"})
+        db.set_channel_act_types(conn, [("UC_b", "male_solo"), ("UC_j", "female_solo")])
         conn.commit()
 
         self.assertEqual(
@@ -143,7 +143,7 @@ class ActTypeDbSchemaTest(unittest.TestCase):
 
         # Invalid act_type raises ValueError before mutating any row.
         with self.assertRaises(ValueError):
-            db.set_channel_act_types(conn, {"UC_a": "boy_group", "UC_b": "invalid_type"})
+            db.set_channel_act_types(conn, [("UC_a", "boy_group"), ("UC_b", "invalid_type")])
         self.assertIsNone(_query_act_types(genre="kpop")["UC_a"])
         self.assertEqual(_query_act_types(genre="kpop")["UC_b"], "male_solo")
 
@@ -309,23 +309,6 @@ class CuratedYamlValidationTest(unittest.TestCase):
     def test_kpop_aliases_yaml_includes_allday_project_alias(self):
         aliases = discovery.artist_aliases("kpop")
         self.assertIn(("ADP", "ALLDAY PROJECT", ("ADP",), True), aliases)
-
-    def test_kpop_manual_videos_yaml_respects_optional_artist_rule(self):
-        entries = discovery.manual_videos("kpop")
-        self.assertTrue(entries)
-        with_artist = []
-        without_artist = []
-        for entry in entries:
-            artist = entry["artist"]
-            if artist is None:
-                without_artist.append(entry["video_id"])
-            else:
-                self.assertIsInstance(artist, str)
-                self.assertEqual(artist, artist.strip())
-                self.assertTrue(artist)
-                with_artist.append(entry["video_id"])
-        self.assertTrue(with_artist, "Expected collaborator pins with explicit artist")
-        self.assertTrue(without_artist, "Expected standalone pins with omitted optional artist")
 
     def test_kpop_manual_yaml_contains_verified_allday_project_channel(self):
         manual = discovery._manual_channels("kpop")

@@ -176,7 +176,7 @@ def _claim_entity_ids(entity: dict, prop: str) -> list[str]:
     return ids
 
 
-def _fetch_entities_batch(qids: list[str], *, timeout: int = 20) -> dict[str, dict]:
+def _fetch_entities_batch(qids: list[str]) -> dict[str, dict]:
     """Fetch claims for up to 50 Wikidata QIDs via wbgetentities with retry/backoff."""
     last_exc: requests.RequestException | None = None
     for attempt in range(_MAX_ATTEMPTS):
@@ -190,7 +190,7 @@ def _fetch_entities_batch(qids: list[str], *, timeout: int = 20) -> dict[str, di
                     "format": "json",
                 },
                 headers=_API_HEADERS,
-                timeout=timeout,
+                timeout=20,
             )
             response.raise_for_status()
             raw_entities = response.json().get("entities", {})
@@ -213,10 +213,10 @@ def _fetch_entities_batch(qids: list[str], *, timeout: int = 20) -> dict[str, di
     raise last_exc
 
 
-def _fetch_entities_chunked(qids: list[str], *, batch_size: int = _WBGETENTITIES_BATCH_SIZE) -> dict[str, dict]:
+def _fetch_entities_chunked(qids: list[str]) -> dict[str, dict]:
     entities: dict[str, dict] = {}
-    for start in range(0, len(qids), batch_size):
-        chunk = qids[start:start + batch_size]
+    for start in range(0, len(qids), _WBGETENTITIES_BATCH_SIZE):
+        chunk = qids[start:start + _WBGETENTITIES_BATCH_SIZE]
         entities.update(_fetch_entities_batch(chunk))
     return entities
 
@@ -237,11 +237,7 @@ def _classify_gender_pair(has_female: bool, has_male: bool, *, solo: bool) -> st
     return None
 
 
-def fetch_act_types(
-    qids: Iterable[str],
-    *,
-    batch_size: int = _WBGETENTITIES_BATCH_SIZE,
-) -> dict[str, str]:
+def fetch_act_types(qids: Iterable[str]) -> dict[str, str]:
     """
     Classify Wikidata entity QIDs into act types via the Action API
     (wbgetentities, up to 50 QIDs per request).
@@ -256,7 +252,7 @@ def fetch_act_types(
     if not clean_qids:
         return {}
 
-    entities = _fetch_entities_chunked(clean_qids, batch_size=batch_size)
+    entities = _fetch_entities_chunked(clean_qids)
     classified: dict[str, str] = {}
     pending_members: dict[str, list[str]] = {}
 
@@ -301,7 +297,7 @@ def fetch_act_types(
             if member_qid not in entities
         ))
         if missing_member_qids:
-            entities.update(_fetch_entities_chunked(missing_member_qids, batch_size=batch_size))
+            entities.update(_fetch_entities_chunked(missing_member_qids))
 
         for qid, member_qids in pending_members.items():
             has_female = False

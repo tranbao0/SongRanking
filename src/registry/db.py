@@ -534,11 +534,10 @@ def validate_act_type(act_type: str | None) -> str | None:
 
 def set_channel_act_types(
     conn: sqlite3.Connection,
-    updates: dict[str, str | None] | list[tuple[str, str | None]],
+    updates: list[tuple[str, str | None]],
 ) -> int:
     """Validate all act_type values first, then batch-update channels in the caller's transaction."""
-    items = list(updates.items()) if isinstance(updates, dict) else list(updates)
-    params = [(validate_act_type(act_type), channel_id) for channel_id, act_type in items]
+    params = [(validate_act_type(act_type), channel_id) for channel_id, act_type in updates]
     if not params:
         return 0
     cursor = conn.executemany(

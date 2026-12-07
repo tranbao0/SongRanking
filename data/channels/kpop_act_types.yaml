@@ -108,7 +108,6 @@ channels:
 
 acts:
   # Fictional and pinned acts
-  "HUNTR/X": girl_group
   "Saja Boys": boy_group
   "K/DA": girl_group
 
@@ -116,7 +115,6 @@ acts:
   "Xdinary Heroes": boy_group
   "GIRLSET": girl_group
   "dodree": girl_group
-  "ALLDAY PROJECT": coed_group
   "ADP": coed_group
 
   # Co-ed groups
@@ -126,9 +124,6 @@ acts:
   "SSAK3": coed_group
   "Triple H": coed_group
   "Trouble Maker": coed_group
-  "Urban Zakapa": coed_group
-  "Jaurim": coed_group
-  "Broccoli you too": coed_group
   "Cherry Filter": coed_group
   "Almeng": coed_group
   "Sway": coed_group
@@ -185,5 +180,4 @@ acts:
   "Bandage": boy_group
   "N.O.M (Nature Of Man)": boy_group
   "Purfles": girl_group
-  "Enhypens": boy_group
   "ENHYPEN": boy_group

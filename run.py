@@ -424,8 +424,6 @@ def main():
                     row[0]
                     for row in conn.execute("SELECT DISTINCT genre FROM channels ORDER BY genre")
                 ]
-                if not genres:
-                    genres = discovery.KNOWN_GENRES
             for genre in genres:
                 stats = discovery.sync_act_types(conn, genre=genre, force=args.force)
                 conn.commit()
