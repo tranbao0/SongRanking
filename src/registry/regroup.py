@@ -70,7 +70,7 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
             progress = f"[regroup {i}/{total}]"
 
             new_rows = conn.execute(
-                "SELECT video_id, channel_id, title, url, published_at, discovered_at, tags "
+                "SELECT video_id, channel_id, title, url, published_at, discovered_at, tags, video_kind "
                 "FROM videos WHERE channel_id = ? AND song_id IS NULL",
                 (channel_id,),
             ).fetchall()
@@ -110,7 +110,7 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
                 )
             if ai_rejected:
                 rejected_rows = [v for v in new_video_dicts if v["video_id"] in ai_rejected]
-                db.reject_ungrouped_videos(conn, rejected_rows, datetime.now().isoformat())
+                db.reject_ungrouped_videos(conn, rejected_rows, datetime.now().isoformat(), reason="grouping")
             conn.commit()
             grouped += len(song_map)
             rejected += len(ai_rejected)

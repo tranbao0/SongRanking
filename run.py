@@ -493,7 +493,7 @@ def main():
         print(
             f"  [art_tracks] {summary['channels_checked']} channel(s) checked, "
             f"{summary['discovered']} candidate(s), {summary['added']} added, "
-            f"{summary['rejected']} rejected."
+            f"{summary['unmatched']} unmatched, {summary['rejected']} rejected."
         )
         _print_push_reminder(bool(summary["added"] or summary["rejected"]))
         return

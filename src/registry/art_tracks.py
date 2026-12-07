@@ -184,7 +184,7 @@ def sync_art_tracks(
     """Discover, verify, upsert, snapshot, and group official Art Tracks for artist channels."""
     conn = db.get_connection()
     today = date.today().isoformat()
-    summary = {"channels_checked": 0, "discovered": 0, "added": 0, "rejected": 0}
+    summary = {"channels_checked": 0, "discovered": 0, "added": 0, "unmatched": 0, "rejected": 0}
     try:
         query = (
             "SELECT channel_id, genre, display_name, source, is_shared "
@@ -233,19 +233,19 @@ def sync_art_tracks(
                     meta = fetched.get(url)
                     if meta is None:
                         if not lookup_incomplete:
-                            rejected.append(item)
+                            rejected.append({**item, "reason": "metadata"})
                         continue
                     if is_official_art_track(item["title"], meta):
                         survivors.append((item, url, meta))
                     else:
-                        rejected.append(item)
+                        rejected.append({**item, "reason": "metadata"})
 
                 new_video_dicts = [
                     {
                         "video_id": item["video_id"],
                         "title": normalize_text(item["title"]),
                         "url": url,
-                        "published_at": catalog._published_at_from_meta(meta, today),
+                        "published_at": f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
                         "discovered_at": today,
                         "tags": json.dumps(meta.get("tags", [])),
                         "video_kind": "audio",
@@ -267,14 +267,20 @@ def sync_art_tracks(
                         rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
                     )
 
+                to_persist = [
+                    v for v in new_video_dicts
+                    if v["video_id"] in song_map or v["video_id"] in ai_rejected
+                ]
+                unmatched = len(new_video_dicts) - len(to_persist)
                 upserted, _, rejected_count = catalog._upsert_grouped_uploads(
-                    conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
+                    conn, channel_id, to_persist, song_map, ai_rejected, rejected,
                 )
-                for video in new_video_dicts:
+                for video in to_persist:
                     vid = video["video_id"]
                     if vid not in ai_rejected:
                         db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
                 summary["added"] += upserted
+                summary["unmatched"] += unmatched
                 summary["rejected"] += rejected_count
 
                 conn.commit()

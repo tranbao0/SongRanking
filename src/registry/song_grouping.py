@@ -2103,8 +2103,56 @@ def _build_event_core_context(
     return scope_for_video, artist_names_for_scope, shared_channels
 
 
+_HANGUL_CHAR_RE = re.compile(r"[가-힣]")
+_ASCII_LETTER_RE = re.compile(r"[a-z]")
+
+
 def _is_art_track_variant(title: str) -> bool:
     return bool(_ART_TRACK_VARIANT_RE.search(normalize_text(title)))
+
+
+def _tier1_match(
+    v: dict,
+    artist_index: _ArtistIndex,
+    existing_by_key: dict,
+    existing_plain_sids: set[int],
+) -> int | None:
+    key = _match_key(v["title"], artist_index)
+    song_id = existing_by_key.get(key) if key is not None else None
+    if (
+        song_id is not None
+        and _row_get(v, "video_kind") == "audio"
+        and _is_art_track_variant(v["title"])
+        and song_id in existing_plain_sids
+    ):
+        return None
+    return song_id
+
+
+def _bilingual_script_parts(key: str) -> list[str]:
+    tokens = key.split()
+    if len(tokens) < 2:
+        return []
+    hangul = [tok for tok in tokens if _HANGUL_CHAR_RE.search(tok)]
+    latin = [tok for tok in tokens if _LATIN_OR_DIGIT_RE.search(tok) and not _HANGUL_CHAR_RE.search(tok)]
+    if not hangul or not latin:
+        return []
+    parts = [" ".join(hangul)]
+    latin_key = " ".join(latin)
+    if len(latin_key) >= 2 and _ASCII_LETTER_RE.search(latin_key):
+        parts.append(latin_key)
+    return parts
+
+
+def _strip_feat_credits(text: str) -> tuple[str, list[str]]:
+    base, feats = _strip_balanced_feat_brackets(text)
+    m_inline = _FEAT_INLINE_RE.search(base)
+    if m_inline:
+        inline_credit = m_inline.group(1).strip()
+        if inline_credit:
+            feats.append(inline_credit)
+        base = base[:m_inline.start()].strip()
+    return base, feats
 
 
 def _match_bare_art_tracks(
@@ -2117,6 +2165,8 @@ def _match_bare_art_tracks(
     song_has_plain: dict[int, bool] = {}
     exact_to_sids: dict[str, set[int]] = {}
     tokens_to_sids: dict[frozenset[str], set[int]] = {}
+    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name}
+    norm_artist_names.discard("")
 
     for v, song_id, _ in known_existing:
         raw_title = normalize_text(v["title"])
@@ -2129,15 +2179,27 @@ def _match_bare_art_tracks(
         norm = normalize_title(raw_title)
         if norm:
             keys.add(norm)
+        raw_no_feat, _ = _strip_feat_credits(raw_title)
+        norm_no_feat = normalize_title(raw_no_feat)
+        if norm_no_feat:
+            keys.add(norm_no_feat)
+
+        song_keys: set[str] = set()
         core, _, _, _ = event_song_core(raw_title, artist_names=artist_names)
         if core:
-            keys.add(core)
+            song_keys.add(core)
         else:
             spans = _find_quoted_song_spans(raw_title)
             if len(spans) == 1:
-                quoted_key = _finalize_title_key(spans[0][2])
+                span_base, _ = _strip_feat_credits(spans[0][2])
+                quoted_key = _finalize_title_key(span_base)
                 if len(quoted_key) >= 2:
-                    keys.add(quoted_key)
+                    song_keys.add(quoted_key)
+            elif norm_no_feat and not any(name in norm_no_feat for name in norm_artist_names):
+                song_keys.add(norm_no_feat)
+        for sk in list(song_keys):
+            song_keys.update(_bilingual_script_parts(sk))
+        keys.update(song_keys)
 
         for key in keys:
             exact_to_sids.setdefault(key, set()).add(song_id)
@@ -2152,30 +2214,18 @@ def _match_bare_art_tracks(
         raw_title = normalize_text(v["title"])
         if _ART_TRACK_VARIANT_RE.search(raw_title):
             continue
-        base, feats = _strip_balanced_feat_brackets(raw_title)
-        m_inline = _FEAT_INLINE_RE.search(base)
-        if m_inline:
-            inline_credit = m_inline.group(1).strip()
-            if inline_credit:
-                feats.append(inline_credit)
-            base = base[:m_inline.start()].strip()
+        base, feats = _strip_feat_credits(raw_title)
         art_feat = _normalize_feat_credit(feats)
         art_norm = _finalize_title_key(base)
         if not art_norm:
             continue
 
         def _compatible(sids: set[int]) -> list[int]:
-            out = []
-            for sid in sids:
-                if not song_has_plain.get(sid):
-                    continue
-                s_feats = existing_feats.get(sid, set())
-                if art_feat:
-                    if art_feat in s_feats:
-                        out.append(sid)
-                elif not s_feats:
-                    out.append(sid)
-            return out
+            plain = [sid for sid in sids if song_has_plain.get(sid)]
+            if art_feat:
+                return [sid for sid in plain if art_feat in existing_feats.get(sid, set())]
+            no_feat = [sid for sid in plain if not existing_feats.get(sid)]
+            return no_feat if len(no_feat) == 1 else plain
 
         exact_hits = _compatible(exact_to_sids.get(art_norm, set()))
         if len(exact_hits) == 1:
@@ -2187,6 +2237,12 @@ def _match_bare_art_tracks(
                 token_hits = _compatible(tokens_to_sids.get(art_tokens, set()))
                 if len(token_hits) == 1:
                     matches[v["video_id"]] = token_hits[0]
+                    continue
+            part_hits: set[int] = set()
+            for part in _bilingual_script_parts(art_norm):
+                part_hits.update(_compatible(exact_to_sids.get(part, set())))
+            if len(part_hits) == 1:
+                matches[v["video_id"]] = next(iter(part_hits))
     return matches
 
 
@@ -2249,15 +2305,7 @@ def group_channel_videos(
     tier1_matched: list[tuple[dict, int]] = []
     unresolved = []
     for v in new_videos:
-        key = _match_key(v["title"], artist_index)
-        song_id = existing_by_key.get(key) if key is not None else None
-        if (
-            song_id is not None
-            and _row_get(v, "video_kind") == "audio"
-            and _is_art_track_variant(v["title"])
-            and song_id in existing_plain_sids
-        ):
-            song_id = None
+        song_id = _tier1_match(v, artist_index, existing_by_key, existing_plain_sids)
         if song_id is not None:
             video_song_map[v["video_id"]] = song_id
             tier1_matched.append((v, song_id))
@@ -2375,15 +2423,7 @@ def group_channel_videos(
         if newly_keyed and still_unresolved:
             final_unresolved = []
             for v in still_unresolved:
-                key = _match_key(v["title"], artist_index)
-                song_id = existing_by_key.get(key) if key is not None else None
-                if (
-                    song_id is not None
-                    and _row_get(v, "video_kind") == "audio"
-                    and _is_art_track_variant(v["title"])
-                    and song_id in existing_plain_sids
-                ):
-                    song_id = None
+                song_id = _tier1_match(v, artist_index, existing_by_key, existing_plain_sids)
                 if song_id is not None:
                     video_song_map[v["video_id"]] = song_id
                 else:
@@ -2408,6 +2448,12 @@ def group_channel_videos(
             if art_matches:
                 video_song_map.update(art_matches)
                 unresolved = [v for v in unresolved if v["video_id"] not in art_matches]
+
+    unmatched_art_tracks: list[dict] = []
+    if not use_ai:
+        unmatched_art_tracks = [v for v in unresolved if _row_get(v, "video_kind") == "audio"]
+        if unmatched_art_tracks:
+            unresolved = [v for v in unresolved if _row_get(v, "video_kind") != "audio"]
 
     if not unresolved:
         return video_song_map
@@ -2508,6 +2554,29 @@ def group_channel_videos(
                 video_song_map[video["video_id"]] = song_id
 
     assign(resolved)
+    if (
+        unmatched_art_tracks
+        and resolved
+        and not artist_index
+        and channel_id not in shared_channels
+    ):
+        newly_assigned = [
+            (v, video_song_map[v["video_id"]], True)
+            for _, members in resolved
+            for v in members
+            if v["video_id"] in video_song_map
+        ]
+        if newly_assigned:
+            channel_scope = scope_for_video(unmatched_art_tracks[0], is_new=True)
+            artist_names = artist_names_for_scope(channel_scope)
+            new_feats: dict[int, set[str]] = {}
+            for v, sid, _ in newly_assigned:
+                _, _, feat, _ = event_song_core(v["title"], artist_names=artist_names)
+                if feat:
+                    new_feats.setdefault(sid, set()).add(feat)
+            video_song_map.update(
+                _match_bare_art_tracks(unmatched_art_tracks, newly_assigned, artist_names, new_feats)
+            )
     pending = deque(chunks)
     processed = 0
     while pending:

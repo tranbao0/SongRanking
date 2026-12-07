@@ -263,7 +263,7 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertEqual(len(self.backups()), 1)
         self.assertNotIn("Update", self.clean())
 
-        # Legacy DB missing the open_distributor column migrates and updates cleanly.
+        # Legacy DB missing recent columns migrates, updates flags, and excises blocked uploads cleanly.
         legacy_dir = self.enterContext(tempfile.TemporaryDirectory())
         legacy_path = Path(legacy_dir) / "legacy.db"
         (Path(legacy_dir) / "kpop_manual.yaml").write_text(
@@ -298,6 +298,13 @@ class CleanDbAnchorsTest(unittest.TestCase):
                 INSERT INTO channels VALUES (
                     'show-a', 'kpop', 'Broadcaster A', 'manual', NULL, '2026-01-01', 1, 0
                 );
+                INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (
+                    1, 'show-a', 'Artist - Song AI MV', '2026-01-01'
+                );
+                INSERT INTO videos VALUES (
+                    'legacy-blocked', 'show-a', 'Artist - Song AI MV',
+                    'https://youtu.be/legacy-blocked', '2026-01-01', '2026-01-01', 1, NULL
+                );
             """)
             legacy.commit()
 
@@ -306,6 +313,7 @@ class CleanDbAnchorsTest(unittest.TestCase):
              redirect_stdout(io.StringIO()) as legacy_out:
             self.assertTrue(db_hygiene.clean_db(assume_yes=True))
         self.assertIn("  Update 1 shared channel flag(s).", legacy_out.getvalue())
+        self.assertIn("  Remove 1 blocked grouped upload(s).", legacy_out.getvalue())
         with closing(sqlite3.connect(legacy_path)) as legacy:
             self.assertEqual(
                 legacy.execute(
@@ -314,6 +322,12 @@ class CleanDbAnchorsTest(unittest.TestCase):
                 ).fetchone(),
                 (1, 0, 1),
             )
+            self.assertEqual(
+                legacy.execute("SELECT video_id, reason FROM rejected_videos").fetchall(),
+                [("legacy-blocked", None)],
+            )
+            self.assertEqual(legacy.execute("SELECT video_id FROM videos").fetchall(), [])
+            self.assertEqual(legacy.execute("SELECT song_id FROM songs").fetchall(), [])
 
     def test_cleanup_excises_excluded_shared_artists_and_ai_music_markers_while_keeping_controls(self):
         from shared import config

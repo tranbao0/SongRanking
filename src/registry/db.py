@@ -156,6 +156,7 @@ _MIGRATIONS = [
     "ALTER TABLE channels ADD COLUMN confirmed_artist_digest TEXT",
     _ADD_ACT_TYPE_COLUMN,
     "ALTER TABLE videos ADD COLUMN video_kind TEXT",
+    "ALTER TABLE rejected_videos ADD COLUMN reason TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
@@ -378,7 +379,7 @@ def _existing_append_pks(table: str, table_dir: Path) -> set[tuple]:
     scratch = sqlite3.connect(":memory:")
     scratch.row_factory = sqlite3.Row
     try:
-        scratch.executescript(_SCHEMA)
+        _apply_schema(scratch)
         for chunk in sorted(table_dir.glob("*.sql")):
             _load_dump_file(scratch, chunk)
         pk_cols = _PRIMARY_KEYS[table]
@@ -552,15 +553,23 @@ def record_snapshot(
     )
 
 
-def reject_ungrouped_videos(conn: sqlite3.Connection, rows: list[dict], checked_at: str) -> None:
+def reject_ungrouped_videos(
+    conn: sqlite3.Connection,
+    rows: list[dict],
+    checked_at: str,
+    *,
+    reason: str | None = None,
+) -> None:
     """Move ungrouped uploads and remove their snapshots in the caller's transaction."""
+    if not rows:
+        return
     conn.executemany(
         """
-        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(video_id) DO NOTHING
         """,
-        [(r["video_id"], r["channel_id"], r["title"], checked_at) for r in rows],
+        [(r["video_id"], r["channel_id"], r["title"], checked_at, r.get("reason", reason)) for r in rows],
     )
     ids = [(r["video_id"],) for r in rows]
     conn.executemany("DELETE FROM view_snapshots WHERE video_id = ?", ids)
