@@ -36,7 +36,7 @@ from render.overlay import (
     extract_beat_envelope, format_header_date, is_vertical_stack,
     render_badge_animation, render_bar_animation,
 )
-from shared import config, ytdlp_throttle
+from shared import config, shutdown, ytdlp_throttle
 from shared.youtube_api import extract_video_id
 from shared.ytdlp_throttle import (
     download_fallback_clients, quality_upgrade_clients,
@@ -1545,3 +1545,106 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
         for path in temp_files:
             if os.path.exists(path):
                 os.remove(path)
+
+
+def download_audio_m4a(
+    cache_path: str | Path,
+    audio_url: str,
+    *,
+    section: tuple[float, float] | None = None,
+    format_selector: str = "bestaudio/best",
+    tmp_prefix: str = "audio_dl_",
+    sample_rate: int = _AUDIO_SAMPLE_RATE,
+    bitrate: str = "160k",
+    timeout: int = 180,
+    raise_on_interrupt: bool = False,
+    faststart: bool = True,
+    on_error=None,
+) -> Path | None:
+    """Download audio with yt-dlp and atomically cache a stereo AAC M4A at `cache_path`."""
+    target = Path(cache_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=tmp_prefix) as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        out_tmpl = str(tmp_root / "dl.%(ext)s")
+
+        def _clear_tmp() -> None:
+            for item in tmp_root.iterdir():
+                if item.is_file():
+                    item.unlink(missing_ok=True)
+
+        def _downloaded_files() -> list[Path]:
+            return [
+                p for p in sorted(tmp_root.iterdir())
+                if p.is_file() and p.stat().st_size > 0 and not p.name.endswith(".part")
+            ]
+
+        def _attempt(extra_args: list[str]) -> subprocess.CompletedProcess:
+            _clear_tmp()
+            args = [
+                *extra_args,
+                "--no-playlist",
+                "--no-warnings",
+                "--format", format_selector,
+            ]
+            if section is not None:
+                args += ["--download-sections", f"*{section[0]:.2f}-{section[1]:.2f}"]
+            args += ["-o", out_tmpl, audio_url]
+            res = ytdlp_throttle.run_attempt(*args)
+            if res.returncode == 0 and not _downloaded_files():
+                return subprocess.CompletedProcess(
+                    res.args, 1, res.stdout, res.stderr or "yt-dlp produced no audio file",
+                )
+            return res
+
+        try:
+            res, err_kind = ytdlp_throttle.run_with_fallback(_attempt)
+        except (OSError, subprocess.SubprocessError) as err:
+            if on_error is not None:
+                on_error("failed", err)
+            return None
+
+        if err_kind is ytdlp_throttle.YtdlpErrorKind.INTERRUPTED or shutdown.requested():
+            if raise_on_interrupt:
+                raise RuntimeError("stopped by user (Ctrl+C)")
+            return None
+        if res.returncode != 0:
+            if on_error is not None:
+                on_error("unavailable", None)
+            return None
+
+        downloaded = _downloaded_files()
+        if not downloaded:
+            return None
+
+        tmp_cache = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp.m4a"
+        cmd = [
+            "ffmpeg", "-v", "error", "-y",
+            "-i", str(downloaded[0]),
+            "-vn",
+        ]
+        if section is not None:
+            cmd += ["-t", f"{section[1] - section[0]:.3f}"]
+        cmd += ["-c:a", "aac", "-ar", str(sample_rate), "-ac", "2", "-b:a", bitrate]
+        if faststart:
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(str(tmp_cache))
+        try:
+            ff = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            if ff.returncode != 0 or not tmp_cache.is_file() or tmp_cache.stat().st_size <= 0:
+                tmp_cache.unlink(missing_ok=True)
+                return None
+            os.replace(tmp_cache, target)
+            return target
+        except (OSError, subprocess.SubprocessError):
+            tmp_cache.unlink(missing_ok=True)
+            return None

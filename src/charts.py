@@ -336,6 +336,33 @@ def _eligible_groups(
 
 
 _STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
+_STUDIO_SIBLING_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visualizer"})
+_PREFERRED_STUDIO_AUDIO_KINDS = frozenset({"audio", "lyric"})
+
+
+def _select_studio_audio_sibling(rep, members: list, views_by_id: dict) -> str | None:
+    """Return a studio-audio sibling URL when the representative upload has low-fidelity audio."""
+    rep_title = rep["title"] or rep["canonical_title"] or ""
+    if not mv_filter.needs_studio_audio(rep_title):
+        return None
+
+    candidates: list[tuple[int, int, int, str]] = []
+    for idx, member in enumerate(members):
+        if member["video_id"] == rep["video_id"]:
+            continue
+        title = member["title"] or ""
+        kind = mv_filter.video_kind(title)
+        if kind not in _STUDIO_SIBLING_KINDS:
+            continue
+        data = views_by_id.get(member["video_id"])
+        latest = data["latest"] if (data is not None and data["latest"] is not None) else -1
+        tier = 0 if kind in _PREFERRED_STUDIO_AUDIO_KINDS else 1
+        candidates.append((tier, -latest, idx, member["url"]))
+
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][3]
 
 
 def _validate_required_video_kinds(
@@ -892,7 +919,7 @@ def compute_chart(
         for entry in selected:
             rep = entry["representative"]
             release_date = datetime.strptime(entry["published_at"][:10], "%Y-%m-%d").date()
-            results.append({
+            item = {
                 "id":              rep["video_id"],
                 "title":           rep["title"] or rep["canonical_title"],
                 "uploader":        _display_uploader(entry["members"], rep, artist_index, artist_channels),
@@ -904,7 +931,11 @@ def compute_chart(
                 "years_on_chart":  max(1, date.today().year - release_date.year + 1),
                 "months_on_chart": months_since(release_date),
                 "url":             rep["url"],
-            })
+            }
+            audio_url = _select_studio_audio_sibling(rep, entry["members"], views_by_id)
+            if audio_url:
+                item["audio_url"] = audio_url
+            results.append(item)
         return results
     finally:
         conn.close()

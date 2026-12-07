@@ -21,7 +21,7 @@ FIELDNAMES = [
 
 _HISTORY_KEYS = (
     "last_views", "last_rank", "peak", "start", "end",
-    "views_baseline", "views_baseline_at", "title_cleaned",
+    "views_baseline", "views_baseline_at", "title_cleaned", "audio_url",
 )
 
 
@@ -81,7 +81,7 @@ def songs_from_search(results, history):
     songs = []
     for r in results:
         hist = history.get(r["url"], {})
-        songs.append({
+        song = {
             "title":          r["title"],
             "artist":         r["uploader"],
             "url":            r["url"],
@@ -96,6 +96,7 @@ def songs_from_search(results, history):
             "last_rank":      hist.get("last_rank",  ""),
             "views_baseline":    hist.get("views_baseline", ""),
             "views_baseline_at": hist.get("views_baseline_at", ""),
+            "_raw_title":     r["title"],
             "_meta": {
                 "views":           r["views"],
                 "release_year":    r["release_year"],
@@ -103,7 +104,11 @@ def songs_from_search(results, history):
                 "years_on_chart":  r["years_on_chart"],
                 "months_on_chart": r["months_on_chart"],
             },
-        })
+        }
+        audio_url = (r.get("audio_url") or hist.get("audio_url") or "").strip()
+        if audio_url:
+            song["audio_url"] = audio_url
+        songs.append(song)
     return songs
 
 
@@ -302,6 +307,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             fieldnames.append(col)
     if track_title_cleanup and "title_cleaned" not in fieldnames:
         fieldnames.append("title_cleaned")
+    has_audio_urls = any((song.get("audio_url") or "").strip() for song in songs)
+    if has_audio_urls and "audio_url" not in fieldnames:
+        fieldnames.append("audio_url")
 
     chart_rows = []
     for song in songs:
@@ -329,6 +337,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["title"]        = song["title"]
         row["artist"]       = song["artist"]
         row["title_cleaned"] = song.get("title_cleaned", "false")
+        if "audio_url" in fieldnames:
+            row["audio_url"] = (song.get("audio_url") or "").strip()
         if start and end:
             row["start"]    = start
             row["end"]      = end

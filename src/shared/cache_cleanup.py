@@ -7,6 +7,7 @@ opt-in final compilations.
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import re
@@ -76,19 +77,65 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 ** 3):.2f} GB"
 
 
-def _is_render_intermediate_name(name: str) -> bool:
+_STUDIO_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def is_render_intermediate_name(name: str) -> bool:
     lower = name.lower()
     if lower.endswith(".mp4"):
         return (
             lower.startswith("seg_")
             or lower.startswith("trans_")
             or lower.startswith("intro_raw_")
+            or lower.startswith("studio_raw_")
+            or lower.startswith("studio_intro_raw_")
+            or (".tmp." in lower and "studio_" in lower)
             or lower == "outro.mp4"
             or lower.startswith("outro_")
         )
     if lower.endswith(".mov"):
         return lower.startswith("intro_")
     return False
+
+
+def _is_audio_cache_intermediate(name: str) -> bool:
+    lower = name.lower()
+    return (
+        lower.endswith(".part")
+        or lower.endswith(".ytdl")
+        or lower.endswith(".tmp")
+        or ".tmp." in lower
+    )
+
+
+def _studio_cache_video_id(name: str) -> str | None:
+    lower = name.lower()
+    if lower.startswith("studio_map_") and lower.endswith(".json"):
+        vid = name[len("studio_map_") : -len(".json")]
+    elif lower.startswith("studio_") and lower.endswith(".m4a"):
+        vid = name[len("studio_") : -len(".m4a")]
+    else:
+        return None
+    return vid if _STUDIO_ID_RE.match(vid) else None
+
+
+def _studio_map_audio_id(path: Path) -> str | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    audio_id = (payload.get("audio_id") or "").strip()
+    if audio_id and _STUDIO_ID_RE.match(audio_id):
+        return audio_id
+    audio_url = (payload.get("audio_url") or "").strip()
+    if audio_url:
+        try:
+            return extract_video_id(audio_url)
+        except ValueError:
+            return None
+    return None
 
 
 def _is_raw_staging_or_part(name: str) -> bool:
@@ -173,13 +220,14 @@ def collect_protected_video_ids(charts_dir: Path, songs_csv: Path | None) -> set
             with open(csv_path, encoding="utf-8", newline="") as file:
                 reader = csv.DictReader(file)
                 for row in reader:
-                    url = (row.get("url") or "").strip()
-                    if not url:
-                        continue
-                    try:
-                        protected.add(extract_video_id(url))
-                    except ValueError:
-                        continue
+                    for col in ("url", "audio_url"):
+                        url = (row.get(col) or "").strip()
+                        if not url:
+                            continue
+                        try:
+                            protected.add(extract_video_id(url))
+                        except ValueError:
+                            continue
         except (OSError, UnicodeError, csv.Error):
             continue
     return protected
@@ -272,7 +320,7 @@ def plan_cleanup(
             for entry in sorted(subdir.iterdir()):
                 if (
                     entry.is_file()
-                    and _is_render_intermediate_name(entry.name)
+                    and is_render_intermediate_name(entry.name)
                     and _is_older_than_grace(entry, current_ts, staging_grace_seconds)
                 ):
                     intermediates.append(
@@ -298,7 +346,33 @@ def plan_cleanup(
                     )
                 )
 
+    protected = collect_protected_video_ids(charts_path, songs_path)
     raw_files_by_id: dict[str, list[Path]] = {}
+
+    audio_cache_dir = clips_path / "audio"
+    if audio_cache_dir.is_dir():
+        for entry in sorted(audio_cache_dir.iterdir()):
+            if not entry.is_file():
+                continue
+            if _is_audio_cache_intermediate(entry.name):
+                if _is_older_than_grace(entry, current_ts, staging_grace_seconds):
+                    intermediates.append(
+                        CleanupItem(
+                            category="intermediates",
+                            path=entry,
+                            size_bytes=_file_size(entry),
+                            reason="leftover studio audio intermediate",
+                        )
+                    )
+                continue
+            vid = _studio_cache_video_id(entry.name)
+            if vid:
+                raw_files_by_id.setdefault(vid, []).append(entry)
+                if entry.name.lower().startswith("studio_map_") and vid in protected:
+                    mapped_audio_id = _studio_map_audio_id(entry)
+                    if mapped_audio_id:
+                        protected.add(mapped_audio_id)
+
     if raw_path.is_dir():
         for entry in sorted(raw_path.iterdir()):
             if not entry.is_file():
@@ -318,7 +392,6 @@ def plan_cleanup(
             if vid:
                 raw_files_by_id.setdefault(vid, []).append(entry)
 
-    protected = collect_protected_video_ids(charts_path, songs_path)
     usage = encoding.read_clip_usage(raw_path)
 
     unused_raw_clips: list[CleanupItem] = []
