@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 import charts
 from render import encoding
-from render.overlay import _resolve_font_path
+from render.overlay import _draw_at_origin, _resolve_font_path, _text_bbox
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
 
@@ -115,8 +115,7 @@ def _load_font(size: int, font_path: str = DEFAULT_FONT_PATH) -> ImageFont.FreeT
 
 
 def _ink_box(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont, text: str) -> tuple[int, int, int, int]:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+    return _text_bbox(draw, font, text)
 
 
 def _ink_width(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont, text: str) -> int:
@@ -1340,8 +1339,8 @@ def _draw_shadowed_text(
         return
     x, y = pos
     ox, oy = shadow_offset
-    draw.text((x + ox, y + oy), text, font=font, fill=shadow_fill)
-    draw.text((x, y), text, font=font, fill=fill)
+    _draw_at_origin(draw, x + ox, y + oy, text, font, shadow_fill)
+    _draw_at_origin(draw, x, y, text, font, fill)
 
 
 def _draw_slab_typography(
@@ -1437,7 +1436,7 @@ def _draw_slab_typography(
         )
         text_x = TEXT_LEFT_X + (badge_w - ink_w) // 2 - dbx0
         text_y = badge_y0 + (badge_h - ink_h) // 2 - dby0
-        draw.text((text_x, text_y), date_text, font=date_font, fill=(*DARK_INK, 255))
+        _draw_at_origin(draw, text_x, text_y, date_text, date_font, (*DARK_INK, 255))
         boxes["date_badge"] = (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w, badge_y1)
 
     sub_y = 616

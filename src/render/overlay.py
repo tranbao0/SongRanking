@@ -2,6 +2,7 @@ import array
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 from datetime import date, datetime
@@ -128,6 +129,20 @@ _FALLBACK_FONTS = (
     "/System/Library/Fonts/AppleSDGothicNeo.ttc",
 )
 
+# Bold Latin faces covering Latin-1 Supplement and Latin Extended-A for
+# codepoints absent from the active Hangul font's cmap.
+_LATIN_FALLBACK_FONTS = (
+    ("C:/Windows/Fonts/segoeuib.ttf", None),
+    ("C:/Windows/Fonts/arialbd.ttf", None),
+    ("/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf", "SemiBold"),
+    ("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", None),
+    ("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", None),
+    ("/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf", None),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", None),
+    ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", None),
+    ("/Library/Fonts/Arial Bold.ttf", None),
+)
+
 
 @lru_cache(maxsize=None)
 def _resolve_font_path(path):
@@ -149,6 +164,183 @@ def _font(path, size):
     return ImageFont.truetype(_resolve_font_path(path), size)
 
 
+@lru_cache(maxsize=None)
+def _font_cmap(path, face_index=0):
+    """Return the set of Unicode codepoints mapped to non-zero glyphs in a TTF/TTC file."""
+    if not path or not isinstance(path, (str, bytes, os.PathLike)):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    if len(data) < 12:
+        return None
+    if data[:4] == b"ttcf":
+        num_fonts = struct.unpack(">I", data[8:12])[0]
+        if face_index < 0 or face_index >= num_fonts:
+            return None
+        offset = struct.unpack(">I", data[12 + face_index * 4:16 + face_index * 4])[0]
+    else:
+        offset = 0
+    if offset + 12 > len(data):
+        return None
+    num_tables = struct.unpack(">H", data[offset + 4:offset + 6])[0]
+    cmap_off = None
+    for i in range(num_tables):
+        rec = offset + 12 + i * 16
+        if rec + 16 > len(data):
+            break
+        if data[rec:rec + 4] == b"cmap":
+            cmap_off = struct.unpack(">I", data[rec + 8:rec + 12])[0]
+            break
+    if cmap_off is None or cmap_off + 4 > len(data):
+        return None
+    num_sub = struct.unpack(">H", data[cmap_off + 2:cmap_off + 4])[0]
+    codepoints = set()
+    for i in range(num_sub):
+        rec = cmap_off + 4 + i * 8
+        if rec + 8 > len(data):
+            break
+        pid, _, sub_off = struct.unpack(">HHI", data[rec:rec + 8])
+        if pid not in (0, 3):
+            continue
+        p = cmap_off + sub_off
+        if p + 2 > len(data):
+            continue
+        fmt = struct.unpack(">H", data[p:p + 2])[0]
+        if fmt == 4 and p + 14 <= len(data):
+            seg_count = struct.unpack(">H", data[p + 6:p + 8])[0] // 2
+            end_off = p + 14
+            start_off = end_off + 2 * seg_count + 2
+            delta_off = start_off + 2 * seg_count
+            ro_off = delta_off + 2 * seg_count
+            if ro_off + 2 * seg_count > len(data):
+                continue
+            end_codes = struct.unpack(f">{seg_count}H", data[end_off:end_off + 2 * seg_count])
+            start_codes = struct.unpack(f">{seg_count}H", data[start_off:start_off + 2 * seg_count])
+            id_deltas = struct.unpack(f">{seg_count}h", data[delta_off:delta_off + 2 * seg_count])
+            id_ros = struct.unpack(f">{seg_count}H", data[ro_off:ro_off + 2 * seg_count])
+            for idx in range(seg_count):
+                sc, ec, delta, ro = start_codes[idx], end_codes[idx], id_deltas[idx], id_ros[idx]
+                if sc == 0xFFFF:
+                    continue
+                for cp in range(sc, ec + 1):
+                    if ro == 0:
+                        gid = (cp + delta) & 0xFFFF
+                    else:
+                        gpos = ro_off + idx * 2 + ro + (cp - sc) * 2
+                        if gpos + 2 > len(data):
+                            continue
+                        gid = struct.unpack(">H", data[gpos:gpos + 2])[0]
+                        if gid != 0:
+                            gid = (gid + delta) & 0xFFFF
+                    if gid != 0:
+                        codepoints.add(cp)
+        elif fmt == 12 and p + 16 <= len(data):
+            n_groups = struct.unpack(">I", data[p + 12:p + 16])[0]
+            for g in range(n_groups):
+                gp = p + 16 + g * 12
+                if gp + 12 > len(data):
+                    break
+                sc, ec, sg = struct.unpack(">III", data[gp:gp + 12])
+                for cp in range(sc, ec + 1):
+                    if sg + (cp - sc) != 0:
+                        codepoints.add(cp)
+    return frozenset(codepoints)
+
+
+def _load_variation_font(path, size, variation, layout_engine=None):
+    kwargs = {"layout_engine": layout_engine} if layout_engine is not None else {}
+    font = ImageFont.truetype(path, max(1, int(round(size))), **kwargs)
+    if variation:
+        for name in (variation, "Bold"):
+            try:
+                font.set_variation_by_name(name)
+                break
+            except (OSError, ValueError):
+                continue
+    return font
+
+
+@lru_cache(maxsize=None)
+def _resolve_latin_fallback_spec():
+    for path, variation in _LATIN_FALLBACK_FONTS:
+        if os.path.exists(path):
+            return path, variation
+    return None, None
+
+
+@lru_cache(maxsize=None)
+def _cap_height_ratio(primary_path, primary_index, fallback_path, variation):
+    ref_size = 100
+    primary = ImageFont.truetype(primary_path, ref_size, index=primary_index)
+    fallback = _load_variation_font(fallback_path, ref_size, variation)
+    dummy = ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    pb = dummy.textbbox((0, 0), "H", font=primary, anchor="ls")
+    fb = dummy.textbbox((0, 0), "H", font=fallback, anchor="ls")
+    p_h = pb[3] - pb[1]
+    f_h = fb[3] - fb[1]
+    if p_h > 0 and f_h > 0:
+        return p_h / f_h
+    return 1.0
+
+
+@lru_cache(maxsize=None)
+def _cached_fallback_font(primary_path, primary_index, primary_size, layout_engine):
+    fb_path, variation = _resolve_latin_fallback_spec()
+    if not fb_path or fb_path == primary_path:
+        return None
+    ratio = _cap_height_ratio(primary_path, primary_index, fb_path, variation)
+    matched_size = max(1, int(round(primary_size * ratio)))
+    return _load_variation_font(fb_path, matched_size, variation, layout_engine=layout_engine)
+
+
+def _fallback_font_for(font):
+    path = getattr(font, "path", None)
+    size = getattr(font, "size", None)
+    if not path or not size:
+        return None
+    index = getattr(font, "index", 0)
+    layout_engine = getattr(font, "layout_engine", None)
+    return _cached_fallback_font(str(path), int(index), float(size), layout_engine)
+
+
+def _split_font_runs(text, font):
+    """Split `text` into contiguous runs using `font` or its bold Latin fallback."""
+    if not text:
+        return []
+    path = getattr(font, "path", None)
+    index = getattr(font, "index", 0)
+    cmap = _font_cmap(str(path), int(index)) if path else None
+    if cmap is None or all(ord(ch) in cmap for ch in text):
+        return [(text, font)]
+    fallback = _fallback_font_for(font)
+    if fallback is None:
+        return [(text, font)]
+    fb_cmap = _font_cmap(str(fallback.path), int(getattr(fallback, "index", 0)))
+    runs = []
+    cur_font = None
+    buf = []
+    for ch in text:
+        cp = ord(ch)
+        if cp in cmap:
+            chosen = font
+        elif fb_cmap is not None and cp in fb_cmap:
+            chosen = fallback
+        else:
+            chosen = font
+        if chosen is not cur_font:
+            if buf:
+                runs.append(("".join(buf), cur_font))
+                buf = []
+            cur_font = chosen
+        buf.append(ch)
+    if buf:
+        runs.append(("".join(buf), cur_font))
+    return runs
+
+
 def _rgb(c):
     return tuple(c[:3])
 
@@ -157,12 +349,53 @@ def _rgba(c, alpha=255):
     return (*c[:3], alpha)
 
 
-def _measure(draw, font, text):
-    """Ink bounding box offsets/size for `text` as if drawn at (0, 0)."""
+def _text_bbox(draw, font, text):
+    """Ink bounding box `(l, t, r, b)` for `text` drawn at `(0, 0)` with fallback runs."""
     # Normalize text before layout so decomposed marks, styled compatibility
     # letters, and invisible selectors resolve to glyphs supported by the font.
     text = normalize_text(text)
-    l, t, r, b = draw.textbbox((0, 0), text, font=font)
+    if not text:
+        return 0, 0, 0, 0
+    runs = _split_font_runs(text, font)
+    if len(runs) == 1 and runs[0][1] is font:
+        l, t, r, b = draw.textbbox((0, 0), text, font=font)
+        return int(l), int(t), int(r), int(b)
+    baseline_y = font.getmetrics()[0]
+    cursor_x = 0.0
+    min_l = min_t = None
+    max_r = max_b = None
+    for run_text, run_font in runs:
+        rl, rt, rr, rb = draw.textbbox((cursor_x, baseline_y), run_text, font=run_font, anchor="ls")
+        if rr > rl or rb > rt:
+            min_l = rl if min_l is None else min(min_l, rl)
+            min_t = rt if min_t is None else min(min_t, rt)
+            max_r = rr if max_r is None else max(max_r, rr)
+            max_b = rb if max_b is None else max(max_b, rb)
+        cursor_x += draw.textlength(run_text, font=run_font)
+    if min_l is None:
+        return 0, 0, int(round(cursor_x)), 0
+    return int(math.floor(min_l)), int(math.floor(min_t)), int(math.ceil(max_r)), int(math.ceil(max_b))
+
+
+def _draw_at_origin(draw, x, y, text, font, fill):
+    """Draw `text` at Pillow's default `(x, y)` origin using baseline-aligned fallback runs."""
+    text = normalize_text(text)
+    if not text:
+        return
+    runs = _split_font_runs(text, font)
+    if len(runs) == 1 and runs[0][1] is font:
+        draw.text((x, y), text, font=font, fill=fill)
+        return
+    baseline_y = y + font.getmetrics()[0]
+    cursor_x = float(x)
+    for run_text, run_font in runs:
+        draw.text((cursor_x, baseline_y), run_text, font=run_font, fill=fill, anchor="ls")
+        cursor_x += draw.textlength(run_text, font=run_font)
+
+
+def _measure(draw, font, text):
+    """Ink bounding box offsets/size for `text` as if drawn at (0, 0)."""
+    l, t, r, b = _text_bbox(draw, font, text)
     return l, t, r - l, b - t
 
 
@@ -170,7 +403,7 @@ def _draw_text(draw, x, y, text, font, fill):
     """Draw `text` so its ink top-left lands exactly at (x, y). Returns (w, h)."""
     text = normalize_text(text)
     l, t, w, h = _measure(draw, font, text)
-    draw.text((x - l, y - t), text, font=font, fill=fill)
+    _draw_at_origin(draw, x - l, y - t, text, font, fill)
     return w, h
 
 
@@ -269,8 +502,17 @@ def _draw_baseline(draw, x, baseline_y, text, font, fill):
     so same-sized text ends up sitting at visibly different heights.
     """
     text = normalize_text(text)
-    draw.text((x, baseline_y), text, font=font, fill=fill, anchor="ls")
-    return draw.textlength(text, font=font)
+    if not text:
+        return 0.0
+    runs = _split_font_runs(text, font)
+    if len(runs) == 1 and runs[0][1] is font:
+        draw.text((x, baseline_y), text, font=font, fill=fill, anchor="ls")
+        return draw.textlength(text, font=font)
+    cursor_x = float(x)
+    for run_text, run_font in runs:
+        draw.text((cursor_x, baseline_y), run_text, font=run_font, fill=fill, anchor="ls")
+        cursor_x += draw.textlength(run_text, font=run_font)
+    return cursor_x - float(x)
 
 
 def _valpha_ramp(width, height, max_alpha):
@@ -301,12 +543,18 @@ def _halpha_ramp(width, height, max_alpha, min_alpha):
     return row.resize((max(width, 1), max(height, 1)), Image.NEAREST)
 
 
+def _char_fonts(text, font):
+    runs = _split_font_runs(text, font)
+    return [(ch, run_font) for run_text, run_font in runs for ch in run_text]
+
+
 def _measure_tracked(draw, font, text, tracking=0):
     text = normalize_text(text)
     _, _, w, h = _measure(draw, font, text)
     if tracking == 0 or len(text) <= 1:
         return w, h
-    advances = [draw.textlength(ch, font=font) for ch in text]
+    char_fonts = _char_fonts(text, font)
+    advances = [draw.textlength(ch, font=ch_font) for ch, ch_font in char_fonts]
     l_first = _measure(draw, font, text[0])[0]
     l_last, _, w_last, _ = _measure(draw, font, text[-1])
     total_w = sum(advances[:-1]) + tracking * (len(text) - 1) + l_last + w_last - l_first
@@ -317,17 +565,23 @@ def _draw_tracked_centered(draw, cx, y, text, font, fill, tracking=0):
     text = normalize_text(text)
     if tracking == 0 or len(text) <= 1:
         l, t, w, h = _measure(draw, font, text)
-        draw.text((cx - w / 2 - l, y - t), text, font=font, fill=fill)
+        _draw_at_origin(draw, cx - w / 2 - l, y - t, text, font, fill)
         return w, h
     _, t_all, _, h_all = _measure(draw, font, text)
-    advances = [draw.textlength(ch, font=font) for ch in text]
+    char_fonts = _char_fonts(text, font)
+    advances = [draw.textlength(ch, font=ch_font) for ch, ch_font in char_fonts]
     l_first = _measure(draw, font, text[0])[0]
     l_last, _, w_last, _ = _measure(draw, font, text[-1])
     total_w = sum(advances[:-1]) + tracking * (len(text) - 1) + l_last + w_last - l_first
     x_cursor = cx - total_w / 2 - l_first
     ty = y - t_all
-    for ch, adv in zip(text, advances):
-        draw.text((x_cursor, ty), ch, font=font, fill=fill)
+    all_primary = all(ch_font is font for _, ch_font in char_fonts)
+    baseline_y = ty + font.getmetrics()[0]
+    for (ch, ch_font), adv in zip(char_fonts, advances):
+        if all_primary:
+            draw.text((x_cursor, ty), ch, font=font, fill=fill)
+        else:
+            draw.text((x_cursor, baseline_y), ch, font=ch_font, fill=fill, anchor="ls")
         x_cursor += adv + tracking
     return total_w, h_all
 
@@ -436,8 +690,8 @@ def _render_rank_change_mark(font_path, rc_cfg, direction, amount, scale=4):
     if amount:
         nx = ix0 + iw + gap - l
         ny = cy - nh / 2 - t
-        d.text((nx, ny + 2 * scale), amount, font=font, fill=(0, 0, 0, 130))
-        d.text((nx, ny), amount, font=font, fill=(*color_rgb, 255))
+        _draw_at_origin(d, nx, ny + 2 * scale, amount, font, (0, 0, 0, 130))
+        _draw_at_origin(d, nx, ny, amount, font, (*color_rgb, 255))
 
     return hi.resize((max(1, round(total_w / scale)), max(1, round(total_h / scale))), Image.Resampling.BOX)
 
