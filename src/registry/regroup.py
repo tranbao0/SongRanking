@@ -14,7 +14,7 @@ selected, so an interrupted run can resume from the local registry.
 
 from datetime import datetime
 
-from registry import db, discovery, grouping_audit, song_grouping
+from registry import catalog, db, discovery, grouping_audit, song_grouping
 from registry.catalog import (
     _confirmed_artists, _existing_videos, _grouping_context, _manual_video_grouping_context,
 )
@@ -65,34 +65,65 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
         no_artist_index = song_grouping.build_artist_index([])
 
         songs_before = _song_count(conn, genre)
+        pinned_entries_by_genre: dict[str, list[dict]] = {}
+        deferred_audio_by_genre: dict[str, set[str]] = {}
         for i, row in enumerate(rows, start=1):
             channel_id = row["channel_id"]
+            row_genre = row["genre"]
             progress = f"[regroup {i}/{total}]"
+
+            if row_genre not in pinned_entries_by_genre:
+                pinned_entries = discovery.manual_videos(row_genre)
+                pinned_entries_by_genre[row_genre] = pinned_entries
+                audio_parents = {
+                    audio_id: entry["video_id"]
+                    for entry in pinned_entries
+                    if (audio_id := discovery.manual_video_audio_id(entry))
+                }
+                if audio_parents:
+                    parent_ids = list(dict.fromkeys(audio_parents.values()))
+                    ph = ",".join("?" for _ in parent_ids)
+                    present_parents = {
+                        r["video_id"]
+                        for r in conn.execute(
+                            f"SELECT video_id FROM videos WHERE video_id IN ({ph})", parent_ids,
+                        )
+                    }
+                    deferred_audio_by_genre[row_genre] = {
+                        audio_id
+                        for audio_id, parent_id in audio_parents.items()
+                        if parent_id in present_parents
+                    }
+                else:
+                    deferred_audio_by_genre[row_genre] = set()
 
             new_rows = conn.execute(
                 "SELECT video_id, channel_id, title, url, published_at, discovered_at, tags, video_kind "
                 "FROM videos WHERE channel_id = ? AND song_id IS NULL",
                 (channel_id,),
             ).fetchall()
-            new_video_dicts = [dict(r) for r in new_rows]
-            artist_channels = channels_by_genre.get(row["genre"], {})
+            deferred_audio = deferred_audio_by_genre[row_genre]
+            new_video_dicts = [dict(r) for r in new_rows if r["video_id"] not in deferred_audio]
+            if not new_video_dicts:
+                continue
+            artist_channels = channels_by_genre.get(row_genre, {})
             video_anchors = None
             extra_candidates = None
             if row["source"] == "manual_video":
-                shared_index = artist_index_by_genre.get(row["genre"], no_artist_index)
+                shared_index = artist_index_by_genre.get(row_genre, no_artist_index)
                 existing, related_count, video_anchors, extra_candidates = _manual_video_grouping_context(
-                    conn, row["genre"], channel_id, new_video_dicts,
+                    conn, row_genre, channel_id, new_video_dicts,
                     shared_index, artist_channels, _existing_videos(conn, channel_id),
                 )
                 batches = [(new_video_dicts, existing)]
                 primary = channel_id
             else:
                 shared_index = (
-                    artist_index_by_genre.get(row["genre"], no_artist_index)
+                    artist_index_by_genre.get(row_genre, no_artist_index)
                     if row["is_shared"] else no_artist_index
                 )
                 batches, related_count, primary = _grouping_context(
-                    conn, row, new_video_dicts, artist_index_by_genre.get(row["genre"], no_artist_index),
+                    conn, row, new_video_dicts, artist_index_by_genre.get(row_genre, no_artist_index),
                     artist_channels,
                     _existing_videos(conn, channel_id),
                 )
@@ -119,6 +150,13 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
             grouped += len(song_map)
             rejected += len(ai_rejected)
             unassigned += len(new_video_dicts) - len(song_map) - len(ai_rejected)
+
+        for entries in pinned_entries_by_genre.values():
+            _, to_link = catalog._pending_manual_video_audios(conn, entries)
+            if to_link:
+                linked = catalog._persist_manual_video_audios(conn, to_link, [])
+                conn.commit()
+                grouped += linked
 
         new_songs = _song_count(conn, genre) - songs_before
         print(f"  [regroup] {grouped} grouped ({new_songs} new songs), "

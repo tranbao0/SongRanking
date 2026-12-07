@@ -57,10 +57,12 @@ def fetch_metadata(url):
     months_on_chart = months_since(release_date)
 
     return {
+        "title": data.get("title") or "",
         "views": views,
         "duration": int(data.get("duration") or 0),
         "release_year": release_year,
         "release_date": release_date.strftime("%Y.%m.%d"),
+        "published_at": f"{release_date.isoformat()}T00:00:00Z",
         "years_on_chart": years_on_chart,
         "months_on_chart": months_on_chart,
         # Same shape as the API backend's _meta_from_item - see its

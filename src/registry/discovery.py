@@ -31,6 +31,7 @@ import yaml
 from registry import db
 from registry.providers import wikidata
 from shared import config
+from shared.youtube_api import extract_video_id
 
 CHANNELS_DIR = config.CHANNELS_DIR
 
@@ -319,6 +320,18 @@ def manual_videos(genre: str) -> list[dict]:
             item["audio_url"] = audio_url
         out.append(item)
     return out
+
+
+def manual_video_audio_id(entry: dict) -> str | None:
+    """Return the YouTube video ID from a manual-video entry's audio_url, or None."""
+    audio_url = (entry.get("audio_url") or "").strip()
+    if not audio_url:
+        return None
+    try:
+        audio_id = extract_video_id(audio_url)
+    except ValueError:
+        return None
+    return None if audio_id == entry.get("video_id") else audio_id
 
 
 def discover_genre(genre: str) -> list[dict]:

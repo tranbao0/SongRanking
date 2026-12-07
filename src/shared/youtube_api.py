@@ -129,15 +129,18 @@ def _meta_from_item(item: dict) -> dict:
     them - see song_grouping's module docstring.
     """
     release_date = _published_date(item)
+    snippet = item.get("snippet", {})
     return {
-        "views":           int(item["statistics"].get("viewCount", 0)),
-        "duration":        parse_iso_duration(item.get("contentDetails", {}).get("duration", "")),
-        "release_year":    release_date.year,
-        "release_date":    release_date.strftime("%Y.%m.%d"),
-        "years_on_chart":  max(1, date.today().year - release_date.year + 1),
+        "title":                    snippet.get("title", ""),
+        "views":                    int(item["statistics"].get("viewCount", 0)),
+        "duration":                 parse_iso_duration(item.get("contentDetails", {}).get("duration", "")),
+        "release_year":             release_date.year,
+        "release_date":             release_date.strftime("%Y.%m.%d"),
+        "published_at":             snippet.get("publishedAt") or f"{release_date.isoformat()}T00:00:00Z",
+        "years_on_chart":           max(1, date.today().year - release_date.year + 1),
         "months_on_chart":          months_since(release_date),
-        "tags":                     item.get("snippet", {}).get("tags", []),
-        "description":              item.get("snippet", {}).get("description", ""),
+        "tags":                     snippet.get("tags", []),
+        "description":              snippet.get("description", ""),
         "contains_synthetic_media": bool(item.get("status", {}).get("containsSyntheticMedia")),
     }
 
