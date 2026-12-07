@@ -237,8 +237,15 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             },
             "kpop_newest": {"empty": True},
             "jpop_newest": {"empty": True},
-            "kpop_new_week": {"empty": True},
-            "kpop_released_today": {"empty": True},
+            "kpop_new_week": {
+                "must_include": ("K-pop", "music videos and live clips", "last 7 days", "up to 100 tracks", "oldest to newest"),
+                "must_exclude": ("J-pop", "views gained", "365 days", "Use the timestamps", "Use the links"),
+            },
+            "kpop_released_today": {
+                "target_date": date(2026, 12, 6),
+                "must_include": ("K-pop", "music videos and live clips", "Dec 6, 2026", "up to 6 tracks", "total YouTube views"),
+                "must_exclude": ("J-pop", "views gained", "7 days", "365 days", "Use the timestamps", "Use the links"),
+            },
         }
         self.assertEqual(set(expectations.keys()), set(definitions.keys()))
 
@@ -251,11 +258,15 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             )
             for chart_id, spec in expectations.items():
                 with self.subTest(chart_id=chart_id):
-                    intro = youtube_upload.default_chart_description_intro(chart_id, definitions[chart_id])
+                    target = spec.get("target_date")
+                    intro = youtube_upload.default_chart_description_intro(
+                        chart_id, definitions[chart_id], target_date=target,
+                    )
                     body, _ = youtube_upload.build_video_body(
                         title="Test Chart",
                         tracklist_csv=csv_path,
                         chart_name=chart_id,
+                        target_date=target,
                     )
                     desc = body["snippet"]["description"]
                     if spec.get("empty"):

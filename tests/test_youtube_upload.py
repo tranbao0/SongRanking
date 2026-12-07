@@ -12,7 +12,7 @@ import urllib.parse
 import wsgiref.util
 import webbrowser
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -999,7 +999,13 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     body, info = youtube_upload.build_video_body(
                         title="New releases", tracklist_csv=csv_path, chart_name=chart_name,
                     )
-                    lines = body["snippet"]["description"].splitlines()
+                    desc = body["snippet"]["description"]
+                    intro = youtube_upload.default_chart_description_intro(chart_name)
+                    if intro:
+                        self.assertTrue(desc.startswith(intro + "\n\n"))
+                        lines = desc.split("\n\n", 1)[1].splitlines()
+                    else:
+                        lines = desc.splitlines()
                     self.assertEqual(lines[1], "https://youtu.be/Abcde-_0123")
                     self.assertEqual(lines[3], "https://youtu.be/zyxwvutsrq0")
                     self.assertEqual(
@@ -1562,6 +1568,251 @@ class RunCliUploadTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 2)
                 self.assertIn(expected_flag, stderr.getvalue())
                 upload_mock.assert_not_called()
+
+
+class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
+    EXPECTED_WEEKLY_BLURB = (
+        "This unranked showcase features official K-pop music videos and live clips "
+        "released in the last 7 days. Tracks come from artist, label, and distributor "
+        "channels. The video plays up to 100 tracks from oldest to newest."
+    )
+    EXPECTED_DAILY_DATED_BLURB = (
+        "This unranked showcase features official K-pop music videos and live clips "
+        "released on Dec 6, 2026. Tracks come from artist, label, and distributor "
+        "channels. The video plays up to 6 tracks from highest to lowest total YouTube views."
+    )
+    EXPECTED_DAILY_UNDATED_BLURB = (
+        "This unranked showcase features official K-pop music videos and live clips "
+        "released on that day. Tracks come from artist, label, and distributor "
+        "channels. The video plays up to 6 tracks from highest to lowest total YouTube views."
+    )
+
+    def test_weekly_new_releases_description_includes_rules_blurb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_new_week.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n"
+                "1,Latest Track,Artist A,https://www.youtube.com/watch?v=abcdefghij1\n"
+                "2,Earlier Track,Artist B,https://www.youtube.com/watch?v=abcdefghij2\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                youtube_upload.default_chart_description_intro("kpop_new_week"),
+                self.EXPECTED_WEEKLY_BLURB,
+            )
+            body, info = youtube_upload.build_video_body(
+                title="New K-Pop Releases This Week",
+                tracklist_csv=csv_path,
+                chart_name="kpop_new_week",
+            )
+            desc = body["snippet"]["description"]
+            self.assertTrue(desc.startswith(self.EXPECTED_WEEKLY_BLURB + "\n\n"))
+            tracklist = desc.split("\n\n", 1)[1].splitlines()
+            self.assertEqual(tracklist, [
+                "0:00 Artist B - Earlier Track",
+                "https://youtu.be/abcdefghij2",
+                "0:14 Artist A - Latest Track",
+                "https://youtu.be/abcdefghij1",
+            ])
+            self.assertEqual(info["chapter_count"], 2)
+
+            custom_body, _ = youtube_upload.build_video_body(
+                title="New K-Pop Releases This Week",
+                description="Custom weekly note.",
+                tracklist_csv=csv_path,
+                chart_name="kpop_new_week",
+            )
+            self.assertTrue(custom_body["snippet"]["description"].startswith("Custom weekly note.\n\n"))
+
+    def test_daily_new_releases_description_includes_rules_blurb_with_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_released_today.csv"
+            csv_path.write_text(
+                "rank,title,artist,url\n"
+                "1,Top Release,Artist A,https://www.youtube.com/watch?v=abcdefghij1\n"
+                "2,Second Release,Artist B,https://www.youtube.com/watch?v=abcdefghij2\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                youtube_upload.default_chart_description_intro("kpop_released_today"),
+                self.EXPECTED_DAILY_UNDATED_BLURB,
+            )
+            self.assertEqual(
+                youtube_upload.default_chart_description_intro(
+                    "kpop_released_today", target_date="2026-12-06",
+                ),
+                self.EXPECTED_DAILY_DATED_BLURB,
+            )
+            body, info = youtube_upload.build_video_body(
+                title="New K-Pop Releases (Dec 6, 2026) #Shorts",
+                tracklist_csv=csv_path,
+                chart_name="kpop_released_today",
+                target_date="2026-12-06",
+            )
+            desc = body["snippet"]["description"]
+            self.assertTrue(desc.startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
+            tracklist = desc.split("\n\n", 1)[1].splitlines()
+            self.assertEqual(tracklist, [
+                "0:00 Artist A - Top Release",
+                "https://youtu.be/abcdefghij1",
+                "0:08 Artist B - Second Release",
+                "https://youtu.be/abcdefghij2",
+            ])
+            self.assertEqual(info["chapter_count"], 2)
+
+    def test_daily_zero_release_description_unchanged_byte_for_byte(self):
+        expected = (
+            "No new official K-pop music videos or live clips released on Dec 6, 2026. "
+            "Did I miss a song? Comment below!\n\n"
+            "#kpop #shorts #newkpop"
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "kpop_released_today.csv"
+            csv_path.write_text("rank,title,artist,url\n", encoding="utf-8")
+            body, info = youtube_upload.build_video_body(
+                tracklist_csv=csv_path,
+                chart_name="kpop_released_today",
+                target_date="2026-12-06",
+            )
+        self.assertEqual(body["snippet"]["description"].encode("utf-8"), expected)
+        self.assertEqual(info["chapter_count"], 0)
+
+    def test_rules_blurb_changes_with_chart_definition(self):
+        base = {
+            "genre": "kpop",
+            "metric": "newest",
+            "published_within_days": 7,
+            "ranked": False,
+            "required_video_kinds": ["mv", "live_clip"],
+            "limit": 100,
+        }
+        base_blurb = youtube_upload.default_chart_description_intro("custom", base)
+        self.assertEqual(base_blurb, self.EXPECTED_WEEKLY_BLURB)
+
+        longer_window = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "published_within_days": 14},
+        )
+        self.assertIn("last 14 days", longer_window)
+        self.assertNotIn("last 7 days", longer_window)
+
+        one_day = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "published_within_days": 1},
+        )
+        self.assertIn("last 1 day.", one_day)
+
+        dated = youtube_upload.default_chart_description_intro(
+            "custom",
+            {**base, "published_within_days": None, "target_date_only": True},
+            target_date=date(2026, 12, 5),
+        )
+        self.assertIn("released on Dec 5, 2026.", dated)
+
+        smaller_cap = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "limit": 12},
+        )
+        self.assertIn("up to 12 tracks", smaller_cap)
+        self.assertNotIn("up to 100 tracks", smaller_cap)
+
+        single_cap = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "limit": 1},
+        )
+        self.assertIn("up to 1 track ", single_cap)
+
+        mv_only = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "required_video_kinds": ["mv"]},
+        )
+        self.assertIn("official K-pop music videos released", mv_only)
+        self.assertNotIn("live clips", mv_only)
+
+        three_kinds = youtube_upload.default_chart_description_intro(
+            "custom",
+            {**base, "required_video_kinds": ["mv", "performance", "lyric"]},
+        )
+        self.assertIn(
+            "official K-pop music videos, performance videos, and lyric videos released",
+            three_kinds,
+        )
+
+        no_kinds = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "required_video_kinds": None},
+        )
+        self.assertIn("official K-pop songs released", no_kinds)
+
+        forward_newest = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "playback_order": "forward"},
+        )
+        self.assertIn("from newest to oldest.", forward_newest)
+
+        reverse_views = youtube_upload.default_chart_description_intro(
+            "custom", {**base, "metric": "cumulative", "playback_order": "reverse"},
+        )
+        self.assertIn("from lowest to highest total YouTube views.", reverse_views)
+
+        gained_forward = youtube_upload.default_chart_description_intro(
+            "custom",
+            {**base, "metric": "gained", "window_days": 7, "playback_order": "forward"},
+        )
+        self.assertIn("from highest to lowest YouTube views gained in the last 7 days.", gained_forward)
+
+        for invalid in (
+            {**base, "required_video_kinds": ["mv", "bogus"]},
+            {**base, "limit": 0},
+            {**base, "published_within_days": 0},
+            {**base, "target_date_only": True, "latest_release_date_only": True},
+            {**base, "playback_order": "sideways"},
+            {**base, "metric": "unknown"},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(youtube_upload.default_chart_description_intro("custom", invalid), "")
+
+    def test_worst_case_weekly_and_daily_descriptions_stay_under_5000_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            weekly_csv = Path(tmp) / "kpop_new_week.csv"
+            weekly_csv.write_text(
+                "rank,title,artist,url\n" + "".join(
+                    f"{rank},아주 긴 신곡 제목 번호 {rank:03d} (Long Bilingual Title {rank:03d}),"
+                    f"아티스트 그룹 이름 {rank:03d} (Artist Group {rank:03d}),"
+                    f"https://www.youtube.com/watch?v=wkvid{rank:06d}\n"
+                    for rank in range(1, 101)
+                ),
+                encoding="utf-8",
+            )
+            weekly_body, weekly_info = youtube_upload.build_video_body(
+                title="New K-Pop Releases This Week",
+                tracklist_csv=weekly_csv,
+                chart_name="kpop_new_week",
+            )
+            weekly_desc = weekly_body["snippet"]["description"]
+            self.assertTrue(weekly_desc.startswith(self.EXPECTED_WEEKLY_BLURB + "\n\n"))
+            self.assertLessEqual(len(weekly_desc.encode("utf-8")), 5000)
+            self.assertLessEqual(weekly_info["description_bytes"], 5000)
+            self.assertGreater(weekly_info["chapter_count"], 0)
+            self.assertNotIn("\u2014", weekly_desc)
+
+            daily_csv = Path(tmp) / "kpop_released_today.csv"
+            daily_csv.write_text(
+                "rank,title,artist,url\n" + "".join(
+                    f"{rank},아주 긴 오늘의 신곡 제목 {rank} (Very Long Daily Release Title {rank}),"
+                    f"아티스트 그룹 이름 {rank} (Artist Group {rank}),"
+                    f"https://www.youtube.com/watch?v=dyvid{rank:06d}\n"
+                    for rank in range(1, 7)
+                ),
+                encoding="utf-8",
+            )
+            daily_body, daily_info = youtube_upload.build_video_body(
+                title="New K-Pop Releases (Dec 6, 2026) #Shorts",
+                tracklist_csv=daily_csv,
+                chart_name="kpop_released_today",
+                target_date="2026-12-06",
+            )
+            daily_desc = daily_body["snippet"]["description"]
+            self.assertTrue(daily_desc.startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
+            self.assertLessEqual(len(daily_desc.encode("utf-8")), 5000)
+            self.assertLessEqual(daily_info["description_bytes"], 5000)
+            self.assertEqual(daily_info["chapter_count"], 6)
+            self.assertEqual(daily_desc.count("\nhttps://youtu.be/"), 6)
+            self.assertEqual(daily_info["notices"], [])
+            self.assertNotIn("\u2014", daily_desc)
 
 
 if __name__ == "__main__":

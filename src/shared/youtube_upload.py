@@ -62,6 +62,18 @@ _GENRE_LABELS = {
     "jpop": "J-pop",
 }
 
+_VIDEO_KIND_LABELS = {
+    "mv": "music videos",
+    "live_clip": "live clips",
+    "audio": "audio tracks",
+    "performance": "performance videos",
+    "dance_practice": "dance practices",
+    "stage": "stage videos",
+    "lyric": "lyric videos",
+    "visualizer": "visualizers",
+    "other": "uploads",
+}
+
 
 def _build_ranked_description_intro(
     genre_label: str,
@@ -110,6 +122,100 @@ def _build_ranked_description_intro(
 RANKED_DESCRIPTION_INTRO = _build_ranked_description_intro("K-pop", metric="cumulative")
 
 
+def _build_unranked_description_intro(
+    genre_label: str,
+    definition: dict,
+    *,
+    target_date: date | str | None = None,
+) -> str:
+    raw_kinds = definition.get("required_video_kinds")
+    if raw_kinds is None or (isinstance(raw_kinds, (list, tuple, set, frozenset)) and not raw_kinds):
+        kinds_phrase = "songs"
+    elif isinstance(raw_kinds, (list, tuple, set, frozenset)):
+        labels: list[str] = []
+        seen: set[str] = set()
+        for item in raw_kinds:
+            if not isinstance(item, str):
+                return ""
+            key = item.strip().lower()
+            label = _VIDEO_KIND_LABELS.get(key)
+            if not label:
+                return ""
+            if key not in seen:
+                seen.add(key)
+                labels.append(label)
+        if len(labels) == 1:
+            kinds_phrase = labels[0]
+        elif len(labels) == 2:
+            kinds_phrase = f"{labels[0]} and {labels[1]}"
+        else:
+            kinds_phrase = f"{', '.join(labels[:-1])}, and {labels[-1]}"
+    else:
+        return ""
+
+    target_date_only = bool(definition.get("target_date_only"))
+    latest_release_date_only = bool(definition.get("latest_release_date_only"))
+    if target_date_only and latest_release_date_only:
+        return ""
+    if target_date_only:
+        if target_date is not None:
+            window_clause = f" released on {format_empty_release_date(target_date)}"
+        else:
+            window_clause = " released on that day"
+    elif latest_release_date_only:
+        window_clause = " released on the latest release date"
+    elif definition.get("published_within_days") is not None:
+        days = definition["published_within_days"]
+        if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+            return ""
+        day_word = "day" if days == 1 else "days"
+        window_clause = f" released in the last {days} {day_word}"
+    else:
+        window_clause = ""
+
+    raw_limit = definition.get("limit")
+    if raw_limit is None:
+        cap_phrase = "tracks"
+    elif isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0:
+        track_word = "track" if raw_limit == 1 else "tracks"
+        cap_phrase = f"up to {raw_limit} {track_word}"
+    else:
+        return ""
+
+    raw_order = definition.get("playback_order")
+    if raw_order is None:
+        order = DEFAULT_PLAYBACK_ORDER
+    elif isinstance(raw_order, str) and raw_order.strip().lower() in PLAYBACK_ORDER_CHOICES:
+        order = raw_order.strip().lower()
+    else:
+        return ""
+
+    metric = str(definition.get("metric") or "").strip().lower()
+    if metric == "newest":
+        order_phrase = "from newest to oldest" if order == "forward" else "from oldest to newest"
+    elif metric == "cumulative":
+        order_phrase = (
+            "from highest to lowest total YouTube views"
+            if order == "forward"
+            else "from lowest to highest total YouTube views"
+        )
+    elif metric == "gained":
+        window_days = definition.get("window_days")
+        if isinstance(window_days, bool) or not isinstance(window_days, int) or window_days <= 0:
+            return ""
+        day_word = "day" if window_days == 1 else "days"
+        direction = "highest to lowest" if order == "forward" else "lowest to highest"
+        order_phrase = f"from {direction} YouTube views gained in the last {window_days} {day_word}"
+    else:
+        return ""
+
+    return (
+        f"This unranked showcase features official {genre_label} {kinds_phrase}{window_clause}. "
+        "Tracks come from artist, label, and distributor channels. "
+        f"The video plays {cap_phrase} {order_phrase}."
+    )
+
+
 def default_chart_title(
     chart_name: str | None,
     *,
@@ -129,8 +235,10 @@ def default_chart_title(
 def default_chart_description_intro(
     chart_name: str | None,
     definition: dict | None = None,
+    *,
+    target_date: date | str | None = None,
 ) -> str:
-    """Return the default opening description blurb when a ranked chart matches known rules."""
+    """Return the default opening description blurb when a chart matches known rules."""
     if definition is None:
         name = (chart_name or "").strip().lower()
         if not name:
@@ -139,15 +247,19 @@ def default_chart_description_intro(
         if definition is None:
             return ""
 
-    ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
-    if not ranked:
-        return ""
-    if definition.get("target_date_only") or definition.get("latest_release_date_only"):
-        return ""
-
     genre_key = str(definition.get("genre") or "").strip().lower()
     genre_label = _GENRE_LABELS.get(genre_key)
     if not genre_label:
+        return ""
+
+    ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
+    if not ranked:
+        return _build_unranked_description_intro(
+            genre_label,
+            definition,
+            target_date=target_date,
+        )
+    if definition.get("target_date_only") or definition.get("latest_release_date_only"):
         return ""
 
     metric = str(definition.get("metric") or "").strip().lower()
@@ -970,6 +1082,7 @@ def build_video_body(
             inferred_intro = default_chart_description_intro(
                 resolved_chart_name or chart_name,
                 definition,
+                target_date=target_day,
             )
             if inferred_intro:
                 resolved_description = inferred_intro
