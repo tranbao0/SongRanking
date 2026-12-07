@@ -1409,7 +1409,7 @@ def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_durati
 
 
 def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
-                               fade_in_duration=0.0, premerged_audio=False):
+                               fade_in_duration=0.0):
     video_pieces = []
     for i, song in enumerate(songs):
         video_pieces.append(song.video_path)
@@ -1420,7 +1420,9 @@ def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
         f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
         f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},setsar=1[vout]"
     ]
-    if premerged_audio:
+    if len(songs) > 1:
+        # Multi-song audio is premerged to a single WAV so -f concat stays
+        # single-audio-input and avoids ffmpeg 8 filtergraph scheduler deadlocks.
         parts.append(f"[1:a]{_CONCAT_AUDIO_FORMAT}[aout]")
     else:
         plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
@@ -1429,10 +1431,10 @@ def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
 
 
 def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps,
-                                fade_in_duration=0.0, premerged_audio=False):
+                                fade_in_duration=0.0):
     """Write the assembly filter graph to `path` and return the ordered video pieces."""
     video_pieces, graph = _build_concat_filter_graph(
-        songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration, premerged_audio,
+        songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration,
     )
     with open(path, "w", encoding="utf-8") as f:
         f.write(graph)
@@ -1485,11 +1487,11 @@ def _reduce_audio_batches_to_wav(songs, seg_frames, trans_frames, fps, output_pa
     return inputs[0]
 
 
-def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_paths, filter_script, fps, output_path):
+def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_script, fps, output_path):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     return [
         "ffmpeg", "-f", "concat", "-safe", "0", "-i", vconcat_list_path,
-        *[arg for path in audio_input_paths for arg in ("-i", path)],
+        "-i", audio_input_path,
         "-filter_complex_script", filter_script,
         "-map", "[vout]", "-map", "[aout]",
         *video_args,
@@ -1520,24 +1522,23 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
     filter_script = f"{output_path}.filter.txt"
     vconcat_list = f"{output_path}.vconcat.txt"
     temp_files = [filter_script, vconcat_list]
-    use_batched_audio = len(songs) > max(2, int(_audio_batch_size))
     try:
         video_pieces = _write_concat_filter_script(
             filter_script, songs, seg_frames, trans_frames, cw, ch, fps,
-            fade_in_duration=fade_in_duration, premerged_audio=use_batched_audio,
+            fade_in_duration=fade_in_duration,
         )
         _write_video_concat_list(vconcat_list, video_pieces)
-        if use_batched_audio:
-            audio_inputs = [_reduce_audio_batches_to_wav(
+        if len(songs) > 1:
+            audio_input = _reduce_audio_batches_to_wav(
                 songs, seg_frames, trans_frames, fps, output_path,
                 fade_in_duration, _audio_batch_size, temp_files,
-            )]
+            )
         else:
-            audio_inputs = [song.raw_clip for song in songs]
+            audio_input = songs[0].raw_clip
         _log(f"  Concatenating {len(video_pieces)} segment(s) -> {output_path}...")
         _run_ffmpeg(
             _build_concat_filter_cmd, codec,
-            (vconcat_list, audio_inputs, filter_script, fps, output_path),
+            (vconcat_list, audio_input, filter_script, fps, output_path),
             f"CONCAT[{os.path.basename(output_path)}]",
         )
     finally:
