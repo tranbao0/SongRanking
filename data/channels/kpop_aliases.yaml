@@ -117,3 +117,7 @@
 - artist: ZICO
   aliases:
     - 지코
+- artist: ALLDAY PROJECT
+  aliases:
+    - name: ADP
+      performer_only: true

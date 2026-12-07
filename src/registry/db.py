@@ -129,6 +129,15 @@ _ADD_REQUIRE_CONFIRMED_ARTIST_FLAG = (
 _ADD_OPEN_DISTRIBUTOR_FLAG = (
     "ALTER TABLE channels ADD COLUMN open_distributor INTEGER NOT NULL DEFAULT 0"
 )
+_ADD_ACT_TYPE_COLUMN = "ALTER TABLE channels ADD COLUMN act_type TEXT"
+
+VALID_ACT_TYPES = frozenset({
+    "girl_group",
+    "boy_group",
+    "coed_group",
+    "female_solo",
+    "male_solo",
+})
 
 # Schema migrations for columns added to existing databases. SQLite's
 # ALTER TABLE ADD COLUMN has no IF NOT EXISTS form, so each runs
@@ -145,6 +154,7 @@ _MIGRATIONS = [
     _ADD_REQUIRE_CONFIRMED_ARTIST_FLAG,
     _ADD_OPEN_DISTRIBUTOR_FLAG,
     "ALTER TABLE channels ADD COLUMN confirmed_artist_digest TEXT",
+    _ADD_ACT_TYPE_COLUMN,
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
@@ -510,3 +520,28 @@ def reject_ungrouped_videos(conn: sqlite3.Connection, rows: list[dict], checked_
     ids = [(r["video_id"],) for r in rows]
     conn.executemany("DELETE FROM view_snapshots WHERE video_id = ?", ids)
     conn.executemany("DELETE FROM videos WHERE video_id = ?", ids)
+
+
+def validate_act_type(act_type: str | None) -> str | None:
+    """Validate an act_type value against VALID_ACT_TYPES, allowing None."""
+    if act_type is None:
+        return None
+    if not isinstance(act_type, str) or act_type not in VALID_ACT_TYPES:
+        allowed = ", ".join(sorted(VALID_ACT_TYPES))
+        raise ValueError(f"Invalid act_type {act_type!r}; expected one of: {allowed}")
+    return act_type
+
+
+def set_channel_act_types(
+    conn: sqlite3.Connection,
+    updates: list[tuple[str, str | None]],
+) -> int:
+    """Validate all act_type values first, then batch-update channels in the caller's transaction."""
+    params = [(validate_act_type(act_type), channel_id) for channel_id, act_type in updates]
+    if not params:
+        return 0
+    cursor = conn.executemany(
+        "UPDATE channels SET act_type = ? WHERE channel_id = ?",
+        params,
+    )
+    return cursor.rowcount
