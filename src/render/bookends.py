@@ -147,9 +147,7 @@ def _ink_box(
     font: ImageFont.FreeTypeFont,
     text: str,
 ) -> tuple[int, int, int, int]:
-    cleaned = normalize_text(text)
-    bbox = draw.textbbox((0, 0), cleaned, font=font)
-    return int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+    return overlay._text_bbox(draw, font, text)
 
 
 def _fit_text(
@@ -206,8 +204,8 @@ def _draw_shadowed_text(
     dx = x - bx0
     dy = y - by0
     ox, oy = shadow_offset
-    draw.text((dx + ox, dy + oy), cleaned, font=font, fill=shadow_fill)
-    draw.text((dx, dy), cleaned, font=font, fill=fill)
+    overlay._draw_at_origin(draw, dx + ox, dy + oy, cleaned, font, shadow_fill)
+    overlay._draw_at_origin(draw, dx, dy, cleaned, font, fill)
     return (x, y, x + (bx1 - bx0), y + (by1 - by0))
 
 
@@ -749,7 +747,7 @@ def build_intro_layers(
         dd.rectangle([left_x, badge_y0, left_x + badge_w - 1, badge_y1 - 1], fill=(*GOLD, 255))
         tx = left_x + (badge_w - ink_w) // 2 - dbx0
         ty = badge_y0 + (badge_h - ink_h) // 2 - dby0
-        dd.text((tx, ty), date_text, font=date_font, fill=(*DARK_INK, 255))
+        overlay._draw_at_origin(dd, tx, ty, date_text, date_font, (*DARK_INK, 255))
 
     # Count subtitle layer.
     subtitle_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
