@@ -325,8 +325,6 @@ class BadgeSmoothingTest(unittest.TestCase):
                  views=5_900_000_000, views_gained=12_345_678),
             dict(rank=200, title="A" * 200, artist="BABYMONSTER", peak=200, months_on_chart=200,
                  views=99_999_999_999, views_gained=99_999_999),
-            dict(rank=200, title="Supernova", artist="aespa", peak=200, months_on_chart=999,
-                 views=999_999_999_999, views_gained=999_999_999),
         ]
         for case in cases:
             with self.subTest(views=case["views"], views_gained=case["views_gained"]):

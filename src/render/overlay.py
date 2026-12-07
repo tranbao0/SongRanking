@@ -1679,41 +1679,17 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         lw = _draw_baseline(r2_draw, cx, row2_baseline, item["label"], label_font, _rgba(st["label_color"]))
         cx += lw + stats_value_gap
 
-        item_value_font = value_font
-        item_delta_font = delta_font
-        delta_text = None
-        if ranked and key == "views" and views_gained is not None:
-            sign = "+" if views_gained >= 0 else ""
-            delta_text = f" ({sign}{views_gained:,})"
-        if ranked and key == "views":
-            avail_views_w = max(1.0, content_right_x - cx)
-
-            def _views_span(cand_font):
-                if delta_text is not None:
-                    return (
-                        r2_draw.textlength(normalize_text(value_text), font=cand_font)
-                        + _baseline_right_extent(r2_draw, cand_font, delta_text)
-                    )
-                return _baseline_right_extent(r2_draw, cand_font, value_text)
-
-            if _views_span(item_value_font) > avail_views_w:
-                for fit_fs in range(stats_fs - 1, 11, -1):
-                    cand = _font(fb, fit_fs)
-                    if _views_span(cand) <= avail_views_w:
-                        item_value_font = item_delta_font = cand
-                        break
-                else:
-                    item_value_font = item_delta_font = _font(fb, 12)
-
-        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, item_value_font, text_shadow_rgba)
-        vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, item_value_font, _rgba(item["value_color"]))
+        _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, value_font, text_shadow_rgba)
+        vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, value_font, _rgba(item["value_color"]))
         col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if ranked else vw
         cx += col_w
 
-        if delta_text is not None:
+        if ranked and key == "views" and views_gained is not None:
+            sign = "+" if views_gained >= 0 else ""
+            delta_text = f" ({sign}{views_gained:,})"
             delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
-            _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], delta_text, item_delta_font, text_shadow_rgba)
-            dw = _draw_baseline(r2_draw, cx, row2_baseline, delta_text, item_delta_font, _rgba(delta_color))
+            _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], delta_text, delta_font, text_shadow_rgba)
+            dw = _draw_baseline(r2_draw, cx, row2_baseline, delta_text, delta_font, _rgba(delta_color))
             cx += dw
         cx += stats_group_gap
     row2_layer.alpha_composite(r2_sh, (0, 0))
