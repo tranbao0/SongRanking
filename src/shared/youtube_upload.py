@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
+import charts
 from shared import config, shutdown
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -53,26 +54,9 @@ _MONTH_TITLE_ABBR = (
 )
 
 
-def _parse_upload_date(target_date: date | str | None = None) -> date:
-    if target_date is None:
-        return date.today()
-    if isinstance(target_date, datetime):
-        return target_date.date()
-    if isinstance(target_date, date):
-        return target_date
-    if isinstance(target_date, str):
-        raw = target_date.strip()
-        if len(raw) == 10:
-            try:
-                return date.fromisoformat(raw)
-            except ValueError:
-                pass
-    raise ValueError(f"target_date must be a YYYY-MM-DD date string or date object: {target_date!r}")
-
-
 def format_empty_release_date(target_date: date | str | None = None) -> str:
     """Format a target release date as `<Mon D, YYYY>` (e.g. `Dec 6, 2026`)."""
-    day = _parse_upload_date(target_date)
+    day = charts.parse_target_date(target_date)
     return f"{_MONTH_TITLE_ABBR[day.month - 1]} {day.day}, {day.year}"
 
 
@@ -432,7 +416,7 @@ def _validate_playback_order(value: str) -> str:
 
 
 def _resolve_chart_entry(
-    csv_path: str | Path,
+    csv_path: str | Path | None,
     chart_name: str | None = None,
     *,
     charts_file: Path | None = None,
@@ -446,6 +430,9 @@ def _resolve_chart_entry(
         if chart_name not in charts_map:
             raise ValueError(f"Unknown chart name in {resolved_charts_file.name}: {chart_name!r}")
         return chart_name, charts_map[chart_name]
+
+    if csv_path is None:
+        return None, None
 
     csv_p = Path(csv_path).expanduser()
     if (
@@ -807,12 +794,15 @@ def build_video_body(
     tracklist_csv: str | Path | None = None,
     chart_name: str | None = None,
     target_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
     now: datetime | None = None,
     video_path: str | Path | None = None,
     intro_duration: float | None = None,
 ) -> tuple[dict, dict]:
-    if target_date is not None:
-        _parse_upload_date(target_date)
+    _, definition = _resolve_chart_entry(tracklist_csv, chart_name)
+    target_day = charts.resolve_chart_target_date(
+        definition or {}, target_date, allow_incomplete_date=allow_incomplete_date,
+    )
     tracklist_lines = (
         build_tracklist_lines(
             tracklist_csv,
@@ -829,9 +819,10 @@ def build_video_body(
         tracklist_csv is not None
         and tracklist_lines == []
         and _csv_has_zero_data_rows(tracklist_csv)
-        and _chart_allows_empty_slate(tracklist_csv, chart_name=chart_name)
+        and definition is not None
+        and definition.get("empty_slate") is True
     ):
-        default_title, default_description = empty_release_short_metadata(target_date)
+        default_title, default_description = empty_release_short_metadata(target_day)
         if resolved_title is None or not str(resolved_title).strip():
             resolved_title = default_title
         if not resolved_description.strip():
@@ -892,6 +883,7 @@ def upload_video(
     tracklist_csv: str | Path | None = None,
     chart_name: str | None = None,
     target_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
     tags: str | list[str] | None = None,
     category_id: str = DEFAULT_CATEGORY_ID,
     privacy: str = DEFAULT_PRIVACY,
@@ -939,6 +931,7 @@ def upload_video(
         tracklist_csv=tracklist_csv,
         chart_name=chart_name,
         target_date=target_date,
+        allow_incomplete_date=allow_incomplete_date,
         now=now,
         video_path=resolved_video,
         intro_duration=intro_duration,

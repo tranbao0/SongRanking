@@ -827,7 +827,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                 "--date", "not-a-date",
             ]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
                 run.main()
-            self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cm.exception.code, 1)
 
     def test_pipeline_generates_thumbnail_for_landscape_and_skips_vertical_stack(self):
         with tempfile.TemporaryDirectory() as tmp:

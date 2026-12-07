@@ -269,26 +269,32 @@ def main():
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
     upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
 
+    for dated_command in (chart, thumb, upload):
+        dated_command.add_argument("--allow-incomplete-date", action="store_true",
+                                   help="Allow a completed-day chart to use today or a future date")
+
     args = parser.parse_args()
 
     if args.command == "thumbnail":
-        from charts import parse_target_date
+        from charts import load_definition, resolve_chart_target_date
         from render import thumbnail as thumbnail_mod
 
         csv_path = Path(args.csv) if args.csv else (config.CHARTS_DIR / f"{args.chart}.csv")
         output_path = Path(args.output) if args.output else (config.CLIPS_DIR / args.chart / "thumbnail.jpg")
         try:
-            reference_date = parse_target_date(args.date) if args.date is not None else None
+            definition = load_definition(args.chart.strip().lower(), allow_unknown=True)
+            reference_date = resolve_chart_target_date(
+                definition, args.date, allow_incomplete_date=args.allow_incomplete_date,
+            )
             saved = thumbnail_mod.generate_chart_thumbnail_from_csv(
                 csv_path,
                 output_path,
                 chart_name=args.chart,
                 allow_remote=not args.no_remote,
                 reference_date=reference_date,
+                allow_incomplete_date=args.allow_incomplete_date,
             )
-        except ValueError as e:
-            thumb.error(str(e))
-        except FileNotFoundError as e:
+        except (ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
@@ -308,6 +314,7 @@ def main():
                 tracklist_csv=args.tracklist_csv,
                 chart_name=args.chart_name,
                 target_date=args.date,
+                allow_incomplete_date=args.allow_incomplete_date,
                 tags=args.tags,
                 category_id=args.category_id,
                 privacy=args.privacy,
@@ -316,9 +323,7 @@ def main():
                 dry_run=args.dry_run,
                 client_secret_path=args.client_secret,
             )
-        except ValueError as e:
-            upload.error(str(e))
-        except (FileNotFoundError, youtube_upload.AuthorizationTimeoutError) as e:
+        except (ValueError, FileNotFoundError, youtube_upload.AuthorizationTimeoutError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
@@ -475,7 +480,8 @@ def main():
         return
 
     offline = args.command == "csv" and args.offline
-    ensure_yt_dlp_up_to_date(offline=offline)
+    if args.command != "chart":
+        ensure_yt_dlp_up_to_date(offline=offline)
 
     if args.command == "clean":
         run_pipeline(clean_titles=True)
@@ -519,23 +525,28 @@ def main():
         )
 
     elif args.command == "chart":
+        from charts import load_definition, resolve_chart_target_date
+
         if not args.name:
             chart.error("chart mode requires --name (see data/charts.yaml)")
-        chart_kwargs = {}
-        if args.date is not None:
-            from charts import parse_target_date
-            try:
-                chart_kwargs["target_date"] = parse_target_date(args.date)
-            except ValueError as e:
-                chart.error(str(e))
-        run_pipeline(
-            chart_name=args.name,
-            limit=args.limit,
-            download_workers=download_workers,
-            encode_workers=encode_workers,
-            **chart_kwargs,
-            **render_overrides,
-        )
+        try:
+            target_date = resolve_chart_target_date(
+                load_definition(args.name), args.date,
+                allow_incomplete_date=args.allow_incomplete_date,
+            )
+            ensure_yt_dlp_up_to_date(offline=offline)
+            run_pipeline(
+                chart_name=args.name,
+                limit=args.limit,
+                download_workers=download_workers,
+                encode_workers=encode_workers,
+                target_date=target_date,
+                allow_incomplete_date=args.allow_incomplete_date,
+                **render_overrides,
+            )
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":

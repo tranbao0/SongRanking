@@ -28,6 +28,17 @@ from shared import cache_cleanup, config, youtube_upload
 _HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
+def setUpModule():
+    resolve_date = charts.resolve_chart_target_date
+
+    def resolve_with_fixture_date(*args, today=None, **kwargs):
+        return resolve_date(*args, today=today or date(2026, 12, 8), **kwargs)
+
+    patcher = mock.patch.object(charts, "resolve_chart_target_date", resolve_with_fixture_date)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def _probe_streams(mp4_path: Path) -> dict:
     res = subprocess.run(
         [

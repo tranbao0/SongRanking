@@ -1647,6 +1647,9 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
 
     def _run_window_case(self, **pipeline_kwargs):
         from datetime import date
+        from functools import partial
+
+        import charts
 
         encoded_titles = []
         thumb_kwargs = {}
@@ -1660,6 +1663,10 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
             return Path(output_path)
 
         with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(
+                charts, "resolve_chart_target_date",
+                partial(charts.resolve_chart_target_date, today=date(2026, 12, 7)),
+            ))
             stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", self.charts_dir))
             stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
             stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
@@ -1701,13 +1708,21 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
         self.assertEqual(set(encoded), {"End Song", "Start Song"})
         self.assertEqual(thumb_kwargs.get("reference_date"), expected_date)
 
+    def test_compute_chart_fallback_without_target_date_filters_completed_week(self):
+        encoded, thumb_kwargs, _ = self._run_window_case(
+            chart_name="kpop_new_week",
+            fail_compute=True,
+        )
+        self.assertEqual(set(encoded), {"After Song", "End Song"})
+        self.assertEqual(thumb_kwargs.get("reference_date").isoformat(), "2026-12-06")
+
     def test_offline_csv_only_rebuild_without_target_date_preserves_saved_rows(self):
         encoded, thumb_kwargs, _ = self._run_window_case(
             csv_file=str(self.csv_path),
             offline=True,
         )
         self.assertEqual(set(encoded), {"After Song", "End Song", "Start Song", "Before Song"})
-        self.assertIsNone(thumb_kwargs.get("reference_date"))
+        self.assertEqual(thumb_kwargs.get("reference_date").isoformat(), "2026-12-06")
 
 
 if __name__ == "__main__":
