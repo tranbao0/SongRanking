@@ -205,6 +205,8 @@ def main():
         render.add_argument("--encode-workers", type=int, help="Concurrent ffmpeg overlay encodes (default: 3)")
         render.add_argument("--no-bookends", action="store_true",
                             help="Disable long-form cold-open intro and YouTube end-screen outro")
+        render.add_argument("--no-segment-cache", action="store_true",
+                            help="Encode all songs again and ignore the segment cache")
 
     decouple = commands.add_parser("decouple")
     regroup = commands.add_parser("regroup")
@@ -677,6 +679,8 @@ def main():
         render_overrides["header_title"] = args.header_title
     if getattr(args, "no_bookends", False):
         render_overrides["bookends"] = False
+    if getattr(args, "no_segment_cache", False):
+        render_overrides["segment_cache"] = False
 
     if args.command == "csv":
         run_pipeline(

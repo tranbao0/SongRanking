@@ -30,7 +30,7 @@ try:
 except ImportError:
     msvcrt = None
 
-from render import song_section
+from render import segment_cache, song_section
 from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
     build_song_filter_complex, build_transition_filter_complex,
@@ -123,13 +123,23 @@ def _run_ffmpeg(build_cmd, codec, args, error_label):
     Runs an ffmpeg command built by `build_cmd(codec, *args)`, retrying once
     on software encoding if a GPU encode was requested and failed. Shared by
     every encode_* function below so the GPU->CPU fallback logic lives in
-    one place.
+    one place. Returns the codec that produced the output (None for CPU).
     """
     result = subprocess.run(build_cmd(codec, *args), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0 and codec:
+        codec = None
         result = subprocess.run(build_cmd(None, *args), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"{error_label} failed (ffmpeg exit {result.returncode}): {result.stderr[-500:]}")
+    return codec
+
+
+def _piece_key(kind, inputs, codec, files):
+    """Segment cache key for one encode call's `inputs` (its arguments) under `codec`."""
+    params = {k: v for k, v in inputs.items() if k not in ("style", "clips_dir", "out_path", "use_cache", *files)}
+    params["codec"] = codec
+    params["encode_args"] = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    return segment_cache.piece_key(kind, params, {role: inputs[role] for role in files}, inputs["style"])
 
 
 def _trim_input_args(raw_clip, trim_start=0.0, trim_duration=None):
@@ -1095,7 +1105,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 max_duration=None, item_index=None, total_items=None,
                 header_title=None, header_date=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
-                video_fade_out_duration=0.0, view_sources=None):
+                video_fade_out_duration=0.0, view_sources=None, use_cache=False):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1109,13 +1119,21 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     Bare bookend windows appear only for edge clips (`head_trim`/`tail_trim` == 0),
     while interior boundaries are rendered by `encode_transition`. Leaves
     `raw_clip` in `RAW_CACHE_DIR` for transition encoding and final audio assembly.
+    With `use_cache`, an identical earlier encode is reused from the segment cache.
     """
+    vertical    = is_vertical_stack(style)
+    if vertical and header_date is None:
+        header_date = format_header_date(release_date)
+    inputs      = dict(locals())
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
+    cache_files = ("raw_clip", "intro_mov")
+    if use_cache and segment_cache.fetch(_piece_key("song", inputs, codec, cache_files), final_clip):
+        _log(f"  [rank {rank}] Reused cached segment -> {final_clip}")
+        return final_clip
     overlay_png = f"{clips_dir}/overlay_{slug}_rank{rank}.png"
     bar_in_mov  = f"{clips_dir}/bar_in_{slug}_rank{rank}.mov"
     bar_out_mov = f"{clips_dir}/bar_out_{slug}_rank{rank}.mov"
-    vertical    = is_vertical_stack(style)
     has_badge   = bool(not vertical and ranked and entry_type and entry_type in style.get("badge_types", {}))
     badge_mov   = None
     frame_overlay_png = None
@@ -1156,9 +1174,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     try:
         if vertical:
             frame_overlay_png = f"{clips_dir}/frame_{slug}_rank{rank}.png"
-            resolved_date = format_header_date(release_date) if header_date is None else header_date
             build_frame_overlay_image(
-                style, header_title=header_title, header_date=resolved_date,
+                style, header_title=header_title, header_date=header_date,
                 item_index=item_index, total_items=total_items,
             ).save(frame_overlay_png)
 
@@ -1253,11 +1270,13 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
             )
 
-        _run_ffmpeg(
+        used_codec = _run_ffmpeg(
             _build_song_video_cmd, codec,
             video_args,
             f"OVERLAY[rank {rank}]",
         )
+        if use_cache:
+            segment_cache.store(_piece_key("song", inputs, used_codec, cache_files), final_clip)
     finally:
         for tmp_path in (overlay_png, frame_overlay_png, badge_mov, bar_in_mov, bar_out_mov):
             if tmp_path and os.path.exists(tmp_path):
@@ -1303,12 +1322,17 @@ def encode_transition(
     clip_a, clip_b, cw, ch, fps, out_path, codec=None,
     video_transition="fade", duration=1.0, max_duration=None,
     style=None, header_title=None, header_date=None,
-    item_index_a=None, item_index_b=None, total_items=None,
+    item_index_a=None, item_index_b=None, total_items=None, use_cache=False,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
-    bare footage (see build_transition_filter_complex).
+    bare footage (see build_transition_filter_complex). With `use_cache`, an
+    identical earlier encode is reused from the segment cache.
     """
+    inputs = dict(locals())
+    cache_files = ("clip_a", "clip_b")
+    if use_cache and segment_cache.fetch(_piece_key("transition", inputs, codec, cache_files), out_path):
+        return out_path
     vertical = is_vertical_stack(style)
     frame_overlay_png = None
     frame_overlay_b_png = None
@@ -1343,11 +1367,13 @@ def encode_transition(
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:
             args = (*args, style, frame_overlay_png, frame_overlay_b_png)
-        _run_ffmpeg(
+        used_codec = _run_ffmpeg(
             _build_transition_cmd, codec,
             args,
             f"TRANSITION[{os.path.basename(out_path)}]",
         )
+        if use_cache:
+            segment_cache.store(_piece_key("transition", inputs, used_codec, cache_files), out_path)
     finally:
         for tmp_path in (frame_overlay_png, frame_overlay_b_png):
             if tmp_path and os.path.exists(tmp_path):

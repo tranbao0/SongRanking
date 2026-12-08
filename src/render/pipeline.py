@@ -318,7 +318,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                   download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
-                  target_date=None, bookends=None, *, allow_incomplete_date: bool = False):
+                  target_date=None, bookends=None, *, allow_incomplete_date: bool = False,
+                  segment_cache=True):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly.
@@ -937,7 +938,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 views_gained=song["_views_gained"],
                 rank_change=song["_rank_change"],
                 codec=codec, head_trim=head_trim, tail_trim=tail_trim,
-                clips_dir=clips_dir, ranked=ranked,
+                clips_dir=clips_dir, ranked=ranked, use_cache=segment_cache,
                 max_duration=effective_clip_duration if max_duration is None else max_duration,
                 **extra_encode_kwargs,
             )
@@ -1159,7 +1160,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
             max_duration=song_max_duration_by_rank.get(rank_a, effective_clip_duration),
-            **extra_trans_kwargs,
+            use_cache=segment_cache, **extra_trans_kwargs,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
         return result
@@ -1257,6 +1258,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 video_transition="fade",
                 duration=outro_transition_duration,
                 max_duration=song_max_duration_by_rank.get(last_rank, effective_clip_duration),
+                use_cache=segment_cache,
             )
             last_piece = assembly_songs[-1]
             assembly_songs[-1] = SongPiece(

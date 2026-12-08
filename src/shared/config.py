@@ -136,5 +136,9 @@ def user_cache_dir() -> Path:
     return Path.home() / ".cache" / "SongRanking"
 
 
+def segment_cache_dir() -> Path:
+    return user_cache_dir() / "segments"
+
+
 def yamnet_model_path() -> Path:
     return user_cache_dir() / "models" / "yamnet.onnx"
