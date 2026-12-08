@@ -1232,7 +1232,6 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
             "release_year": 2026,
             "release_date": "2026.12.01",
             "years_on_chart": 1,
-            "months_on_chart": 1,
             "url": "https://www.youtube.com/watch?v=live1234567",
         }]
         cleaned_urls = []
@@ -1916,7 +1915,6 @@ class PipelineMovementAndBadgeIntegrityTest(unittest.TestCase):
             "release_year": 2024,
             "release_date": "2024.01.01",
             "years_on_chart": 2,
-            "months_on_chart": 18,
         }
 
     def test_limit_run_preserves_rank_change_from_below_limit(self):

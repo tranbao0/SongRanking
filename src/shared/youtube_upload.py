@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import stat
+import subprocess
 import sys
 import time
 import webbrowser
@@ -38,6 +39,7 @@ THUMBNAIL_MIMETYPES = {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
 }
+SIBLING_THUMBNAIL_NAMES = ("thumbnail.jpg", "{stem}-thumb.jpg", "{stem}-thumb.png")
 PRIVACY_CHOICES = ("unlisted", "private", "public")
 PLAYBACK_ORDER_CHOICES = ("reverse", "forward")
 DEFAULT_CATEGORY_ID = "10"
@@ -482,6 +484,64 @@ def validate_thumbnail_file(thumbnail_path: str | Path) -> tuple[Path, str, int]
             f"Thumbnail file exceeds {MAX_THUMBNAIL_BYTES} bytes (2 MB) limit ({size_bytes} bytes): {path}"
         )
     return path, mimetype, size_bytes
+
+
+def probe_video_size(video_path: str | Path) -> tuple[int, int] | None:
+    """Return `(width, height)` of the first video stream, or None when ffprobe cannot read it."""
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
+        str(video_path),
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        width, height = (int(v) for v in result.stdout.strip().splitlines()[0].split("x")[:2])
+    except (ValueError, IndexError):
+        return None
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def find_sibling_thumbnail(video_path: Path) -> tuple[Path | None, list[str]]:
+    """Return the first valid thumbnail beside the video in SIBLING_THUMBNAIL_NAMES order, plus skip notices."""
+    notices: list[str] = []
+    for pattern in SIBLING_THUMBNAIL_NAMES:
+        candidate = video_path.parent / pattern.format(stem=video_path.stem)
+        if not candidate.is_file():
+            continue
+        try:
+            validate_thumbnail_file(candidate)
+        except ValueError as exc:
+            notices.append(f"Notice: skipped sibling thumbnail: {exc}")
+            continue
+        return candidate, notices
+    return None, notices
+
+
+def resolve_sibling_thumbnail(video_path: Path) -> tuple[Path | None, list[str]]:
+    """Pick the sibling thumbnail for a landscape video; vertical Shorts never get one."""
+    candidate, notices = find_sibling_thumbnail(video_path)
+    if candidate is None:
+        return None, notices
+    size = probe_video_size(video_path)
+    if size is None:
+        notices.append(
+            f"Notice: could not read the video frame size, so {candidate} is not attached. "
+            "Use --thumbnail to attach it."
+        )
+        return None, notices
+    width, height = size
+    if height > width:
+        notices.append(f"Thumbnail: vertical video, so {candidate} is not attached.")
+        return None, notices
+    notices.append(f"Thumbnail: attaching sibling {candidate}")
+    return candidate, notices
 
 
 def validate_title(title: str) -> str:
@@ -1097,6 +1157,7 @@ def upload_video(
     privacy: str = DEFAULT_PRIVACY,
     publish_at: str | None = None,
     thumbnail_path: str | Path | None = None,
+    auto_thumbnail: bool = True,
     dry_run: bool = False,
     client_secret_path: Path | None = None,
     token_path: Path | None = None,
@@ -1124,6 +1185,9 @@ def upload_video(
     resolved_thumbnail: Path | None = None
     thumbnail_mimetype: str | None = None
     thumbnail_bytes: int | None = None
+    thumbnail_notices: list[str] = []
+    if thumbnail_path is None and auto_thumbnail:
+        thumbnail_path, thumbnail_notices = resolve_sibling_thumbnail(resolved_video)
     if thumbnail_path is not None:
         resolved_thumbnail, thumbnail_mimetype, thumbnail_bytes = validate_thumbnail_file(
             thumbnail_path,
@@ -1144,6 +1208,7 @@ def upload_video(
         video_path=resolved_video,
         intro_duration=intro_duration,
     )
+    info["notices"].extend(thumbnail_notices)
 
     if dry_run:
         preview = {

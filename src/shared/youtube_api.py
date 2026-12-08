@@ -28,7 +28,7 @@ from threading import Event
 from googleapiclient.errors import HttpError
 
 from shared import api_budget, config
-from shared.dates import months_since, to_kst_date, today_kst
+from shared.dates import to_kst_date, today_kst
 from shared.mv_filter import is_valid_mv
 
 # Published quota costs. A search is 100x a list - the whole reason the
@@ -139,7 +139,6 @@ def _meta_from_item(item: dict) -> dict:
         "release_date":             release_date.strftime("%Y.%m.%d"),
         "published_at":             snippet.get("publishedAt") or f"{release_date.isoformat()}T00:00:00Z",
         "years_on_chart":           max(1, today_kst().year - release_date.year + 1),
-        "months_on_chart":          months_since(release_date),
         "tags":                     snippet.get("tags", []),
         "description":              snippet.get("description", ""),
         "contains_synthetic_media": bool(item.get("status", {}).get("containsSyntheticMedia")),

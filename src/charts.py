@@ -30,7 +30,7 @@ import yaml
 
 from registry import act_classifier, catalog, db, discovery, snapshot, song_grouping
 from shared import config, metadata, mv_filter, shutdown, youtube_api
-from shared.dates import months_since, to_kst_date, today_kst
+from shared.dates import to_kst_date, today_kst
 
 CHARTS_FILE = config.CHARTS_FILE
 
@@ -1534,7 +1534,6 @@ def compute_chart(
                 "release_year":    release_date.year,
                 "release_date":    release_date.strftime("%Y.%m.%d"),
                 "years_on_chart":  max(1, today_kst().year - release_date.year + 1),
-                "months_on_chart": months_since(release_date),
                 "url":             rep["url"],
             }
             view_sources = _group_view_sources(entry["members"], views_by_id)

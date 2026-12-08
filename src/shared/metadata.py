@@ -6,7 +6,6 @@ import threading
 from datetime import date
 
 from shared import shutdown
-from shared.dates import months_since
 from shared.ytdlp_throttle import YtdlpErrorKind, classify_ytdlp_error, run_ytdlp
 
 _lookup_state = threading.local()
@@ -39,7 +38,7 @@ def _error_reason(e: subprocess.CalledProcessError) -> str:
 
 
 def fetch_metadata(url):
-    """Return view count, duration, release date/year, and months-on-chart from a YouTube URL."""
+    """Return view count, duration, and release date/year from a YouTube URL."""
     result = run_ytdlp("--dump-json", "--no-playlist", url)
     data = json.loads(result.stdout)
 
@@ -54,7 +53,6 @@ def fetch_metadata(url):
 
     # Count the release year itself as year 1 on chart
     years_on_chart = max(1, date.today().year - release_year + 1)
-    months_on_chart = months_since(release_date)
 
     return {
         "title": data.get("title") or "",
@@ -65,7 +63,6 @@ def fetch_metadata(url):
         "release_date": release_date.strftime("%Y.%m.%d"),
         "published_at": f"{release_date.isoformat()}T00:00:00Z",
         "years_on_chart": years_on_chart,
-        "months_on_chart": months_on_chart,
         # Same shape as the API backend's _meta_from_item - see its
         # docstring for why this rides along rather than costing a
         # separate fetch, and why it's never used to decide a match itself.

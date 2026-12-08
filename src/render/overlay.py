@@ -639,7 +639,8 @@ def _draw_arc_band(img, cx, cy, r_out, r_in, start_deg, end_deg, fill_rgba):
 
 
 def _parse_rank_change(rank_change):
-    head = rank_change[0]
+    """Map a rank-change label to a mark; anything without an up or down arrow is the flat steady bar."""
+    head = (rank_change or "")[:1]
     if head == "↑":
         return "up", rank_change[1:].strip()
     if head == "↓":
@@ -1836,16 +1837,14 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     move_col_x0 = 0
     div1_x = None
     div2_x = None
-    rc_img = None
     if ranked:
         rank_font = _font(fb, r["fontsize"])
         rank_text = f"{rank}"
         rank_w = _measure(tmp_draw, rank_font, rank_text)[2]
         rc = style["rank_change"]
         max_rank_w, move_col_w = _fixed_rank_panel_metrics(tmp_draw, fb, r, rc, d)
-        if rank_change:
-            rc_dir, rc_amount = _parse_rank_change(rank_change)
-            rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
+        rc_dir, rc_amount = _parse_rank_change(rank_change)
+        rc_img = _render_rank_change_mark(fb, rc, rc_dir, rc_amount)
 
         d_w = int(d["width"])
         pad_rank = 28
@@ -1965,16 +1964,15 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
             ImageDraw.Draw(rank_layer), rank_x, rank_center_y,
             rank_text, rank_font, _rgba(r["color"]), ref_text="0",
         )
-        if rc_img is not None:
-            lane_left = div1_x + int(d["width"])
-            lane_w = div2_x - lane_left
-            if rc_img.width <= move_col_w:
-                rc_x = int(round(move_col_x0 + (move_col_w - rc_img.width) / 2.0))
-            else:
-                rc_x = int(round(lane_left + max(2.0, (lane_w - rc_img.width) / 2.0)))
-                rc_x = min(rc_x, int(round(div2_x - 2 - rc_img.width)))
-            rc_y = int(round(rank_center_y - rc_img.height / 2.0))
-            rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
+        lane_left = div1_x + int(d["width"])
+        lane_w = div2_x - lane_left
+        if rc_img.width <= move_col_w:
+            rc_x = int(round(move_col_x0 + (move_col_w - rc_img.width) / 2.0))
+        else:
+            rc_x = int(round(lane_left + max(2.0, (lane_w - rc_img.width) / 2.0)))
+            rc_x = min(rc_x, int(round(div2_x - 2 - rc_img.width)))
+        rc_y = int(round(rank_center_y - rc_img.height / 2.0))
+        rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
     # ── Row 1 layer: title + "by" + artist ──────────────────────────────────
     row1_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
@@ -2145,6 +2143,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "bar_cfg": bar,
         "base_plane": base_plane,
         "content_plane": content_plane,
+        "movement_lane": (div1_x + int(d["width"]), div2_x) if ranked else None,
     }
 
 

@@ -260,7 +260,7 @@ class SearchTest(unittest.TestCase):
                                return_value=self._client([_video("aaaaaaaaaaa")])):
             song = youtube_api.search_kpop("kpop", filter_mv=False)[0]
         for field in ["id", "title", "uploader", "views", "upload_date", "duration",
-                      "release_year", "release_date", "years_on_chart", "months_on_chart",
+                      "release_year", "release_date", "years_on_chart",
                       "url", "contains_synthetic_media", "description"]:
             self.assertIn(field, song)
 

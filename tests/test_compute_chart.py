@@ -175,7 +175,7 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(
             set(entry),
             {"id", "title", "uploader", "views", "upload_date", "duration",
-             "release_year", "release_date", "years_on_chart", "months_on_chart",
+             "release_year", "release_date", "years_on_chart",
              "url", "view_sources"},
         )
         self.assertEqual(entry["view_sources"], [("MV", 100)])

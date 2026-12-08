@@ -9,7 +9,9 @@ from pathlib import Path
 
 from . import context  # noqa: F401  puts src/ on sys.path
 
-from render.chart_state import determine_badges, load_history, pre_fetch_all, save_run_state, songs_from_search
+from render.chart_state import (
+    FIELDNAMES, determine_badges, load_history, pre_fetch_all, save_run_state, songs_from_search,
+)
 
 
 def _song(url, views, last_rank="", last_views="", title="Song", artist="Artist"):
@@ -29,7 +31,6 @@ def _song(url, views, last_rank="", last_views="", title="Song", artist="Artist"
             "views": views,
             "release_date": "2024.01.01",
             "years_on_chart": 2,
-            "months_on_chart": 18,
             "release_year": 2024,
         },
     }
@@ -164,6 +165,97 @@ class PreserveOrderAndUnrankedTest(unittest.TestCase):
             self.assertEqual(by_url["u_dropped"]["rank"], "")
             self.assertEqual(by_url["u_dropped"]["last_rank"], "")
             self.assertEqual(by_url["u_dropped"]["last_views"], "500")
+
+
+class MonthsOnChartTest(unittest.TestCase):
+    """MONTHS ON CHARTS counts this chart's published episodes per song."""
+
+    def _episode(self, songs, csv_path, **save_kwargs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            ranked = determine_badges(pre_fetch_all(songs, lambda urls: {}, preserve_order=True))
+        save_run_state(ranked, csv_path, **save_kwargs)
+        return {s["url"]: s for s in ranked}
+
+    def _chart_songs(self, csv_path, *keys, debut=False):
+        history = load_history(csv_path, debut=debut)
+        results = [
+            {
+                "title": key, "uploader": "Artist", "url": key, "views": 1000 - i,
+                "release_year": 2012, "release_date": "2012.07.15", "years_on_chart": 15,
+            }
+            for i, key in enumerate(keys)
+        ]
+        return songs_from_search(results, history)
+
+    def _rows(self, csv_path):
+        with open(csv_path, newline="", encoding="utf-8") as f:
+            return {r["url"]: r for r in csv.DictReader(f)}
+
+    def test_counts_episodes_never_release_age(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+
+            debut = self._episode(self._chart_songs(csv_path, "u_a", "u_b", "u_c"), csv_path)
+            self.assertEqual([s["_months_on_chart"] for s in debut.values()], [1, 1, 1])
+            self.assertEqual({r["months_on_chart"] for r in self._rows(csv_path).values()}, {"1"})
+
+            second = self._episode(self._chart_songs(csv_path, "u_a", "u_new"), csv_path)
+            self.assertEqual(second["u_a"]["_months_on_chart"], 2)
+            self.assertEqual(second["u_new"]["_months_on_chart"], 1)
+            rows = self._rows(csv_path)
+            self.assertEqual(rows["u_b"]["rank"], "")
+            self.assertEqual(rows["u_b"]["months_on_chart"], "1")
+
+            third = self._episode(self._chart_songs(csv_path, "u_a", "u_b", "u_new"), csv_path)
+            self.assertEqual(third["u_a"]["_months_on_chart"], 3)
+            self.assertEqual(third["u_b"]["_months_on_chart"], 2)
+            self.assertEqual(third["u_b"]["_entry_type"], "re_entry")
+            self.assertEqual(third["u_new"]["_months_on_chart"], 2)
+            self.assertEqual(self._rows(csv_path)["u_c"]["months_on_chart"], "1")
+
+    def test_debut_ignores_a_stale_count_and_saves_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+                writer.writeheader()
+                writer.writerow({"url": "u_a", "title": "A", "artist": "Artist", "rank": "1",
+                                 "last_rank": "1", "last_views": "900", "peak": "1", "months_on_chart": "24"})
+
+            self.assertEqual(load_history(csv_path, debut=True)["u_a"]["months_on_chart"], "")
+            debut = self._episode(self._chart_songs(csv_path, "u_a", debut=True), csv_path, debut=True)
+            self.assertEqual(debut["u_a"]["_months_on_chart"], 1)
+            self.assertEqual(self._rows(csv_path)["u_a"]["months_on_chart"], "1")
+
+            second = self._episode(self._chart_songs(csv_path, "u_a"), csv_path)
+            self.assertEqual(second["u_a"]["_months_on_chart"], 2)
+
+    def test_csv_without_the_column_gains_it_and_counts_its_episode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            legacy = [f for f in FIELDNAMES if f != "months_on_chart"]
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=legacy)
+                writer.writeheader()
+                writer.writerow({"url": "u_a", "title": "A", "artist": "Artist", "rank": "1",
+                                 "last_rank": "1", "last_views": "900", "peak": "1"})
+
+            second = self._episode(self._chart_songs(csv_path, "u_a", "u_new"), csv_path)
+            self.assertEqual(second["u_a"]["_months_on_chart"], 2)
+            self.assertEqual(second["u_new"]["_months_on_chart"], 1)
+            rows = self._rows(csv_path)
+            self.assertEqual((rows["u_a"]["months_on_chart"], rows["u_new"]["months_on_chart"]), ("2", "1"))
+
+            third = self._episode(self._chart_songs(csv_path, "u_a"), csv_path)
+            self.assertEqual(third["u_a"]["_months_on_chart"], 3)
+
+    def test_unranked_chart_saves_no_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "unranked.csv"
+            with contextlib.redirect_stdout(io.StringIO()):
+                songs = pre_fetch_all([_song("u_a", 50_000)], lambda urls: {}, preserve_order=True, ranked=False)
+            save_run_state(songs, csv_path, ranked=False)
+            self.assertEqual(self._rows(csv_path)["u_a"]["months_on_chart"], "")
 
 
 class SaveRunStateClipWindowTest(unittest.TestCase):
@@ -349,7 +441,6 @@ class NewEntryWithHistoryTest(unittest.TestCase):
             "release_year": 2024,
             "release_date": "2024.01.01",
             "years_on_chart": 2,
-            "months_on_chart": 18,
         }
 
     def test_new_song_replacing_bottom_of_same_size_chart_keeps_new_entry(self):

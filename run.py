@@ -48,6 +48,7 @@ Usage:
   python run.py thumbnail --chart kpop_new_week                       # build a 1280x720 YouTube thumbnail from a chart CSV
   python run.py upload video.mp4 --title "..."                        # upload an MP4 to YouTube
   python run.py upload video.mp4 --title "..." --thumbnail thumb.jpg  # upload an MP4 and custom thumbnail to YouTube
+  python run.py upload video.mp4 --title "..." --no-thumbnail         # upload an MP4 without the thumbnail found beside it
   python run.py upload video.mp4 --title "..." --tracklist-csv ... --dry-run  # preview validated metadata and chapters
 
 Only `sync`, `pull`, and `push` reach the data repo; every other command
@@ -197,6 +198,9 @@ def main():
     chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
     chart.add_argument("--date", metavar="YYYY-MM-DD",
                        help="Target calendar date for date-scoped and window-bounded charts")
+    chart.add_argument("--debut", action="store_true",
+                       help="Render the first episode: no movement, view gains, or badges, each peak is its rank, "
+                            "and each song has 1 month on charts")
 
     for render in (csv, search, chart):
         render.add_argument("--limit", type=int, help="Max songs to process")
@@ -343,7 +347,12 @@ def main():
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
                         help="YouTube privacy status (default: unlisted)")
     upload.add_argument("--publish-at", metavar="ISO8601", help="Publish time in ISO 8601 with a time zone")
-    upload.add_argument("--thumbnail", metavar="PATH", help="Custom thumbnail image (.jpg, .jpeg, or .png, <= 2 MB)")
+    thumbnail_choice = upload.add_mutually_exclusive_group()
+    thumbnail_choice.add_argument("--thumbnail", metavar="PATH",
+                                  help="Custom thumbnail image (.jpg, .jpeg, or .png, <= 2 MB). "
+                                       "Default: the thumbnail beside a landscape video")
+    thumbnail_choice.add_argument("--no-thumbnail", action="store_true",
+                                  help="Upload without a custom thumbnail")
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
     upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
 
@@ -409,6 +418,7 @@ def main():
                 privacy=args.privacy,
                 publish_at=args.publish_at,
                 thumbnail_path=args.thumbnail,
+                auto_thumbnail=not args.no_thumbnail,
                 dry_run=args.dry_run,
                 client_secret_path=args.client_secret,
             )
@@ -744,6 +754,7 @@ def main():
                 target_date=target_date,
                 allow_incomplete_date=args.allow_incomplete_date,
                 release_year=args.year,
+                debut=args.debut,
                 **render_overrides,
             )
         except ValueError as e:

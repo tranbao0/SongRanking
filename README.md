@@ -80,6 +80,7 @@ python run.py chart --name kpop_alltime             # compute and render a chart
 python run.py chart --name kpop_alltime --limit 20  # cap the chart at 20 songs
 python run.py chart --name kpop_released_today --date 2026-12-06  # render a date-scoped Short
 python run.py chart --name kpop_new_week --no-bookends            # skip intro and outro bookends
+python run.py chart --name kpop_alltime --debut                   # render the first episode without movement, view gains, or badges, with 1 month on charts per song
 ```
 
 A `sync` without `--genre` updates every genre already in the registry, or all supported genres when the registry is empty.
@@ -92,7 +93,7 @@ python run.py thumbnail --chart kpop_new_week
 python run.py thumbnail --chart kpop_new_week --date 2026-12-06 --no-remote
 
 python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "Top K-Pop Songs" --tracklist-csv data/charts/kpop_alltime.csv --chart-name kpop_alltime --dry-run
-python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "Top K-Pop Songs" --tracklist-csv data/charts/kpop_alltime.csv --chart-name kpop_alltime --thumbnail assets/clips/kpop_alltime/thumbnail.jpg --privacy unlisted
+python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "Top K-Pop Songs" --tracklist-csv data/charts/kpop_alltime.csv --chart-name kpop_alltime --privacy unlisted
 ```
 
 ### CSV and search workflows
@@ -232,6 +233,8 @@ For self-service read-only access to a shared registry, see [tools/demo-access](
 `python run.py thumbnail --chart <name>` renders a 1280x720 JPEG thumbnail featuring the chart's top song, preferring a sharp centered frame from the cached chorus clip and falling back to the official YouTube thumbnail (pass `--no-remote` to stay local).
 
 `python run.py upload` uploads rendered videos directly from your computer to the YouTube Data API v3 using the `https://www.googleapis.com/auth/youtube.upload` scope.
+
+For a landscape video, `python run.py upload` attaches the first thumbnail it finds beside the video: `thumbnail.jpg`, `<video name>-thumb.jpg`, or `<video name>-thumb.png`. Vertical Shorts upload without a custom thumbnail. Use `--thumbnail PATH` to choose a different image. Use `--no-thumbnail` to upload without a custom thumbnail.
 
 1. Create an OAuth 2.0 Desktop App client in Google Cloud Console with the YouTube Data API v3 enabled and download `client_secret.json`.
 2. Save `client_secret.json` in `~/.config/SongRanking/` (or the directory set in `SONGRANKING_CONFIG_DIR`), or pass `--client-secret PATH`.

@@ -1374,7 +1374,7 @@ class RunCliUploadTest(unittest.TestCase):
             ("clean", [], ["--limit", "4"], "run.run_pipeline"),
             ("sync", ["--genre", "kpop", "--genre", "jpop", "--no-ai", "--skip-audit",
                       "--published-after", "2026-11-15"], ["--offline"], "registry.db.pull_to_local"),
-            ("chart", ["--name", "kpop_alltime", *workers], ["--offline"], "run.run_pipeline"),
+            ("chart", ["--name", "kpop_alltime", "--debut", *workers], ["--offline"], "run.run_pipeline"),
             ("decouple", ["--genre", "kpop", "--yes"], ["--prompt", "test"], "registry.decouple.decouple"),
             ("regroup", ["--genre", "kpop", "--ai"], ["--yes"], "registry.regroup.regroup_all"),
             ("merge-versions", ["--genre", "kpop", "--yes"], ["--no-ai"], "registry.merge_versions.merge_versions"),
@@ -1407,6 +1407,8 @@ class RunCliUploadTest(unittest.TestCase):
                 dispatch.assert_called_once()
                 if command == "upload":
                     self.assertEqual(dispatch.call_args.kwargs["client_secret_path"], Path("credentials.json"))
+                if command == "chart":
+                    self.assertTrue(dispatch.call_args.kwargs["debut"])
                 dispatch.reset_mock()
                 version_check.reset_mock()
 

@@ -557,10 +557,10 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
 
             fake_meta = {
                 f"https://www.youtube.com/watch?v={vid1}": {
-                    "views": 500000, "release_date": "2026.12.05", "release_year": "2026", "months_on_chart": 1,
+                    "views": 500000, "release_date": "2026.12.05", "release_year": "2026",
                 },
                 f"https://www.youtube.com/watch?v={vid2}": {
-                    "views": 250000, "release_date": "2026.12.04", "release_year": "2026", "months_on_chart": 1,
+                    "views": 250000, "release_date": "2026.12.04", "release_year": "2026",
                 },
             }
 

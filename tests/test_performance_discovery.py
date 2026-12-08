@@ -148,7 +148,7 @@ def _meta(
     return {
         "title": title, "channel_id": channel_id, "views": views, "duration": duration,
         "release_year": 2025, "release_date": "2025.10.01", "published_at": published_at,
-        "years_on_chart": 2, "months_on_chart": 14, "tags": tags or [],
+        "years_on_chart": 2, "tags": tags or [],
         "description": description, "contains_synthetic_media": synthetic,
     }
 
