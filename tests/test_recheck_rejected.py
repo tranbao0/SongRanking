@@ -1,0 +1,177 @@
+"""
+Re-evaluation of cached rejected_videos against the current filter and
+grouping rules: attach-only, deterministic, and stamped per channel so a
+rules change re-opens every cached rejection exactly once.
+"""
+
+import io
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from .context import add_channel, add_video, make_db
+
+from registry import catalog, db, discovery, song_grouping
+from shared import metadata
+
+_META_OK = {
+    "views": 3_000_000,
+    "duration": 210,
+    "release_date": "2025.10.24",
+    "tags": [],
+    "description": "",
+    "contains_synthetic_media": False,
+}
+
+
+def _url(video_id):
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+class RecheckRejectedPassTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        self.enterContext(mock.patch.object(db, "get_connection", return_value=self.conn))
+        self.enterContext(mock.patch.object(discovery, "attach_only_channel_ids", return_value={"UC_kbs"}))
+        self.enterContext(
+            mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run"))
+        )
+
+        add_channel(self.conn, "UC_hwasa", "kpop", "HWASA", "wikidata")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS Kpop", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_kbs'"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_hwasa', 'HWASA - ''Good Goodbye'' MV', '2026-01-01')"
+        )
+        add_video(self.conn, "gg_mv", "UC_hwasa", title="HWASA - 'Good Goodbye' MV", song_id=1)
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00', ?)",
+            [
+                ("kbs_stage", "UC_kbs", "HWASA - Good Goodbye [Music Bank] | KBS WORLD TV 251024", "grouping"),
+                ("kbs_legacy", "UC_kbs", "HWASA - Good Goodbye [Music Bank] | KBS WORLD TV 251017", None),
+                ("kbs_short", "UC_kbs", "HWASA - Good Goodbye [Music Bank] | KBS WORLD TV 251031", "metadata"),
+                ("kbs_nosong", "UC_kbs", "HWASA - Maria [Music Bank] | KBS WORLD TV 200710", "grouping"),
+                ("kbs_fancam", "UC_kbs", "[FanCam] HWASA - Good Goodbye | KBS WORLD TV 251024", "title"),
+                ("hw_teaser", "UC_hwasa", "HWASA - 'Good Goodbye' Teaser", None),
+            ],
+        )
+        self.conn.commit()
+        self.fetched: list[str] = []
+
+    def _fetch(self, urls, **kwargs):
+        self.fetched.extend(urls)
+        return {
+            url: {**_META_OK, "duration": 30} if url == _url("kbs_short") else dict(_META_OK)
+            for url in urls
+        }
+
+    def _state(self):
+        return {
+            table: [tuple(r) for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+            for table in ("channels", "songs", "videos", "rejected_videos", "view_snapshots")
+        }
+
+    def _run(self, **kwargs):
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=self._fetch), \
+             redirect_stdout(io.StringIO()):
+            return catalog.recheck_rejected_videos("kpop", **kwargs)
+
+    def test_dry_run_reports_outcomes_and_writes_nothing(self):
+        before = self._state()
+        summary = self._run(dry_run=True)
+
+        self.assertEqual(self._state(), before)
+        self.assertEqual(summary["rescued"], 2)
+        self.assertEqual(
+            {item["video_id"] for item in summary["attached"]}, {"kbs_stage", "kbs_legacy"}
+        )
+        self.assertTrue(all(item["song_id"] == 1 for item in summary["attached"]))
+        self.assertEqual(summary["by_reason"]["grouping"], {"attach": 1, "no_match": 1})
+        self.assertEqual(summary["by_reason"]["metadata"], {"invalid": 1})
+        self.assertEqual(summary["by_reason"]["title"], {"blocked": 1})
+        self.assertEqual(summary["by_reason"]["none"], {"attach": 1, "blocked": 1})
+        self.assertEqual(summary["by_channel"]["KBS Kpop"]["attach"], 2)
+
+    def test_metadata_is_fetched_only_for_uploads_that_match_an_existing_song(self):
+        self._run(dry_run=True)
+        self.assertEqual(set(self.fetched), {_url("kbs_stage"), _url("kbs_legacy"), _url("kbs_short")})
+
+    def test_pass_attaches_matches_and_never_mints_or_touches_rows_that_stay_rejected(self):
+        before_rejected = {
+            r["video_id"]: tuple(r) for r in self.conn.execute("SELECT * FROM rejected_videos")
+        }
+        summary = self._run()
+
+        self.assertEqual(summary["rescued"], 2)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+        videos = {r["video_id"]: r for r in self.conn.execute("SELECT * FROM videos")}
+        for vid in ("kbs_stage", "kbs_legacy"):
+            self.assertEqual(videos[vid]["song_id"], 1)
+            self.assertEqual(videos[vid]["video_kind"], "stage")
+        for vid in ("kbs_short", "kbs_nosong", "kbs_fancam", "hw_teaser"):
+            self.assertNotIn(vid, videos)
+        after_rejected = {
+            r["video_id"]: tuple(r) for r in self.conn.execute("SELECT * FROM rejected_videos")
+        }
+        self.assertEqual(set(after_rejected), set(before_rejected) - {"kbs_stage", "kbs_legacy"})
+        for vid, row in after_rejected.items():
+            self.assertEqual(row, before_rejected[vid])
+        snaps = dict(self.conn.execute("SELECT video_id, views FROM view_snapshots"))
+        self.assertEqual(snaps, {"kbs_stage": 3_000_000, "kbs_legacy": 3_000_000})
+
+    def test_stale_pass_runs_once_per_rules_digest(self):
+        self._run(stale_only=True)
+        digests = dict(self.conn.execute("SELECT channel_id, rejected_rules_digest FROM channels"))
+        self.assertTrue(digests["UC_kbs"])
+        self.assertTrue(digests["UC_hwasa"])
+        self.assertNotEqual(digests["UC_kbs"], digests["UC_hwasa"])
+
+        self.fetched.clear()
+        repeat = self._run(stale_only=True)
+        self.assertEqual(repeat["channels_checked"], 0)
+        self.assertEqual(self.fetched, [])
+
+        with mock.patch.object(catalog, "_reject_rules_source_digest", return_value="changed rules"):
+            changed = self._run(stale_only=True)
+        self.assertEqual(changed["channels_checked"], 2)
+
+    def test_dry_run_does_not_stamp_digest(self):
+        self._run(stale_only=True, dry_run=True)
+        digests = [r[0] for r in self.conn.execute("SELECT rejected_rules_digest FROM channels")]
+        self.assertEqual(digests, [None, None])
+
+    def test_incomplete_metadata_lookup_leaves_channel_stale(self):
+        with mock.patch.object(catalog, "batch_fetch_metadata", return_value={}), \
+             mock.patch.object(metadata, "get_last_lookup_errors", return_value=["quota"]), \
+             redirect_stdout(io.StringIO()):
+            summary = catalog.recheck_rejected_videos("kpop", stale_only=True)
+
+        self.assertEqual(summary["rescued"], 0)
+        self.assertEqual(summary["by_reason"]["grouping"], {"unresolved": 1, "no_match": 1})
+        digests = dict(self.conn.execute("SELECT channel_id, rejected_rules_digest FROM channels"))
+        self.assertIsNone(digests["UC_kbs"])
+        self.assertTrue(digests["UC_hwasa"])
+
+
+class RulesDigestTest(unittest.TestCase):
+    def test_source_digest_ignores_line_endings(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lf = Path(tmp) / "lf.py"
+            crlf = Path(tmp) / "crlf.py"
+            lf.write_bytes(b"A = 1\nB = 2\n")
+            crlf.write_bytes(b"A = 1\r\nB = 2\r\n")
+            self.assertEqual(catalog._files_digest([lf]), catalog._files_digest([crlf]))
+            crlf.write_bytes(b"A = 1\r\nB = 3\r\n")
+            self.assertNotEqual(catalog._files_digest([lf]), catalog._files_digest([crlf]))
+
+
+if __name__ == "__main__":
+    unittest.main()

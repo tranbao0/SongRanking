@@ -1312,7 +1312,7 @@ class QuotaSafeInnerTubeAndGlobalDedupTest(unittest.TestCase):
         with mock.patch.object(
             catalog, "batch_fetch_metadata", side_effect=AssertionError("recheck must not rescue rejected non-songs")
         ):
-            summary = catalog.recheck_rejected_videos("kpop", channel_ids=["UC_regular"], use_ai=False)
+            summary = catalog.recheck_rejected_videos("kpop", channel_ids=["UC_regular"])
         self.assertEqual(summary["candidates"], 0)
         self.assertEqual(summary["rescued"], 0)
 

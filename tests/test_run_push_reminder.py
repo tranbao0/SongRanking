@@ -211,6 +211,10 @@ class SyncCliFlagsTest(unittest.TestCase):
              mock.patch.object(db, "push_from_local"), \
              mock.patch.object(discovery, "sync_channels", return_value={"kpop": 1}), \
              mock.patch("registry.catalog.sync_videos", return_value=2) as sync_videos, \
+             mock.patch(
+                 "registry.catalog.recheck_rejected_videos",
+                 return_value={"channels_checked": 0, "rescued": 0},
+             ) as recheck, \
              mock.patch("registry.snapshot.take_snapshot", return_value=2), \
              mock.patch("registry.grouping_audit.snapshot_before_sync") as snap_audit, \
              mock.patch("registry.grouping_audit.audit_after_sync") as run_audit, \
@@ -222,6 +226,7 @@ class SyncCliFlagsTest(unittest.TestCase):
             published_after="2026-11-15",
             use_ai=False,
         )
+        recheck.assert_called_once_with("kpop", stale_only=True)
         snap_audit.assert_not_called()
         run_audit.assert_not_called()
         self.assertIn("disabled via --no-ai", out.getvalue())

@@ -27,6 +27,7 @@
   display_name: KBS WORLD TV
   shared: true
   require_confirmed_artist: true
+  attach_only: true
 - channel_id: UCy3LUnp2XlCR4DSZm7gA75w
   display_name: BBGIRLS
 - channel_id: UCowiwt93gqGlNG4k5VDxO-w
@@ -97,6 +98,46 @@
   attach_only: true
 - channel_id: UCTQVIXvcHrR9jYoJ6qaBAow
   display_name: M2
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCK1sVuXaDvJeNwl9noN5nOA
+  display_name: KBS Entertain
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCmjNKt6kITwaZTqvWuaSPLg
+  display_name: SBS Entertainment
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCoRXPcv8XK5fAplLbk9PTww
+  display_name: THE K-POP
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCiBr0bK06imaMbLc8sAEz0A
+  display_name: MBCentertainment
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UC70u2e8gK14R7QfFs7ehNDw
+  display_name: MBC WORLD
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCPde4guD9yFBRzkxk2PatoA
+  display_name: ALL THE K-POP
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UC_6zPf4uuteHFFctnQtEaXQ
+  display_name: ARIRANG K-POP
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCkt5auxw8j76wvEuH4u-JJg
+  display_name: 1theK Live
   shared: true
   require_confirmed_artist: true
   attach_only: true

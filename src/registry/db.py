@@ -157,6 +157,9 @@ _MIGRATIONS = [
     _ADD_ACT_TYPE_COLUMN,
     "ALTER TABLE videos ADD COLUMN video_kind TEXT",
     "ALTER TABLE rejected_videos ADD COLUMN reason TEXT",
+    # Digest of the filter and grouping rules this channel's rejected
+    # uploads were last re-checked against (see catalog.recheck_rejected_videos).
+    "ALTER TABLE channels ADD COLUMN rejected_rules_digest TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every

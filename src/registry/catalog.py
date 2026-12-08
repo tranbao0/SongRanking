@@ -38,11 +38,12 @@ import hashlib
 import json
 import re
 from datetime import date, datetime
+from pathlib import Path
 
 import requests
 
 from registry import db, discovery, song_grouping
-from shared import api_budget, metadata, shutdown, youtube_api
+from shared import api_budget, metadata, mv_filter, shutdown, text_norm, youtube_api
 from shared.mv_filter import (
     MAX_DURATION,
     MIN_DURATION,
@@ -807,11 +808,15 @@ def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rej
     return len(rows), sum(row["song_id"] is None for row in rows), len(rejected_uploads)
 
 
+def _video_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
 def _new_video(video_id: str, title: str, published_at: str, today: str, tags, attach_only: bool = False) -> dict:
     entry = {
         "video_id":      video_id,
         "title":         title,
-        "url":           f"https://www.youtube.com/watch?v={video_id}",
+        "url":           _video_url(video_id),
         "published_at":  published_at,
         "discovered_at": today,
         "tags":          json.dumps(tags),
@@ -1574,30 +1579,88 @@ def sync_videos(
         conn.close()
 
 
+_REJECT_RULE_SOURCES = (
+    Path(mv_filter.__file__),
+    Path(song_grouping.__file__),
+    Path(text_norm.__file__),
+)
+
+
+def _files_digest(paths) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        content = Path(path).read_bytes().replace(b"\r\n", b"\n")
+        digest.update(f"{len(content)}:".encode("ascii"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def _reject_rules_source_digest(genre: str) -> str:
+    """Digest of the filter and grouping code plus the genre's channel files."""
+    channel_files = sorted(Path(discovery.CHANNELS_DIR).glob(f"{genre}_*.yaml"))
+    return _files_digest([*_REJECT_RULE_SOURCES, *channel_files])
+
+
+def _channel_rules_digest(rules_digest: str, row, attach_only: bool) -> str:
+    flags = f"{int(attach_only)}{int(row['is_shared'])}{int(row['require_confirmed_artist'])}"
+    return hashlib.sha256(f"{rules_digest}:{flags}".encode("utf-8")).hexdigest()
+
+
+def _recheck_eligible(reason: str | None, title: str, channel_attach_only: bool) -> bool:
+    """
+    Title rejections always get another look. Grouping, metadata and
+    baseline-allowed legacy rejections only do when the upload is a
+    stage that can attach to a song that may exist now.
+    """
+    if reason == "title":
+        return True
+    if reason is None and not matches_base_allowed_types(title):
+        return True
+    return channel_attach_only or is_attach_only_stage(title)
+
+
 def recheck_rejected_videos(
     genre: str,
     *,
     channel_ids: list[str] | None = None,
-    use_ai: bool = False,
+    dry_run: bool = False,
+    stale_only: bool = False,
 ) -> dict:
     """
-    Re-evaluate title-rejected rows in rejected_videos against current mv_filter
-    rules, rescuing newly admitted uploads with today's snapshot and grouping.
-    Legacy rows without a recorded reason are rescued only when they failed the
-    baseline title rules and pass now. Attach-only stages rejected during
-    grouping stay eligible so they can attach once a matching song exists.
+    Re-evaluate cached rejected_videos rows against the current filter
+    and grouping rules. An upload is attached only to a song that already
+    exists: rows are matched to existing songs first, metadata is fetched
+    only for matches, and nothing creates a song or calls Gemini. Rows
+    that stay rejected are left untouched.
+
+    Each channel is stamped with a digest of the rules it was checked
+    against, once every lookup for it succeeded. `stale_only` checks only
+    channels whose stamp differs from the current rules. `dry_run` runs
+    the same pass and rolls every write back, stamps included.
     """
     conn = db.get_connection()
     today = date.today().isoformat()
-    summary = {"channels_checked": 0, "candidates": 0, "rescued": 0}
+    summary = {
+        "channels_checked": 0, "rows_checked": 0, "candidates": 0, "rescued": 0,
+        "by_reason": {}, "by_channel": {}, "attached": [],
+    }
+
+    def count(reason, channel_name, outcome, n=1):
+        if not n:
+            return
+        for bucket in (
+            summary["by_reason"].setdefault(reason or "none", {}),
+            summary["by_channel"].setdefault(channel_name, {}),
+        ):
+            bucket[outcome] = bucket.get(outcome, 0) + n
+
     try:
         query = (
-            "SELECT DISTINCT c.channel_id, c.genre, c.display_name, c.source, "
-            "c.is_shared, c.require_confirmed_artist "
+            "SELECT c.channel_id, c.genre, c.display_name, c.source, c.is_shared, "
+            "c.require_confirmed_artist, c.rejected_rules_digest "
             "FROM channels c "
-            "JOIN rejected_videos r ON r.channel_id = c.channel_id "
-            "WHERE c.genre = ? AND c.source NOT IN ('manual_video', ?)"
-            "  AND (r.reason IN ('title', 'grouping') OR r.reason IS NULL)"
+            "WHERE c.genre = ? AND c.source NOT IN ('manual_video', ?) "
+            "  AND EXISTS (SELECT 1 FROM rejected_videos r WHERE r.channel_id = c.channel_id)"
         )
         params: list = [genre, discovery.PERFORMANCE_SOURCE]
         if channel_ids:
@@ -1607,13 +1670,16 @@ def recheck_rejected_videos(
         query += " ORDER BY c.is_shared, c.channel_id"
         rows = conn.execute(query, params).fetchall()
 
+        rules_digest = _reject_rules_source_digest(genre)
+        attach_only_channels = discovery.attach_only_channel_ids(genre)
         artist_patterns, channels_by_genre = _confirmed_artists(conn)
         genre_artist_index = song_grouping.build_artist_index(artist_patterns.get(genre, ()))
         excluded_index = _excluded_artist_index(genre)
         no_artist_index = song_grouping.build_artist_index([])
         artist_channels = channels_by_genre.get(genre, {})
 
-        attach_only_channels = discovery.attach_only_channel_ids(genre)
+        if dry_run:
+            conn.execute("SAVEPOINT recheck_dry_run")
         for row in rows:
             if shutdown.requested():
                 break
@@ -1622,52 +1688,78 @@ def recheck_rejected_videos(
             channel_attach_only = discovery.is_attach_only_channel(
                 genre, channel_id, row["source"], attach_only_ids=attach_only_channels,
             )
+            channel_digest = _channel_rules_digest(rules_digest, row, channel_attach_only)
+            if stale_only and row["rejected_rules_digest"] == channel_digest:
+                continue
             summary["channels_checked"] += 1
 
-            rejected_rows = conn.execute(
+            eligible = []
+            for r in conn.execute(
                 """
                 SELECT r.video_id, r.title, r.reason
                 FROM rejected_videos r
                 WHERE r.channel_id = ?
-                  AND (r.reason IN ('title', 'grouping') OR r.reason IS NULL)
                   AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.video_id = r.video_id)
                 ORDER BY r.video_id
                 """,
                 (channel_id,),
-            ).fetchall()
-
-            eligible = []
-            for r in rejected_rows:
+            ):
                 title = normalize_text(r["title"])
-                if r["reason"] is None and matches_base_allowed_types(title):
-                    continue
-                if r["reason"] == "grouping" and not (channel_attach_only or is_attach_only_stage(title)):
-                    continue
-                eligible.append({"video_id": r["video_id"], "title": title})
+                if _recheck_eligible(r["reason"], title, channel_attach_only):
+                    eligible.append({"video_id": r["video_id"], "title": title, "reason": r["reason"]})
+            summary["rows_checked"] += len(eligible)
 
             shared_index = genre_artist_index if row["is_shared"] else no_artist_index
             candidates, _ = _prefilter_uploads(
                 row, eligible, shared_index, excluded_index, attach_only=channel_attach_only,
             )
-            if not candidates:
-                continue
             summary["candidates"] += len(candidates)
+            candidate_ids = {c["video_id"] for c in candidates}
+            for upload in eligible:
+                if upload["video_id"] not in candidate_ids:
+                    count(upload["reason"], channel_name, "blocked")
 
-            url_by_id = {
-                c["video_id"]: f"https://www.youtube.com/watch?v={c['video_id']}"
+            def attach_map(uploads):
+                if not uploads:
+                    return {}
+                batches, _, primary = _grouping_context(
+                    conn, row, uploads, genre_artist_index, artist_channels,
+                    _existing_videos(conn, channel_id),
+                )
+                song_map: dict[str, int] = {}
+                for batch, existing in batches:
+                    song_map.update(song_grouping.group_channel_videos(
+                        conn, channel_id, existing, batch,
+                        artist_patterns=shared_index, artist_home_channels=artist_channels,
+                        rejected_out=set(), primary_channel_id=primary, use_ai=False,
+                        attach_only=True,
+                    ))
+                return song_map
+
+            # Grouping never reads published_at, so a placeholder date
+            # lets every candidate be matched before any metadata is paid for.
+            matched_ids = set(attach_map([
+                _new_video(c["video_id"], c["title"], f"{today}T00:00:00Z", today, [], channel_attach_only)
                 for c in candidates
-            }
-            metadata.clear_last_lookup_errors()
-            fetched = batch_fetch_metadata(list(url_by_id.values()))
+            ]))
+            matched = [c for c in candidates if c["video_id"] in matched_ids]
+            for upload in candidates:
+                if upload["video_id"] not in matched_ids:
+                    count(upload["reason"], channel_name, "no_match")
+
+            fetched: dict[str, dict] = {}
+            lookup_complete = True
+            if matched:
+                metadata.clear_last_lookup_errors()
+                fetched = batch_fetch_metadata([_video_url(c["video_id"]) for c in matched])
+                lookup_complete = not metadata.get_last_lookup_errors() and not shutdown.requested()
 
             survivors = []
-            metadata_rejected = []
-            for cand in candidates:
-                url = url_by_id[cand["video_id"]]
-                meta = fetched.get(url)
+            for cand in matched:
+                meta = fetched.get(_video_url(cand["video_id"]))
                 if meta is None:
-                    continue
-                if not meta.get("contains_synthetic_media") and is_valid_mv(
+                    count(cand["reason"], channel_name, "unresolved")
+                elif not meta.get("contains_synthetic_media") and is_valid_mv(
                     cand["title"],
                     meta.get("duration", 0),
                     channel_name=channel_name,
@@ -1677,46 +1769,43 @@ def recheck_rejected_videos(
                 ):
                     survivors.append((cand, meta))
                 else:
-                    metadata_rejected.append({**cand, "reason": "metadata"})
+                    count(cand["reason"], channel_name, "invalid")
 
-            new_video_dicts = [
-                _new_video(
+            new_videos = {
+                cand["video_id"]: _new_video(
                     cand["video_id"], cand["title"], f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
                     today, meta.get("tags", []), channel_attach_only,
                 )
                 for cand, meta in survivors
-            ]
-            meta_by_id = {cand["video_id"]: meta for cand, meta in survivors}
+            }
+            song_map = attach_map(list(new_videos.values()))
+            for cand, meta in survivors:
+                vid = cand["video_id"]
+                song_id = song_map.get(vid)
+                if song_id is None:
+                    count(cand["reason"], channel_name, "no_match")
+                    continue
+                video = new_videos[vid]
+                _upsert_row(conn, {**video, "channel_id": channel_id, "song_id": song_id}, video.get("video_kind"))
+                db.record_snapshot(conn, vid, meta["views"], snapshot_date=today)
+                conn.execute("DELETE FROM rejected_videos WHERE video_id = ?", (vid,))
+                count(cand["reason"], channel_name, "attach")
+                summary["rescued"] += 1
+                summary["attached"].append({
+                    "video_id": vid, "song_id": song_id, "channel": channel_name,
+                    "title": cand["title"], "views": meta["views"], "reason": cand["reason"] or "none",
+                })
 
-            ai_rejected: set[str] = set()
-            song_map: dict[str, int] = {}
-            if new_video_dicts:
-                batches, _, primary = _grouping_context(
-                    conn, row, new_video_dicts, genre_artist_index, artist_channels,
-                    _existing_videos(conn, channel_id),
-                )
-                for batch, existing in batches:
-                    song_map.update(song_grouping.group_channel_videos(
-                        conn, channel_id, existing, batch,
-                        artist_patterns=shared_index, artist_home_channels=artist_channels,
-                        rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
-                        attach_only=channel_attach_only,
-                    ))
-
-            upserted, _, _ = _upsert_grouped_uploads(
-                conn, channel_id, new_video_dicts, song_map, ai_rejected, metadata_rejected,
-            )
-            rescued_ids = []
-            for video in new_video_dicts:
-                vid = video["video_id"]
-                if vid not in ai_rejected:
-                    db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
-                    rescued_ids.append((vid,))
-
-            if rescued_ids:
-                conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", rescued_ids)
-                summary["rescued"] += upserted
-            conn.commit()
+            if not dry_run:
+                if lookup_complete:
+                    conn.execute(
+                        "UPDATE channels SET rejected_rules_digest = ? WHERE channel_id = ?",
+                        (channel_digest, channel_id),
+                    )
+                conn.commit()
+        if dry_run:
+            conn.execute("ROLLBACK TO recheck_dry_run")
+            conn.execute("RELEASE recheck_dry_run")
         return summary
     finally:
         conn.close()

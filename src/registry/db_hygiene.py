@@ -131,6 +131,31 @@ def _blocked_grouped_uploads(conn):
     return uploads
 
 
+def _attach_only_songs(conn):
+    """Uploads of songs whose anchor and every upload are on attach-only channels."""
+    rows = conn.execute("""
+        SELECT v.video_id, v.channel_id, v.song_id, v.title, s.channel_id AS anchor,
+               anchor.genre, anchor.source AS anchor_source, host.source AS host_source
+        FROM songs s
+        JOIN channels anchor ON anchor.channel_id = s.channel_id
+        JOIN videos v ON v.song_id = s.song_id
+        LEFT JOIN channels host ON host.channel_id = v.channel_id
+        ORDER BY s.song_id, v.video_id
+    """)
+    is_attach_only = _attach_only_rule(conn)
+    uploads = []
+    for _, members in groupby(rows, key=lambda row: row["song_id"]):
+        members = list(members)
+        first = members[0]
+        if is_attach_only(first["genre"], first["anchor"], first["anchor_source"]) and all(
+            is_attach_only(first["genre"], m["channel_id"], m["host_source"]) for m in members
+        ):
+            uploads.extend(
+                {**dict(m), "title": normalize_text(m["title"]), "reason": "grouping"} for m in members
+            )
+    return uploads
+
+
 def _excise_blocked_grouped(conn, uploads, checked_at):
     if not uploads:
         return
@@ -218,7 +243,9 @@ def _anchor_updates(conn):
                 host_row = conn.execute(
                     "SELECT is_shared, source FROM channels WHERE channel_id = ?", (host,),
                 ).fetchone()
-                if is_shared_anchor:
+                if host_row and is_attach_only(genre, host, host_row["source"]):
+                    anchor = current
+                elif is_shared_anchor:
                     anchor = host if host_row and not host_row["is_shared"] else current
                 elif is_manual_video_anchor:
                     if any(video["video_channel_id"] == current for video in videos):
@@ -246,6 +273,8 @@ def _preview_cleanup(conn):
     removed_channels = _purge_excluded_channels(conn)
     blocked_grouped = _blocked_grouped_uploads(conn)
     _excise_blocked_grouped(conn, blocked_grouped, "preview")
+    attach_only_songs = _attach_only_songs(conn)
+    _excise_blocked_grouped(conn, attach_only_songs, "preview")
     anchors = _anchor_updates(conn)
     video_titles = _title_updates(conn, "videos", "video_id", "title")
     song_titles = _title_updates(conn, "songs", "song_id", "canonical_title")
@@ -258,7 +287,7 @@ def _preview_cleanup(conn):
     conn.execute("ROLLBACK TO channel_cleanup")
     conn.execute("RELEASE channel_cleanup")
     return (
-        changed_flags, removed_channels, blocked_grouped, anchors,
+        changed_flags, removed_channels, blocked_grouped, attach_only_songs, anchors,
         video_titles, song_titles, overlaps, legacy,
     )
 
@@ -275,7 +304,7 @@ def clean_db(assume_yes: bool = False) -> bool:
         db._apply_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         (
-            changed_flags, removed_channels, blocked_grouped, anchors,
+            changed_flags, removed_channels, blocked_grouped, attach_only_songs, anchors,
             video_titles, song_titles, overlaps, legacy,
         ) = _preview_cleanup(conn)
 
@@ -285,13 +314,16 @@ def clean_db(assume_yes: bool = False) -> bool:
             print(f"  Remove {removed_channels} excluded channel(s).")
         if blocked_grouped:
             print(f"  Remove {len(blocked_grouped)} blocked grouped upload(s).")
+        if attach_only_songs:
+            removed_songs = len({row["song_id"] for row in attach_only_songs})
+            print(f"  Remove {removed_songs} song(s) that only attach-only channels upload.")
         print(f"  Normalize titles for {len(video_titles)} video(s) and {len(song_titles)} song(s).")
         print(f"  Remove {len(overlaps)} rejected record(s) for grouped videos.")
         print(f"  Move {len(legacy)} legacy upload(s) to rejected videos.")
         print(f"  Re-anchor {len(anchors)} song(s) to the channel of their artist.")
         for row in legacy[:10]:
             print(f"    {row['title']}")
-        if not (changed_flags or removed_channels or blocked_grouped or video_titles or song_titles or overlaps or legacy or anchors):
+        if not (changed_flags or removed_channels or blocked_grouped or attach_only_songs or video_titles or song_titles or overlaps or legacy or anchors):
             conn.rollback()
             return False
         if not assume_yes and input("Apply these changes? [y/N] ").strip().lower() not in {"y", "yes"}:
@@ -310,6 +342,7 @@ def clean_db(assume_yes: bool = False) -> bool:
         discovery.apply_manual_shared_flags(conn)
         _purge_excluded_channels(conn)
         _excise_blocked_grouped(conn, blocked_grouped, now.isoformat())
+        _excise_blocked_grouped(conn, attach_only_songs, now.isoformat())
         conn.executemany("UPDATE songs SET channel_id = ? WHERE song_id = ?", anchors)
         conn.executemany("UPDATE videos SET title = ? WHERE video_id = ?", video_titles)
         conn.executemany("UPDATE songs SET canonical_title = ? WHERE song_id = ?", song_titles)
