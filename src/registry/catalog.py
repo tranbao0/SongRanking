@@ -111,11 +111,14 @@ def _channel_status(youtube, channel_id: str) -> tuple[str | None, int | None]:
     """
     response = youtube.channels().list(part="contentDetails,statistics", id=channel_id).execute()
     api_budget.record_youtube_units(1)
-    items = response.get("items", [])
-    if not items:
+    return _status_from_item((response.get("items") or [None])[0])
+
+
+def _status_from_item(item) -> tuple[str | None, int | None]:
+    if item is None:
         return None, None
-    playlist_id = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
-    count = items[0]["statistics"].get("videoCount")
+    playlist_id = item["contentDetails"]["relatedPlaylists"]["uploads"]
+    count = item["statistics"].get("videoCount")
     return playlist_id, (int(count) if count is not None else None)
 
 
@@ -154,13 +157,7 @@ def _prefetch_channel_statuses(youtube, channel_ids: list[str]) -> dict[str, tup
         api_budget.record_youtube_units(1)
         found = {item["id"]: item for item in response.get("items", [])}
         for channel_id in chunk:
-            item = found.get(channel_id)
-            if item is None:
-                statuses[channel_id] = (None, None)
-            else:
-                playlist_id = item["contentDetails"]["relatedPlaylists"]["uploads"]
-                count = item["statistics"].get("videoCount")
-                statuses[channel_id] = (playlist_id, int(count) if count is not None else None)
+            statuses[channel_id] = _status_from_item(found.get(channel_id))
     return statuses
 
 
@@ -464,29 +461,16 @@ def _is_quota_error(error) -> bool:
     return any(r in reason for r in _QUOTA_REASONS)
 
 
-def _mark_synced(
-    conn,
-    channel_id: str,
-    video_count: int | None,
-    *,
-    confirmed_artist_digest: str | None = None,
-    update_digest: bool = False,
-) -> None:
+def _mark_synced(conn, channel_id: str, **columns) -> None:
     """
     Record that this channel is done for now. Storing the count is what
     makes the next run cost one unit for it instead of a full walk.
     """
-    if update_digest:
-        conn.execute(
-            "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ?, "
-            "confirmed_artist_digest = ? WHERE channel_id = ?",
-            (datetime.now().isoformat(), video_count, confirmed_artist_digest, channel_id),
-        )
-    else:
-        conn.execute(
-            "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
-            (datetime.now().isoformat(), video_count, channel_id),
-        )
+    columns = {"last_catalog_sync": datetime.now().isoformat(), **columns}
+    conn.execute(
+        f"UPDATE channels SET {', '.join(f'{name} = ?' for name in columns)} WHERE channel_id = ?",
+        (*columns.values(), channel_id),
+    )
     conn.commit()
 
 
@@ -787,24 +771,20 @@ def _prefilter_uploads(
     return candidates, blocked
 
 
+def _upsert_row(conn, row: dict, video_kind: str | None) -> None:
+    db.upsert_video(
+        conn, row["video_id"], row["channel_id"], row["title"], row["url"], row["published_at"],
+        row["discovered_at"], song_id=row["song_id"], tags=row.get("tags"), video_kind=video_kind,
+    )
+
+
 def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rejected):
     rows = [
         {**v, "channel_id": channel_id, "song_id": song_map.get(v["video_id"])}
         for v in videos if v["video_id"] not in ai_rejected
     ]
     for row in rows:
-        db.upsert_video(
-            conn,
-            row["video_id"],
-            row["channel_id"],
-            row["title"],
-            row["url"],
-            row["published_at"],
-            row["discovered_at"],
-            song_id=row["song_id"],
-            tags=row.get("tags"),
-            video_kind=row.get("video_kind"),
-        )
+        _upsert_row(conn, row, row.get("video_kind"))
     checked_at = datetime.now().isoformat()
     rejected_uploads = [
         (v["video_id"], channel_id, normalize_text(v["title"]), checked_at, v.get("reason"))
@@ -825,6 +805,22 @@ def _upsert_grouped_uploads(conn, channel_id, videos, song_map, ai_rejected, rej
         rejected_uploads,
     )
     return len(rows), sum(row["song_id"] is None for row in rows), len(rejected_uploads)
+
+
+def _new_video(video_id: str, title: str, published_at: str, today: str, tags, attach_only: bool = False) -> dict:
+    entry = {
+        "video_id":      video_id,
+        "title":         title,
+        "url":           f"https://www.youtube.com/watch?v={video_id}",
+        "published_at":  published_at,
+        "discovered_at": today,
+        "tags":          json.dumps(tags),
+    }
+    if attach_only:
+        kind = video_kind(title, attach_only=True)
+        if kind not in ("audio", "other"):
+            entry["video_kind"] = kind
+    return entry
 
 
 def _manual_video_channel_ids(conn, genre: str) -> list[str]:
@@ -975,18 +971,7 @@ def _persist_manual_video_audios(
         )
         cleared_ids.append((audio_id,))
     for row in fetched_rows:
-        db.upsert_video(
-            conn,
-            row["video_id"],
-            row["channel_id"],
-            row["title"],
-            row["url"],
-            row["published_at"],
-            row["discovered_at"],
-            song_id=row["song_id"],
-            tags=row.get("tags"),
-            video_kind="audio",
-        )
+        _upsert_row(conn, row, "audio")
         cleared_ids.append((row["video_id"],))
     if cleared_ids:
         conn.executemany("DELETE FROM rejected_videos WHERE video_id = ?", cleared_ids)
@@ -1089,14 +1074,10 @@ def _sync_manual_video_channel(
                 details[item["id"]] = item["snippet"]
 
         new_video_dicts = [
-            {
-                "video_id":      vid,
-                "title":         normalize_text(details[vid]["title"]),
-                "url":           f"https://www.youtube.com/watch?v={vid}",
-                "published_at":  details[vid]["publishedAt"],
-                "discovered_at": date.today().isoformat(),
-                "tags":          json.dumps(details[vid].get("tags", [])),
-            }
+            _new_video(
+                vid, normalize_text(details[vid]["title"]), details[vid]["publishedAt"],
+                date.today().isoformat(), details[vid].get("tags", []),
+            )
             for vid in new_ids if vid in details
         ]
         if new_video_dicts:
@@ -1136,9 +1117,9 @@ def _sync_channel(
     channel_statuses: dict[str, tuple[str | None, int | None]],
     artist_index_by_genre, no_artist_index, channels_by_genre,
     *, published_after: str | None = None, use_ai: bool = True,
-    excluded_artist_index_by_genre=None,
-    confirmed_artist_digest_by_genre: dict[str, str] | None = None,
-    empty_artist_digest: str | None = None,
+    excluded_artist_index_by_genre,
+    confirmed_artist_digest_by_genre: dict[str, str],
+    empty_artist_digest: str,
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
@@ -1153,18 +1134,25 @@ def _sync_channel(
     the caller to stop the whole run.
     """
     channel_id = row["channel_id"]
+    artist_index = artist_index_by_genre.get(row["genre"], no_artist_index)
+    artist_channels = channels_by_genre.get(row["genre"], {})
+
+    def _sync_overrides(rescue_rejected: bool = True) -> int:
+        return _sync_manual_video_channel(
+            conn, youtube, channel_id, row["genre"],
+            manual_video_siblings.get(row["genre"], []),
+            use_ai=use_ai,
+            artist_index=artist_index,
+            artist_channels=artist_channels,
+            rescue_rejected=rescue_rejected,
+        )
+
     try:
         if discovery.is_performance_source_channel(row["source"]):
             return 0
         if row["source"] == "manual_video":
-            added = _sync_manual_video_channel(
-                conn, youtube, channel_id, row["genre"],
-                manual_video_siblings.get(row["genre"], []),
-                use_ai=use_ai,
-                artist_index=artist_index_by_genre.get(row["genre"], no_artist_index),
-                artist_channels=channels_by_genre.get(row["genre"], {}),
-            )
-            _mark_synced(conn, channel_id, None)
+            added = _sync_overrides(rescue_rejected=False)
+            _mark_synced(conn, channel_id, last_known_video_count=None)
             print(f"  {progress} {channel_id}: pinned video(s) checked, {added} new upserted")
             return added
 
@@ -1183,15 +1171,10 @@ def _sync_channel(
         is_gated_shared = bool(row["is_shared"] and row["require_confirmed_artist"])
         current_digest = None
         if is_gated_shared:
-            if confirmed_artist_digest_by_genre is None:
-                patterns_by_genre, _ = _confirmed_artists(conn)
-                confirmed_artist_digest_by_genre = {
-                    genre: _confirmed_artist_digest(patterns)
-                    for genre, patterns in patterns_by_genre.items()
-                }
-            if empty_artist_digest is None:
-                empty_artist_digest = _confirmed_artist_digest(())
             current_digest = confirmed_artist_digest_by_genre.get(row["genre"], empty_artist_digest)
+        digest_update = (
+            {"confirmed_artist_digest": current_digest} if published_after is None and is_gated_shared else {}
+        )
 
         if video_count == 0:
             # A channel that has never published anything still
@@ -1200,22 +1183,8 @@ def _sync_channel(
             # the count so the unchanged-channel check below skips
             # it for one unit next time.
             print(f"  {progress} {channel_id}: no uploads yet, skipping")
-            _mark_synced(
-                conn, channel_id, video_count,
-                confirmed_artist_digest=current_digest,
-                update_digest=(published_after is None and is_gated_shared),
-            )
+            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update)
             return 0
-
-        def _sync_overrides() -> int:
-            return _sync_manual_video_channel(
-                conn, youtube, channel_id, row["genre"],
-                manual_video_siblings.get(row["genre"], []),
-                use_ai=use_ai,
-                artist_index=artist_index_by_genre.get(row["genre"], no_artist_index),
-                artist_channels=channels_by_genre.get(row["genre"], {}),
-                rescue_rejected=True,
-            )
 
         backfill_shared = bool(
             published_after and row["is_shared"] and not row["require_confirmed_artist"]
@@ -1232,11 +1201,7 @@ def _sync_channel(
             and video_count == row["last_known_video_count"]
         ):
             pinned_added = _sync_overrides()
-            conn.execute(
-                "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
-                (datetime.now().isoformat(), channel_id),
-            )
-            conn.commit()
+            _mark_synced(conn, channel_id)
             if pinned_added:
                 print(
                     f"  {progress} {channel_id}: unchanged ({video_count} videos), "
@@ -1257,11 +1222,7 @@ def _sync_channel(
         existing = _existing_videos(conn, channel_id)
         known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
 
-        shared_index = (
-            artist_index_by_genre.get(row["genre"], no_artist_index)
-            if row["is_shared"] else no_artist_index
-        )
-        artist_channels = channels_by_genre.get(row["genre"], {})
+        shared_index = artist_index if row["is_shared"] else no_artist_index
 
         stop_on_known = not (backfill_shared or backfill_confirmed_artists)
         if (
@@ -1329,7 +1290,7 @@ def _sync_channel(
             # confirmed artist at all, and that check is pure text.
             channel_name = row["display_name"]
             excluded_index = (
-                (excluded_artist_index_by_genre or {}).get(row["genre"], no_artist_index)
+                excluded_artist_index_by_genre.get(row["genre"], no_artist_index)
                 if row["is_shared"] else no_artist_index
             )
             candidates, blocked = _prefilter_uploads(
@@ -1390,29 +1351,21 @@ def _sync_channel(
                 rejected = [v for v in rejected if v["video_id"] not in held_back_ids]
 
         today = date.today().isoformat()
-        new_video_dicts = []
-        for v in new_mvs:
-            entry = {
-                "video_id":      v["video_id"],
-                "title":         v["title"],
-                "url":           f"https://www.youtube.com/watch?v={v['video_id']}",
-                "published_at":  (
+        new_video_dicts = [
+            _new_video(
+                v["video_id"], v["title"],
+                (
                     v.get("published_at")
                     or details.get(v["video_id"], {}).get("published_at")
                     or f"{today}T00:00:00Z"
                 ),
-                "discovered_at": today,
-                "tags":          json.dumps(details.get(v["video_id"], {}).get("tags", [])),
-            }
-            if attach_only_channel:
-                kind = video_kind(v["title"], attach_only=True)
-                if kind not in ("audio", "other"):
-                    entry["video_kind"] = kind
-            new_video_dicts.append(entry)
+                today, details.get(v["video_id"], {}).get("tags", []), attach_only_channel,
+            )
+            for v in new_mvs
+        ]
 
         batches, related_count, primary = _grouping_context(
-            conn, row, new_video_dicts, artist_index_by_genre.get(row["genre"], no_artist_index),
-            artist_channels, existing,
+            conn, row, new_video_dicts, artist_index, artist_channels, existing,
         )
         if new_video_dicts:
             extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
@@ -1429,24 +1382,10 @@ def _sync_channel(
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
-        walk_complete = details_complete and not shutdown.requested()
-        if walk_complete and published_after is None and is_gated_shared:
-            conn.execute(
-                "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ?, "
-                "confirmed_artist_digest = ? WHERE channel_id = ?",
-                (datetime.now().isoformat(), video_count, current_digest, channel_id),
-            )
-        elif walk_complete:
-            conn.execute(
-                "UPDATE channels SET last_catalog_sync = ?, last_known_video_count = ? WHERE channel_id = ?",
-                (datetime.now().isoformat(), video_count, channel_id),
-            )
+        if details_complete and not shutdown.requested():
+            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update)
         else:
-            conn.execute(
-                "UPDATE channels SET last_catalog_sync = ? WHERE channel_id = ?",
-                (datetime.now().isoformat(), channel_id),
-            )
-        conn.commit()
+            _mark_synced(conn, channel_id)
         # Run after the normal walk so an older pinned video never stops pagination early.
         pinned_added = _sync_overrides()
         rejected_note = f", {rejected_count} rejected" if rejected_count else ""
@@ -1472,7 +1411,7 @@ def _sync_channel(
         # re-attempted on every future run. A channel that starts
         # working again changes its video count, which brings it
         # back through the normal path.
-        _mark_synced(conn, channel_id, row["last_known_video_count"])
+        _mark_synced(conn, channel_id, last_known_video_count=row["last_known_video_count"])
         return None
 
 
@@ -1736,26 +1675,18 @@ def recheck_rejected_videos(
                     description=meta.get("description"),
                     attach_only=channel_attach_only,
                 ):
-                    survivors.append((cand, url, meta))
+                    survivors.append((cand, meta))
                 else:
                     metadata_rejected.append({**cand, "reason": "metadata"})
 
-            new_video_dicts = []
-            for cand, url, meta in survivors:
-                entry = {
-                    "video_id": cand["video_id"],
-                    "title": cand["title"],
-                    "url": url,
-                    "published_at": f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
-                    "discovered_at": today,
-                    "tags": json.dumps(meta.get("tags", [])),
-                }
-                if channel_attach_only:
-                    kind = video_kind(cand["title"], attach_only=True)
-                    if kind not in ("audio", "other"):
-                        entry["video_kind"] = kind
-                new_video_dicts.append(entry)
-            meta_by_id = {cand["video_id"]: meta for cand, _, meta in survivors}
+            new_video_dicts = [
+                _new_video(
+                    cand["video_id"], cand["title"], f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
+                    today, meta.get("tags", []), channel_attach_only,
+                )
+                for cand, meta in survivors
+            ]
+            meta_by_id = {cand["video_id"]: meta for cand, meta in survivors}
 
             ai_rejected: set[str] = set()
             song_map: dict[str, int] = {}
