@@ -64,6 +64,8 @@ class SegmentCacheRenderTest(unittest.TestCase):
         self.style = copy.deepcopy(load_style())
         self.style["canvas"] = {"width": self.CW, "height": self.CH, "fps": self.FPS}
         self.titles = ["First Song", "Second Song", "Third Song"]
+        self.views = [1000, 2000, 3000]
+        self.ranks = [3, 2, 1]
         self.labels = []
         self.fonts = root / "fonts"
         self.fonts.mkdir()
@@ -90,8 +92,8 @@ class SegmentCacheRenderTest(unittest.TestCase):
             h = (0.0 if i == 0 else trans) if head_trim is None or i != 1 else head_trim
             t = 0.0 if i == n - 1 else trans
             seg = encoding.encode_song(
-                self.style, raw, rank=n - i, title=self.titles[i], artist="Artist",
-                peak=1, entry_type="", views=1000 * (i + 1), release_date="2020.01.01",
+                self.style, raw, rank=self.ranks[i], title=self.titles[i], artist="Artist",
+                peak=1, entry_type="", views=self.views[i], release_date="2020.01.01",
                 months_on_chart=1, codec=codec, head_trim=h, tail_trim=t,
                 clips_dir=str(out_dir), use_cache=True,
             )
@@ -115,11 +117,17 @@ class SegmentCacheRenderTest(unittest.TestCase):
         self.assertEqual(self.labels, [])
         self.assertEqual(_framemd5(warm), _framemd5(cold))
 
-    def test_changed_song_text_reencodes_only_that_song(self):
+    def test_changed_song_title_views_or_rank_reencodes_only_that_song(self):
         self._render("cold")
-        self.titles[1] = "Second Song (Edited)"
-        self._render("edited")
-        self.assertEqual((self._encoded("OVERLAY"), self._encoded("TRANSITION")), (1, 0))
+        for name, values, value in (
+            ("title", self.titles, "Second Song (Edited)"),
+            ("views", self.views, 2001),
+            ("rank", self.ranks, 7),
+        ):
+            with self.subTest(change=name):
+                values[1] = value
+                self._render(name)
+                self.assertEqual((self._encoded("OVERLAY"), self._encoded("TRANSITION")), (1, 0))
 
     def test_style_font_encoder_window_and_ffmpeg_changes_miss_the_cache(self):
         self._render("cold")
