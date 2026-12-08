@@ -318,6 +318,13 @@ _SHOW_HASHTAG_TAIL_RE = re.compile(
 _BROADCAST_STAMP_TAIL_RE = re.compile(
     r"(?:\s*,\s*|\s+)(?:kbs\s*2?|sbs|mbc|mnet|jtbc)\s*\d{6}(?:\s*방송)?\s*$", re.IGNORECASE,
 )
+# Award-show celebration tag after the song slot: "축하공연" and award-name
+# brackets, or "축하공연 〈♬ Song〉" naming the song inside the tag.
+_AWARD_STAGE_TAIL_RE = re.compile(
+    r"(?:\s+축하\s*공연)?(?:\s*\[[^\[\]]*(?:시상식|어워즈|\bawards?\b)[^\[\]]*\])+\s*$|\s+축하\s*공연\s*$",
+    re.IGNORECASE,
+)
+_AWARD_STAGE_SONG_RE = re.compile(r"\s+축하\s*공연\s*〈\s*♬\s*([^〈〉]+?)\s*〉\s*$")
 _GUEST_NOTE_RE = re.compile(r"\s*[\(\[]\s*(?:special\s+)?(?:guest|게스트)\b[^\)\]]*[\)\]]", re.IGNORECASE)
 _QUOTE_AT_EVENT_RE = re.compile(r"^\s+at\s+(?=[^\s|#])", re.IGNORECASE)
 _FEAT_OPEN_RE = re.compile(r"^(?:(?:feat\.?|ft\.?|featuring|with|prod\.?)\b|w/)", re.IGNORECASE)
@@ -811,10 +818,18 @@ def _strip_stage_tails(text: str) -> tuple[str, bool]:
     is_event = False
     text = _GUEST_NOTE_RE.sub("", text)
     while True:
-        tail = _BROADCAST_STAMP_TAIL_RE.search(text) or _SHOW_HASHTAG_TAIL_RE.search(text)
+        tail = (
+            _BROADCAST_STAMP_TAIL_RE.search(text)
+            or _SHOW_HASHTAG_TAIL_RE.search(text)
+            or _AWARD_STAGE_TAIL_RE.search(text)
+        )
         if not tail or tail.start() == 0:
             break
         text = text[:tail.start()]
+        is_event = True
+    award_song = _AWARD_STAGE_SONG_RE.search(text)
+    if award_song and award_song.start() > 0:
+        text = f"{text[:award_song.start()]} - {award_song.group(1)}"
         is_event = True
     spans = _find_quoted_song_spans(text)
     if len(spans) == 1 and _QUOTE_AT_EVENT_RE.match(text[spans[0][1]:]):
