@@ -106,8 +106,10 @@ python run.py search --q "blackpink songs" --limit 10             # search YouTu
 python run.py clean                                               # clean titles in data/songs.csv in place
 ```
 
-Render commands (`chart`, `csv`, `search`) accept `--limit`, `--style`, `--clip-duration`, `--header-title`, `--download-workers`, `--encode-workers`, and `--no-bookends`.
+Render commands (`chart`, `csv`, `search`) accept `--limit`, `--style`, `--clip-duration`, `--header-title`, `--download-workers`, `--encode-workers`, `--no-bookends`, and `--no-segment-cache`.
 `search` also accepts `--no-filter` to skip MV title and duration filtering.
+Repeat renders reuse encoded song and transition segments from `~/.cache/SongRanking/segments` when all inputs are the same (clip, text, style, fonts, encoder, and ffmpeg build).
+`clean-cache` removes segments that no render used for `--unused-days` days.
 
 ### Registry maintenance and cache cleanup
 

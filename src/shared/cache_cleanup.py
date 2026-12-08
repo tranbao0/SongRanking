@@ -13,7 +13,7 @@ import os
 import re
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
@@ -49,12 +49,14 @@ class CleanupPlan:
     keep_db_backups: int
     protected_video_ids: set[str]
     raw_cache_dir: Path | None = None
+    unused_segments: list[CleanupItem] = field(default_factory=list)
 
     @property
     def deletion_items(self) -> list[CleanupItem]:
         items = [
             *self.intermediates,
             *self.unused_raw_clips,
+            *self.unused_segments,
             *self.db_backups,
             *self.temp_dirs,
         ]
@@ -281,6 +283,7 @@ def plan_cleanup(
     keep_db_backups: int = config.DEFAULT_KEEP_DB_BACKUPS,
     include_finals: bool = False,
     temp_dirs: list[Path] | None = None,
+    segment_cache_dir: Path | None = None,
     today: date | None = None,
     staging_grace_seconds: float = 3600.0,
     now_ts: float | None = None,
@@ -302,6 +305,7 @@ def plan_cleanup(
     data_path = Path(config.DATA_DIR if data_dir is None else data_dir)
     charts_path = Path(config.CHARTS_DIR if charts_dir is None else charts_dir)
     songs_path = config.SONGS_CSV if songs_csv is None else Path(songs_csv)
+    segments_path = Path(config.segment_cache_dir() if segment_cache_dir is None else segment_cache_dir)
     run_today = date.today() if today is None else today
     current_ts = time.time() if now_ts is None else float(now_ts)
 
@@ -419,6 +423,36 @@ def plan_cleanup(
                     )
                 )
 
+    # A segment cache entry's last use is its .mp4 mtime (a cache hit touches it).
+    unused_segments: list[CleanupItem] = []
+    if segments_path.is_dir():
+        for entry in sorted(segments_path.iterdir()):
+            if not entry.is_file():
+                continue
+            if entry.name.endswith(".tmp"):
+                if _is_older_than_grace(entry, current_ts, staging_grace_seconds):
+                    intermediates.append(
+                        CleanupItem(
+                            category="intermediates",
+                            path=entry,
+                            size_bytes=_file_size(entry),
+                            reason="leftover segment cache write",
+                        )
+                    )
+                continue
+            video = entry.with_suffix(".mp4")
+            last_used = (video if video.is_file() else entry).stat().st_mtime
+            age_days = int((current_ts - last_used) // 86400)
+            if age_days >= unused_days:
+                unused_segments.append(
+                    CleanupItem(
+                        category="unused_segments",
+                        path=entry,
+                        size_bytes=_file_size(entry),
+                        reason=f"cached segment unused for {age_days} days",
+                    )
+                )
+
     db_backups: list[CleanupItem] = []
     if data_path.is_dir():
         backup_files = [p for p in data_path.glob("registry.*.pre-*.db") if p.is_file()]
@@ -442,6 +476,7 @@ def plan_cleanup(
         data_path,
         charts_path,
         songs_path,
+        segments_path,
     )
     temp_candidates = default_temp_dirs() if temp_dirs is None else list(temp_dirs)
     planned_temp_dirs: list[CleanupItem] = []
@@ -475,6 +510,7 @@ def plan_cleanup(
         keep_db_backups=keep_db_backups,
         protected_video_ids=protected,
         raw_cache_dir=raw_path,
+        unused_segments=unused_segments,
     )
 
 
@@ -584,6 +620,7 @@ def apply_cleanup(
         "categories": {
             "intermediates": [_serialize_item(i) for i in plan.intermediates],
             "unused_raw_clips": [_serialize_item(i) for i in plan.unused_raw_clips],
+            "unused_segments": [_serialize_item(i) for i in plan.unused_segments],
             "db_backups": [_serialize_item(i) for i in plan.db_backups],
             "temp_dirs": [_serialize_item(i) for i in plan.temp_dirs],
             "finals": [_serialize_item(i) for i in plan.finals],
@@ -626,6 +663,9 @@ def format_plan_report(plan: CleanupPlan, result: dict | None = None) -> str:
             f"({format_size(plan.untracked_raw_bytes)}, {plan.untracked_raw_bytes} bytes): "
             f"{', '.join(plan.untracked_raw_ids)}"
         )
+    lines.append("")
+
+    _append_section(lines, "unused_segments", plan.unused_segments)
     lines.append("")
 
     _append_section(lines, "db_backups", plan.db_backups)
