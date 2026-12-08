@@ -25,21 +25,8 @@ from registry import catalog, db, discovery, song_grouping
 from shared import mv_filter, shutdown, youtube_api
 from shared.text_norm import normalize_text
 
-_INNERTUBE_BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
-_INNERTUBE_CLIENT_CONTEXT = {
-    "clientName": "WEB",
-    "clientVersion": "2.20261201.00.00",
-    "hl": "en",
-    "gl": "US",
-}
-_INNERTUBE_HEADERS = {
-    "Content-Type": "application/json",
-    "Origin": "https://www.youtube.com",
-    "User-Agent": "Mozilla/5.0",
-}
 # Encoded browse params for a YouTube channel's Search tab.
 _CHANNEL_SEARCH_PARAMS = "EgZzZWFyY2jyBgQKAloA"
-_REQUEST_TIMEOUT = 20
 _SEARCH_WORKERS = 4
 _RECOGNIZED_NON_VIDEO_RENDERERS = frozenset({
     "messageRenderer",
@@ -435,14 +422,16 @@ def search_channel_innertube(channel_id: str, query: str, *, session=None) -> li
     owns_session = session is None
     client = requests.Session() if owns_session else session
     payload = {
-        "context": {"client": _INNERTUBE_CLIENT_CONTEXT},
+        "context": {"client": catalog._INNERTUBE_CLIENT_CONTEXT},
         "browseId": channel_id,
         "params": _CHANNEL_SEARCH_PARAMS,
         "query": query,
     }
     try:
         try:
-            response = client.post(_INNERTUBE_BROWSE_URL, json=payload, headers=_INNERTUBE_HEADERS, timeout=_REQUEST_TIMEOUT)
+            response = client.post(
+                catalog._INNERTUBE_BROWSE_URL, json=payload, headers=catalog._INNERTUBE_HEADERS, timeout=catalog._INNERTUBE_TIMEOUT,
+            )
             response.raise_for_status()
             data = response.json()
         except (requests.RequestException, ValueError, TypeError) as err:
@@ -464,12 +453,7 @@ def _clean_song_slot(raw: str) -> str:
 
 
 def _extract_quoted_texts(text: str) -> list[str]:
-    out: list[str] = []
-    for match in _ANY_QUOTED_RE.finditer(text):
-        quoted = next((g for g in match.groups() if g), "").strip()
-        if quoted:
-            out.append(quoted)
-    return out
+    return [q for match in _ANY_QUOTED_RE.finditer(text) if (q := next((g for g in match.groups() if g), "").strip())]
 
 
 def _is_clean_name_phrase(text: str) -> bool:
@@ -479,10 +463,7 @@ def _is_clean_name_phrase(text: str) -> bool:
     tokens = _CREDIT_TOKEN_RE.findall(clean)
     if not tokens or len(tokens) > 4:
         return False
-    for tok in tokens:
-        if re.sub(r"['’]", "", tok).lower() in _NON_CREDIT_WORDS:
-            return False
-    return True
+    return not any(re.sub(r"['’]", "", tok).lower() in _NON_CREDIT_WORDS for tok in tokens)
 
 
 def _key_matches_target_artist(
@@ -587,29 +568,20 @@ def _match_artist_slot(
     return matched_chunk
 
 
-def _matches_any_artist(
-    slot: str,
-    artist_names: tuple[str, ...],
-    franchise_terms: tuple[str, ...] = (),
-) -> bool:
-    return _match_artist_slot(slot, artist_names, franchise_terms) is not None
+def _matches_any_artist(slot: str, artist_names: tuple[str, ...]) -> bool:
+    return _match_artist_slot(slot, artist_names) is not None
 
 
 def _matches_any_franchise(text: str, franchise_terms: tuple[str, ...]) -> bool:
-    if not franchise_terms:
-        return False
     text_key = _norm_key(text)
-    for term in franchise_terms:
-        term_key = _norm_key(term)
-        if term_key and re.search(rf"(?<!\w){re.escape(term_key)}(?!\w)", text_key):
-            return True
-    return False
+    return any(
+        (term_key := _norm_key(term)) and re.search(rf"(?<!\w){re.escape(term_key)}(?!\w)", text_key)
+        for term in franchise_terms
+    )
 
 
 def _match_song_slot(raw_song_slot: str, target_variants: tuple[str, ...]) -> str | None:
     cleaned = _clean_song_slot(raw_song_slot)
-    if not cleaned:
-        return None
     cleaned_key = _norm_key(cleaned)
     if not cleaned_key:
         return None
@@ -734,9 +706,7 @@ def _classify_performance_kind(title: str, source_cfg: dict) -> str:
         return "lyric"
     if _SOUNDTRACK_AUDIO_RE.search(norm) and not _OFFICIAL_MV_RE.search(norm):
         return "audio"
-    if _COLORS_PERF_RE.search(norm):
-        return "performance"
-    if _OFFICIAL_PERF_RE.search(norm):
+    if _COLORS_PERF_RE.search(norm) or _OFFICIAL_PERF_RE.search(norm):
         return "performance"
     if _OFFICIAL_MV_RE.search(norm):
         return "mv"
@@ -747,13 +717,11 @@ def _classify_performance_kind(title: str, source_cfg: dict) -> str:
 
 
 def _target_canonical_variants(target: SongTarget) -> tuple[str, ...]:
-    if target.canonical_variants:
-        return target.canonical_variants
-    if target.canonical_title:
-        derived = _extract_canonical_variants(target.canonical_title, target.artist_names)
-        if derived:
-            return derived
-    return target.title_variants
+    return (
+        target.canonical_variants
+        or _extract_canonical_variants(target.canonical_title, target.artist_names)
+        or target.title_variants
+    )
 
 
 def _replace_phrase_once(text: str, phrase: str, replacement: str, *, start_hint: int = 0) -> str:
@@ -765,14 +733,8 @@ def _replace_phrase_once(text: str, phrase: str, replacement: str, *, start_hint
     prefix = r"(?<!\w)" if clean[0].isalnum() else ""
     suffix = r"(?!\w)" if clean[-1].isalnum() else ""
     pat = re.compile(prefix + body + suffix, re.IGNORECASE)
-    if start_hint > 0:
-        m = pat.search(text, pos=start_hint)
-        if m:
-            return text[:m.start()] + replacement + text[m.end():]
-    m = pat.search(text)
-    if m:
-        return text[:m.start()] + replacement + text[m.end():]
-    return text
+    m = (pat.search(text, pos=start_hint) if start_hint > 0 else None) or pat.search(text)
+    return text[:m.start()] + replacement + text[m.end():] if m else text
 
 
 def _block_reason_outside_slots(
@@ -832,20 +794,12 @@ def _pre_gate_candidate(
 
 
 def _candidate_song_slot_keys(parses: list[tuple[str, str, bool]]) -> set[str]:
-    keys: set[str] = set()
-    for _, song_slot, _ in parses:
-        cleaned = _clean_song_slot(song_slot)
-        if cleaned:
-            key = _norm_key(cleaned)
-            if key:
-                keys.add(key)
-        for quoted in _extract_quoted_texts(song_slot):
-            q_clean = _clean_song_slot(quoted)
-            if q_clean:
-                q_key = _norm_key(q_clean)
-                if q_key:
-                    keys.add(q_key)
-    return keys
+    return {
+        key
+        for _, song_slot, _ in parses
+        for piece in (song_slot, *_extract_quoted_texts(song_slot))
+        if (key := _norm_key(_clean_song_slot(piece)))
+    }
 
 
 def _evaluate_target_on_parses(
@@ -950,7 +904,6 @@ def _strip_leading_artists(text: str, artist_names: tuple[str, ...]) -> str:
     if not ordered:
         return cur
     for _ in range(4):
-        matched = False
         for a in ordered:
             m = re.match(
                 rf"^(?:\(\s*)?{re.escape(a)}(?:\s*\))?(?=$|[\s\(\[\-–_:|/])",
@@ -958,11 +911,9 @@ def _strip_leading_artists(text: str, artist_names: tuple[str, ...]) -> str:
                 re.IGNORECASE,
             )
             if m:
-                rest = cur[m.end():].lstrip(" \t-–_:|/")
-                cur = rest
-                matched = True
+                cur = cur[m.end():].lstrip(" \t-–_:|/")
                 break
-        if not matched:
+        else:
             break
     return cur.strip()
 
@@ -982,9 +933,7 @@ def _is_artist_credit_segment(seg: str, artist_names: tuple[str, ...]) -> bool:
     no_parens = _strip_leading_artists(no_parens, artist_names)
     if not no_parens:
         return True
-    if stripped != clean and len(no_parens.split()) <= 2 and _CJK_OR_HANGUL_RE.search(no_parens):
-        return True
-    return False
+    return bool(stripped != clean and len(no_parens.split()) <= 2 and _CJK_OR_HANGUL_RE.search(no_parens))
 
 
 def _select_title_pipe_segment(raw: str, artist_names: tuple[str, ...]) -> tuple[str, bool]:
@@ -998,14 +947,10 @@ def _select_title_pipe_segment(raw: str, artist_names: tuple[str, ...]) -> tuple
             if _is_artist_credit_segment(seg, artist_names) and not _TITLE_EVENT_MARKER_RE.search(parts[idx + 1]):
                 continue
         return seg, idx + 1 < len(parts)
-    return parts[0], len(parts) > 1
 
 
 def _clean_extracted_variant(raw: str) -> str:
-    text = _clean_song_slot(raw)
-    text = _TRAILING_UPLOAD_SUFFIX_RE.sub("", text).strip()
-    text = _clean_song_slot(text)
-    return text
+    return _clean_song_slot(_TRAILING_UPLOAD_SUFFIX_RE.sub("", _clean_song_slot(raw)).strip())
 
 
 def _extract_bilingual_parts(text: str, *, allow_same_script: bool = True) -> list[str]:
@@ -1057,14 +1002,10 @@ def _extract_song_slot_info(raw: str, artist_names: tuple[str, ...]) -> tuple[st
     sep_parts = re.split(r"\s+[-–_]\s+", cleaned, maxsplit=1)
     if len(sep_parts) == 2:
         left, right = sep_parts[0].strip(), sep_parts[1].strip()
-        left_artist = _is_artist_credit_segment(left, artist_names)
-        right_artist = _is_artist_credit_segment(right, artist_names)
-        if left_artist and not right_artist:
+        if _is_artist_credit_segment(left, artist_names):
             return right, has_trailing_pipe
-        if right_artist and not left_artist:
+        if _is_artist_credit_segment(right, artist_names):
             return left, has_trailing_pipe
-        if left_artist:
-            return right, has_trailing_pipe
 
     # Strip only a leading artist prefix so song titles containing the artist name
     # (e.g. "Run BTS", "like JENNIE") are preserved verbatim.
@@ -1153,12 +1094,10 @@ def _extract_title_variants(
                 outer = _clean_extracted_variant(paren.group(1))
                 inner = _clean_extracted_variant(paren.group(2))
                 ok, ik = _norm_key(outer), _norm_key(inner)
-                if ok in canon_keys or ok.replace(" ", "") in canon_compact:
-                    raw_pieces = [outer]
-                elif ik in canon_keys or ik.replace(" ", "") in canon_compact:
-                    raw_pieces = [outer, inner]
-                else:
-                    raw_pieces = [outer]
+                inner_only = not (ok in canon_keys or ok.replace(" ", "") in canon_compact) and (
+                    ik in canon_keys or ik.replace(" ", "") in canon_compact
+                )
+                raw_pieces = [outer, inner] if inner_only else [outer]
             else:
                 raw_pieces = [cleaned]
         else:
@@ -1222,11 +1161,11 @@ def _search_queries_for_target(target: SongTarget) -> list[str]:
     # Prefer clean Latin title variants for US/global channel search.
     pure_latin = [
         t for t in target.title_variants
-        if re.search(r"[A-Za-z]", t)
-        and not re.search(r"[\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF]", t)
+        if _LATIN_RE.search(t)
+        and not _CJK_OR_HANGUL_RE.search(t)
         and not re.search(r"\b(?:m/?v|official)\b", t, re.IGNORECASE)
     ]
-    latin_titles = pure_latin or [t for t in target.title_variants if re.search(r"[A-Za-z]", t)]
+    latin_titles = pure_latin or [t for t in target.title_variants if _LATIN_RE.search(t)]
     best_title = latin_titles[0] if latin_titles else (target.title_variants[0] if target.title_variants else "")
     if not best_title:
         return []
@@ -1413,13 +1352,12 @@ def load_song_targets(
 
 
 def _load_peer_targets_for_artists(
-    conn, genre: str, seed_targets: list[SongTarget], existing_song_ids: set[int], *, context: dict | None = None,
+    conn, genre: str, seed_targets: list[SongTarget], existing_song_ids: set[int], *, context: dict,
 ) -> list[SongTarget]:
     """Load other tracked songs in `genre` belonging to the same artists as `seed_targets`."""
     if not seed_targets:
         return []
-    ctx = context if context is not None else _load_target_context(conn, genre)
-    artist_index, artist_channels, alias_to_main = ctx["artist_index"], ctx["artist_channels"], ctx["alias_to_main"]
+    artist_index, artist_channels, alias_to_main = context["artist_index"], context["artist_channels"], context["alias_to_main"]
 
     seed_artist_keys = {_norm_key(a) for t in seed_targets for a in t.artist_names if _norm_key(a)}
     seed_artist_keys.update(alias_to_main[k] for k in list(seed_artist_keys) if k in alias_to_main)
@@ -1462,7 +1400,7 @@ def _load_peer_targets_for_artists(
 
     if not peer_rows:
         return []
-    built = _build_targets_from_rows(conn, genre, peer_rows, ctx)
+    built = _build_targets_from_rows(conn, genre, peer_rows, context)
     return [
         t for t in built
         if ({_norm_key(a) for a in t.artist_names} & seed_artist_keys)
@@ -1671,7 +1609,6 @@ def discover_performances(
 
         seen_per_channel: dict[str, set[str]] = {cid: set() for cid in source_by_id}
         known_per_channel: dict[str, set[str]] = {cid: set() for cid in source_by_id}
-        blocked_per_channel: dict[str, set[str]] = {cid: set() for cid in source_by_id}
         unique_hits: dict[str, tuple[str, dict]] = {}
 
         for cid, _, hits in search_results:
@@ -1711,10 +1648,7 @@ def discover_performances(
                 pool.extend(pool_by_variant.get(sk, ()))
             if not pool:
                 return None, None
-            winner, verdict = _resolve_candidate_target(
-                norm, parses, source_cfg, pool, requested_song_ids, **resolve_kwargs,
-            )
-            return (winner, verdict) if winner is not None and verdict.admitted else (None, None)
+            return _resolve_candidate_target(norm, parses, source_cfg, pool, requested_song_ids, **resolve_kwargs)
 
         # Resolve unknown hits deterministically in one pass before spending videos.list quota.
         pending_by_vid: dict[str, tuple[SongTarget, dict, dict, CandidateVerdict]] = {}
@@ -1726,12 +1660,10 @@ def discover_performances(
             if winner is not None:
                 pending_by_vid[vid] = (winner, source_cfg, hit, verdict)
             else:
-                blocked_per_channel[cid].add(vid)
+                by_channel[cid]["blocked"] += 1
 
         for cid, vids in known_per_channel.items():
             by_channel[cid]["already_known"] = len(vids)
-        for cid, vids in blocked_per_channel.items():
-            by_channel[cid]["blocked"] += len(vids)
 
         # Verify all surviving candidates in 50-ID batches via videos.list.
         admitted_rows: list[tuple[str, SongTarget, dict, dict, CandidateVerdict]] = []
