@@ -2181,6 +2181,22 @@ class StageSongCoreTest(unittest.TestCase):
                 if "Special Guest" in title:
                     self.assertIsNone(feat)
 
+    def test_award_celebration_residue_leaves_the_song_core(self):
+        cases = [
+            ("화사 (HWASA) - ‘Good Goodbye’ 축하공연 [제46회 청룡영화상 시상식] | KBS 251119 방송", "good goodbye"),
+            ("LIM KIM - ‘궁 (ULT)’ 축하공연 [제45회 청룡영화상 시상식] [제45회 청룡영화상 시상식] | KBS 241129 방송",
+             "궁 ult"),
+            ("라포엠(LA POEM) - 고추잠자리 축하공연 [제46회 청룡영화상 시상식] | KBS 251119 방송", "고추잠자리"),
+            ("ILLIT (아일릿) 축하공연 〈♬ 체포하겠어〉 [제47회 청룡영화상 시상식] | KBS 261125 방송", "체포하겠어"),
+            ("김민하 (Kim Min Ha) 축하공연 〈♬ That’s Life〉 [제5회 청룡시리즈어워즈] | KBS 260731 방송", "that s life"),
+        ]
+        names = frozenset({"HWASA", "화사", "LIM KIM", "ILLIT", "아일릿"})
+        for title, core in cases:
+            with self.subTest(title):
+                got, is_event, _, _ = song_grouping.event_song_core(title, artist_names=names)
+                self.assertEqual(got, core)
+                self.assertTrue(is_event)
+
     def test_song_hashtags_stay_in_the_core(self):
         first = song_grouping.event_song_core("Kim Nam Joo (김남주) [BAD JOO’S] Special Stage #My_Name")[0]
         second = song_grouping.event_song_core(
@@ -2193,6 +2209,7 @@ class StageSongCoreTest(unittest.TestCase):
             "'엠카드림' 오늘의 M-Zㅣ니 Xdinary Heroes, NCT WISH, Hearts2Hearts #엠카운트다운 EP.950 | Mnet 261022 방송",
             "'미니 팬미팅' IVE #엠카운트다운 EP.950 | Mnet 261022 방송",
             "PSY - ‘That That’ + ‘강남스타일‘ Live Performance at 골든디스크어워즈 with 틱톡 | JTBC 230107",
+            "김윤아 (Kim Yun A) 축하공연 〈♬ Going Home + 타인의 고통 + 장밋빛 인생〉 [제47회 청룡영화상 시상식] | KBS 261125 방송",
         ):
             with self.subTest(title):
                 self.assertIsNone(song_grouping.event_song_core(title)[0])
@@ -2215,6 +2232,7 @@ class StageSongCoreTest(unittest.TestCase):
             "화사 (HWASA) - Good Goodbye #엠카운트다운 EP.910 | Mnet 251023 방송",
             "'COMEBACK' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
             "Good Goodbye (Special Guest. 휘인 of 마마무) - 화사 (HWASA) [뮤직뱅크/Music Bank] | KBS 251017 방송",
+            "화사 (HWASA) - ‘Good Goodbye’ 축하공연 [제46회 청룡영화상 시상식] | KBS 251119 방송",
         ):
             with self.subTest(title):
                 self.assertNotEqual(normalize_title(title), normalize_title("화사 (HWASA) - Good Goodbye"))
