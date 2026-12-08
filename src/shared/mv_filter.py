@@ -170,8 +170,11 @@ _PROMOTION_TYPES = re.compile(
 _SINGLE_QUOTED = r"(?<!\w)['‘](?:[^'’\n]|(?<=\w)['’](?=\w))+?['’](?!\w)"
 _DOUBLE_QUOTED = r'["“][^"”\n]+?["”]'
 _QUOTED_TITLE = re.compile(rf"{_SINGLE_QUOTED}|{_DOUBLE_QUOTED}")
-_CHANT_CHOREOGRAPHY = re.compile(
-    r"(\bchoreography\s+video)\s*\(\s*(?:응원법|fanchant)\s+ver\.?\s*\)",
+# Variant tags of an official choreography video; "(Full Cam Ver.)" names its wide shot,
+# not a broadcast camera cut.
+_CHOREOGRAPHY_VARIANT_TAG = re.compile(
+    r"(\bchoreography\s+video)\s*\(\s*(?:응원법|fanchant)\s+ver\.?\s*\)"
+    r"|(\b(?:dance\s+practice|choreography(?:\s+video)?))\s*\(\s*full\s*cam\s+ver\.?\s*\)",
     re.IGNORECASE,
 )
 _PIPE_SEPARATOR_RE = re.compile(r"[ㅣ｜]")
@@ -781,7 +784,7 @@ def _prepare_title(title: str, *, attach_only: bool = False) -> tuple[str, str]:
         return match.group()
 
     format_text = _QUOTED_TITLE.sub(mask_song_title, norm)
-    format_text = _CHANT_CHOREOGRAPHY.sub(r"\1", format_text)
+    format_text = _CHOREOGRAPHY_VARIANT_TAG.sub(lambda m: m.group(1) or m.group(2), format_text)
     return norm, format_text
 
 
