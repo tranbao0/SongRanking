@@ -162,6 +162,9 @@ def songs_from_search(results, history):
         audio_url = (r.get("audio_url") or hist.get("audio_url") or "").strip()
         if audio_url:
             song["audio_url"] = audio_url
+        if r.get("credit_act"):
+            song["_credit_act"] = r["credit_act"]
+            song["_credit_aliases"] = tuple(r.get("credit_aliases") or ())
         view_sources = format_view_sources(r.get("view_sources") or hist.get("view_sources"))
         if view_sources:
             song["view_sources"] = view_sources

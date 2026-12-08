@@ -273,6 +273,20 @@ def _display_uploader(members: list, rep, artist_index, artist_channels: dict) -
     return uploader
 
 
+def _song_act(members: list, artist_index, attach_only_channel_ids) -> str | None:
+    """The one tracked act the song's own uploads name; attach-only clips bill performers their own way."""
+    if not artist_index:
+        return None
+    acts = {
+        artist_index.match_performer(m["title"], strict=True)
+        for m in members
+        if m["title"] and not discovery.is_attach_only_channel(
+            None, m["channel_id"], m["channel_source"], attach_only_ids=attach_only_channel_ids,
+        )
+    } - {None}
+    return acts.pop() if len(acts) == 1 else None
+
+
 def _group_videos(videos: list) -> dict[int, list]:
     """Group video rows by song_id."""
     groups: dict[int, list] = {}
@@ -1316,6 +1330,10 @@ def compute_chart(
         }
         attach_only_channels = discovery.attach_only_channel_ids(genre)
         studio_live_channels = discovery.studio_live_channel_ids(genre)
+        billing_aliases = {
+            act.casefold(): (act, aliases)
+            for act, aliases in discovery.performance_artist_aliases(genre).items()
+        }
         results = []
         for entry in selected:
             rep = entry["representative"]
@@ -1346,6 +1364,10 @@ def compute_chart(
             )
             if audio_url:
                 item["audio_url"] = audio_url
+            act = _song_act(entry["members"], artist_index, attach_only_channels) if billing_aliases else None
+            if act and act.casefold() in billing_aliases:
+                item["credit_act"], aliases = billing_aliases[act.casefold()]
+                item["credit_aliases"] = list(aliases)
             results.append(item)
         return results
     finally:
