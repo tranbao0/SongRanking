@@ -282,7 +282,8 @@ def _scaled_shorts_style():
         ("bar", ("y", "solid_height", "fade_height", "spine_x", "spine_width", "margin_left", "right_safe_pad")),
     ):
         for k in keys:
-            style[section][k] = max(2, int(style[section][k] * 0.25))
+            val = style[section][k]
+            style[section][k] = 0 if val == 0 else max(2, int(val * 0.25))
     style["video_frame"]["blur_sigma"] = 6
     style["header"].update(fontsize=12, date_fontsize=11, counter_fontsize=10)
     style["title"].update(fontsize=14, min_fontsize=10, artist_fontsize=11, artist_min_fontsize=9)
