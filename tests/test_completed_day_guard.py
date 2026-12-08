@@ -1,9 +1,10 @@
 import contextlib
 import io
+import os
 import tempfile
+import time
 import unittest
-from datetime import date, timedelta
-from functools import partial
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +14,7 @@ import charts
 import run
 from render import pipeline, thumbnail
 from shared import config, youtube_upload
+from shared.dates import today_kst
 
 
 COMPLETED_CHARTS = ("kpop_released_today", "kpop_new_week", "kpop_weekly_gainers")
@@ -21,7 +23,7 @@ ROLLING_CHARTS = ("kpop_alltime", "kpop_newest", "kpop_top_year")
 
 class CompletedDayGuardTest(unittest.TestCase):
     def setUp(self):
-        self.today = date.today()
+        self.today = today_kst()
         self.yesterday = self.today - timedelta(days=1)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(config, "CHARTS_DIR", self.root))
@@ -71,12 +73,8 @@ class CompletedDayGuardTest(unittest.TestCase):
 
     def test_thumbnail_uses_completed_date_for_labels(self):
         first_of_month = date(2026, 12, 1)
-        self.enterContext(mock.patch.object(
-            charts, "resolve_chart_target_date",
-            partial(charts.resolve_chart_target_date, today=first_of_month),
-        ))
-        thumbnail_clock = self.enterContext(mock.patch.object(thumbnail, "date", wraps=date))
-        thumbnail_clock.today.return_value = first_of_month
+        noon_kst = datetime(2026, 12, 1, 3, tzinfo=timezone.utc).timestamp()
+        self.enterContext(mock.patch("time.time", return_value=noon_kst))
         for name in (*COMPLETED_CHARTS, *ROLLING_CHARTS):
             with self.subTest(chart=name):
                 reference = date(2026, 11, 30) if name in COMPLETED_CHARTS else first_of_month
@@ -149,3 +147,33 @@ class CompletedDayGuardTest(unittest.TestCase):
         with mock.patch.object(charts, "CHARTS_FILE", definitions):
             with self.assertRaisesRegex(ValueError, "completed_days_only must be a boolean"):
                 charts.load_definition("chart")
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "host timezone switching needs time.tzset")
+class CompletedDayHostTimezoneTest(unittest.TestCase):
+    # 2026-12-08 03:30 UTC is Dec 7 19:30 in Los Angeles and Dec 8 12:30 in Seoul.
+    INSTANT = datetime(2026, 12, 8, 3, 30, tzinfo=timezone.utc).timestamp()
+
+    def setUp(self):
+        original = os.environ.get("TZ")
+
+        def restore():
+            if original is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original
+            time.tzset()
+
+        self.addCleanup(restore)
+        self.enterContext(mock.patch("time.time", return_value=self.INSTANT))
+
+    def test_completed_day_resolution_ignores_host_timezone(self):
+        definition = charts.load_definition("kpop_released_today")
+        for zone in ("America/Los_Angeles", "Asia/Seoul", "UTC"):
+            with self.subTest(zone=zone):
+                os.environ["TZ"] = zone
+                time.tzset()
+                self.assertEqual(charts.resolve_chart_target_date(definition), date(2026, 12, 7))
+                self.assertEqual(charts.resolve_chart_target_date(definition, "2026-12-07"), date(2026, 12, 7))
+                with self.assertRaisesRegex(ValueError, "latest completed date is 2026-12-07"):
+                    charts.resolve_chart_target_date(definition, "2026-12-08")

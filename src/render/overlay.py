@@ -16,6 +16,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shared import config, mv_filter
+from shared.dates import today_kst
 from shared.text_norm import normalize_text
 
 
@@ -53,7 +54,7 @@ def format_header_date(release_dates=None, fallback_date: date | None = None) ->
     """
     Format the latest valid date from `release_dates` (a single date/string or
     an iterable of them) as uppercase `MON D` (e.g. `DEC 5`), falling back to
-    `fallback_date` or today's date.
+    `fallback_date` or the KST date today.
     """
     candidates = []
     if isinstance(release_dates, (str, date, datetime)):
@@ -65,7 +66,7 @@ def format_header_date(release_dates=None, fallback_date: date | None = None) ->
             parsed = _parse_release_date(item)
             if parsed is not None:
                 candidates.append(parsed)
-    chosen = max(candidates) if candidates else (fallback_date or date.today())
+    chosen = max(candidates) if candidates else (fallback_date or today_kst())
     return f"{_MONTH_ABBR[chosen.month - 1]} {chosen.day}"
 
 

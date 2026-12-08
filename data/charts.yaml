@@ -1,6 +1,8 @@
 # Named chart definitions consumed by charts.compute_chart().
 # metric: cumulative (all-time views) | gained (views gained over window_days) | newest (latest release)
 # window_days: only used by "gained"; null for cumulative/newest.
+# Calendar dates are KST (UTC+09:00): a song's release date is its earliest upload's
+#   published_at converted to KST, and "today" and --date are KST dates.
 # published_within_days: optional; keep only songs released within the last N inclusive calendar days ending on the reference date.
 # latest_release_date_only: optional; keep only songs on the newest eligible release date.
 #   A song takes its release date from its earliest upload.

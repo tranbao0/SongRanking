@@ -30,7 +30,7 @@ import yaml
 
 from registry import catalog, db, discovery, snapshot, song_grouping
 from shared import config, metadata, mv_filter, shutdown, youtube_api
-from shared.dates import months_since
+from shared.dates import months_since, to_kst_date, today_kst
 
 CHARTS_FILE = config.CHARTS_FILE
 
@@ -56,9 +56,9 @@ def resolve_style_path(style_name: str | Path | None, default_style: str | Path 
 
 
 def parse_target_date(target_date: date | str | None = None) -> date:
-    """Parse an optional YYYY-MM-DD string or date object, defaulting to local today."""
+    """Parse an optional YYYY-MM-DD KST date string or date object, defaulting to KST today."""
     if target_date is None:
-        return date.today()
+        return today_kst()
     if isinstance(target_date, datetime):
         return target_date.date()
     if isinstance(target_date, date):
@@ -91,7 +91,7 @@ def resolve_chart_target_date(
 ) -> date | None:
     """Resolve the chart date, leaving omitted rolling dates unset."""
     completed_days_only = _completed_days_only(definition)
-    current_day = today if today is not None else date.today()
+    current_day = today if today is not None else today_kst()
     if target_date is None:
         if completed_days_only:
             return current_day - timedelta(days=1)
@@ -286,6 +286,11 @@ def _group_published_at(members: list) -> str:
     return min(v["published_at"] for v in members)
 
 
+def _release_day(published_at: str) -> str:
+    """KST release date (YYYY-MM-DD) of a UTC published_at timestamp."""
+    return to_kst_date(published_at).isoformat()
+
+
 def _filter_by_published_within(
     groups: dict[int, list],
     published_within_days: int | None,
@@ -297,13 +302,13 @@ def _filter_by_published_within(
     days = _validate_published_within_days(published_within_days)
     if days is None:
         return groups
-    end_day = reference_date or date.today()
+    end_day = reference_date or today_kst()
     start_iso = (end_day - timedelta(days=days - 1)).isoformat()
     end_iso = end_day.isoformat()
     return {
         sid: members
         for sid, members in groups.items()
-        if (pub := _group_published_at(members)[:10]) >= start_iso
+        if (pub := _release_day(_group_published_at(members))) >= start_iso
         and (not enforce_upper_bound or pub <= end_iso)
     }
 
@@ -321,7 +326,7 @@ def _eligible_groups(
 ) -> dict[int, list]:
     if completed_days_only:
         end_iso = target_date.isoformat()
-        rows = [row for row in rows if row["published_at"][:10] <= end_iso]
+        rows = [row for row in rows if _release_day(row["published_at"]) <= end_iso]
     groups = _filter_by_video_kinds(
         _filter_by_published_within(
             _group_videos(rows),
@@ -335,11 +340,11 @@ def _eligible_groups(
         groups = {
             sid: members
             for sid, members in groups.items()
-            if _group_published_at(members)[:10] == target_date_iso
+            if _release_day(_group_published_at(members)) == target_date_iso
         }
     elif latest_release_date_only and groups:
         release_dates = {
-            sid: _group_published_at(members)[:10]
+            sid: _release_day(_group_published_at(members))
             for sid, members in groups.items()
         }
         latest = max(release_dates.values())
@@ -646,7 +651,7 @@ def _candidate_video_ids(
     }
     if latest_release_date_only and groups:
         release_dates = {
-            sid: _group_published_at(members)[:10]
+            sid: _release_day(_group_published_at(members))
             for sid, members in groups.items()
         }
         eligible_dates = sorted(
@@ -670,12 +675,12 @@ def _candidate_video_ids(
                 if release_dates[sid] >= cutoff_date
             }
 
-    recent_cutoff = ((target_date or date.today()) - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
+    recent_cutoff = ((target_date or today_kst()) - timedelta(days=_CANDIDATE_RECENT_DAYS)).isoformat()
     candidates: set[str] = set()
 
     for members in groups.values():
         for r in members:
-            if r["last_views"] is None or r["published_at"][:10] >= recent_cutoff:
+            if r["last_views"] is None or _release_day(r["published_at"]) >= recent_cutoff:
                 candidates.add(r["video_id"])
 
     ranked_groups = sorted(
@@ -1068,10 +1073,12 @@ def snapshot_baseline_history(
             conn, genre, window_days, as_of_date=prior_date,
         )
 
+        # prior_date is a snapshot_date, the host-local day the snapshot ran;
+        # it stands in for the KST chart day of the prior ranking below.
         prior_iso = prior_date.isoformat()
         untracked_ids = {
             r["video_id"] for r in all_rows
-            if r["published_at"][:10] <= prior_iso
+            if _release_day(r["published_at"]) <= prior_iso
             and r["video_id"] in latest_views
             and r["video_id"] not in prior_views
         }
@@ -1096,12 +1103,12 @@ def snapshot_baseline_history(
             views_by_id=ranking_views,
         )
         if chart_def.get("latest_release_date_only") and entries:
-            latest_date = max(e["published_at"][:10] for e in entries)
-            entries = [e for e in entries if e["published_at"][:10] == latest_date]
+            latest_date = max(_release_day(e["published_at"]) for e in entries)
+            entries = [e for e in entries if _release_day(e["published_at"]) == latest_date]
 
         required = _validate_required_video_kinds(chart_def.get("required_video_kinds"))
         current_rows = (
-            [r for r in all_rows if r["published_at"][:10] <= target_day.isoformat()]
+            [r for r in all_rows if _release_day(r["published_at"]) <= target_day.isoformat()]
             if (chart_def.get("completed_days_only") and target_day is not None)
             else all_rows
         )
@@ -1276,7 +1283,7 @@ def compute_chart(
             if limit > 0 and entries:
                 by_date: dict[str, list[dict]] = {}
                 for entry in entries:
-                    by_date.setdefault(entry["published_at"][:10], []).append(entry)
+                    by_date.setdefault(_release_day(entry["published_at"]), []).append(entry)
                 for release_day in sorted(by_date, reverse=True):
                     date_entries = _sort_chart_entries(by_date[release_day], metric)
                     selected = _verify_live_entries(date_entries, limit, views_by_id, required_video_kinds)
@@ -1284,8 +1291,8 @@ def compute_chart(
                         break
         else:
             if latest_release_date_only and entries:
-                latest_date = max(e["published_at"][:10] for e in entries)
-                entries = [e for e in entries if e["published_at"][:10] == latest_date]
+                latest_date = max(_release_day(e["published_at"]) for e in entries)
+                entries = [e for e in entries if _release_day(e["published_at"]) == latest_date]
             entries = _sort_chart_entries(entries, metric)
             selected = (
                 _verify_live_entries(
@@ -1309,7 +1316,7 @@ def compute_chart(
         results = []
         for entry in selected:
             rep = entry["representative"]
-            release_date = datetime.strptime(entry["published_at"][:10], "%Y-%m-%d").date()
+            release_date = to_kst_date(entry["published_at"])
             item = {
                 "id":              rep["video_id"],
                 "title":           rep["title"] or rep["canonical_title"],
@@ -1319,7 +1326,7 @@ def compute_chart(
                 "duration":        0,
                 "release_year":    release_date.year,
                 "release_date":    release_date.strftime("%Y.%m.%d"),
-                "years_on_chart":  max(1, date.today().year - release_date.year + 1),
+                "years_on_chart":  max(1, today_kst().year - release_date.year + 1),
                 "months_on_chart": months_since(release_date),
                 "url":             rep["url"],
             }

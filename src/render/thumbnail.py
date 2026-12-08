@@ -268,7 +268,7 @@ def resolve_chart_copy(
     definition = charts.load_definition(name, allow_unknown=True)
     ref_day = charts.resolve_chart_target_date(
         definition, reference_date, allow_incomplete_date=allow_incomplete_date,
-    ) or date.today()
+    ) or charts.parse_target_date()
 
     if name == "kpop_new_week":
         default_kicker = "WEEKLY CHART"
