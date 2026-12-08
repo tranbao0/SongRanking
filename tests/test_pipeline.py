@@ -96,7 +96,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=pick_return))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
@@ -276,7 +276,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(85.0, 100.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
@@ -333,7 +333,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(
                 pipeline, "pick_clip", side_effect=[(60.0, 75.0), (95.0, 110.0)],
@@ -376,7 +376,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             stack.enter_context(mock.patch.object(pipeline.studio_audio, "should_pair_studio_audio", return_value=True))
             stack.enter_context(mock.patch.object(pipeline.studio_audio, "pair_clip_with_studio_audio", side_effect=fake_pair))
@@ -503,7 +503,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", side_effect=one_arg_pick))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
@@ -560,7 +560,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(
                 pipeline, "pick_clip", side_effect=[(70.0, 85.0), (100.0, 115.0)],
             ))
@@ -615,7 +615,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(
                 pipeline, "pick_clip", side_effect=[(60.0, 75.0), (85.0, 100.0)],
@@ -670,7 +670,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(heatmap, "_fetch_watch_metadata", return_value=(None, None, None)))
             stack.enter_context(mock.patch.object(heatmap, "_fetch_probe_audio", return_value=None))
@@ -710,7 +710,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value="dummy/nonexistent_1080p.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             val_spy = stack.enter_context(mock.patch.object(pipeline.song_section, "is_valid_song_clip"))
@@ -800,7 +800,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(80.0, 95.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
@@ -865,7 +865,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(64.0, 79.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
@@ -927,7 +927,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(
                 pipeline, "pick_clip", side_effect=[(70.0, 85.0), (105.0, 120.0)],
             ))
@@ -1037,7 +1037,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(85.0, 100.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
@@ -1181,7 +1181,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": transition_duration},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
@@ -1256,7 +1256,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 0.6},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw_1.mp4"))
@@ -1634,7 +1634,7 @@ class PipelinePostRenderCleanupTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 0.6},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline.song_section, "is_valid_song_clip", return_value=True))
@@ -1781,7 +1781,7 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 0.6},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))
@@ -1886,7 +1886,7 @@ class PipelineMovementAndBadgeIntegrityTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 0.6},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
             stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))

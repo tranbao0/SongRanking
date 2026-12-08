@@ -1672,7 +1672,7 @@ def render_outro_clip(
             )
 
         staged_out = out.parent / f".{out.name}.{os.getpid()}.tmp.mp4"
-        video_args = encoding._HW_ENCODE_ARGS.get(codec, encoding._CPU_ENCODE_ARGS)
+        video_args = encoding._encode_args(codec)
 
         def _stream_encode(enc_args: list[str]) -> tuple[int, str]:
             staged_out.unlink(missing_ok=True)
@@ -1736,7 +1736,7 @@ def trim_outro_body_video(
     staged = out.parent / f".{out.name}.{os.getpid()}.tmp.mp4"
 
     def _build_cmd(use_codec, src, dest):
-        video_args = encoding._HW_ENCODE_ARGS.get(use_codec, encoding._CPU_ENCODE_ARGS)
+        video_args = encoding._encode_args(use_codec)
         return [
             "ffmpeg", "-v", "error", "-y",
             "-ss", f"{max(0.0, float(head_trim)):.6f}",

@@ -43,7 +43,7 @@ def _run_chart_pipeline(charts_dir, clips_dir, definition):
         mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)),
         mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])),
         mock.patch.object(pipeline, "load_style", return_value={"transition": {"duration": 0.0}}),
-        mock.patch.object(pipeline, "detect_hw_encoder", return_value=None),
+        mock.patch.object(pipeline, "detect_render_backend", return_value=None),
         mock.patch.object(pipeline, "cached_clip", return_value=None),
         mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)),
         mock.patch.object(pipeline, "download_song", side_effect=fake_download),

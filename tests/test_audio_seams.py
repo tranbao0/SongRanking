@@ -329,7 +329,7 @@ class StartEndFadeE2ETest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
             stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
             stack.enter_context(mock.patch.object(pipeline, "load_style", return_value=style))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
             with contextlib.redirect_stdout(io.StringIO()):

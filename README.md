@@ -106,7 +106,7 @@ python run.py search --q "blackpink songs" --limit 10             # search YouTu
 python run.py clean                                               # clean titles in data/songs.csv in place
 ```
 
-Render commands (`chart`, `csv`, `search`) accept `--limit`, `--style`, `--clip-duration`, `--header-title`, `--download-workers`, `--encode-workers`, `--no-bookends`, and `--no-segment-cache`.
+Render commands (`chart`, `csv`, `search`) accept `--limit`, `--style`, `--clip-duration`, `--header-title`, `--download-workers`, `--encode-workers`, `--render-backend`, `--no-bookends`, and `--no-segment-cache`.
 `search` also accepts `--no-filter` to skip MV title and duration filtering.
 Repeat renders reuse encoded song and transition segments from `~/.cache/SongRanking/segments` when all inputs are the same (clip, text, style, fonts, encoder, and ffmpeg build).
 `clean-cache` removes segments that no render used for `--unused-days` days.
@@ -288,7 +288,8 @@ Online `chart`, `csv`, and `search` runs check PyPI once every 24 hours and prin
 
 ## Tuning worker pools
 
-`src/render/pipeline.py` uses separate download and encode thread pools (`--download-workers`, default `2`; `--encode-workers`, default `3`).
+`src/render/pipeline.py` uses separate download and encode thread pools (`--download-workers`, default `2`; `--encode-workers`, default sized from the render backend and CPU cores).
+Renders use the GPU when ffmpeg can decode, scale, overlay, and encode on it, and use the CPU when it cannot. `python run.py render-backend` shows what works on this machine; `--render-backend` selects one.
 
 | Session type | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU) | Primary limit |
 |---|:---:|:---:|:---:|---|

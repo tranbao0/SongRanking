@@ -2470,6 +2470,41 @@ def build_song_filter_complex(
     return ";\n".join(parts)
 
 
+def build_gpu_song_filter_complex(
+    gpu, cw, ch, fps, total_frames, bar_y, in_start_frame, in_end_frame, out_start_frame,
+    badge_pos=None, badge_start_frame=0,
+):
+    """
+    GPU twin of build_song_filter_complex for a plain landscape segment (no
+    frame overlay, intro, or fade), with the same inputs except that input 1
+    is the hold PNG without `-loop`. Frames stay on the `gpu` device
+    (encoding.GpuFilters) from decode through scale and every overlay to the
+    encoder. The hold layer is uploaded once and repeated on the device, and
+    is gated by timestamps like the bar clips because GPU overlay filters do
+    not all support `enable`.
+    """
+    upload = f"format={gpu.layer_format},{gpu.upload}"
+    timing = f"settb=1/{fps},setpts=PTS-STARTPTS"
+    hold_frames = out_start_frame - in_end_frame
+    parts = [
+        f"[0:v]{gpu.upload},{gpu.scale.format(w=cw, h=ch)},fps={fps},trim=end_frame={total_frames},"
+        f"{timing},setsar=1[v0]",
+        f"[1:v]{upload},loop=loop=-1:size=1,fps={fps},trim=end_frame={hold_frames},"
+        f"{timing}+{in_end_frame}[ovhold]",
+        f"[2:v]fps={fps},{timing}+{in_start_frame},{upload}[barin]",
+        f"[3:v]fps={fps},{timing}+{out_start_frame},{upload}[barout]",
+        f"[v0][barin]{gpu.overlay}=x=0:y={bar_y}:eof_action=pass[v1]",
+        f"[v1][ovhold]{gpu.overlay}=x=0:y=0:eof_action=pass[v2]",
+    ]
+    bar_final_tag = "vbar" if badge_pos is not None else "vout"
+    parts.append(f"[v2][barout]{gpu.overlay}=x=0:y={bar_y}:eof_action=pass[{bar_final_tag}]")
+    if badge_pos is not None:
+        bx, by = badge_pos
+        parts.append(f"[4:v]fps={fps},{timing}+{badge_start_frame},{upload}[bdg]")
+        parts.append(f"[vbar][bdg]{gpu.overlay}=x={bx}:y={by}:eof_action=pass[vout]")
+    return ";\n".join(parts)
+
+
 def build_transition_filter_complex(
     cw, ch, video_transition, duration, fps=30,
     style=None, has_frame_overlay=False, has_dual_frame_overlay=False,

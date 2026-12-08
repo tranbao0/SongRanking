@@ -10,7 +10,8 @@ from render import encoding, song_section, studio_audio
 from render.heatmap import CLIP_DURATION
 from render.overlay import format_header_date, is_vertical_stack, load_style
 from render.encoding import (
-    SongPiece, detect_hw_encoder, download_song, encode_song, encode_transition, concatenate_clips, _log,
+    SongPiece, describe_render_backend, detect_render_backend, resolve_encode_workers,
+    download_song, encode_song, encode_transition, concatenate_clips, _log,
     cached_clip, ensure_raw_quality, read_raw_window, write_raw_window, probe_height,
 )
 from render.chart_state import (
@@ -343,14 +344,16 @@ def _save_act_chart_without_template(songs, csv_path, definition, style_path, hi
 
 
 def run_pipeline(search=None, limit=None, no_filter=False,
-                  download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
+                  download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=None, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
                   target_date=None, bookends=None, *, allow_incomplete_date: bool = False,
-                  segment_cache=True, release_year=None):
+                  segment_cache=True, release_year=None, render_backend="auto"):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
-    (run.py) parses args and calls this directly.
+    (run.py) parses args and calls this directly. `render_backend` is "auto",
+    "cpu", or a name from encoding.RENDER_BACKENDS; `encode_workers` None
+    sizes the encode pool from the chosen backend and CPU cores.
     """
     if clean_titles:
         clean_csv_titles(DATA_FILE)
@@ -625,11 +628,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     t_pipeline_start = time.monotonic()
 
-    codec = detect_hw_encoder()
-    if codec:
-        print(f"[encoder] Hardware acceleration: {codec} (falls back to CPU per-clip on failure)\n")
-    else:
-        print("[encoder] No GPU encoder detected in this ffmpeg build - using CPU (libx264)\n")
+    codec = detect_render_backend(render_backend)
+    encode_workers = resolve_encode_workers(encode_workers, codec)
+    print(f"[encoder] {describe_render_backend(codec)}, {encode_workers} encode workers\n")
 
     transition_cfg      = style.get("transition", {})
     video_transition     = transition_cfg.get("video_type", "fade")
