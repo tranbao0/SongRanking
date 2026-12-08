@@ -1,7 +1,6 @@
 """Tests for target_date_only chart filtering and the zero-release daily Short."""
 
 import contextlib
-import csv
 import io
 import json
 import math
@@ -89,10 +88,10 @@ def _audio_rms_dbfs(mp4_path: Path, *, slice_sec: tuple[float, float] | None = N
 
 
 class ZeroReleaseChartConfigAndFilteringTest(unittest.TestCase):
-    def test_kpop_released_today_uses_target_date_only_and_empty_slate(self):
+    def test_kpop_released_today_uses_target_date_only_without_empty_slate(self):
         defn = charts.load_definition("kpop_released_today")
         self.assertIs(defn.get("target_date_only"), True)
-        self.assertIs(defn.get("empty_slate"), True)
+        self.assertFalse(defn.get("empty_slate", False))
         self.assertFalse(defn.get("latest_release_date_only", False))
 
     def test_kpop_released_today_returns_empty_on_target_date_without_walking_back(self):
@@ -511,21 +510,67 @@ class ZeroReleaseRendererE2ETest(unittest.TestCase):
 
 
 class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
-    def test_pipeline_renders_zero_release_short_and_writes_empty_csv_without_gemini(self):
+    def test_cli_chart_kpop_released_today_with_zero_qualifying_rows_skips_render_and_exits_zero(self):
+        import run as run_cli
+
+        conn = make_db(keep_open=True)
+        self.addCleanup(conn.really_close)
+        add_channel(conn, "UC_k", genre="kpop", display_name="K-Pop Label")
+        add_video(
+            conn,
+            "dec05mv0001",
+            "UC_k",
+            title="Yesterday Song (Official MV)",
+            published_at="2026-12-05T09:00:00Z",
+            song_id=1,
+        )
+        add_snapshot(conn, "dec05mv0001", "2026-12-06", 250_000)
+        conn.commit()
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             charts_dir = root / "charts"
             clips_dir = root / "clips"
             charts_dir.mkdir()
             clips_dir.mkdir()
+            stdout_buf = io.StringIO()
 
-            render_calls = []
+            with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
+                 mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
+                 mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
+                 mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
+                 mock.patch.object(charts.db, "get_connection", return_value=conn), \
+                 mock.patch.object(charts.snapshot, "take_snapshot"), \
+                 mock.patch.object(zero_release_short, "_resolve_background_audio", return_value=(None, False)), \
+                 mock.patch.object(run_cli, "ensure_yt_dlp_up_to_date"), \
+                 mock.patch.object(youtube_upload, "upload_video") as upload_mock, \
+                 mock.patch.object(
+                     sys,
+                     "argv",
+                     ["run.py", "chart", "--name", "kpop_released_today", "--date", "2026-12-06"],
+                 ), \
+                 contextlib.redirect_stdout(stdout_buf):
+                try:
+                    run_cli.main()
+                    exit_code = 0
+                except SystemExit as exc:
+                    exit_code = 0 if exc.code is None else exc.code
 
-            def fake_render(style, output_path, **kwargs):
-                render_calls.append((style, Path(output_path), kwargs))
-                Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-                Path(output_path).write_bytes(b"fake-mp4")
-                return Path(output_path)
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(list(clips_dir.rglob("*.mp4")), [])
+            self.assertFalse((charts_dir / "kpop_released_today.csv").exists())
+            upload_mock.assert_not_called()
+            output = stdout_buf.getvalue()
+            self.assertIn("No qualifying releases for kpop_released_today on 2026-12-06", output)
+
+    def test_pipeline_skips_render_and_writes_no_files_on_zero_releases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            charts_dir = root / "charts"
+            clips_dir = root / "clips"
+            charts_dir.mkdir()
+            clips_dir.mkdir()
+            stdout_buf = io.StringIO()
 
             with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
                  mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
@@ -533,8 +578,8 @@ class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
                  mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
                  mock.patch("charts.compute_chart", return_value=[]) as compute_mock, \
                  mock.patch("shared.title_cleaner.clean_titles", side_effect=AssertionError("must not call Gemini")), \
-                 mock.patch("render.zero_release_short.render_zero_release_short", side_effect=fake_render):
-                with contextlib.redirect_stdout(io.StringIO()):
+                 mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render empty slate")):
+                with contextlib.redirect_stdout(stdout_buf):
                     pipeline.run_pipeline(
                         chart_name="kpop_released_today",
                         target_date="2026-12-06",
@@ -546,21 +591,14 @@ class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
                 verify_live=True,
                 target_date=date(2026, 12, 6),
             )
-            self.assertEqual(len(render_calls), 1)
-            _, out_path, kwargs = render_calls[0]
-            self.assertEqual(out_path, clips_dir / "kpop_released_today" / "final_compilation.mp4")
-            self.assertEqual(kwargs["target_date"], date(2026, 12, 6))
-            self.assertEqual(kwargs["header_title"], "NEW K-POP TODAY")
+            self.assertEqual(list(clips_dir.rglob("*.mp4")), [])
+            self.assertFalse((charts_dir / "kpop_released_today.csv").exists())
+            self.assertIn(
+                "No qualifying releases for kpop_released_today on 2026-12-06. Skipping render.",
+                stdout_buf.getvalue(),
+            )
 
-            csv_path = charts_dir / "kpop_released_today.csv"
-            self.assertTrue(csv_path.is_file())
-            with open(csv_path, encoding="utf-8", newline="") as handle:
-                reader = csv.DictReader(handle)
-                self.assertIn("rank", reader.fieldnames)
-                self.assertIn("title", reader.fieldnames)
-                self.assertEqual(list(reader), [])
-
-    def test_youtube_upload_handles_empty_kpop_released_today_csv_with_default_metadata(self):
+    def test_youtube_upload_rejects_empty_kpop_released_today_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             charts_dir = root / "charts"
@@ -570,46 +608,24 @@ class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
             mp4_path = root / "final_compilation.mp4"
             mp4_path.write_bytes(b"fake-video-bytes")
 
-            lines = youtube_upload.build_tracklist_lines(
-                csv_path,
-                chart_name="kpop_released_today",
-            )
-            self.assertEqual(lines, [])
+            with self.assertRaisesRegex(ValueError, "no active ranked rows"):
+                youtube_upload.build_tracklist_lines(
+                    csv_path,
+                    chart_name="kpop_released_today",
+                )
 
-            preview = youtube_upload.upload_video(
-                mp4_path,
-                tracklist_csv=csv_path,
-                chart_name="kpop_released_today",
-                target_date="2026-12-06",
-                dry_run=True,
-            )
-            snippet = preview["body"]["snippet"]
-            self.assertEqual(
-                snippet["title"],
-                "New K-Pop Releases (Dec 6, 2026) - No New MVs #Shorts",
-            )
-            self.assertLessEqual(len(snippet["title"]), youtube_upload.MAX_TITLE_CHARS)
-            self.assertEqual(
-                snippet["description"],
-                "No new official K-pop music videos or live clips released on Dec 6, 2026. "
-                "Did I miss a song? Comment below!\n\n"
-                "#kpop #shorts #newkpop",
-            )
-            self.assertEqual(preview["chapter_count"], 0)
+            with mock.patch.object(youtube_upload, "get_authenticated_service") as auth_mock:
+                with self.assertRaisesRegex(ValueError, "no active ranked rows"):
+                    youtube_upload.upload_video(
+                        mp4_path,
+                        tracklist_csv=csv_path,
+                        chart_name="kpop_released_today",
+                        target_date="2026-12-06",
+                        dry_run=False,
+                    )
+                auth_mock.assert_not_called()
 
-            custom = youtube_upload.upload_video(
-                mp4_path,
-                title="Custom Empty Title #Shorts",
-                description="Custom quiet day note.",
-                tracklist_csv=csv_path,
-                chart_name="kpop_released_today",
-                target_date="2026-12-06",
-                dry_run=True,
-            )
-            self.assertEqual(custom["body"]["snippet"]["title"], "Custom Empty Title #Shorts")
-            self.assertEqual(custom["body"]["snippet"]["description"], "Custom quiet day note.")
-
-    def test_cli_chart_date_and_upload_empty_day_args(self):
+    def test_cli_chart_date_and_upload_rejects_empty_day_csv(self):
         import run as run_cli
 
         with mock.patch.object(run_cli, "ensure_yt_dlp_up_to_date"), \
@@ -624,7 +640,7 @@ class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
             csv_path.write_text("rank,title,artist,url\n", encoding="utf-8")
             mp4_path = root / "slate.mp4"
             mp4_path.write_bytes(b"mp4-bytes")
-            buf = io.StringIO()
+            stderr_buf = io.StringIO()
             with mock.patch.object(
                 sys, "argv",
                 [
@@ -634,13 +650,10 @@ class ZeroReleasePipelineAndUploaderTest(unittest.TestCase):
                     "--date", "2026-12-06",
                     "--dry-run",
                 ],
-            ), contextlib.redirect_stdout(buf):
+            ), contextlib.redirect_stderr(stderr_buf), self.assertRaises(SystemExit) as exit_info:
                 run_cli.main()
-            payload = json.loads(buf.getvalue())
-            self.assertEqual(
-                payload["body"]["snippet"]["title"],
-                "New K-Pop Releases (Dec 6, 2026) - No New MVs #Shorts",
-            )
+            self.assertEqual(exit_info.exception.code, 1)
+            self.assertIn("no active ranked rows", stderr_buf.getvalue())
 
 
 class ZeroReleaseEdgeCasesTest(unittest.TestCase):
@@ -726,11 +739,9 @@ class ZeroReleaseEdgeCasesTest(unittest.TestCase):
              mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
              mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
              mock.patch("charts.compute_chart", return_value=[]), \
-             mock.patch.object(zero_release_short, "_resolve_background_audio", return_value=(None, False)), \
-             mock.patch.object(zero_release_short.subprocess, "Popen", side_effect=lambda cmd, **kw: _FailingPipeProc(cmd)):
-            with self.assertRaises(RuntimeError):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    pipeline.run_pipeline(chart_name="kpop_released_today", target_date="2026-12-06")
+             mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render empty slate")):
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(chart_name="kpop_released_today", target_date="2026-12-06")
 
         self.assertEqual(csv_path.read_text(encoding="utf-8"), prior_csv)
         self.assertEqual(prior_mp4.read_bytes(), b"prior-valid-mp4")
@@ -919,48 +930,31 @@ class ZeroReleaseEdgeCasesTest(unittest.TestCase):
                         dry_run=True,
                     )
 
-    def test_pipeline_offline_empty_csv_checks_date_and_rejects_inactive_only_csv(self):
+    def test_pipeline_offline_empty_and_inactive_csv_skip_render_cleanly(self):
         charts_dir = self.root / "charts"
         clips_dir = self.root / "clips"
         charts_dir.mkdir()
         clips_dir.mkdir()
 
-        def fake_render(style, output_path, **kwargs):
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(output_path).write_bytes(b"fake-mp4")
-            return Path(output_path)
-
-        with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
-             mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
-             mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-             mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
-             mock.patch("charts.compute_chart", return_value=[]), \
-             mock.patch("render.zero_release_short.render_zero_release_short", side_effect=fake_render):
-            with contextlib.redirect_stdout(io.StringIO()):
-                pipeline.run_pipeline(chart_name="kpop_released_today", target_date="2026-12-06")
-
-        with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
-             mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
-             mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-             mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render Dec 7 from Dec 6 empty CSV")):
-            with contextlib.redirect_stdout(io.StringIO()):
-                pipeline.run_pipeline(chart_name="kpop_released_today", target_date="2026-12-07", offline=True)
+        csv_path = charts_dir / "kpop_released_today.csv"
+        csv_path.write_text("rank,title,artist,url,release_date\n", encoding="utf-8")
 
         for call_kwargs in (
             {"chart_name": "kpop_released_today", "target_date": "2026-12-06", "offline": True},
-            {"csv_file": str(charts_dir / "kpop_released_today.csv"), "offline": True},
+            {"chart_name": "kpop_released_today", "target_date": "2026-12-07", "offline": True},
+            {"csv_file": str(csv_path), "offline": True},
         ):
             with self.subTest(call_kwargs=call_kwargs):
                 with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
                      mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
                      mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
                      mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
-                     mock.patch("render.zero_release_short.render_zero_release_short", side_effect=fake_render) as render_mock:
+                     mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render empty slate")), \
+                     mock.patch.object(pipeline, "pre_fetch_all", side_effect=AssertionError("must not pre-fetch empty chart")):
                     with contextlib.redirect_stdout(io.StringIO()):
                         pipeline.run_pipeline(**call_kwargs)
-                self.assertEqual(render_mock.call_count, 1)
+                self.assertEqual(list(clips_dir.rglob("*.mp4")), [])
 
-        csv_path = charts_dir / "kpop_released_today.csv"
         csv_path.write_text(
             "rank,title,artist,url,peak,is_new_entry,start,end,years_on_chart,release_date,last_views,last_rank,views_baseline,views_baseline_at,title_cleaned\n"
             ",Offchart Song,Artist,https://www.youtube.com/watch?v=abcdefghijk,,false,00:01:00,00:01:15,1,2026.12.06,50000,,,,true\n",
@@ -969,9 +963,11 @@ class ZeroReleaseEdgeCasesTest(unittest.TestCase):
         with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
              mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
              mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-             mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render empty slate from inactive-only CSV")):
+             mock.patch("render.zero_release_short.render_zero_release_short", side_effect=AssertionError("must not render empty slate from inactive-only CSV")), \
+             mock.patch.object(pipeline, "pre_fetch_all", side_effect=AssertionError("must not pre-fetch inactive-only CSV")):
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(csv_file=str(csv_path), offline=True)
+        self.assertEqual(list(clips_dir.rglob("*.mp4")), [])
 
     def test_flush_left_spine_margins_and_pill_clearance(self):
         cw = self.style["canvas"]["width"]

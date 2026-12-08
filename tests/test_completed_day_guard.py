@@ -32,7 +32,11 @@ class CompletedDayGuardTest(unittest.TestCase):
         self.video = self.root / "test.mp4"
         self.video.write_bytes(b"test")
         self.csv = self.root / "kpop_released_today.csv"
-        self.csv.write_text("rank,title,artist,url\n", encoding="utf-8")
+        self.csv.write_text(
+            "rank,title,artist,url\n"
+            "1,Song,Artist,https://www.youtube.com/watch?v=abcdefghijk\n",
+            encoding="utf-8",
+        )
 
     def test_compute_and_snapshot_refresh_use_completed_release_dates(self):
         conn = make_db(keep_open=True)
@@ -61,7 +65,7 @@ class CompletedDayGuardTest(unittest.TestCase):
                     self.assertIsNone(views.call_args.kwargs["reference_date"])
                     self.assertEqual({entry["id"] for entry in results}, {"current", "completed"})
 
-    def test_pipeline_uses_one_date_for_compute_and_empty_slate(self):
+    def test_pipeline_uses_completed_date_and_skips_empty_slate_on_zero_rows(self):
         with mock.patch.object(charts, "compute_chart", return_value=[]) as compute, \
              mock.patch("render.zero_release_short.render_zero_release_short") as slate:
             for name in (*COMPLETED_CHARTS, *ROLLING_CHARTS):
@@ -69,7 +73,7 @@ class CompletedDayGuardTest(unittest.TestCase):
                     pipeline.run_pipeline(chart_name=name)
                     expected = self.yesterday if name in COMPLETED_CHARTS else None
                     self.assertEqual(compute.call_args.kwargs.get("target_date"), expected)
-            self.assertEqual(slate.call_args.kwargs["target_date"], self.yesterday)
+            slate.assert_not_called()
 
     def test_thumbnail_uses_completed_date_for_labels(self):
         first_of_month = date(2026, 12, 1)
@@ -99,9 +103,11 @@ class CompletedDayGuardTest(unittest.TestCase):
                     )
                     self.assertEqual(resolved[-1], (name, self.yesterday))
                     self.assertEqual(result["body"]["snippet"]["title"], "Chart")
-        result = youtube_upload.upload_video(self.video, tracklist_csv=self.csv, dry_run=True)
-        title, _ = youtube_upload.empty_release_short_metadata(self.yesterday)
-        self.assertEqual(result["body"]["snippet"]["title"], title)
+        result = youtube_upload.upload_video(
+            self.video, title="Chart", tracklist_csv=self.csv, dry_run=True,
+        )
+        expected_date = youtube_upload.format_empty_release_date(self.yesterday)
+        self.assertIn(f"released on {expected_date}", result["body"]["snippet"]["description"])
 
     def test_explicit_current_and_future_dates_require_override(self):
         conn = make_db(keep_open=True)

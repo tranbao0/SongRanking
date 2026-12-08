@@ -1,4 +1,3 @@
-import csv
 import inspect
 import json
 import os
@@ -15,7 +14,7 @@ from render.encoding import (
     cached_clip, ensure_raw_quality, read_raw_window, write_raw_window, probe_height,
 )
 from render.chart_state import (
-    DATA_FILE, FIELDNAMES, load_history, songs_from_search, pre_fetch_all,
+    DATA_FILE, load_history, songs_from_search, pre_fetch_all,
     determine_badges, save_run_state, load_songs, clean_csv_titles,
     songs_from_csv,
 )
@@ -233,10 +232,6 @@ def _load_offline(csv_path, limit, label, active_only=False):
     return songs
 
 
-def _empty_csv_date_path(csv_path) -> Path:
-    return Path(f"{csv_path}.empty_date")
-
-
 def _pending_titles_cache_path(csv_path) -> Path:
     run_slug = os.path.splitext(os.path.basename(csv_path))[0]
     return Path(CLIPS_DIR) / run_slug / ".pending_titles.json"
@@ -266,48 +261,6 @@ def _save_pending_titles(csv_path, pending_titles, songs) -> None:
             os.replace(tmp_path, path)
         except OSError as exc:
             print(f"WARNING - Could not save cleaned titles to {path}: {exc}")
-
-
-def _write_empty_chart_csv(
-    csv_path,
-    *,
-    track_title_cleanup: bool = True,
-    target_date: date | None = None,
-) -> None:
-    """Write a header-only chart CSV and record its verified empty target date."""
-    fieldnames = list(FIELDNAMES)
-    if track_title_cleanup and "title_cleaned" not in fieldnames:
-        fieldnames.append("title_cleaned")
-    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-    with open(csv_path, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-    date_path = _empty_csv_date_path(csv_path)
-    if target_date is not None:
-        date_path.write_text(target_date.isoformat(), encoding="utf-8")
-    else:
-        date_path.unlink(missing_ok=True)
-    _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
-
-
-def _read_empty_csv_date(csv_path) -> date | None:
-    date_path = _empty_csv_date_path(csv_path)
-    if not date_path.is_file():
-        return None
-    try:
-        return date.fromisoformat(date_path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-
-
-def _csv_has_zero_data_rows(csv_path) -> bool:
-    if not os.path.isfile(csv_path):
-        return False
-    with open(csv_path, newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle)
-        if not reader.fieldnames or "rank" not in reader.fieldnames:
-            return False
-        return next(reader, None) is None
 
 
 def _filter_songs_for_target_date(songs: list[dict], target_day) -> list[dict]:
@@ -407,40 +360,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         views_delta_days = definition.get("views_delta_days")
         ranked = definition.get("ranked", True)
 
-        def _render_empty_slate_if_configured(slate_date: date | None = None) -> bool:
-            if not definition.get("empty_slate"):
-                return False
-            slate_style = _resolve_style(style_path, definition)
-            if not is_vertical_stack(slate_style):
-                return False
-            from render.zero_release_short import render_zero_release_short
-
-            effective_slate_date = resolved_target_date if slate_date is None else slate_date
-            run_slug = os.path.splitext(os.path.basename(csv_path))[0]
-            clips_dir = os.path.join(CLIPS_DIR, run_slug)
-            os.makedirs(clips_dir, exist_ok=True)
-            compilation_path = os.path.join(clips_dir, "final_compilation.mp4")
-            slate_header_title = (
-                header_title if header_title is not None else definition.get("header_title")
-            )
-            render_zero_release_short(
-                slate_style,
-                compilation_path,
-                target_date=effective_slate_date,
-                header_title=slate_header_title,
-                codec=detect_hw_encoder(),
-                offline=offline,
-            )
-            print(f"Compilation saved -> {compilation_path}\n")
-            if not offline:
-                _write_empty_chart_csv(
-                    csv_path,
-                    track_title_cleanup=True,
-                    target_date=effective_slate_date,
-                )
-                print(f"Updated {csv_path} for next run.\n")
-            return True
-
         target_date_only = bool(definition.get("target_date_only", False))
         published_within_days = None if csv_only_rebuild else definition.get("published_within_days")
         filter_published_window = (
@@ -455,29 +374,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 window_label = f"within {start_day.isoformat()}..{resolved_target_date.isoformat()}"
 
         if offline:
-            is_empty_header_csv = _csv_has_zero_data_rows(csv_path)
-            if is_empty_header_csv:
-                verified_empty_date = _read_empty_csv_date(csv_path)
-                if csv_only_rebuild:
-                    slate_date = resolve_chart_target_date(
-                        definition, verified_empty_date, allow_incomplete_date=allow_incomplete_date,
-                    )
-                    if _render_empty_slate_if_configured(slate_date):
-                        return
-                    print(f"No active songs in {csv_path}. Exiting.")
-                    return
-                if target_date_only:
-                    if verified_empty_date == resolved_target_date and _render_empty_slate_if_configured(verified_empty_date):
-                        return
-                    print(
-                        f"Cached {csv_path} is not verified empty for "
-                        f"{resolved_target_date.isoformat()}. Exiting."
-                    )
-                    return
-                if _render_empty_slate_if_configured():
-                    return
-                print(f"No active songs in {csv_path}. Exiting.")
-                return
             apply_date_filter = (target_date_only and not csv_only_rebuild) or filter_published_window
             songs = _load_offline(
                 csv_path,
@@ -566,9 +462,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     return
             else:
                 if not results:
-                    if _render_empty_slate_if_configured():
-                        return
-                    print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
+                    if target_date_only and resolved_target_date is not None:
+                        print(
+                            f"No qualifying releases for {chart_name} on "
+                            f"{resolved_target_date.isoformat()}. Skipping render."
+                        )
+                    else:
+                        print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
                     return
                 history = load_history(
                     csv_path,
@@ -1511,7 +1411,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
                        track_title_cleanup=bool(chart_name))
         _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
-        _empty_csv_date_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 
         if not shutdown.requested() and os.path.isfile(compilation_path) and os.path.getsize(compilation_path) > 0:

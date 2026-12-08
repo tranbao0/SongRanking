@@ -164,7 +164,7 @@ def load_definition(name: str, *, allow_unknown: bool = False) -> dict:
                 out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
                     out["min_unconfirmed_distributor_views"], chart_name=name
                 )
-            for flag in ("target_date_only", "empty_slate", "latest_release_date_only"):
+            for flag in ("target_date_only", "latest_release_date_only"):
                 if out.get(flag) is not None and not isinstance(out[flag], bool):
                     raise ValueError(f"Chart {name!r} {flag} must be a boolean: {out[flag]!r}")
             _completed_days_only(out)

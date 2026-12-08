@@ -318,14 +318,14 @@ def main():
     upload = commands.add_parser("upload")
     upload.add_argument("video", metavar="MP4", help="Video file path")
     upload.add_argument("--title", metavar="TEXT", default=None,
-                        help="Video title (optional for empty-day Shorts with --tracklist-csv)")
+                        help="Video title (optional when the chart provides a default title)")
     description = upload.add_mutually_exclusive_group()
     description.add_argument("--description", metavar="TEXT", help="Video description")
     description.add_argument("--description-file", metavar="PATH", help="UTF-8 file with the video description")
     upload.add_argument("--tracklist-csv", metavar="CSV_PATH", help="Chart CSV to use for chapters")
     upload.add_argument("--chart-name", metavar="CHART_NAME", help="Chart name from data/charts.yaml")
     upload.add_argument("--date", metavar="YYYY-MM-DD",
-                        help="Target release date (YYYY-MM-DD) for empty-day Shorts metadata")
+                        help="Target release date (YYYY-MM-DD) for chart upload metadata")
     upload.add_argument("--tags", action="append", metavar="TAGS", help="Comma-separated video tags. Repeat to add more.")
     upload.add_argument("--category-id", metavar="ID", default="10", help="YouTube category ID (default: 10)")
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",

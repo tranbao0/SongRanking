@@ -1660,22 +1660,16 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
             ])
             self.assertEqual(info["chapter_count"], 2)
 
-    def test_daily_zero_release_description_unchanged_byte_for_byte(self):
-        expected = (
-            "No new official K-pop music videos or live clips released on Dec 6, 2026. "
-            "Did I miss a song? Comment below!\n\n"
-            "#kpop #shorts #newkpop"
-        ).encode("utf-8")
+    def test_daily_zero_release_csv_is_rejected_for_upload(self):
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "kpop_released_today.csv"
             csv_path.write_text("rank,title,artist,url\n", encoding="utf-8")
-            body, info = youtube_upload.build_video_body(
-                tracklist_csv=csv_path,
-                chart_name="kpop_released_today",
-                target_date="2026-12-06",
-            )
-        self.assertEqual(body["snippet"]["description"].encode("utf-8"), expected)
-        self.assertEqual(info["chapter_count"], 0)
+            with self.assertRaisesRegex(ValueError, "no active ranked rows"):
+                youtube_upload.build_video_body(
+                    tracklist_csv=csv_path,
+                    chart_name="kpop_released_today",
+                    target_date="2026-12-06",
+                )
 
     def test_rules_blurb_changes_with_chart_definition(self):
         base = {
