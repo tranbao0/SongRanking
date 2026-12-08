@@ -815,8 +815,7 @@ def event_song_core(
     text_nb, feats = _strip_balanced_feat_brackets(text)
     text_nb = _WHITESPACE_RE.sub(" ", text_nb).strip()
 
-    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name}
-    norm_artist_names.discard("")
+    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name} - {""}
 
     quote_spans = _find_quoted_song_spans(text_nb)
     song_slot: str | None = None
@@ -874,14 +873,8 @@ def event_song_core(
     if not song_slot or " + " in song_slot:
         return None, False, _normalize_feat_credit(feats), None
 
-    slot_nb, slot_feats = _strip_balanced_feat_brackets(song_slot)
+    slot_nb, slot_feats = _strip_feat_credits(song_slot)
     feats.extend(slot_feats)
-    m_inline = _FEAT_INLINE_RE.search(slot_nb)
-    if m_inline:
-        inline_credit = m_inline.group(1).strip()
-        if inline_credit:
-            feats.append(inline_credit)
-        slot_nb = slot_nb[:m_inline.start()].strip()
 
     core = _finalize_title_key(slot_nb)
     if len(core) < 3 or (not used_quote and _matches_any_artist_name(slot_nb, artist_names, norm_artist_names)):
@@ -1034,20 +1027,15 @@ class _Mention(Enum):
     MAIN = auto()
 
 
-def _glossed_name_spans(title: str, include_paren: bool = False) -> list[tuple[int, int]]:
+def _glossed_name_spans(title: str) -> list[tuple[int, int]]:
     spans = []
     for match in _HANGUL_GLOSS_AFTER.finditer(title):
         name = _INNER_CREDIT.split(match[1])[-1]
         name = _LEADING_CREDIT.sub("", name)
         end = match.end(1)
         spans.append((end - len(name), end))
-    for match in _HANGUL_GLOSS_BEFORE.finditer(title):
-        name = _LEADING_CREDIT.sub("", match[1])
-        start = match.end(1) - len(name)
-        name = _INNER_CREDIT.split(name)[0]
-        spans.append((start, start + len(name)))
-    if include_paren:
-        for match in _HANGUL_GLOSS_BEFORE_PAREN.finditer(title):
+    for gloss_re in (_HANGUL_GLOSS_BEFORE, _HANGUL_GLOSS_BEFORE_PAREN):
+        for match in gloss_re.finditer(title):
             name = _LEADING_CREDIT.sub("", match[1])
             start = match.end(1) - len(name)
             name = _INNER_CREDIT.split(name)[0]
@@ -1119,19 +1107,24 @@ def _rhs_matches_artist(rhs: str, name: str) -> bool:
     name_sk = _space_key(norm_name)
     name_ck = _compact_key(norm_name)
     name_lower = norm_name.lower()
-    subunit_prefix = name_lower + "-"
-    the_subunit_prefix = name_lower + " the "
     units = _split_top_level_collab(slot) or [slot]
     for unit in units:
         for form in _unit_candidate_forms(unit):
-            if _space_key(form) == name_sk or (name_ck and _compact_key(form) == name_ck):
-                return True
-            form_lower = form.lower()
-            if len(form) > len(subunit_prefix) and form_lower.startswith(subunit_prefix):
-                return True
-            if len(form) > len(the_subunit_prefix) and form_lower.startswith(the_subunit_prefix):
+            if (
+                _space_key(form) == name_sk
+                or (name_ck and _compact_key(form) == name_ck)
+                or _names_subunit(form, name_lower)
+            ):
                 return True
     return False
+
+
+def _names_subunit(form: str, name_lower: str) -> bool:
+    form_lower = form.lower()
+    return any(
+        len(form) > len(prefix) and form_lower.startswith(prefix)
+        for prefix in (name_lower + "-", name_lower + " the ")
+    )
 
 
 def _song_slot_mention(title: str, hit: re.Match, name: str | None = None) -> _Mention:
@@ -1241,24 +1234,14 @@ def _is_glossed_name_match(
     if not covering_names:
         return True
     norm_name = normalize_text(name)
-    name_lower = norm_name.lower()
     name_key = _NAME_PUNCTUATION.sub("", norm_name).lower()
-    subunit_prefix = name_lower + "-"
-    the_subunit_prefix = name_lower + " the "
-    for unit in covering_names:
-        if _NAME_PUNCTUATION.sub("", unit).lower() == name_key:
-            return True
-        unit_lower = unit.lower()
-        if len(unit) > len(subunit_prefix) and unit_lower.startswith(subunit_prefix):
-            return True
-        if len(unit) > len(the_subunit_prefix) and unit_lower.startswith(the_subunit_prefix):
-            return True
-    return False
+    return any(
+        _NAME_PUNCTUATION.sub("", unit).lower() == name_key or _names_subunit(unit, norm_name.lower())
+        for unit in covering_names
+    )
 
 
-def _classify_artist_mention(
-    name: str, title: str, pattern: re.Pattern, *, is_alias: bool = False,
-) -> tuple[_Mention, int] | None:
+def _classify_artist_mention(name: str, title: str, pattern: re.Pattern) -> tuple[_Mention, int] | None:
     first_credit = None
     spans = None
     for hit in pattern.finditer(title):
@@ -1266,7 +1249,7 @@ def _classify_artist_mention(
         if song_slot is _Mention.NONE:
             continue
         if spans is None:
-            spans = _glossed_name_spans(title, include_paren=True)
+            spans = _glossed_name_spans(title)
         if not _is_glossed_name_match(name, title, hit, spans):
             continue
         if song_slot is _Mention.MAIN and not _has_open_credit(title, hit.start()):
@@ -1369,30 +1352,26 @@ def _unit_candidate_forms(unit: str) -> list[str]:
             seen.add(v)
             forms.append(v)
 
+    def add_glosses(*bases: str) -> None:
+        for base in bases:
+            for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
+                m = gloss_re.match(base)
+                if m:
+                    add(m.group(1))
+
     add(cleaned)
     no_release = _RELEASE_SUFFIX_RE.sub("", cleaned).strip()
     add(no_release)
-    for base in (cleaned, no_release):
-        for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
-            m = gloss_re.match(base)
-            if m:
-                add(m.group(1))
+    add_glosses(cleaned, no_release)
     outer, parens = _strip_balanced_parens(no_release)
     add(outer)
-    for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
-        m_outer = gloss_re.match(outer)
-        if m_outer:
-            add(m_outer.group(1))
+    add_glosses(outer)
     if not _LATIN_OR_DIGIT_RE.search(outer):
         for inner in parens:
             add(inner)
             inner_outer, _ = _strip_balanced_parens(inner)
             add(inner_outer)
-            for base_inner in (inner, inner_outer):
-                for gloss_re in (_TRAILING_NATIVE_GLOSS_RE, _LEADING_NATIVE_GLOSS_RE):
-                    m_inner = gloss_re.match(base_inner)
-                    if m_inner:
-                        add(m_inner.group(1))
+            add_glosses(inner, inner_outer)
     return forms
 
 
@@ -1520,6 +1499,17 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
     return primary, secondary
 
 
+def _first_tracked(hits) -> tuple[bool, str] | None:
+    """First (False, name) tracked-artist hit, else the first (True, name) alias hit."""
+    best_alias = None
+    for hit in hits:
+        if hit is not None and not hit[0]:
+            return hit
+        if best_alias is None:
+            best_alias = hit
+    return best_alias
+
+
 class ArtistPatterns(list):
     """List of (name, pattern) pairs carrying member aliases and explicit match phrases."""
 
@@ -1550,17 +1540,12 @@ class _ArtistIndex:
     At the same position, longer names win, then alphabetical order breaks ties.
     """
 
-    def __init__(self, patterns, aliases=None, match_terms=None, performer_only_aliases=None):
+    def __init__(self, patterns, aliases=None):
         self._patterns = sorted(patterns, key=lambda item: (-len(item[0]), item[0]))
         resolved_aliases = getattr(patterns, "aliases", ()) if aliases is None else aliases
-        resolved_performer_only = (
-            getattr(patterns, "performer_only_aliases", ())
-            if performer_only_aliases is None else performer_only_aliases
-        )
-        self._performer_only_aliases = frozenset(resolved_performer_only)
+        self._performer_only_aliases = frozenset(getattr(patterns, "performer_only_aliases", ()))
         self._aliases = frozenset(resolved_aliases) | self._performer_only_aliases
-        resolved_terms = getattr(patterns, "match_terms", None) if match_terms is None else match_terms
-        self._match_terms = dict(resolved_terms or {})
+        self._match_terms = dict(getattr(patterns, "match_terms", None) or {})
         self._any_memo: dict[str, str | None] = {}
         self._performer_memo: dict[str | tuple[str, bool], str | None] = {}
         self._tracked_space: dict[str, str] = {}
@@ -1641,58 +1626,29 @@ class _ArtistIndex:
         units = _split_top_level_collab(text)
         if len(units) <= 1:
             return None
-        best_alias = None
-        for unit in units:
-            for form in _unit_candidate_forms(unit):
-                hit = self._match_whole_form(form)
-                if hit is None:
-                    continue
-                is_alias, name = hit
-                if not is_alias:
-                    return False, name
-                if best_alias is None:
-                    best_alias = (True, name)
-        return best_alias
+        return _first_tracked(
+            self._match_whole_form(form) for unit in units for form in _unit_candidate_forms(unit)
+        )
 
     def _match_slot(self, slot: str, strict: bool = False) -> tuple[bool, str] | None:
-        best_alias = None
-        for candidate in (
-            slot,
-            _cut_top_level(slot, _INLINE_FEAT_CUT_RE),
-            _cut_top_level(_cut_top_level(slot, _INLINE_FEAT_CUT_RE), _INLINE_OF_CUT_RE),
-        ):
-            if not candidate:
-                continue
-            for form in _strict_unit_forms(candidate) if strict else _unit_candidate_forms(candidate):
-                hit = self._match_whole_form(form, strict)
-                if hit is None:
-                    continue
-                is_alias, name = hit
-                if not is_alias:
-                    return False, name
-                if best_alias is None:
-                    best_alias = (True, name)
-        cleaned = _cut_top_level(_cut_top_level(slot, _INLINE_FEAT_CUT_RE), _INLINE_OF_CUT_RE)
-        if not cleaned:
-            return best_alias
-        hit = self._match_collab(cleaned)
-        if hit is not None:
-            is_alias, name = hit
-            if not is_alias:
-                return False, name
-            if best_alias is None:
-                best_alias = (True, name)
-        outer, parens = _strip_balanced_parens(cleaned)
-        if not _LATIN_OR_DIGIT_RE.search(outer):
-            for inner in parens:
-                hit = self._match_collab(inner)
-                if hit is not None:
-                    is_alias, name = hit
-                    if not is_alias:
-                        return False, name
-                    if best_alias is None:
-                        best_alias = (True, name)
-        return best_alias
+        no_feat = _cut_top_level(slot, _INLINE_FEAT_CUT_RE)
+        cleaned = _cut_top_level(no_feat, _INLINE_OF_CUT_RE)
+        unit_forms = _strict_unit_forms if strict else _unit_candidate_forms
+
+        def hits():
+            for candidate in (slot, no_feat, cleaned):
+                if candidate:
+                    for form in unit_forms(candidate):
+                        yield self._match_whole_form(form, strict)
+            if not cleaned:
+                return
+            yield self._match_collab(cleaned)
+            outer, parens = _strip_balanced_parens(cleaned)
+            if not _LATIN_OR_DIGIT_RE.search(outer):
+                for inner in parens:
+                    yield self._match_collab(inner)
+
+        return _first_tracked(hits())
 
     def match(self, title: str) -> str | None:
         """First confirmed artist mentioned in the title (main mentions before credits)."""
@@ -1709,7 +1665,7 @@ class _ArtistIndex:
         if first_hit:
             for name, pattern in self._regex_patterns:
                 is_alias = name in self._aliases
-                classified = _classify_artist_mention(name, title, pattern, is_alias=is_alias)
+                classified = _classify_artist_mention(name, title, pattern)
                 if classified is None:
                     continue
                 mention, position = classified
@@ -1740,24 +1696,12 @@ class _ArtistIndex:
             return self._performer_memo[memo_key]
         except KeyError:
             pass
-        primary, secondary = _extract_performer_slots(title)
         result = None
-        best_alias = None
-        for slots in (primary, secondary):
-            for slot in slots:
-                hit = self._match_slot(slot, strict)
-                if hit is None:
-                    continue
-                is_alias, name = hit
-                if not is_alias:
-                    result = name
-                    break
-                if best_alias is None:
-                    best_alias = name
-            if result is not None or best_alias is not None:
+        for slots in _extract_performer_slots(title):
+            hit = _first_tracked(self._match_slot(slot, strict) for slot in slots)
+            if hit is not None:
+                result = hit[1]
                 break
-        if result is None:
-            result = best_alias
         self._performer_memo[memo_key] = result
         return result
 
@@ -1785,11 +1729,6 @@ def build_artist_index(patterns, aliases=None) -> _ArtistIndex:
     return _ArtistIndex(patterns, aliases=aliases)
 
 
-def _matched_artist(title: str, artist_patterns) -> str | None:
-    """First confirmed artist mentioned in the title."""
-    return build_artist_index(artist_patterns).match(title)
-
-
 def _match_key(title: str, artist_index: _ArtistIndex):
     """
     Matching key for `title`: (matched_artist, normalized_title) when
@@ -1808,9 +1747,9 @@ def _local_cluster(
     videos: list[dict],
     artist_index: _ArtistIndex,
     *,
-    scope_for_video=None,
-    artist_names_for_scope=None,
-    existing_studio_cores: set[tuple] | frozenset[tuple] = frozenset(),
+    scope_for_video,
+    artist_names_for_scope,
+    existing_studio_cores: set[tuple] | frozenset[tuple],
 ) -> dict:
     groups: dict = {}
     for v in videos:
@@ -1819,15 +1758,6 @@ def _local_cluster(
 
     if len(groups) < 2:
         return groups
-
-    def _default_scope(video):
-        if not artist_index:
-            return ""
-        performer = artist_index.match_performer(video["title"])
-        return ("artist", performer) if performer is not None else None
-
-    resolve_scope = scope_for_video or _default_scope
-    resolve_names = artist_names_for_scope or (lambda _scope: frozenset())
 
     group_keys = list(groups.keys())
     group_is_event_only: dict = {}
@@ -1843,8 +1773,8 @@ def _local_cluster(
         dash_lhs_set: set[str] = set()
         seen_cores: set[tuple] = set()
         for v in members:
-            scope = resolve_scope(v)
-            artist_names = resolve_names(scope) if scope is not None else frozenset()
+            scope = scope_for_video(v)
+            artist_names = artist_names_for_scope(scope)
             core, is_ev, feat, dash_lhs = event_song_core(v["title"], artist_names=artist_names)
             if not is_ev:
                 all_event = False
@@ -2030,12 +1960,11 @@ def _scoped_candidates(
     homes.add(channel_id)
     if extra_candidate_channels:
         homes.update(extra_candidate_channels)
-    scoped = {
+    return {
         song_id: title
         for song_id, title in existing_songs.items()
         if song_anchors.get(song_id) in homes
     }
-    return scoped
 
 
 def _parse_group_response(
@@ -2177,22 +2106,18 @@ def _build_event_core_context(
         if cid not in shared_channels and disp:
             scope = primary_by_channel.get(cid, cid)
             names_by_scope.setdefault(scope, set()).add(disp)
-    for artist_name, homes in artist_home_channels.items():
-        chs = home_channels(homes)
-        if not chs:
-            continue
-        scope = primary_by_channel.get(chs[0], chs[0])
+
+    def add_artist_names(scope, artist_name: str) -> None:
         target_names = names_by_scope.setdefault(scope, set())
         target_names.add(artist_name)
-        for term in artist_index._match_terms.get(artist_name) or ():
-            if term:
-                target_names.add(term)
+        target_names.update(term for term in artist_index._match_terms.get(artist_name) or () if term)
+
+    for artist_name, homes in artist_home_channels.items():
+        chs = home_channels(homes)
+        if chs:
+            add_artist_names(primary_by_channel.get(chs[0], chs[0]), artist_name)
     for artist_name, _ in artist_index._patterns:
-        target_names = names_by_scope.setdefault(("artist", artist_name), set())
-        target_names.add(artist_name)
-        for term in artist_index._match_terms.get(artist_name) or ():
-            if term:
-                target_names.add(term)
+        add_artist_names(("artist", artist_name), artist_name)
 
     frozen_names = {scope: frozenset(names) for scope, names in names_by_scope.items()}
     channel_scope = primary_by_channel.get(primary_channel_id, primary_channel_id)
@@ -2294,8 +2219,7 @@ def _match_bare_art_tracks(
     song_has_plain: dict[int, bool] = {}
     exact_to_sids: dict[str, set[int]] = {}
     tokens_to_sids: dict[frozenset[str], set[int]] = {}
-    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name}
-    norm_artist_names.discard("")
+    norm_artist_names = {_finalize_title_key(name) for name in artist_names if name} - {""}
 
     for v, song_id, _ in known_existing:
         raw_title = normalize_text(v["title"])
@@ -2515,43 +2439,28 @@ def group_channel_videos(
                 if candidates:
                     studio_sids = [sid for sid in candidates if not existing_is_event_only.get(sid, False)]
                     event_sids = [sid for sid in candidates if existing_is_event_only.get(sid, False)]
-                    existing_studio_keys = (
-                        set().union(*(existing_studio_keys_by_sid.get(sid, set()) for sid in studio_sids))
-                        if studio_sids
-                        else set()
+                    existing_studio_keys = set().union(
+                        *(existing_studio_keys_by_sid.get(sid, set()) for sid in studio_sids)
                     )
                     extra_batch_studio = batch_studio_keys.get((scope, core), set()) - existing_studio_keys
                     total_studio_count = len(studio_sids) + len(extra_batch_studio)
                     v_feats = {feat} if feat else set()
                     v_dash = {dash_lhs} if dash_lhs else set()
-                    if is_ev:
-                        if studio_sids:
+                    target = None
+                    if is_ev and studio_sids:
+                        if total_studio_count == 1:
                             target = studio_sids[0]
-                            if (
-                                total_studio_count == 1
-                                and event_core_compatible(v_feats, existing_feats.get(target, set()))
-                                and event_only_dash_compatible([v_dash, existing_dash_lhs.get(target, set())])
-                            ):
-                                matched_sid = target
-                        elif len(event_sids) == 1 and total_studio_count <= 1:
+                    elif is_ev:
+                        if len(event_sids) == 1 and total_studio_count <= 1:
                             target = event_sids[0]
-                            if (
-                                event_core_compatible(v_feats, existing_feats.get(target, set()))
-                                and event_only_dash_compatible([v_dash, existing_dash_lhs.get(target, set())])
-                            ):
-                                matched_sid = target
-                    else:
-                        if (
-                            not studio_sids
-                            and len(event_sids) == 1
-                            and total_studio_count == 1
-                        ):
-                            target = event_sids[0]
-                            if (
-                                event_core_compatible(existing_feats.get(target, set()), v_feats)
-                                and event_only_dash_compatible([existing_dash_lhs.get(target, set()), v_dash])
-                            ):
-                                matched_sid = target
+                    elif not studio_sids and len(event_sids) == 1 and total_studio_count == 1:
+                        target = event_sids[0]
+                    if (
+                        target is not None
+                        and event_core_compatible(v_feats, existing_feats.get(target, set()))
+                        and event_only_dash_compatible([v_dash, existing_dash_lhs.get(target, set())])
+                    ):
+                        matched_sid = target
             if matched_sid is not None:
                 video_song_map[v["video_id"]] = matched_sid
                 mkey = _match_key(v["title"], artist_index)
