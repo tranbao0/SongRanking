@@ -65,15 +65,15 @@ class CompletedDayGuardTest(unittest.TestCase):
                     self.assertIsNone(views.call_args.kwargs["reference_date"])
                     self.assertEqual({entry["id"] for entry in results}, {"current", "completed"})
 
-    def test_pipeline_uses_completed_date_and_skips_empty_slate_on_zero_rows(self):
+    def test_pipeline_uses_completed_date_and_skips_render_on_zero_rows(self):
         with mock.patch.object(charts, "compute_chart", return_value=[]) as compute, \
-             mock.patch("render.zero_release_short.render_zero_release_short") as slate:
+             mock.patch.object(pipeline, "pre_fetch_all") as prefetch:
             for name in (*COMPLETED_CHARTS, *ROLLING_CHARTS):
                 with self.subTest(chart=name):
                     pipeline.run_pipeline(chart_name=name)
                     expected = self.yesterday if name in COMPLETED_CHARTS else None
                     self.assertEqual(compute.call_args.kwargs.get("target_date"), expected)
-            slate.assert_not_called()
+            prefetch.assert_not_called()
 
     def test_thumbnail_uses_completed_date_for_labels(self):
         first_of_month = date(2026, 12, 1)
@@ -114,7 +114,6 @@ class CompletedDayGuardTest(unittest.TestCase):
         self.addCleanup(conn.really_close)
         self.enterContext(mock.patch.object(charts.db, "get_connection", return_value=conn))
         self.enterContext(mock.patch.object(charts.snapshot, "take_snapshot"))
-        self.enterContext(mock.patch("render.zero_release_short.render_zero_release_short"))
         for name in COMPLETED_CHARTS:
             for day in (self.today, self.today + timedelta(days=1)):
                 calls = {

@@ -468,7 +468,6 @@ class KpopReleasedTodayConfigTest(unittest.TestCase):
         self.assertEqual(defn["metric"], "cumulative")
         self.assertIsNone(defn["window_days"])
         self.assertIs(defn["target_date_only"], True)
-        self.assertFalse(defn.get("empty_slate", False))
         self.assertFalse(defn.get("latest_release_date_only", False))
         self.assertIs(defn["ranked"], False)
         self.assertEqual(defn["required_video_kinds"], ["mv", "live_clip"])

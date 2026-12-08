@@ -40,8 +40,10 @@ from render.thumbnail import (
     SUBTITLE_SHADOW_RGBA,
     ThumbnailCopy,
     WHITE,
+    _ink_box,
+    _load_font,
 )
-from shared import config, shutdown, ytdlp_throttle
+from shared import config
 from shared.text_norm import normalize_text
 
 RECESSED_BAND_RGB = (11, 19, 48)
@@ -135,19 +137,6 @@ def get_bookends_config(style: dict | None) -> dict:
         "outro_audio_start": float(raw.get("outro_audio_start", DEFAULT_OUTRO_AUDIO_START)),
         "channel_name": str(raw.get("channel_name") or DEFAULT_CHANNEL_NAME),
     }
-
-
-def _load_font(size: int, font_path: str = DEFAULT_FONT_PATH) -> ImageFont.FreeTypeFont:
-    resolved = overlay._resolve_font_path(font_path)
-    return ImageFont.truetype(resolved, max(8, int(round(size))))
-
-
-def _ink_box(
-    draw: ImageDraw.ImageDraw,
-    font: ImageFont.FreeTypeFont,
-    text: str,
-) -> tuple[int, int, int, int]:
-    return overlay._text_bbox(draw, font, text)
 
 
 def _fit_text(
@@ -406,7 +395,6 @@ def render_k_seal_frame(
     form_progress: float = 1.0,
     exit_progress: float = 0.0,
     cached_core: Image.Image | None = None,
-    with_shadow: bool = True,
 ) -> Image.Image:
     """
     Render one 4x-supersampled (`BOX` downscaled) RGBA frame of the Kinetic
@@ -438,9 +426,7 @@ def render_k_seal_frame(
         _draw_k_seal_arcs(hi_arcs, cx, cy, u, spin_cw=base_cw, spin_ccw=base_ccw)
         frame = hi_arcs.resize((resolved_box, resolved_box), Image.Resampling.BOX)
         frame.alpha_composite(cached_core, (0, 0))
-        if with_shadow:
-            return overlay._apply_shadow_in_box(frame, offset=(0, 3), blur=4, alpha_scale=0.30)
-        return frame
+        return overlay._apply_shadow_in_box(frame, offset=(0, 3), blur=4, alpha_scale=0.30)
 
     if pe > 0.001:
         e_in = overlay._ease_in_cubic(pe)
@@ -495,9 +481,7 @@ def render_k_seal_frame(
     hi.alpha_composite(core_hi, (0, 0))
 
     down = hi.resize((resolved_box, resolved_box), Image.Resampling.BOX)
-    if with_shadow:
-        return overlay._apply_shadow_in_box(down, offset=(0, 3), blur=4, alpha_scale=0.30)
-    return down
+    return overlay._apply_shadow_in_box(down, offset=(0, 3), blur=4, alpha_scale=0.30)
 
 
 def _intro_slab_edge_x(y: float, cw: int, ch: int) -> float:
@@ -991,48 +975,23 @@ def render_intro_animation(
 
     staged = out.parent / f".{out.name}.{os.getpid()}.tmp.mov"
     staged.unlink(missing_ok=True)
-    cmd = [
-        "ffmpeg", "-v", "error", "-y",
-        "-f", "rawvideo", "-vcodec", "rawvideo",
-        "-s", f"{cw}x{ch}", "-pix_fmt", "rgba", "-r", str(fps),
-        "-i", "-",
-        "-c:v", "qtrle",
-        str(staged),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+    # Final frame hits exact `eff_duration` so alpha reaches 0 right on the beat drop.
+    frames = (
+        render_intro_frame(
+            layers,
+            eff_duration if (n_frames > 1 and fi == n_frames - 1) else (fi / float(fps)),
+            duration=eff_duration,
+            seal_scale=4,
+        )
+        for fi in range(n_frames)
     )
     try:
-        try:
-            for fi in range(n_frames):
-                # Final frame hits exact `eff_duration` so alpha reaches 0 right on the beat drop.
-                t_sec = eff_duration if (n_frames > 1 and fi == n_frames - 1) else (fi / float(fps))
-                frame = render_intro_frame(layers, t_sec, duration=eff_duration, seal_scale=4)
-                proc.stdin.write(frame.tobytes())
-        except (BrokenPipeError, OSError):
-            pass
-        try:
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        stderr_text = proc.stderr.read().decode("utf-8", errors="replace")
-        proc.stderr.close()
-        rc = proc.wait()
+        rc, stderr_text = overlay._encode_qtrle(frames, cw, ch, fps, staged)
         if rc != 0 or not staged.is_file() or staged.stat().st_size <= 0:
             raise RuntimeError(
                 f"Intro animation encode failed (ffmpeg exit {rc}): {stderr_text[-400:]}"
             )
         os.replace(staged, out)
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        if proc.stderr and not proc.stderr.closed:
-            proc.stderr.close()
-        raise
     finally:
         staged.unlink(missing_ok=True)
 
@@ -1182,8 +1141,6 @@ def build_outro_layers(
     font_path: str = DEFAULT_FONT_PATH,
     channel_name: str = DEFAULT_CHANNEL_NAME,
     right_label: str = DEFAULT_OUTRO_RIGHT_LABEL,
-    left_card_label: str = DEFAULT_CARD_LEFT_LABEL,
-    right_card_label: str = DEFAULT_CARD_RIGHT_LABEL,
     subscribe_label: str = DEFAULT_SUBSCRIBE_LABEL,
 ) -> dict:
     """
@@ -1275,7 +1232,7 @@ def build_outro_layers(
     tick_w = max(3, int(round(7 * s)))
     tick_h = max(12, int(round(26 * s)))
     tick_gap = max(6, int(round(12 * s)))
-    for card_box, label_text in ((left_card, left_card_label), (right_card, right_card_label)):
+    for card_box, label_text in ((left_card, DEFAULT_CARD_LEFT_LABEL), (right_card, DEFAULT_CARD_RIGHT_LABEL)):
         cx0, cy0, _, _ = card_box
         lbl_y = cy0 - tick_h - max(6, int(round(12 * s)))
         cld.rectangle([cx0, lbl_y, cx0 + tick_w - 1, lbl_y + tick_h - 1], fill=(*GOLD, 255))
@@ -1543,12 +1500,11 @@ def _download_outro_audio_section(
     audio_url: str,
     *,
     audio_start: float = DEFAULT_OUTRO_AUDIO_START,
-    clip_window: float = _OUTRO_DOWNLOAD_WINDOW_S,
     timeout: int = _AUDIO_DOWNLOAD_TIMEOUT_S,
 ) -> Path | None:
     """Download and cache a 25 s outro audio section once via guest-first yt-dlp + ffmpeg."""
     start_s = max(0.0, float(audio_start))
-    end_s = start_s + max(float(clip_window), 18.0)
+    end_s = start_s + _OUTRO_DOWNLOAD_WINDOW_S
 
     def _on_error(kind: str, err: Exception | None) -> None:
         if kind == "failed":
@@ -1735,40 +1691,17 @@ def render_outro_clip(
                 "-shortest",
                 str(staged_out),
             ]
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+            frames = (
+                render_outro_frame(
+                    layers,
+                    fi / float(fps),
+                    duration=effective_duration,
+                    fade_out_duration=fade_out_v,
+                    seal_scale=4,
+                )
+                for fi in range(n_frames)
             )
-            try:
-                try:
-                    for fi in range(n_frames):
-                        t_sec = fi / float(fps)
-                        frame_rgb = render_outro_frame(
-                            layers,
-                            t_sec,
-                            duration=effective_duration,
-                            fade_out_duration=fade_out_v,
-                            seal_scale=4,
-                        )
-                        proc.stdin.write(frame_rgb.tobytes())
-                except (BrokenPipeError, OSError):
-                    pass
-                try:
-                    proc.stdin.close()
-                except (BrokenPipeError, OSError):
-                    pass
-                stderr_text = proc.stderr.read().decode("utf-8", errors="replace")
-                proc.stderr.close()
-                return proc.wait(), stderr_text
-            except BaseException:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-                if proc.stderr and not proc.stderr.closed:
-                    proc.stderr.close()
-                raise
+            return overlay.pipe_frames(cmd, frames)
 
         try:
             rc, stderr_text = _stream_encode(video_args)

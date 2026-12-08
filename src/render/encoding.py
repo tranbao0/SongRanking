@@ -1601,7 +1601,6 @@ def download_audio_m4a(
     format_selector: str = "bestaudio/best",
     tmp_prefix: str = "audio_dl_",
     sample_rate: int = _AUDIO_SAMPLE_RATE,
-    bitrate: str = "160k",
     timeout: int = 180,
     raise_on_interrupt: bool = False,
     faststart: bool = True,
@@ -1672,7 +1671,7 @@ def download_audio_m4a(
         ]
         if section is not None:
             cmd += ["-t", f"{section[1] - section[0]:.3f}"]
-        cmd += ["-c:a", "aac", "-ar", str(sample_rate), "-ac", "2", "-b:a", bitrate]
+        cmd += ["-c:a", "aac", "-ar", str(sample_rate), "-ac", "2", "-b:a", "160k"]
         if faststart:
             cmd += ["-movflags", "+faststart"]
         cmd.append(str(tmp_cache))

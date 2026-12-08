@@ -147,7 +147,6 @@ The repository ships with eight K-pop and J-pop charts (`kpop_alltime`, `kpop_we
   published_within_days: null         # optional inclusive calendar-day release window
   latest_release_date_only: false     # optional; keep only the newest eligible release date
   target_date_only: true              # optional; match songs released on the target date
-  empty_slate: true                   # optional; render the zero-release Short slate when empty
   ranked: false                       # true (default) shows ranks, movement, and badges
   required_video_kinds: [mv, live_clip]
   min_unconfirmed_distributor_views: 2000

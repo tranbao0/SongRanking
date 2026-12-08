@@ -241,6 +241,20 @@ class CacheCleanupPlanAndApplyTest(unittest.TestCase):
         for kept in (final, thumb, other, raw_final, raw_window):
             self.assertTrue(kept.exists())
 
+    def test_audio_cache_dir_is_never_swept(self):
+        old_ts = time.time() - 7200
+        for folder in ("audio", "kpop_alltime"):
+            (self.clips_dir / folder).mkdir()
+            for name in ("outro_bg.mp4", "outro_bg.m4a", "outro_bg.m4a.meta.json"):
+                path = self.clips_dir / folder / name
+                path.write_bytes(b"cached")
+                os.utime(path, (old_ts, old_ts))
+
+        scheduled = {item.path.resolve() for item in self._plan(include_finals=True).deletion_items}
+        audio_files = {path.resolve() for path in (self.clips_dir / "audio").iterdir()}
+        self.assertEqual(scheduled & audio_files, set())
+        self.assertIn((self.clips_dir / "kpop_alltime" / "outro_bg.mp4").resolve(), scheduled)
+
     def test_untracked_legacy_raw_clip_never_deleted_and_seeded_on_seed_or_apply(self):
         legacy = self.raw_dir / "legacy00001.mp4"
         sidecar = self.raw_dir / "legacy00001.window"
