@@ -211,31 +211,62 @@ class RankChangeMarkAndDividerTest(unittest.TestCase):
     def setUp(self):
         self.style = overlay.load_style()
 
-    def test_steady_mark_draws_in_neutral_tone_and_empty_draws_nothing(self):
+    def _bar_layers(self, style, rank_change, **kwargs):
+        params = dict(
+            rank=200, title="Step Back", artist="GOT the beat", peak=1,
+            release_date="2022.01.03", months_on_chart=48, views=109_584_467,
+            views_gained=None, rank_change=rank_change,
+        )
+        params.update(kwargs)
+        return overlay._build_bar_layers(style, **params)
+
+    def test_ranked_bar_without_arrow_draws_the_steady_mark(self):
         import copy
 
         style = copy.deepcopy(self.style)
         style["bar"]["opacity"] = 0.0
-        same_img = overlay.build_overlay_image(
-            style,
-            rank=8, title="Supernova", artist="aespa", peak=1,
-            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
-            entry_type="", views_gained=None, rank_change="\u2014",
-        )
+        steady = self._bar_layers(style, "\u2014")
+        lane_x0, lane_x1 = steady["movement_lane"]
+        lane_y = steady["rank_center_y"] - steady["band_top"]
+        lane_box = (lane_x0, 0, lane_x1, steady["band_h"])
+        steady_lane = steady["content_plane"].crop(lane_box)
+
+        neutral = tuple(style["rank_change"]["color_same"])
+        row = [steady["content_plane"].getpixel((x, lane_y)) for x in range(lane_x0, lane_x1)]
+        self.assertTrue(any(px[3] > 200 and all(abs(a - b) <= 1 for a, b in zip(px[:3], neutral)) for px in row))
+
+        for label in ("", None, "NEW", "\u2013"):
+            with self.subTest(rank_change=label):
+                layers = self._bar_layers(style, label)
+                self.assertEqual(layers["movement_lane"], steady["movement_lane"])
+                self.assertEqual(layers["content_plane"].crop(lane_box).tobytes(), steady_lane.tobytes())
+                self.assertEqual(layers["content_plane"].tobytes(), steady["content_plane"].tobytes())
+
+        for label in ("\u21913", "\u219312"):
+            with self.subTest(rank_change=label):
+                moved = self._bar_layers(style, label)
+                self.assertNotEqual(moved["content_plane"].crop(lane_box).tobytes(), steady_lane.tobytes())
+
         empty_img = overlay.build_overlay_image(
-            style,
-            rank=8, title="Supernova", artist="aespa", peak=1,
-            release_date="2024.05.13", months_on_chart=8, views=109_584_467,
+            self.style, rank=200, title="Step Back", artist="GOT the beat", peak=1,
+            release_date="2022.01.03", months_on_chart=48, views=109_584_467,
             entry_type="", views_gained=None, rank_change="",
         )
-        self.assertNotEqual(same_img.tobytes(), empty_img.tobytes())
-        mark = overlay._render_rank_change_mark(
-            style["font_bold"], style["rank_change"], "same", ""
+        steady_img = overlay.build_overlay_image(
+            self.style, rank=200, title="Step Back", artist="GOT the beat", peak=1,
+            release_date="2022.01.03", months_on_chart=48, views=109_584_467,
+            entry_type="", views_gained=None, rank_change="\u2014",
         )
-        center_px = mark.getpixel((mark.width // 2, mark.height // 2))
-        for got, want in zip(center_px[:3], style["rank_change"]["color_same"]):
-            self.assertAlmostEqual(got, want, delta=1)
-        self.assertGreater(center_px[3], 200)
+        self.assertEqual(empty_img.tobytes(), steady_img.tobytes())
+
+    def test_unranked_bar_ignores_rank_change(self):
+        renders = {
+            label: self._bar_layers(self.style, label, ranked=False)
+            for label in ("", "\u2014", "\u21913")
+        }
+        self.assertIsNone(renders[""]["movement_lane"])
+        planes = {layers["content_plane"].tobytes() for layers in renders.values()}
+        self.assertEqual(len(planes), 1)
 
     def test_divider_and_rank_shadow_do_not_lower_bar_alpha(self):
         img = overlay.build_overlay_image(
