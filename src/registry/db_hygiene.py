@@ -33,6 +33,16 @@ def _pinned_video_ids(conn) -> set[str]:
     return pinned
 
 
+def _attach_only_rule(conn):
+    ids = {
+        genre: discovery.attach_only_channel_ids(genre)
+        for (genre,) in conn.execute("SELECT DISTINCT genre FROM channels")
+    }
+    return lambda genre, channel_id, source: discovery.is_attach_only_channel(
+        genre, channel_id, source, attach_only_ids=ids.get(genre, frozenset()),
+    )
+
+
 def _legacy_uploads(conn):
     newest = conn.execute("SELECT MAX(snapshot_date) FROM view_snapshots").fetchone()[0]
     decoupled = conn.execute("""
@@ -46,7 +56,7 @@ def _legacy_uploads(conn):
         return []
 
     rows = conn.execute("""
-        SELECT v.video_id, v.channel_id, v.title, c.display_name, c.genre,
+        SELECT v.video_id, v.channel_id, v.title, c.display_name, c.genre, c.source,
                EXISTS(SELECT 1 FROM view_snapshots s WHERE s.video_id = v.video_id) AS has_snapshots
         FROM videos v
         LEFT JOIN channels c ON c.channel_id = v.channel_id
@@ -54,12 +64,16 @@ def _legacy_uploads(conn):
         ORDER BY v.video_id
     """)
     pinned_ids = _pinned_video_ids(conn)
+    is_attach_only = _attach_only_rule(conn)
     uploads = []
     for row in rows:
         if row["video_id"] in pinned_ids:
             continue
         title = normalize_text(row["title"])
-        if row["has_snapshots"] or is_blocked_title(title, channel_name=row["display_name"]):
+        attach_only = is_attach_only(row["genre"], row["channel_id"], row["source"])
+        if row["has_snapshots"] or is_blocked_title(
+            title, channel_name=row["display_name"], attach_only=attach_only,
+        ):
             uploads.append({**dict(row), "title": title})
     return uploads
 
@@ -85,13 +99,14 @@ def _blocked_grouped_uploads(conn):
     shared_column = "c.is_shared" if "is_shared" in channel_columns else "0 AS is_shared"
     rows = conn.execute(f"""
         SELECT v.video_id, v.channel_id, v.song_id, v.title, {tags_column},
-               c.display_name, c.genre, {shared_column}
+               c.display_name, c.genre, c.source, {shared_column}
         FROM videos v
         JOIN channels c ON c.channel_id = v.channel_id
         WHERE v.song_id IS NOT NULL AND c.source != 'manual_video'
         ORDER BY v.video_id
     """)
     pinned_ids = _pinned_video_ids(conn)
+    is_attach_only = _attach_only_rule(conn)
     excluded_indexes = {}
     uploads = []
     for row in rows:
@@ -99,8 +114,9 @@ def _blocked_grouped_uploads(conn):
             continue
         title = normalize_text(row["title"])
         tags = _parse_tags(row["tags"])
+        attach_only = is_attach_only(row["genre"], row["channel_id"], row["source"])
         if (
-            is_explicitly_blocked_title(title, channel_name=row["display_name"])
+            is_explicitly_blocked_title(title, channel_name=row["display_name"], attach_only=attach_only)
             or contains_ai_music_marker(title, tags=tags)
         ):
             uploads.append({**dict(row), "title": title})
@@ -143,10 +159,12 @@ def _anchor_updates(conn):
     rows = conn.execute("""
         SELECT songs.song_id, songs.channel_id, anchor.genre, anchor.is_shared,
                anchor.source AS anchor_source, video.video_id,
-               video.channel_id AS video_channel_id, video.title
+               video.channel_id AS video_channel_id, video.title,
+               host.source AS video_channel_source
         FROM songs
         JOIN channels anchor ON anchor.channel_id = songs.channel_id
         JOIN videos video ON video.song_id = songs.song_id
+        LEFT JOIN channels host ON host.channel_id = video.channel_id
         WHERE anchor.is_shared = 1
            OR anchor.source = 'manual_video'
            OR NOT EXISTS (
@@ -156,6 +174,7 @@ def _anchor_updates(conn):
         ORDER BY songs.song_id
     """)
     patterns, channels_by_genre = catalog._confirmed_artists(conn)
+    is_attach_only = _attach_only_rule(conn)
     indexes = {}
     targets_by_genre = {}
     updates = []
@@ -180,9 +199,11 @@ def _anchor_updates(conn):
             if genre not in indexes:
                 indexes[genre] = song_grouping.build_artist_index(patterns.get(genre, ()))
             index = indexes[genre]
+            # Attach-only uploads join existing songs and never decide whose song it is.
             votes = Counter(
                 index.match_performer(normalize_text(video["title"]))
                 for video in videos
+                if not is_attach_only(genre, video["video_channel_id"], video["video_channel_source"])
             )
             votes.pop(None, None)
             if votes:

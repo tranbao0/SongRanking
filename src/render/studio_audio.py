@@ -185,9 +185,7 @@ def should_pair_studio_audio(
     raw_title = (song.get("_raw_title") or song.get("raw_title") or "").strip() or (reg_title or "")
     if not raw_title:
         raw_title = (song.get("title") or "").strip()
-    attach_only = bool(
-        channel_id and genre and channel_id in discovery.attach_only_channel_ids(genre)
-    )
+    attach_only = discovery.is_attach_only_channel(genre, channel_id, channel_source)
     studio_live = discovery.is_studio_live_channel(genre, channel_id, channel_source)
     return mv_filter.needs_studio_audio(
         raw_title, video_kind=reg_kind, attach_only=attach_only, studio_live=studio_live,

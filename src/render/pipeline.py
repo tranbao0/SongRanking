@@ -682,6 +682,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             hint_offset_s=hint_offset_s,
         )
 
+    def _audible_clip(song, raw_clip):
+        """Pair `raw_clip` as it will render and return it with the reason its audio fails, or None."""
+        clip = _maybe_pair_studio_audio(song, raw_clip)
+        return clip, _clip_failure_reason(clip)
+
     def _download(song):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
@@ -693,7 +698,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
         cached = cached_clip(song["url"])
         if cached:
-            failure_reason = _clip_failure_reason(cached)
+            paired_clip, failure_reason = _audible_clip(song, cached)
             if failure_reason is None:
                 window = read_raw_window(cached)
                 requested = _parse_window_range(start, end)
@@ -737,13 +742,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                         _log(f"  [rank {song['rank']}] Using cached clip")
                     if shorter_output:
                         song["start"], song["end"], _ = _cap_window(start, end, effective_clip_duration)
-                post_reason = _clip_failure_reason(raw_clip)
-                if post_reason is None:
+                paired_clip, failure_reason = _audible_clip(song, raw_clip)
+                if failure_reason is None:
                     original_raw_by_rank[song["rank"]] = raw_clip
-                    paired_clip = _maybe_pair_studio_audio(song, raw_clip)
                     dl_times[song["rank"]] = time.monotonic() - t0
                     return paired_clip
-                failure_reason = post_reason
                 cached = raw_clip
 
             _log(
@@ -788,7 +791,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 raise
             download_error = error
 
-        failure_reason = None if download_error is not None else _clip_failure_reason(raw_clip)
+        paired_clip, failure_reason = (
+            (None, None) if download_error is not None else _audible_clip(song, raw_clip)
+        )
         if download_error is not None or failure_reason is not None:
             reason_text = str(download_error) if download_error is not None else failure_reason
             if raw_clip is not None:
@@ -813,7 +818,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 song["rank"], song["url"], start=start, end=end,
                 min_height=min_raw_height,
             )
-            final_reason = _clip_failure_reason(raw_clip)
+            paired_clip, final_reason = _audible_clip(song, raw_clip)
             if final_reason is not None:
                 encoding._remove_raw_variant(raw_clip)
                 encoding.remove_orphaned_raw_sidecars(raw_clip)
@@ -824,7 +829,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 raw_start, raw_end, effective_clip_duration,
             )
         original_raw_by_rank[song["rank"]] = raw_clip
-        paired_clip = _maybe_pair_studio_audio(song, raw_clip)
         dl_times[song["rank"]] = time.monotonic() - t0
         return paired_clip
 
