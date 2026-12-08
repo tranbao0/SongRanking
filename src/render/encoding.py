@@ -7,6 +7,7 @@ ffmpeg plumbing.
 
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -152,6 +153,7 @@ def _build_song_video_cmd(
     out_path, badge_mov=None, badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, frame_overlay_png=None,
     intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
+    video_fade_out_duration=0.0,
 ):
     video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
@@ -161,22 +163,40 @@ def _build_song_video_cmd(
         extra_inputs += ["-i", frame_overlay_png]
     if intro_mov:
         extra_inputs += ["-i", intro_mov]
+    fg = build_song_filter_complex(
+        cw, ch, fps, total_frames, bar_y,
+        in_start_frame, in_end_frame, out_start_frame, out_end_frame,
+        badge_pos=badge_pos, badge_start_frame=badge_start_frame,
+        badge_end_frame=badge_end_frame,
+        style=style, has_frame_overlay=bool(frame_overlay_png),
+        has_intro_overlay=bool(intro_mov),
+        intro_frames=intro_frames,
+        video_fade_in_duration=video_fade_in_duration if intro_mov else 0.0,
+    )
+    # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
+    last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
+    max_fade = last_ts * 0.45
+    post_fades = []
+    if not intro_mov and video_fade_in_duration and float(video_fade_in_duration) > 0.0:
+        fi = min(float(video_fade_in_duration), max_fade)
+        if fi > 0.0:
+            post_fades.append(f"fade=t=in:st=0:d={fi:.3f}")
+    if video_fade_out_duration and float(video_fade_out_duration) > 0.0:
+        fo = min(float(video_fade_out_duration), max_fade)
+        if fo > 0.0:
+            st = math.floor(max(0.0, last_ts - fo) * 1000.0) / 1000.0
+            post_fades.append(f"fade=t=out:st={st:.3f}:d={fo:.3f}")
+    vout_pad = "[vout]"
+    if post_fades:
+        fg = f"{fg};\n[vout]{','.join(post_fades)}[vfade]"
+        vout_pad = "[vfade]"
     return [
         "ffmpeg",
         *_trim_input_args(raw_clip, trim_start, trim_duration),
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
         *extra_inputs,
-        "-filter_complex", build_song_filter_complex(
-            cw, ch, fps, total_frames, bar_y,
-            in_start_frame, in_end_frame, out_start_frame, out_end_frame,
-            badge_pos=badge_pos, badge_start_frame=badge_start_frame,
-            badge_end_frame=badge_end_frame,
-            style=style, has_frame_overlay=bool(frame_overlay_png),
-            has_intro_overlay=bool(intro_mov),
-            intro_frames=intro_frames,
-            video_fade_in_duration=video_fade_in_duration,
-        ),
-        "-map", "[vout]", "-an",
+        "-filter_complex", fg,
+        "-map", vout_pad, "-an",
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
         "-y", out_path,
@@ -1075,7 +1095,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 max_duration=None, item_index=None, total_items=None,
                 header_title=None, header_date=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
-                view_sources=None):
+                video_fade_out_duration=0.0, view_sources=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1210,13 +1230,18 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             in_start_frame, in_end_frame, out_start_frame, out_end_frame,
             final_clip,
         )
-        if use_intro or (not vertical and video_fade_in_duration and float(video_fade_in_duration) > 0.0):
+        has_video_fade = bool(
+            (video_fade_in_duration and float(video_fade_in_duration) > 0.0)
+            or (video_fade_out_duration and float(video_fade_out_duration) > 0.0)
+        )
+        if use_intro or has_video_fade:
             video_args = (
                 *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
                 style, frame_overlay_png,
                 intro_mov if use_intro else None,
                 int(intro_frames) if use_intro else 0,
                 float(video_fade_in_duration or 0.0),
+                float(video_fade_out_duration or 0.0),
             )
         elif vertical:
             video_args = (
@@ -1389,7 +1414,8 @@ def _append_acrossfades(parts, joins):
         current = out_tag
 
 
-def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_duration):
+def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_duration,
+                               fade_out_duration=0.0):
     seg_samples, head_overlap, tail_overlap, join_samples = plan
     parts = []
     for k, i in enumerate(range(lo, hi)):
@@ -1399,22 +1425,29 @@ def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_durati
         out_tag = "aout" if hi - lo == 1 else f"a{k}"
         # first_pts=0 anchors sample 0 to container time 0 when a raw clip's
         # audio stream starts past 0; apad fills clips whose audio ends early.
-        fade_in_filter = (
-            f",afade=t=in:st=0:d={float(fade_in_duration):.3f}:curve=qsin"
-            if i == 0 and fade_in_duration and float(fade_in_duration) > 0.0
-            else ""
-        )
+        max_fade = (seg_samples[i] / float(_AUDIO_SAMPLE_RATE)) * 0.45
+        fade_filters = ""
+        if i == 0 and fade_in_duration and float(fade_in_duration) > 0.0:
+            fi = min(float(fade_in_duration), max_fade)
+            if fi > 0.0:
+                fade_filters += f",afade=t=in:st=0:d={fi:.3f}:curve=qsin"
+        if i == len(songs) - 1 and fade_out_duration and float(fade_out_duration) > 0.0:
+            fo = min(float(fade_out_duration), max_fade)
+            if fo > 0.0:
+                slice_dur = (end_sample - start_sample) / float(_AUDIO_SAMPLE_RATE)
+                st_out = math.floor(max(0.0, slice_dur - fo) * 1000.0) / 1000.0
+                fade_filters += f",afade=t=out:st={st_out:.3f}:d={fo:.3f}:curve=qsin"
         parts.append(
             f"[{input_offset + k}:a]aresample={_AUDIO_SAMPLE_RATE}:first_pts=0,"
             f"{_CONCAT_AUDIO_FORMAT},apad,atrim=start_sample={start_sample}:end_sample={end_sample},"
-            f"asetpts=PTS-STARTPTS{fade_in_filter}[{out_tag}]"
+            f"asetpts=PTS-STARTPTS{fade_filters}[{out_tag}]"
         )
     _append_acrossfades(parts, join_samples[lo:hi - 1])
     return parts
 
 
 def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
-                               fade_in_duration=0.0):
+                               fade_in_duration=0.0, fade_out_duration=0.0):
     video_pieces = []
     for i, song in enumerate(songs):
         video_pieces.append(song.video_path)
@@ -1431,15 +1464,18 @@ def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
         parts.append(f"[1:a]{_CONCAT_AUDIO_FORMAT}[aout]")
     else:
         plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
-        parts.extend(_build_audio_slice_filters(songs, plan, 0, len(songs), 1, fade_in_duration))
+        parts.extend(_build_audio_slice_filters(
+            songs, plan, 0, len(songs), 1, fade_in_duration, fade_out_duration=fade_out_duration,
+        ))
     return video_pieces, ";\n".join(parts)
 
 
 def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps,
-                                fade_in_duration=0.0):
+                                fade_in_duration=0.0, fade_out_duration=0.0):
     """Write the assembly filter graph to `path` and return the ordered video pieces."""
     video_pieces, graph = _build_concat_filter_graph(
-        songs, seg_frames, trans_frames, cw, ch, fps, fade_in_duration,
+        songs, seg_frames, trans_frames, cw, ch, fps,
+        fade_in_duration=fade_in_duration, fade_out_duration=fade_out_duration,
     )
     with open(path, "w", encoding="utf-8") as f:
         f.write(graph)
@@ -1456,7 +1492,8 @@ def _build_audio_batch_cmd(codec, input_paths, filter_script, output_wav):
 
 
 def _reduce_audio_batches_to_wav(songs, seg_frames, trans_frames, fps, output_path,
-                                 fade_in_duration, batch_size, temp_files):
+                                 fade_in_duration, batch_size, temp_files,
+                                 fade_out_duration=0.0):
     batch_size = max(2, int(batch_size))
     plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
     joins = plan[3]
@@ -1475,7 +1512,9 @@ def _reduce_audio_batches_to_wav(songs, seg_frames, trans_frames, fps, output_pa
                 continue
 
             if level == 0:
-                parts = _build_audio_slice_filters(songs, plan, lo, hi, 0, fade_in_duration)
+                parts = _build_audio_slice_filters(
+                    songs, plan, lo, hi, 0, fade_in_duration, fade_out_duration=fade_out_duration,
+                )
             else:
                 parts = [f"[{k}:a]{_CONCAT_AUDIO_FORMAT}[a{k}]" for k in range(hi - lo)]
                 _append_acrossfades(parts, joins[lo:hi - 1])
@@ -1507,7 +1546,8 @@ def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_
 
 
 def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30,
-                      fade_in_duration=0.0, _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
+                      fade_in_duration=0.0, fade_out_duration=0.0,
+                      _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
     """Assemble video pieces and crossfade frame-aligned audio slices from the raw clips."""
     seg_frames = []
     trans_frames = []
@@ -1530,13 +1570,14 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
     try:
         video_pieces = _write_concat_filter_script(
             filter_script, songs, seg_frames, trans_frames, cw, ch, fps,
-            fade_in_duration=fade_in_duration,
+            fade_in_duration=fade_in_duration, fade_out_duration=fade_out_duration,
         )
         _write_video_concat_list(vconcat_list, video_pieces)
         if len(songs) > 1:
             audio_input = _reduce_audio_batches_to_wav(
                 songs, seg_frames, trans_frames, fps, output_path,
                 fade_in_duration, _audio_batch_size, temp_files,
+                fade_out_duration=fade_out_duration,
             )
         else:
             audio_input = songs[0].raw_clip

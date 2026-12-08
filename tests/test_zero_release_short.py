@@ -1,6 +1,5 @@
 """Tests for target_date_only chart filtering and the zero-release daily Short."""
 
-import array
 import contextlib
 import csv
 import io
@@ -69,22 +68,22 @@ def _extract_frame(mp4_path: Path, t_sec: float, out_png: Path) -> Image.Image:
     return Image.open(out_png).convert("RGB")
 
 
-def _audio_rms_dbfs(mp4_path: Path) -> float:
+def _audio_rms_dbfs(mp4_path: Path, *, slice_sec: tuple[float, float] | None = None) -> float:
     res = subprocess.run(
-        [
-            "ffmpeg", "-v", "error",
-            "-i", str(mp4_path),
-            "-f", "s16le", "-ac", "2", "-ar", "48000",
-            "pipe:1",
-        ],
+        ["ffmpeg", "-v", "error", "-i", str(mp4_path), "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"],
         capture_output=True,
         check=True,
     )
-    pcm = array.array("h")
-    pcm.frombytes(res.stdout[: len(res.stdout) - (len(res.stdout) % 4)])
-    if not pcm:
+    arr = np.frombuffer(res.stdout[: len(res.stdout) - (len(res.stdout) % 4)], dtype=np.int16).astype(np.float64).reshape(-1, 2) / 32768.0
+    if len(arr) == 0:
         return -120.0
-    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
+    if slice_sec is not None:
+        lo, hi = slice_sec
+        i0 = max(0, int(round(lo * 48000))) if lo >= 0 else max(0, len(arr) + int(round(lo * 48000)))
+        i1 = len(arr) if hi == 0 else (min(len(arr), int(round(hi * 48000))) if hi > 0 else max(0, len(arr) + int(round(hi * 48000))))
+        arr = arr[i0:i1]
+    if len(arr) == 0:
+        return -120.0
     rms = float(np.sqrt(np.mean(arr * arr)))
     return 20.0 * math.log10(max(rms, 1e-12))
 
@@ -336,7 +335,8 @@ class ZeroReleaseRendererE2ETest(unittest.TestCase):
         f_hold = np.array(_extract_frame(out_mp4, 1.65, self.root / "f_hold.png"))
         f_blink = np.array(_extract_frame(out_mp4, 2.00, self.root / "f_blink.png"))
         f_tear = np.array(_extract_frame(out_mp4, 2.75, self.root / "f_tear.png"))
-        f_exit = np.array(_extract_frame(out_mp4, 7.38, self.root / "f_exit.png"))
+        # Sample just before the 0.50s fade-out begins (6.966s) to verify the bar exit state.
+        f_exit = np.array(_extract_frame(out_mp4, 6.95, self.root / "f_exit.png"))
 
         outer_px = f_hold[150, 200]
         stage_px = f_hold[834, 180]
@@ -393,13 +393,41 @@ class ZeroReleaseRendererE2ETest(unittest.TestCase):
         self.assertGreater(cyan_tear, cyan_hold + 25)
 
         self.assertGreater(float(np.mean(np.abs(f_enter.astype(float) - f_hold.astype(float)))), 1.0)
-        seal_diff_exit = float(np.mean(np.abs(f_exit[660:1010, 360:720].astype(float) - np.array(zero_release_short.STAGE_GROUND_RGB))))
+        bar_y0, bar_y1 = bar["y"], bar["y"] + bar["solid_height"]
+        bar_exit_diff = float(np.mean(np.abs(f_exit[bar_y0:bar_y1].astype(float) - f_hold[bar_y0:bar_y1].astype(float))))
+        self.assertGreater(bar_exit_diff, 5.0)
+        self.assertGreater(int(f_exit[834, 180, 2]), int(outer_px[2]) + 30)
+
+        base_canvas = zero_release_short.build_base_canvas(self.style, target_date="2026-12-06")
+        slate_exit = np.array(zero_release_short.render_slate_frame(base_canvas, bar_layers, self.style, 7.38, 7.5))
+        seal_diff_exit = float(np.mean(np.abs(slate_exit[660:1010, 360:720].astype(float) - np.array(zero_release_short.STAGE_GROUND_RGB))))
         seal_diff_hold = float(np.mean(np.abs(f_hold[660:1010, 360:720].astype(float) - np.array(zero_release_short.STAGE_GROUND_RGB))))
         self.assertLess(seal_diff_exit, seal_diff_hold * 0.35)
 
+        n_frames = int(v_stream["nb_frames"])
+        luma_by_pos = {}
+        for tag, idx in (("first", 0), ("mid", n_frames // 2), ("last", n_frames - 1)):
+            png = self.root / f"edge_{tag}.png"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(out_mp4), "-vf", f"select=eq(n\\,{idx})", "-vsync", "0", "-frames:v", "1", str(png)],
+                check=True,
+            )
+            luma_by_pos[tag] = float(np.mean(np.array(Image.open(png).convert("L"), dtype=np.float64)))
+        self.assertLess(luma_by_pos["first"], 5.0, f"first frame not near black: luma={luma_by_pos['first']:.2f}")
+        self.assertLess(luma_by_pos["last"], 5.0, f"last frame not near black: luma={luma_by_pos['last']:.2f}")
+        self.assertGreater(luma_by_pos["mid"], 20.0, f"mid frame unexpectedly dark: luma={luma_by_pos['mid']:.2f}")
+
+        mid_db = _audio_rms_dbfs(out_mp4, slice_sec=(3.5, 4.0))
+        self.assertGreater(mid_db, -30.0)
+        self.assertLess(_audio_rms_dbfs(out_mp4, slice_sec=(0.0, 0.05)), mid_db - 14.0)
+        self.assertLess(_audio_rms_dbfs(out_mp4, slice_sec=(-0.05, 0.0)), mid_db - 14.0)
+
     def test_render_mixes_local_cached_background_audio_and_falls_back_on_corrupt_file(self):
         local_bg = self.root / "local_bg.wav"
-        zero_release_short.synthesize_chime_wav(local_bg, duration=10.0)
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4", "-ac", "2", "-c:a", "pcm_s16le", str(local_bg)],
+            check=True,
+        )
         out_cached = self.root / "zero_release_cached.mp4"
 
         with mock.patch.object(
@@ -421,6 +449,10 @@ class ZeroReleaseRendererE2ETest(unittest.TestCase):
         info = _probe_streams(out_cached)
         self.assertAlmostEqual(float(info["format"]["duration"]), 2.0, delta=0.15)
         self.assertGreater(_audio_rms_dbfs(out_cached), -35.0)
+        mid_db = _audio_rms_dbfs(out_cached, slice_sec=(0.8, 1.0))
+        self.assertGreater(mid_db, -30.0)
+        self.assertLess(_audio_rms_dbfs(out_cached, slice_sec=(0.0, 0.05)), mid_db - 14.0)
+        self.assertLess(_audio_rms_dbfs(out_cached, slice_sec=(-0.05, 0.0)), mid_db - 14.0)
 
         corrupt_bg = self.root / "corrupt.m4a"
         corrupt_bg.write_bytes(b"not valid audio data")
@@ -987,6 +1019,25 @@ class ZeroReleaseEdgeCasesTest(unittest.TestCase):
         ):
             resolved, is_presliced = zero_release_short._resolve_background_audio(custom_style, offline=True)
         self.assertEqual((resolved, is_presliced), (cache_path, True))
+
+    def test_prepare_cached_audio_wav_uses_qsin_afade_curves(self):
+        src_audio = self.root / "src.m4a"
+        src_audio.write_bytes(b"audio")
+        out_wav = self.root / "out.wav"
+        seen_cmds = []
+
+        def fake_run(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            out_wav.write_bytes(b"\x00" * 64)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(zero_release_short.subprocess, "run", side_effect=fake_run):
+            ok = zero_release_short._prepare_cached_audio_wav(src_audio, out_wav, duration=7.5)
+
+        self.assertTrue(ok)
+        af = seen_cmds[0][seen_cmds[0].index("-af") + 1]
+        self.assertIn("afade=t=in:st=0:d=0.350:curve=qsin", af)
+        self.assertIn("afade=t=out:st=6.500:d=1.000:curve=qsin", af)
 
 
 if __name__ == "__main__":

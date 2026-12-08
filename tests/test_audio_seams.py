@@ -8,7 +8,10 @@ length matches video frames, and that non-zero raw audio start times stay
 aligned to container time 0.
 """
 
+import contextlib
 import copy
+import csv
+import io
 import math
 import os
 import shutil
@@ -17,11 +20,16 @@ import subprocess
 import tempfile
 import unittest
 import wave
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
-from render import encoding
+from render import encoding, pipeline
 from render.overlay import load_style
+from shared import config
 
 
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -254,6 +262,117 @@ class ContinuousAudioSeamTest(unittest.TestCase):
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(int(probe.stdout.strip()), expected_frames)
+
+
+def _frame_luma(mp4_path, frame_idx, out_png):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", mp4_path,
+        "-vf", f"select=eq(n\\,{frame_idx})", "-vsync", "0", "-frames:v", "1", out_png,
+    ], check=True)
+    luma_bytes = Image.open(out_png).convert("L").tobytes()
+    return sum(luma_bytes) / len(luma_bytes)
+
+
+def _scaled_shorts_style():
+    style = copy.deepcopy(load_style(config.TEMPLATES_DIR / "style_shorts.json"))
+    style["canvas"] = {"width": 270, "height": 480, "fps": 30}
+    for section, keys in (
+        ("video_frame", ("y", "height")),
+        ("header", ("y", "height", "spine_x", "spine_width", "margin_left", "margin_right")),
+        ("bar", ("y", "solid_height", "fade_height", "spine_x", "spine_width", "margin_left", "right_safe_pad")),
+    ):
+        for k in keys:
+            style[section][k] = max(2, int(style[section][k] * 0.25))
+    style["video_frame"]["blur_sigma"] = 6
+    style["header"].update(fontsize=12, date_fontsize=11, counter_fontsize=10)
+    style["title"].update(fontsize=14, min_fontsize=10, artist_fontsize=11, artist_min_fontsize=9)
+    style["meta"]["fontsize"] = 10
+    return style
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg and ffprobe are required for fade E2E tests")
+class StartEndFadeE2ETest(unittest.TestCase):
+    def _run_offline_render(self, style, song_count, clip_dur, *, bookends=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        raw_dir, clips_dir = root / "raw", root / "clips"
+        raw_dir.mkdir()
+        clips_dir.mkdir()
+        csv_path = root / "fade_test.csv"
+        with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["rank", "title", "artist", "url", "start", "end", "last_views", "release_date"])
+            for idx in range(song_count):
+                vid = f"fadevid000{idx + 1}"
+                raw_path = raw_dir / f"{vid}_360p.mp4"
+                subprocess.run([
+                    "ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"color=c=0xd8e4f0:s=320x180:r=30:d={clip_dur}",
+                    "-f", "lavfi", "-i", f"anoisesrc=color=white:amplitude=0.3:seed={10 + idx}:sample_rate=44100:duration={clip_dur}",
+                    "-af", "aformat=channel_layouts=stereo",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", "-shortest", str(raw_path),
+                ], check=True)
+                self.addCleanup(encoding._forget_duration, str(raw_path))
+                with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)):
+                    encoding.write_raw_window(str(raw_path), "0.00", f"{clip_dur:.2f}")
+                writer.writerow([
+                    idx + 1, f"Song {idx + 1}", f"Artist {idx + 1}",
+                    f"https://www.youtube.com/watch?v={vid}", "0.00", f"{clip_dur:.2f}",
+                    100_000 * (song_count - idx), "2026.12.05",
+                ])
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value=style))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(csv_path), offline=True, clip_duration=clip_dur,
+                    bookends=bookends, download_workers=1, encode_workers=1,
+                )
+        return root, str(clips_dir / "fade_test" / "final_compilation.mp4")
+
+    def _assert_smooth_edges(self, root, final_mp4, expected_frames):
+        frames = _count_video_frames(final_mp4)
+        self.assertEqual(frames, expected_frames)
+        first_luma = _frame_luma(final_mp4, 0, str(root / "first.png"))
+        mid_luma = _frame_luma(final_mp4, frames // 2, str(root / "mid.png"))
+        last_luma = _frame_luma(final_mp4, frames - 1, str(root / "last.png"))
+        self.assertLess(first_luma, 5.0, f"first frame not near black: luma={first_luma:.2f}")
+        self.assertLess(last_luma, 5.0, f"last frame not near black: luma={last_luma:.2f}")
+        self.assertGreater(mid_luma, 45.0, f"mid frame unexpectedly dark: luma={mid_luma:.2f}")
+
+        sr, samples = _decode_mono_pcm(final_mp4, str(root / "decoded.wav"))
+        w50 = int(0.050 * sr)
+        rms = lambda sl: math.sqrt(sum(v * v for v in sl) / max(1, len(sl)))
+        start_rms = rms(samples[:w50])
+        mid_rms = rms(samples[len(samples) // 2 - w50 : len(samples) // 2 + w50])
+        end_rms = rms(samples[-w50:])
+        self.assertGreater(mid_rms, 2000.0)
+        self.assertLess(start_rms, 0.20 * mid_rms)
+        self.assertLess(end_rms, 0.20 * mid_rms)
+        self.assertEqual(_find_level_dips(samples[int(0.6 * sr) : -int(0.85 * sr)], sr), [])
+
+    def test_one_song_short_fades_video_and_audio_at_both_ends(self):
+        root, final_mp4 = self._run_offline_render(_scaled_shorts_style(), song_count=1, clip_dur=4.0)
+        self._assert_smooth_edges(root, final_mp4, expected_frames=120)
+
+    def test_two_song_short_fades_video_and_audio_at_both_ends(self):
+        style = _scaled_shorts_style()
+        root, final_mp4 = self._run_offline_render(style, song_count=2, clip_dur=4.0)
+        self._assert_smooth_edges(root, final_mp4, expected_frames=round((8.0 - style["transition"]["duration"]) * 30))
+
+    def test_no_bookends_landscape_fades_video_and_audio_at_both_ends(self):
+        style = copy.deepcopy(load_style())
+        style["canvas"] = {"width": 320, "height": 180, "fps": 30}
+        root, final_mp4 = self._run_offline_render(style, song_count=1, clip_dur=5.0, bookends=False)
+        self._assert_smooth_edges(root, final_mp4, expected_frames=150)
 
 
 if __name__ == "__main__":
