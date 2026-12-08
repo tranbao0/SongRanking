@@ -41,7 +41,12 @@ from datetime import date, datetime
 
 from registry import db, discovery, song_grouping
 from shared import api_budget, metadata, shutdown, youtube_api
-from shared.mv_filter import is_blocked_title, is_valid_mv, matches_base_allowed_types
+from shared.mv_filter import (
+    is_attach_only_stage,
+    is_blocked_title,
+    is_valid_mv,
+    matches_base_allowed_types,
+)
 from shared.text_norm import normalize_text
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
 
@@ -1359,7 +1364,8 @@ def recheck_rejected_videos(
     Re-evaluate title-rejected rows in rejected_videos against current mv_filter
     rules, rescuing newly admitted uploads with today's snapshot and grouping.
     Legacy rows without a recorded reason are rescued only when they failed the
-    baseline title rules and pass now.
+    baseline title rules and pass now. Attach-only stages rejected during
+    grouping stay eligible so they can attach once a matching song exists.
     """
     conn = db.get_connection()
     today = date.today().isoformat()
@@ -1371,7 +1377,7 @@ def recheck_rejected_videos(
             "FROM channels c "
             "JOIN rejected_videos r ON r.channel_id = c.channel_id "
             "WHERE c.genre = ? AND c.source != 'manual_video'"
-            "  AND (r.reason = 'title' OR r.reason IS NULL)"
+            "  AND (r.reason IN ('title', 'grouping') OR r.reason IS NULL)"
         )
         params: list = [genre]
         if channel_ids:
@@ -1399,7 +1405,7 @@ def recheck_rejected_videos(
                 SELECT r.video_id, r.title, r.reason
                 FROM rejected_videos r
                 WHERE r.channel_id = ?
-                  AND (r.reason = 'title' OR r.reason IS NULL)
+                  AND (r.reason IN ('title', 'grouping') OR r.reason IS NULL)
                   AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.video_id = r.video_id)
                 ORDER BY r.video_id
                 """,
@@ -1410,6 +1416,8 @@ def recheck_rejected_videos(
             for r in rejected_rows:
                 title = normalize_text(r["title"])
                 if r["reason"] is None and matches_base_allowed_types(title):
+                    continue
+                if r["reason"] == "grouping" and not is_attach_only_stage(title):
                     continue
                 eligible.append({"video_id": r["video_id"], "title": title})
 

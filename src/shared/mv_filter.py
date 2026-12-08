@@ -93,12 +93,18 @@ _NON_SONG_PROMO_RE = re.compile(
     r"\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
     r"|(?=\s*(?:$|[|/),!?.#:~\-+]|[^\x00-\x7f])))"
     r"|\bfan\s*cam\b|\bfollow\s*cam\b|직캠|셀캠"
-    r"|\b(?:1st\s+(?:win|place|award)|win\s*&|won\s+the\s+1st|place\s+pledge)\b"
+    r"|\b(?:\d+(?:st|nd|rd|th)\s+(?:win|place|award)|win\s*&|won\s+(?:the\s+1st|on|at)|place\s+pledge)\b"
+    r"|\bwon\s+@"
     r"|\bday[\s-]*log\b|\bshooting\s+(?:day|log|diary|vlog|clip|film|video)\b"
     r"|\bmaking\s+(?:shorts?|clip|diary|log|story)\b"
-    r"|(?<!dance\s)\bpractice\s+film\b|\bpracticing\s+for\b|\bspecial\s+mc\b"
+    r"|(?<!dance\s)\bpractice\s+film\b|\bpracticing\s+for\b|\bpersonal\s+practice\b|\bspecial\s+mc\b"
+    r"|\bdance\s+break\b(?!\s*(?:(?:remix\s+)?ver(?:sion)?\.?|practice\b))"
     r"|\bopening\s+video\b|\binvitation\s+(?:video|for)\b|\bcall\s+out\s+video\b"
     r"|\bsketch\s+(?:video|film|clip)\b|\bstoryboard\b|\bhangout\b"
+    r"|\b(?:best\s+comments|tracking\s+cam|\d+\s*h(?:r|our)s?\s+loop|next\s+stop\s+is|magazine\s+shoot|mukbang|mic\s+work)\b"
+    r"|\btalk\s*&\s*stage\b"
+    r"|\b(?:tour|festival|waterbomb|coachella|lollapalooza|university|stadium|arena|dome|concert)\b[^|]*\bhighlights?\b"
+    r"|\bhighlights?\s*@"
     r"|(?<!@\s)(?<!@)\bmini\s+fan[\s-]*meeting\b"
     r"|\bnext\s+week\s+on\b|\bsee\s+you\s+(?:at|on|in|soon)\b|\bcoming\s+soon\b"
     r"|\bd-\d+\b(?!\s+live\b)"
@@ -108,10 +114,12 @@ _NON_SONG_PROMO_RE = re.compile(
     r"|(?:dance\s+video|contents?|qr|in\s+[a-z]+)\s+highlights?\b"
     r"|\]\s+highlights?\s*(?:$|#)"
     r"|미리보기|토크|연습\s*모음|모음\.?zip|라이브\s*클립\s*모음|노래\s*모음|에서\s*만나요|많관부"
+    r"|\d+회\s*선공개|맛보기|예고편|먹방|안무\s*배우기|밀착취재|결말\s*영상|99초\s*글로벌\s*차트"
     r"|긴급\s*공지|緊急告知|追加公演|開催決定|ありがとうございました"
     r")",
     re.IGNORECASE,
 )
+_DANCE_BREAK_PRACTICE_RE = re.compile(r"\bdance\s+break\s+practice\b", re.IGNORECASE)
 _FOCUS_ENCLOSED_RE = re.compile(
     r"[\(\[]\s*([^\)\]]*?)\bfocus\.?(?:\s+(?:cam|ver\.?|version))?\s*[\)\]]",
     re.IGNORECASE,
@@ -150,9 +158,10 @@ _EXPLICIT_MV_RE = re.compile(
 )
 _OFFICIAL_MV_RE = re.compile(r"\bofficial\s+(?:m\s*/\s*v|mv|music\s+video)\b", re.IGNORECASE)
 _ORIGINAL_SONG_ATTRIBUTION_RE = re.compile(
-    r"(?:\boriginal\s+song\s+by\b|원곡\s*:?\s*)\s*([^()\[\]|]+)",
+    r"(?:\boriginal(?:\s+song)?\s+by\b|원곡\s*:?\s*)\s*([^()\[\]|]+)",
     re.IGNORECASE,
 )
+_INLINE_ATTRIBUTION_RE = re.compile(r"(?:\boriginal(?:\s+song)?\s+by\b|원곡)", re.IGNORECASE)
 _NAME_KEY_RE = re.compile(r"[\W_]+")
 _MIRRORED_COVER_CONTEST = re.compile(r"\[mirrored\].*cover\s+contest", re.IGNORECASE)
 _COVER_MARKERS = re.compile(
@@ -174,7 +183,12 @@ _QUOTED_PAIR_MEDLEY = re.compile(
     rf"(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})\s*(?:\+|&)\s*(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})"
 )
 _PAREN_RE = re.compile(r"\([^)]*\)")
+_PLUS_ATTACHED_BRACKET_RE = re.compile(r"\+[\(\[][^\)\]]*[\)\]]")
 _SPACED_PLUS_RE = re.compile(r"\S\s+\+\s+\S")
+_NO1_PLUS_RE = re.compile(r"\+\s*no\.?\s*1\s+of\s+the\s+week\b", re.IGNORECASE)
+_MEDLEY_TAIL_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*|\s+@")
+_LATIN_TITLE_PART_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\s\-'.!&]*")
+_MV_OR_WITH_SLASH_RE = re.compile(r"\bm\s*/\s*v\b|\bw/", re.IGNORECASE)
 _AWARD_SHOW_PRACTICE = re.compile(
     r"(?:"
     r"\b20\d\d\s+(?:(?:sbs|kbs|mbc)\s+)?(?:가요대전|가요대축제|가요대제전)\b"
@@ -259,16 +273,56 @@ MAX_DURATION = 720
 # like "01. REBEL HEART". Roughly half of short unmarked titles are of
 # that kind. Widen this pattern to accept more of those.
 _LIVE_FORMAT_PATTERN = r"\blive\s+(?:ver\b\.?|version\b|session\b|video\b)"
-_BROADCAST_STAGE_PATTERN = (
+_BASELINE_BROADCAST_STAGE_PATTERN = (
     r"\b(?:sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core"
     r"|sbs\s+gayo\s+daejun|music\s+blood|mnet\s+k-?con)\b"
     r"|\bcdtv\s+live!\s*live!(?!\w)"
 )
+_EXTRA_BROADCAST_STAGE_PATTERN = (
+    r"[\(\[]\s*the\s+seasons\b[^\)\]]*[\)\]]"
+    r"|[\(\[]\s*(?:(?:20\d{2}|kbs2?)\s+)?music\s+bank(?:\s+\d+)?\s*[\)\]]"
+    r"|[\(\[]\s*(?:뮤직뱅크(?:\s*/\s*music\s+bank)?|골든\s*웨이브|golden\s+wave"
+    r"|인기가요(?:\s*\d{6})?|쇼!?\s*음악중심|(?:mbc\s+)?음악중심(?:\s*\d+)?)\s*[\)\]]"
+    r"|(?:^|\s)@\s*(?:(?:jtbc\s+)?k-?909|(?:kbs2?\s+)?music\s*bank"
+    r"|(?:mbc\s+)?(?:show!?\s*)?music\s*core|(?:sbs\s+)?inkigayo)\b"
+    r"|(?:^|\s)@\s*(?:뮤직뱅크|인기가요|쇼!?\s*음악중심|음악중심|가요대(?:전|축제|제전))"
+    r"|\b(?:\d{4,6}\s+)?(?:(?:kbs2?\s+)?music\s+bank|(?:mbc\s+)?music\s+core"
+    r"|(?:sbs|kbs|mbc)\s+gayo(?:\s+dae(?:jun|chukje|jejeon|jejun))?)\b"
+    r"(?!\s*(?:ver\.?|version|behind|backstage|playlist|k-?chart|gfj|global\s+festival))"
+    r"|\b\d{4}\s+inkigayo\b"
+    r"|\b(?:kbs2?\s+뮤직뱅크|sbs\s+인기가요)\b"
+)
+_BROADCAST_STAGE_PATTERN = rf"(?:{_BASELINE_BROADCAST_STAGE_PATTERN}|{_EXTRA_BROADCAST_STAGE_PATTERN})"
 _CONCERT_TOUR_STAGE_PATTERN = (
     r"\b(?:japan\s+dome\s+tour|world\s+tour\s+in|(?:dome|arena)\s+tour\s+\d{4}|live\s+concert)\b"
-    r"|(?:^|\s)@\s*(?:tokyo\s+dome|seoul\s+plaza|lollapalooza|coachella"
-    r"|muster|proof|gntm|0xfesta|comeback\s+showcase)\b"
+    r"|(?:^|\s)@\s*(?:[^|()\[\]#]{0,60}?[\s-])?(?:"
+    r"tokyo\s+dome|seoul\s+plaza|lollapalooza|coachella"
+    r"|muster|proof|gntm|0xfesta|comeback\s+showcase"
+    r"|university|festival|weverse\s+con|waterbomb|summer\s+sonic"
+    r"|mama(?:\s+awards)?|mma|gda"
+    r"|(?:(?:sbs|kbs|mbc)\s+)?gayo(?:\s+dae\w+)?"
+    r"|arena|dome|stadium"
+    r")\b"
+    r"|(?:^|\s)@\s*[^|()\[\]#]{0,40}?(?:대학교|페스티벌|워터밤|가요대(?:전|축제|제전))"
 )
+_BASELINE_BROADCAST_STAGE_RE = re.compile(_BASELINE_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
+_EXTRA_BROADCAST_STAGE_RE = re.compile(_EXTRA_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
+_BROADCAST_STAGE_RE = re.compile(_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
+_CONCERT_TOUR_STAGE_RE = re.compile(_CONCERT_TOUR_STAGE_PATTERN, re.IGNORECASE)
+_VENUE_REHEARSAL_RE = re.compile(r"(?:\brehearsal\b|리허설)", re.IGNORECASE)
+_SPECIAL_STAGE_TAG_RE = re.compile(
+    r"^\s*\[\s*special(?:\s+stage)?(?:\s*[^\w\s\[\]]+)?\s*\]",
+    re.IGNORECASE,
+)
+_STAGE_COVER_PAREN_RE = re.compile(r"\(([^()]+)\)\s*$")
+_STAGE_ALLOWED_PAREN_RE = re.compile(
+    r"(?:\b(?:ver(?:sion)?\.?|feat\.?|ft\.?|with|prod\.?|remix|mix|ost|live|band|acoustic"
+    r"|solo|intro|outro|english|korean|japanese|chinese|eng|kor|jpn|full|short|clean|explicit|edit|remaster\w*)\b"
+    r"|버[전젼])",
+    re.IGNORECASE,
+)
+_HANGUL_CHAR_RE = re.compile(r"[가-힣]")
+_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _SHOW_OR_TOUR_RE = re.compile(
     rf"(?:{_BROADCAST_STAGE_PATTERN}|{_CONCERT_TOUR_STAGE_PATTERN})",
     re.IGNORECASE,
@@ -278,6 +332,17 @@ _BROADCAST_DATE_SHOW_RE = re.compile(
     r"|sbs\s+gayo\s+daejun|mnet\s+k-?con)\b",
     re.IGNORECASE,
 )
+_LEADING_BRACKET_PREFIX_RE = re.compile(r"^(?:\[[^\]]*\]\s*)+")
+_DATE_RANGE_END_RE = re.compile(r"(?:\d{4}[./]\d{1,2}[./]\d{1,2}|\d{1,2}[./]\d{1,2})(?:\.[A-Z]{3})?$", re.IGNORECASE)
+_DATE_RANGE_START_RE = re.compile(r"^\d{1,2}(?:[./]\d{1,2})?(?:\.[A-Z]{3})?(?:\s|/|$)", re.IGNORECASE)
+_TOUR_NAME_BEFORE_QUOTE_RE = re.compile(r"\b(?:world|dome|arena|asia|live|concert)\s+tour\s*$", re.IGNORECASE)
+_PROSE_AFTER_QUOTE_RE = re.compile(r"[!?]|(?:[가-힣]{2,}\s+){2,}[가-힣]+")
+_K909_ENG_TALK_RE = re.compile(r"^\s*\[\s*eng\s*\]", re.IGNORECASE)
+_NO_SONG_BETWEEN_RE = re.compile(
+    r"^(?:\d{4}|\d+(?:st|nd|rd|th)|(?:20\d{2}\s+)?(?:sbs|kbs2?|mbc|mnet|jtbc4?))$",
+    re.IGNORECASE,
+)
+_STAGE_TAIL_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*|\s+@")
 _TRACK_NUM_RE = re.compile(r"\[\s*track\s*#?\d+\b", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"#\S+")
 _SPACED_DASH_RE = re.compile(r"\s+[-–]\s+")
@@ -318,31 +383,87 @@ def _space_underscores(text: str) -> str:
     )
 
 
+def _is_special_stage_cover_attribution(spaced: str, song_text: str) -> bool:
+    if not _SPECIAL_STAGE_TAG_RE.match(spaced):
+        return False
+    match = _STAGE_COVER_PAREN_RE.search(song_text)
+    if not match:
+        return False
+    prefix = song_text[:match.start()].strip()
+    inner = match.group(1).strip()
+    if not prefix or not inner or _STAGE_ALLOWED_PAREN_RE.search(inner):
+        return False
+    bilingual = (
+        bool(_HANGUL_CHAR_RE.search(prefix)) != bool(_HANGUL_CHAR_RE.search(inner))
+        and bool(_LATIN_CHAR_RE.search(prefix)) != bool(_LATIN_CHAR_RE.search(inner))
+    )
+    return not bilingual
+
+
 def _matches_show_or_tour_stage(norm: str) -> bool:
     no_hashtags = _HASHTAG_RE.sub(" ", norm)
     spaced = no_hashtags.replace("_", " ")
     show_match = _SHOW_OR_TOUR_RE.search(spaced)
     if show_match is None:
         return False
+    if _CONCERT_TOUR_STAGE_RE.search(show_match.group(0)) and _VENUE_REHEARSAL_RE.search(
+        _QUOTED_TITLE.sub(" ", spaced)
+    ):
+        return False
     if _BROADCAST_DATE_SHOW_RE.search(spaced) or _TRACK_NUM_RE.search(norm):
         return True
-    for quoted in _QUOTED_TITLE.finditer(no_hashtags):
-        if quoted.end() > show_match.start() or "@" in spaced[:quoted.start()]:
+    if re.search(r"k-?909", show_match.group(0), re.IGNORECASE) and _K909_ENG_TALK_RE.match(spaced):
+        return False
+
+    lead_match = _LEADING_BRACKET_PREFIX_RE.match(spaced)
+    if lead_match and show_match.end() <= lead_match.end():
+        song_region = _STAGE_TAIL_SPLIT_RE.split(spaced[lead_match.end():], maxsplit=1)[0]
+        song_region_raw = _STAGE_TAIL_SPLIT_RE.split(no_hashtags[lead_match.end():], maxsplit=1)[0]
+    else:
+        song_region = spaced[:show_match.start()]
+        song_region_raw = no_hashtags[:show_match.start()]
+
+    for quoted in _QUOTED_TITLE.finditer(song_region_raw):
+        before_quote = song_region[:quoted.start()].strip()
+        after_quote = song_region[quoted.end():].strip()
+        if "@" in before_quote or _TOUR_NAME_BEFORE_QUOTE_RE.search(before_quote):
+            continue
+        if re.search(r"[!?]", before_quote) or _PROSE_AFTER_QUOTE_RE.search(after_quote):
             continue
         if _SHOW_OR_TOUR_RE.search(quoted.group(0)[1:-1].replace("_", " ")):
             continue
+        if _is_special_stage_cover_attribution(spaced, quoted.group(0)[1:-1].strip()):
+            continue
         return True
-    dash = _SPACED_DASH_RE.search(spaced, 0, show_match.start())
+    dash = _SPACED_DASH_RE.search(song_region)
     if dash is not None:
-        before = spaced[:dash.start()].strip()
-        between = spaced[dash.end():show_match.start()].strip(" ()[]|@'\"‘’“”")
+        before = song_region[:dash.start()].strip()
+        between = song_region[dash.end():].strip(" ()[]|@'\"‘’“”")
+        between_raw = song_region[dash.end():].strip(" |@'\"‘’“”")
         if (
             before
             and between
             and between.lower() != before.lower()
-            and not re.fullmatch(r"\d{4}|\d+(?:st|nd|rd|th)", between, re.IGNORECASE)
+            and not _NO_SONG_BETWEEN_RE.fullmatch(between)
+            and not _DATE_RANGE_END_RE.search(before)
+            and not _DATE_RANGE_START_RE.search(between)
             and not _SHOW_OR_TOUR_RE.search(before)
+            and not re.search(r"[?!]\s*$", before)
+            and not _is_special_stage_cover_attribution(spaced, between_raw)
         ):
+            return True
+    return False
+
+
+def _has_non_broadcast_episode(norm: str) -> bool:
+    for match in _EPISODE_NUMBER_RE.finditer(norm):
+        inside_broadcast_tag = False
+        for seg in _BRACKETED_SEGMENT_RE.finditer(norm):
+            if seg.start() <= match.start() and match.end() <= seg.end():
+                if _BROADCAST_STAGE_RE.search(seg.group(0).replace("_", " ")):
+                    inside_broadcast_tag = True
+                    break
+        if not inside_broadcast_tag:
             return True
     return False
 
@@ -356,13 +477,36 @@ def matches_base_allowed_types(title: str) -> bool:
     return bool(_BASE_ALLOWED_TYPES.search(normalize_text(title)))
 
 
-def _is_medley_title(title: str) -> bool:
+def is_attach_only_stage(title: str) -> bool:
+    """Return True when a title is admitted only through extended broadcast or venue stage patterns."""
+    norm, format_text = _prepare_title(title)
+    if ALLOWED_TYPES.search(_space_underscores(norm)):
+        kind = _classify_kind(norm, format_text)
+        return kind != "mv" and bool(_EPISODE_NUMBER_RE.search(norm)) and not _has_non_broadcast_episode(norm)
+    if not _matches_show_or_tour_stage(norm):
+        return False
+    spaced = _HASHTAG_RE.sub(" ", norm).replace("_", " ")
+    if _BROADCAST_DATE_SHOW_RE.search(spaced) or _TRACK_NUM_RE.search(norm):
+        return False
+    return not (_BASELINE_BROADCAST_STAGE_RE.search(spaced) and not _EXTRA_BROADCAST_STAGE_RE.search(spaced))
+
+
+def _is_medley_title(title: str, *, stage_path: bool = False) -> bool:
     if _INTRO_PLUS_MEDLEY.search(title) or _QUOTED_PAIR_MEDLEY.search(title):
         return True
     # Strip parenthetical subtitles/event names so titles like 'Sherlock (Clue + Note)' stay intact.
-    unparenthesized = _PAREN_RE.sub(" ", title)
+    protected = _PLUS_ATTACHED_BRACKET_RE.sub("+X", title)
+    unparenthesized = _PAREN_RE.sub(" ", protected)
     for match in _QUOTED_TITLE.finditer(unparenthesized):
         inner = match.group(0)[1:-1]
+        if "/" in inner and " / " not in inner and not _MV_OR_WITH_SLASH_RE.search(inner):
+            slash_parts = [part.strip() for part in inner.split("/")]
+            if (
+                len(slash_parts) >= 2
+                and all(len(part) >= 5 and _LATIN_TITLE_PART_RE.fullmatch(part) for part in slash_parts)
+                and all((" " in part or "-" in part) for part in slash_parts)
+            ):
+                return True
         if "+" not in inner or "=" in inner:
             continue
         if _SPACED_PLUS_RE.search(inner):
@@ -372,6 +516,12 @@ def _is_medley_title(title: str) -> bool:
             len(parts) >= 3 or any(" " in part for part in parts)
         ):
             return True
+    if stage_path:
+        unbracketed = _NO1_PLUS_RE.sub(" ", _BRACKETED_SEGMENT_RE.sub(" ", unparenthesized))
+        if "=" not in unbracketed:
+            song_head = _MEDLEY_TAIL_SPLIT_RE.split(unbracketed, maxsplit=1)[0]
+            if _SPACED_PLUS_RE.search(song_head):
+                return True
     return False
 
 
@@ -391,12 +541,20 @@ def _strip_self_attribution(text: str, channel_name: str | None) -> str:
 
 def _prepare_title(title: str) -> tuple[str, str]:
     norm = _PIPE_SEPARATOR_RE.sub(" | ", normalize_text(title))
+    lead_match = _LEADING_BRACKET_PREFIX_RE.match(norm)
+    has_leading_broadcast = bool(
+        lead_match and _BROADCAST_STAGE_RE.search(lead_match.group(0).replace("_", " "))
+    )
 
     def mask_song_title(match):
         tail = norm[match.end():]
+        inner_spaced = match.group(0)[1:-1].replace("_", " ")
         if ALLOWED_TYPES.search(tail.replace("_", " ")) or (
-            _SHOW_OR_TOUR_RE.search(_HASHTAG_RE.sub(" ", tail).replace("_", " "))
-            and not _SHOW_OR_TOUR_RE.search(match.group(0)[1:-1].replace("_", " "))
+            (
+                _SHOW_OR_TOUR_RE.search(_HASHTAG_RE.sub(" ", tail).replace("_", " "))
+                or (has_leading_broadcast and match.start() >= lead_match.end())
+            )
+            and not _SHOW_OR_TOUR_RE.search(inner_spaced)
         ):
             return " | "
         return match.group()
@@ -500,6 +658,7 @@ def _is_meta_title(norm: str, format_text: str, channel_name: str | None = None)
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
         or _NON_SONG_PROMO_RE.search(format_spaced)
+        or (not _QUOTED_TITLE.search(norm) and _DANCE_BREAK_PRACTICE_RE.search(format_spaced))
         or _TOEGUENGIL_PROMO_RE.search(unquoted)
         or _is_focus_cam(format_spaced, channel_name=channel_name)
         or _is_non_vocal_rendition(norm_spaced)
@@ -555,10 +714,14 @@ def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> 
     if _is_meta_title(norm, format_text, channel_name=channel_name):
         return True
     kind = _classify_kind(norm, format_text, channel_name=channel_name)
-    if kind != "mv" and (_EPISODE_NUMBER_RE.search(norm) or _is_medley_title(norm)):
+    stage_path = _matches_show_or_tour_stage(norm)
+    if kind != "mv" and (_has_non_broadcast_episode(norm) or _is_medley_title(norm, stage_path=stage_path)):
         return True
     cover_text = _strip_self_attribution(format_text, channel_name)
-    if _COVER_MARKERS.search(cover_text) and not _MIRRORED_COVER_CONTEST.search(norm):
+    norm_attr = _strip_self_attribution(norm, channel_name)
+    if (
+        _COVER_MARKERS.search(cover_text) or (stage_path and _INLINE_ATTRIBUTION_RE.search(norm_attr))
+    ) and not _MIRRORED_COVER_CONTEST.search(norm):
         return True
     if not _QUOTED_TITLE.search(norm) and _AWARD_SHOW_PRACTICE.search(norm):
         return True
@@ -703,6 +866,17 @@ _KIND_TO_VIEW_SOURCE = {
     "audio": "AUDIO",
     "visualizer": "AUDIO",
 }
+_MV_PERF_EDITION_RE = re.compile(
+    r"(?:\bperformance(?:(?:[\s.]+(?:full|short|shot|close[\s-]?up|[ab12])){0,2}[\s.]+|\s*)ver(?:sion)?(?:\b|\d)"
+    r"|퍼포먼스\s*(?:ver(?:sion)?(?:\b|\d)|버[전젼]))",
+    re.IGNORECASE,
+)
+_MV_DANCE_EDITION_RE = re.compile(
+    r"(?:\b(?:choreo(?:graph\w*)?|dance)(?:(?:[\s.]+(?:full|short|shot|close[\s-]?up|[ab12])){0,2}[\s.]+|\s*)ver(?:sion)?(?:\b|\d)"
+    r"|\bdance\s+edit\b"
+    r"|(?:안무|댄스)\s*(?:ver(?:sion)?(?:\b|\d)|버[전젼]))",
+    re.IGNORECASE,
+)
 _OTHER_LIVE_SOURCE_RE = re.compile(
     r"(?:\bopening\s+ceremony\b|\blive\s+on\b|\bperforms\b"
     r"|\b(?:arena|world|dome|stadium|live|asia)\s+tour\b|@)",
@@ -722,11 +896,19 @@ def video_kind(title: str) -> str:
 
 def view_source_bucket(title: str, video_kind: str | None = None) -> str:
     """Map an upload title and optional stored video_kind to one of the six View Sources buckets."""
-    kind = (video_kind or "").strip().lower() or _classify_kind(*_prepare_title(title))
+    norm, format_text = _prepare_title(title)
+    kind = (video_kind or "").strip().lower() or _classify_kind(norm, format_text)
+    if kind == "mv":
+        format_spaced = format_text.replace("_", " ")
+        if _MV_PERF_EDITION_RE.search(format_spaced):
+            return "PERF"
+        if _MV_DANCE_EDITION_RE.search(format_spaced):
+            return "DANCE"
+        return "MV"
     bucket = _KIND_TO_VIEW_SOURCE.get(kind)
     if bucket is not None:
         return bucket
-    text = normalize_text(title).replace("_", " ")
+    text = norm.replace("_", " ")
     if _OTHER_LIVE_SOURCE_RE.search(text):
         return "LIVE"
     if _OTHER_AUDIO_SOURCE_RE.search(text):

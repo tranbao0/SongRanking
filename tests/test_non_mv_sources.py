@@ -258,6 +258,96 @@ class MvFilterNonMvSourcesTest(unittest.TestCase):
                 self.assertTrue(mv_filter.is_blocked_title(title))
                 self.assertFalse(mv_filter.is_valid_mv(title, 210))
 
+    def test_university_festival_and_broadcast_single_song_live_stages_are_admitted(self):
+        admitted = (
+            "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' @ PUSAN NATIONAL UNIVERSITY",
+            "i-dle (아이들) '퀸카 (Queencard)' @ HANYANG UNIVERSITY ERICA",
+            "i-dle (아이들) '퀸카 (Queencard)' @ MYONGJI UNIVERSITY",
+            "i-dle (아이들) '퀸카 (Queencard)' @ HANKUK UNIVERSITY OF FOREIGN STUDIES",
+            "82MAJOR(82메이저) ‘Sign’ @ 2026 Weverse Con Festival",
+            "82MAJOR(82메이저) ‘뭘 봐 (TAKEOVER)’ @ 2025 Weverse Con Festival",
+            "권은비(KWON EUNBI) 'Hello Stranger' @ WATERBOMB SEOUL 2025",
+            "i-dle 아이들 - Queencard [The Seasons S8 EP.20] | KBS WORLD TV 260213",
+            "[골든 웨이브] (G)I-DLE ((여자)아이들) - '퀸카 (Queencard)' ♪ | JTBC 240504 방송",
+            "[COMEBACK] IVE アイヴ 아이브 - BLACKHOLE [Music Bank] | KBS WORLD TV 260227",
+            "백퍼센트 (100%) - 맘 (Heart) @ 뮤직뱅크 (Music Bank) 180907",
+            "[4K] LE SSERAFIM (르세라핌) - ANTIFRAGILE l @JTBC K-909 221022 방송",
+            "TWICE(트와이스) \"CHEER UP\" @ STADIUM",
+            "하현상 (Ha Hyun Sang) - 'RADIO RADIO' @ 2026 Weverse Con Festival",
+            "[SPECIAL🎉] LE SSERAFIM ルセラフィム 르세라핌 - DIFFERENT (English ver.) [Music Bank] | KBS WORLD TV 250704",
+        )
+        for title in admitted:
+            with self.subTest(admitted=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 200))
+                self.assertEqual(mv_filter.video_kind(title), "stage")
+                self.assertEqual(mv_filter.view_source_bucket(title), "LIVE")
+                self.assertTrue(mv_filter.needs_studio_audio(title))
+
+    def test_medleys_focus_cams_covers_promos_and_non_stage_broadcast_clips_stay_rejected(self):
+        rejected = (
+            "i-dle - LATATA + Queencard + TOMBOY (The Seasons) | KBS WORLD TV 250606",
+            "[99초 글로벌 차트] 제로베이스원이 부르는 Bite Me, HARD, Still With You, 퀸카♬ l @JTBC K-909 230722 방송",
+            "[골든 웨이브] TWS (투어스) - 'INTRO + 내가 S면 넌 나의 N이 되어줘' ♪ | JTBC4 250405 방송",
+            "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' (민니 Focus) @ HANSUNG UNIVERSITY",
+            "[909 포커스캠 4K] IVE (아이브) 가을 직캠 'I AM' (GAEUL FanCam) | @JTBC K-909 230506",
+            "[골든 웨이브] ONEUS (원어스) - 'Now (Original by Fin.K.L)' ♪ | JTBC 241108 방송",
+            "[골든 웨이브] JD1 (정동원) - 'Miracle (원곡 : SUPER JUNIOR)' ♪ | JTBC 240504 방송",
+            "[EPISODE] LE SSERAFIM (르세라핌) @ 2025 Weverse Con Festival",
+            "[#HASHTALK] EP.24 You wanna be the 퀸카 (Feat. 소연의 퀸카 박스 제작기) | (여자)아이들 ((G)I-DLE)",
+            "Next Stop is…YOKOHAMA📅 2026.06.20.SAT - 06.21.SUN @ K-ARENA",
+            "2026.11.21 - 22 / ROYKIM CONCERT / @KSPO DOME",
+            "TWICE 5TH WORLD TOUR 'READY TO BE' IN MEXICO CITY @ Foro Sol Stadium | Gracias Mexico",
+            "NAYEON “ABCD” Live @ 2024 WATERBOMB SEOUL Highlight #TWICE #NAYEON",
+            "[ENG/IND] MEOVV TALK & STAGE (The Seasons) | KBS WORLD TV 250516",
+            "[Eng] 12년 만의 재회! 다시 보아를 만난 KARD 'BM' l @JTBC K-909 230527 방송",
+            "모브닝 (MOVNING) - 어쩔 수 없는 것들 (Loves scattered by the seasons)",
+            "[1HR LOOP] IVE 아이브 - BLACKHOLE [Music Bank] | KBS WORLD TV 260227",
+            "[Best Comments] How Sweet - NewJeans [Music Bank] | KBS WORLD TV",
+            "[IDOL TRACKING CAM] ILLIT 'Tick-Tack' [Music Bank] | KBS WORLD TV",
+            "[BANGTAN BOMB] 'Blood Sweat & Tears' 2nd Win @ Music Bank - BTS (방탄소년단)",
+            "#QueencardChallenge with #KARINA #NINGNING @aespa",
+            "2024 어의대동제 @ Seoul National University of Science and Technology #LE_SSERAFIM #shorts",
+            "[3회 선공개] Stray Kids (승민, 아이엔) - '나 너 좋아하나봐' ㅣ [K-909] 10/8 (토) 오후 4시 40분 방송",
+            "Mr. (KARA) - STAYC 스테이씨 [2024 MUSIC BANK GFJ]  KBS WORLD TV 241219",
+            "ENHYPEN (엔하이픈) 'Permission To Dance/Tamed-Dashed'  @ FNS MUSIC FESTIVAL",
+            "[BANGTAN BOMB] 'Dynamite' Dance Break (BTS focus) @ 2020 MMA - BTS (방탄소년단)",
+            "[BANGTAN BOMB] BTS '봄날' Won @ Music bank (feat. 봄날 New dance by Jin) - BTS (방탄소년단)",
+            "[LIVE CAM] Young K - Best Part @ 서울파크뮤직페스티벌 2023 리허설",
+            "P1Harmony 'JUMP' Camera Rehearsal ver. @PRE-COMEBACK SHOWCASE",
+            "[SPECIAL] LILY (NMIXX) - Psycho (Red Velvet) [Music Bank]",
+            "[SPECIAL🎉] LILY 릴리 (NMIXX) - Psycho (Red Velvet) [Music Bank] | KBS WORLD TV 251205",
+        )
+        for title in rejected:
+            with self.subTest(rejected=title):
+                self.assertTrue(mv_filter.is_blocked_title(title))
+                self.assertFalse(mv_filter.is_valid_mv(title, 200))
+
+    def test_non_stage_plus_attribution_and_quoted_dance_break_practice_stay_admitted(self):
+        admitted = (
+            "tripleS +(KR)ystal Eyes 'Cherry Talk' (Official Lyric Ver.)",
+            "Natural +(내추럴 플러스) 'Anytime' (Official Lyric Ver.)",
+            "[CHOREOGRAPHY] BTS (방탄소년단) 2020 MMA 'Dynamite' Dance Break Practice",
+            "CHUU 츄 'Howl(Band ver.)' Stage + Closing Comment | CHUU 1ST TINY-CON 'MY PALACE'",
+            "ONEUS(원어스)가 전하는 2021 설날 인사 메시지 + '반박불가 (No diggity)' Dance Practice (한복 ver.)",
+            "ONEUS(원어스) ‘Now (Original by Fin.K.L)’ MV",
+            "[MV] ONEUS(원어스) _ Now (Original by Fin.K.L)",
+            "ONEUS(원어스) 'Now (Original by Fin.K.L)' Dance Practice",
+            "원어스(ONEUS) 'Now (Original by Fin.K.L)' Performance Video",
+            "tripleS +(KR)ystal Eyes 'Cherry Talk' [Music Bank] | KBS WORLD TV 230505",
+        )
+        for title in admitted:
+            with self.subTest(admitted=title):
+                self.assertFalse(mv_filter.is_explicitly_blocked_title(title))
+                self.assertFalse(mv_filter.is_blocked_title(title))
+                self.assertTrue(mv_filter.is_valid_mv(title, 200))
+
+        self.assertFalse(mv_filter.is_explicitly_blocked_title("Now (Original by Fin.K.L)"))
+        bts_title = "[CHOREOGRAPHY] BTS (방탄소년단) 2020 MMA 'Dynamite' Dance Break Practice"
+        self.assertEqual(mv_filter.video_kind(bts_title), "dance_practice")
+        self.assertEqual(mv_filter.view_source_bucket(bts_title), "DANCE")
+
 
 class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
     def setUp(self):
@@ -311,6 +401,140 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
             use_ai=False,
         )
         self.assertEqual(psy_map, {"psy_inki": 3})
+
+    def test_university_festival_and_broadcast_stages_strip_tags_and_group_deterministically(self):
+        add_channel(self.conn, "UC_idle", "kpop", "I-dle")
+        add_channel(self.conn, "UC_82m", "kpop", "82Major")
+        add_channel(self.conn, "UC_lsf", "kpop", "Le Sserafim")
+        self._seed_song("UC_idle", 101, "idle_mv", "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' Official Music Video")
+        self._seed_song("UC_82m", 102, "m82_sign", "82MAJOR(82메이저) 'Sign' Official MV")
+        self._seed_song("UC_82m", 103, "m82_takeover", "82MAJOR(82메이저) '뭘 봐 (TAKEOVER)' Official MV")
+        self._seed_song("UC_lsf", 104, "lsf_anti", "LE SSERAFIM (르세라핌) 'ANTIFRAGILE' OFFICIAL M/V")
+        self.conn.commit()
+
+        self.assertEqual(
+            song_grouping.event_song_core("i-dle 아이들 - Queencard [The Seasons S8 EP.20] | KBS WORLD TV 260213")[:2],
+            ("queencard", True),
+        )
+        self.assertEqual(
+            song_grouping.event_song_core("[골든 웨이브] (G)I-DLE ((여자)아이들) - '퀸카 (Queencard)' ♪ | JTBC 240504 방송")[:2],
+            ("퀸카 queencard", True),
+        )
+        self.assertEqual(
+            song_grouping.event_song_core("[4K] LE SSERAFIM (르세라핌) - ANTIFRAGILE l @JTBC K-909 221022 방송")[:2],
+            ("antifragile", True),
+        )
+
+        idle_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_idle",
+            catalog._existing_videos(self.conn, "UC_idle"),
+            [
+                {"video_id": "qc_pnu", "title": "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' @ PUSAN NATIONAL UNIVERSITY"},
+                {"video_id": "qc_hyu", "title": "i-dle (아이들) '퀸카 (Queencard)' @ HANYANG UNIVERSITY ERICA"},
+                {"video_id": "qc_seasons", "title": "i-dle 아이들 - Queencard [The Seasons S8 EP.20] | KBS WORLD TV 260213"},
+                {"video_id": "qc_gwave", "title": "[골든 웨이브] (G)I-DLE ((여자)아이들) - '퀸카 (Queencard)' ♪ | JTBC 240504 방송"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(
+            idle_map,
+            {"qc_pnu": 101, "qc_hyu": 101, "qc_seasons": 101, "qc_gwave": 101},
+        )
+
+        m82_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_82m",
+            catalog._existing_videos(self.conn, "UC_82m"),
+            [
+                {"video_id": "s_wcf", "title": "82MAJOR(82메이저) ‘Sign’ @ 2026 Weverse Con Festival"},
+                {"video_id": "t_wcf", "title": "82MAJOR(82메이저) ‘뭘 봐 (TAKEOVER)’ @ 2025 Weverse Con Festival"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(m82_map, {"s_wcf": 102, "t_wcf": 103})
+
+        lsf_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_lsf",
+            catalog._existing_videos(self.conn, "UC_lsf"),
+            [
+                {"video_id": "anti_k909", "title": "[4K] LE SSERAFIM (르세라핌) - ANTIFRAGILE l @JTBC K-909 221022 방송"},
+            ],
+            use_ai=False,
+        )
+        self.assertEqual(lsf_map, {"anti_k909": 104})
+
+        add_channel(self.conn, "UC_aespa", "kpop", "Aespa")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS WORLD TV")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_kbs'")
+        self._seed_song("UC_aespa", 105, "aespa_sup", "aespa 에스파 'Supernova' MV")
+        self.conn.commit()
+        shared_idx = song_grouping.build_artist_index([
+            ("Aespa", song_grouping.artist_pattern("Aespa")),
+        ])
+        kbs_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_kbs",
+            catalog._existing_videos(self.conn, "UC_aespa"),
+            [
+                {"video_id": "sup_mb", "title": "Supernova - aespa エスパ 에스파 [Music Bank] | KBS WORLD TV 240517"},
+            ],
+            artist_patterns=shared_idx,
+            artist_home_channels={"Aespa": ["UC_aespa"]},
+            use_ai=False,
+        )
+        self.assertEqual(kbs_map, {"sup_mb": 105})
+
+    def test_extended_stage_admission_attaches_only_and_never_mints_unmatched_covers(self):
+        add_channel(self.conn, "UC_idle", "kpop", "I-dle")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS WORLD TV")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_kbs'")
+        self._seed_song("UC_idle", 201, "idle_qc_mv", "(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' Official Music Video")
+        self.conn.commit()
+
+        shared_idx = song_grouping.build_artist_index([
+            ("I-dle", song_grouping.artist_pattern("I-dle", ("I-dle", "(G)I-DLE", "아이들"))),
+        ])
+        rejected = set()
+        kbs_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_kbs",
+            catalog._existing_videos(self.conn, "UC_idle"),
+            [
+                {"video_id": "qc_seasons", "title": "i-dle 아이들 - Queencard [The Seasons S8 EP.20] | KBS WORLD TV 260213"},
+                {"video_id": "cover_seasons", "title": "i-dle 아이들 - Psycho [The Seasons S8 EP.21] | KBS WORLD TV 260220"},
+                {"video_id": "cover_dup_a", "title": "i-dle 아이들 - Cheer Song [The Seasons S8 EP.22] | KBS WORLD TV 260227"},
+                {"video_id": "cover_dup_b", "title": "i-dle 아이들 - Cheer Song [The Seasons S8 EP.23] | KBS WORLD TV 260306"},
+            ],
+            artist_patterns=shared_idx,
+            artist_home_channels={"I-dle": ["UC_idle"]},
+            rejected_out=rejected,
+            use_ai=False,
+        )
+        self.assertEqual(kbs_map, {"qc_seasons": 201})
+        self.assertEqual(rejected, {"cover_seasons", "cover_dup_a", "cover_dup_b"})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+
+        ai_rejected = set()
+        ai_response = '{"groups":[{"existing_id":201,"members":[1]},{"existing_id":null,"members":[2]}],"rejected":[]}'
+        with mock.patch.object(song_grouping, "call_gemini", return_value=ai_response):
+            ai_map = song_grouping.group_channel_videos(
+                self.conn,
+                "UC_kbs",
+                catalog._existing_videos(self.conn, "UC_idle"),
+                [
+                    {"video_id": "qc_alt", "title": "i-dle 아이들 - Queen Card [The Seasons S8 EP.24] | KBS WORLD TV 260313"},
+                    {"video_id": "cover_ai", "title": "i-dle 아이들 - Unmatched Cover [The Seasons S8 EP.25] | KBS WORLD TV 260320"},
+                ],
+                artist_patterns=shared_idx,
+                artist_home_channels={"I-dle": ["UC_idle"]},
+                rejected_out=ai_rejected,
+                use_ai=True,
+            )
+        self.assertEqual(ai_map, {"qc_alt": 201})
+        self.assertEqual(ai_rejected, {"cover_ai"})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
 
     def test_bare_art_tracks_match_existing_anchor_songs_including_bilingual_reordering(self):
         add_channel(self.conn, "UC_exo", "kpop", "EXO")
@@ -928,6 +1152,134 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         rejected = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
         for stayed in ("grp_mv", "grp_new", "meta_row", "legacy_mv", "legacy_base_ok"):
             self.assertIn(stayed, rejected, stayed)
+
+    def test_recheck_rejected_attaches_legit_stages_and_rejects_unmatched_covers_without_minting(self):
+        add_channel(self.conn, "UC_idle", "kpop", "I-dle", "wikidata")
+        add_channel(self.conn, "UC_unis", "kpop", "UNIS", "wikidata")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS WORLD TV", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_kbs'"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_idle', '(여자)아이들((G)I-DLE) - ''퀸카 (Queencard)'' Official Music Video', '2026-01-01')"
+        )
+        add_video(
+            self.conn,
+            "idle_qc_mv",
+            "UC_idle",
+            title="(여자)아이들((G)I-DLE) - '퀸카 (Queencard)' Official Music Video",
+            song_id=1,
+        )
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-01-01', 'title')",
+            [
+                ("qc_seasons", "UC_kbs", "i-dle 아이들 - Queencard [The Seasons S8 EP.20] | KBS WORLD TV 260213"),
+                ("idle_cover", "UC_kbs", "i-dle 아이들 - Lady Marmalade [The Seasons S8 EP.21] | KBS WORLD TV 260220"),
+                ("unis_cheer", "UC_unis", "UNIS '연세여 사랑한다' @YONSEI UNIVERSITY"),
+            ],
+        )
+        self.conn.commit()
+
+        def _fake_fetch(urls, **kwargs):
+            return {
+                url: {
+                    "views": 2_000_000,
+                    "duration": 210,
+                    "release_date": "2026.02.13",
+                    "tags": [],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                }
+                for url in urls
+            }
+
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+
+        self.assertEqual(summary["rescued"], 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+        videos = dict(self.conn.execute("SELECT video_id, song_id FROM videos"))
+        self.assertEqual(videos.get("qc_seasons"), 1)
+        self.assertNotIn("idle_cover", videos)
+        self.assertNotIn("unis_cheer", videos)
+        rejected = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
+        self.assertNotIn("qc_seasons", rejected)
+        self.assertEqual(rejected.get("idle_cover"), "grouping")
+        self.assertEqual(rejected.get("unis_cheer"), "grouping")
+
+    def test_recheck_rejected_retries_unattached_stages_and_skips_non_stage_grouping_rows(self):
+        add_channel(self.conn, "UC_aespa", "kpop", "Aespa", "wikidata")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS WORLD TV", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_kbs'"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_aespa', 'aespa 에스파 ''Supernova'' MV', '2026-01-01')"
+        )
+        add_video(self.conn, "aespa_sup_mv", "UC_aespa", title="aespa 에스파 'Supernova' MV", song_id=1)
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-01-01', ?)",
+            [
+                ("stage_wait", "UC_kbs", "LEMONADE - aespa 에스파 [Music Bank] | KBS WORLD TV 250912", "title"),
+                ("non_stage_grp", "UC_aespa", "aespa 에스파 'Supernova' Dance Video", "grouping"),
+            ],
+        )
+        self.conn.commit()
+
+        fetched_urls = []
+
+        def _fake_fetch(urls, **kwargs):
+            fetched_urls.extend(urls)
+            return {
+                url: {
+                    "views": 1_500_000,
+                    "duration": 200,
+                    "release_date": "2025.09.12",
+                    "tags": [],
+                    "description": "",
+                    "contains_synthetic_media": False,
+                }
+                for url in urls
+            }
+
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            first = catalog.recheck_rejected_videos("kpop", use_ai=False)
+
+        self.assertEqual(first["candidates"], 1)
+        self.assertEqual(first["rescued"], 0)
+        self.assertEqual(fetched_urls, ["https://www.youtube.com/watch?v=stage_wait"])
+        rejected_after_first = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
+        self.assertEqual(rejected_after_first, {"stage_wait": "grouping", "non_stage_grp": "grouping"})
+
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (2, 'UC_aespa', 'aespa 에스파 ''LEMONADE'' MV', '2026-01-01')"
+        )
+        add_video(self.conn, "aespa_lem_mv", "UC_aespa", title="aespa 에스파 'LEMONADE' MV", song_id=2)
+        self.conn.commit()
+
+        fetched_urls.clear()
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
+             mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+             redirect_stdout(io.StringIO()):
+            second = catalog.recheck_rejected_videos("kpop", use_ai=False)
+
+        self.assertEqual(second["candidates"], 1)
+        self.assertEqual(second["rescued"], 1)
+        self.assertEqual(fetched_urls, ["https://www.youtube.com/watch?v=stage_wait"])
+        videos = dict(self.conn.execute("SELECT video_id, song_id FROM videos"))
+        self.assertEqual(videos.get("stage_wait"), 2)
+        self.assertNotIn("non_stage_grp", videos)
+        rejected_after_second = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
+        self.assertEqual(rejected_after_second, {"non_stage_grp": "grouping"})
 
     def test_sync_videos_records_title_metadata_and_grouping_rejection_reasons(self):
         add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK", "wikidata")
