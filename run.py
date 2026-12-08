@@ -48,6 +48,7 @@ Usage:
   python run.py thumbnail --chart kpop_new_week                       # build a 1280x720 YouTube thumbnail from a chart CSV
   python run.py upload video.mp4 --title "..."                        # upload an MP4 to YouTube
   python run.py upload video.mp4 --title "..." --thumbnail thumb.jpg  # upload an MP4 and custom thumbnail to YouTube
+  python run.py upload video.mp4 --title "..." --no-thumbnail         # upload an MP4 without the thumbnail found beside it
   python run.py upload video.mp4 --title "..." --tracklist-csv ... --dry-run  # preview validated metadata and chapters
 
 Only `sync`, `pull`, and `push` reach the data repo; every other command
@@ -343,7 +344,12 @@ def main():
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
                         help="YouTube privacy status (default: unlisted)")
     upload.add_argument("--publish-at", metavar="ISO8601", help="Publish time in ISO 8601 with a time zone")
-    upload.add_argument("--thumbnail", metavar="PATH", help="Custom thumbnail image (.jpg, .jpeg, or .png, <= 2 MB)")
+    thumbnail_choice = upload.add_mutually_exclusive_group()
+    thumbnail_choice.add_argument("--thumbnail", metavar="PATH",
+                                  help="Custom thumbnail image (.jpg, .jpeg, or .png, <= 2 MB). "
+                                       "Default: the thumbnail beside a landscape video")
+    thumbnail_choice.add_argument("--no-thumbnail", action="store_true",
+                                  help="Upload without a custom thumbnail")
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
     upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
 
@@ -409,6 +415,7 @@ def main():
                 privacy=args.privacy,
                 publish_at=args.publish_at,
                 thumbnail_path=args.thumbnail,
+                auto_thumbnail=not args.no_thumbnail,
                 dry_run=args.dry_run,
                 client_secret_path=args.client_secret,
             )

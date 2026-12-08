@@ -1148,5 +1148,142 @@ class UploadThumbnailIntegrationTest(unittest.TestCase):
                     )
 
 
+
+class SiblingThumbnailUploadTest(unittest.TestCase):
+    LANDSCAPE = (1920, 1080)
+    VERTICAL = (1080, 1920)
+
+    def _make_dir(self, tmp_dir: Path) -> Path:
+        video = tmp_dir / "final_compilation.mp4"
+        video.write_bytes(b"0" * 512)
+        return video
+
+    def _save_thumb(self, path: Path) -> Path:
+        Image.new("RGB", (64, 36), (19, 36, 94)).save(path, format="PNG" if path.suffix == ".png" else "JPEG")
+        return path
+
+    def _dry_run(self, video: Path, size, **kwargs):
+        with mock.patch.object(youtube_upload, "probe_video_size", return_value=size) as probe:
+            result = youtube_upload.upload_video(video, title="Chart", dry_run=True, **kwargs)
+        return result, probe
+
+    def test_landscape_upload_attaches_first_valid_sibling_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = self._make_dir(root)
+            png = self._save_thumb(root / "final_compilation-thumb.png")
+            result, _ = self._dry_run(video, self.LANDSCAPE)
+            self.assertEqual(result["thumbnail_path"], str(png))
+            self.assertIn(f"Thumbnail: attaching sibling {png}", result["notices"])
+
+            jpg = self._save_thumb(root / "final_compilation-thumb.jpg")
+            result, _ = self._dry_run(video, self.LANDSCAPE)
+            self.assertEqual(result["thumbnail_path"], str(jpg))
+
+            chart_thumb = self._save_thumb(root / "thumbnail.jpg")
+            result, _ = self._dry_run(video, self.LANDSCAPE)
+            self.assertEqual(result["thumbnail_path"], str(chart_thumb))
+            self.assertEqual(result["thumbnail_bytes"], chart_thumb.stat().st_size)
+
+            chart_thumb.write_bytes(b"x" * (youtube_upload.MAX_THUMBNAIL_BYTES + 1))
+            result, _ = self._dry_run(video, self.LANDSCAPE)
+            self.assertEqual(result["thumbnail_path"], str(jpg))
+            self.assertTrue(any("skipped sibling thumbnail" in n for n in result["notices"]))
+
+    def test_no_sibling_uploads_without_thumbnail_and_skips_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = self._make_dir(Path(tmp))
+            result, probe = self._dry_run(video, self.LANDSCAPE)
+            self.assertNotIn("thumbnail_path", result)
+            probe.assert_not_called()
+
+    def test_vertical_short_and_unreadable_video_skip_the_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = self._make_dir(root)
+            sibling = self._save_thumb(root / "thumbnail.jpg")
+            for size in (self.VERTICAL, None):
+                with self.subTest(size=size):
+                    result, _ = self._dry_run(video, size)
+                    self.assertNotIn("thumbnail_path", result)
+                    self.assertTrue(any(str(sibling) in n and "not attached" in n for n in result["notices"]))
+
+    def test_explicit_thumbnail_overrides_sibling_and_opt_out_attaches_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = self._make_dir(root)
+            self._save_thumb(root / "thumbnail.jpg")
+            explicit = self._save_thumb(root / "custom.jpg")
+
+            result, probe = self._dry_run(video, self.LANDSCAPE, thumbnail_path=explicit)
+            self.assertEqual(result["thumbnail_path"], str(explicit))
+            probe.assert_not_called()
+
+            result, probe = self._dry_run(video, self.LANDSCAPE, auto_thumbnail=False)
+            self.assertNotIn("thumbnail_path", result)
+            probe.assert_not_called()
+
+    def test_cli_no_thumbnail_flag_and_conflict_with_thumbnail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = self._make_dir(root)
+            sibling = self._save_thumb(root / "thumbnail.jpg")
+
+            def run_cli(*extra):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with mock.patch("sys.argv", ["run.py", "upload", str(video), "--title", "Chart", "--dry-run", *extra]), \
+                     mock.patch.object(youtube_upload, "probe_video_size", return_value=self.LANDSCAPE), \
+                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    run.main()
+                return json.loads(stdout.getvalue()), stderr.getvalue()
+
+            payload, err = run_cli()
+            self.assertEqual(payload["thumbnail_path"], str(sibling))
+            self.assertIn(f"Thumbnail: attaching sibling {sibling}", err)
+
+            payload, _ = run_cli("--no-thumbnail")
+            self.assertNotIn("thumbnail_path", payload)
+
+            with mock.patch("sys.argv", ["run.py", "upload", str(video), "--title", "Chart",
+                                         "--thumbnail", str(sibling), "--no-thumbnail"]), \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                run.main()
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_live_upload_sets_the_sibling_thumbnail_and_logs_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = self._make_dir(root)
+            sibling = self._save_thumb(root / "thumbnail.jpg")
+            insert_req = mock.MagicMock()
+            insert_req.next_chunk.return_value = (None, {"id": "vidOK123456"})
+            service = mock.MagicMock()
+            service.videos.return_value.insert.return_value = insert_req
+            service.thumbnails.return_value.set.return_value.execute.return_value = {"items": []}
+            stdout = io.StringIO()
+            with mock.patch("googleapiclient.http.MediaFileUpload", _FakeMediaFileUpload), \
+                 mock.patch.object(youtube_upload, "probe_video_size", return_value=self.LANDSCAPE), \
+                 contextlib.redirect_stdout(stdout):
+                result = youtube_upload.upload_video(video, title="Chart", youtube_service=service)
+            self.assertTrue(result["thumbnail_set"])
+            self.assertEqual(result["thumbnail_path"], str(sibling))
+            self.assertIn(f"Thumbnail: attaching sibling {sibling}", stdout.getvalue())
+            service.thumbnails.return_value.set.assert_called_once()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_probe_video_size_reads_real_landscape_and_vertical_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, size in (("wide.mp4", "64x36"), ("tall.mp4", "36x64")):
+                path = Path(tmp) / name
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=blue:s={size}:d=0.2",
+                     "-pix_fmt", "yuv420p", str(path)],
+                    check=True, stdin=subprocess.DEVNULL,
+                )
+                width, height = (int(v) for v in size.split("x"))
+                self.assertEqual(youtube_upload.probe_video_size(path), (width, height))
+            self.assertIsNone(youtube_upload.probe_video_size(Path(tmp) / "missing.mp4"))
+
+
 if __name__ == "__main__":
     unittest.main()
