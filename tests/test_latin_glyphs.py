@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from . import context
-from render import bookends, overlay, thumbnail, zero_release_short
+from render import bookends, overlay, thumbnail
 from shared import config
 
 _TEST_CONTEXT = context
@@ -174,26 +174,6 @@ class LatinAccentGlyphRenderingTest(unittest.TestCase):
             extra_ink,
             500,
             f"Shorts overlay accented ink delta too low: {extra_ink}",
-        )
-
-    def test_zero_release_short_bar_renders_accented_text(self):
-        accented = zero_release_short.build_zero_release_bar_layers(
-            self.shorts_style,
-            bar_title="ROSÉ - Déjà Vu",
-            bar_subtitle="Café Special",
-            bar_meta="0 OFFICIAL RELEASES",
-        )["content_plane"]
-        stripped = zero_release_short.build_zero_release_bar_layers(
-            self.shorts_style,
-            bar_title="ROS - Dj Vu",
-            bar_subtitle="Caf Special",
-            bar_meta="0 OFFICIAL RELEASES",
-        )["content_plane"]
-        extra_ink = _bright_ink_pixels(accented) - _bright_ink_pixels(stripped)
-        self.assertGreater(
-            extra_ink,
-            500,
-            f"Zero-release Short bar accented ink delta too low: {extra_ink}",
         )
 
     def test_thumbnail_renders_accented_copy(self):

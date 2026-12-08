@@ -1392,11 +1392,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
     date_str = normalize_text(header_date or "").strip()
-    if (
-        item_index is not None
-        and total_items is not None
-        and (int(total_items) > 0 or (int(item_index) == 0 and int(total_items) == 0))
-    ):
+    if item_index is not None and total_items is not None and int(total_items) > 0:
         resolved_counter = f"{int(item_index)} / {int(total_items)}"
     else:
         resolved_counter = ""
@@ -1540,9 +1536,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
 
 
 def _build_vertical_bar_layers(style, *, title, artist, release_date,
-                               item_index=None, total_items=None,
-                               subtitle=None, meta_text=None,
-                               title_fontsize=None, subtitle_fontsize=None):
+                               item_index=None, total_items=None):
     """
     Build the lower-third bar layers for `vertical_stack` (9:16 Shorts) layouts
     using the same backdrop+spine / content split as landscape mode so the
@@ -1622,20 +1616,15 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     m_cfg = style.get("meta", {})
     tmp_draw = ImageDraw.Draw(backdrop)
 
+    nom_title_size = int(t_cfg.get("fontsize", 54))
+    nom_artist_size = int(t_cfg.get("artist_fontsize", 34))
     title_font, display_title = _fit_line_text(
-        tmp_draw, fb, title, max_w,
-        int(title_fontsize) if title_fontsize is not None else int(t_cfg.get("fontsize", 54)),
-        int(t_cfg.get("min_fontsize", 28)),
+        tmp_draw, fb, title, max_w, nom_title_size, int(t_cfg.get("min_fontsize", 28)),
     )
-    if subtitle is not None:
-        artist_raw = normalize_text(str(subtitle)).strip()
-    else:
-        artist_norm = normalize_text(artist).strip()
-        artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
+    artist_norm = normalize_text(artist).strip()
+    artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
     artist_font, display_artist = _fit_line_text(
-        tmp_draw, fb, artist_raw, max_w,
-        int(subtitle_fontsize) if subtitle_fontsize is not None else int(t_cfg.get("artist_fontsize", 34)),
-        int(t_cfg.get("artist_min_fontsize", 22)),
+        tmp_draw, fb, artist_raw, max_w, nom_artist_size, int(t_cfg.get("artist_min_fontsize", 22)),
     )
 
     meta_size = int(m_cfg.get("fontsize", 28))
@@ -1651,17 +1640,12 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     )
     meta_font = _font(fb, meta_size)
     counter_w, counter_h = _measure(tmp_draw, meta_font, counter_text)[2:] if counter_text else (0, 0)
-    if meta_text is not None:
-        released_raw = normalize_text(str(meta_text)).strip()
-    else:
-        released_raw = f"RELEASED: {normalize_text(str(release_date))}"
+    released_raw = f"RELEASED: {normalize_text(str(release_date))}"
     released_max_w = max(1, max_w - (counter_w + 16 if counter_text else 0))
     released_font, display_released = _fit_line_text(
         tmp_draw, fb, released_raw, released_max_w, meta_size, max(14, meta_size - 10),
     )
 
-    nom_title_size = int(title_fontsize) if title_fontsize is not None else int(t_cfg.get("fontsize", 54))
-    nom_artist_size = int(subtitle_fontsize) if subtitle_fontsize is not None else int(t_cfg.get("artist_fontsize", 34))
     nom_title_font = _font(fb, nom_title_size)
     nom_artist_font = _font(fb, nom_artist_size)
     nom_meta_font = _font(fb, meta_size)

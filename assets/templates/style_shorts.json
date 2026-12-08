@@ -90,14 +90,5 @@
     "duration":              0.4,
     "overlay_duration":      0.85,
     "overlay_exit_duration": 0.55
-  },
-
-  "empty_slate": {
-    "duration":         7.5,
-    "audio_cache_path": "assets/clips/audio/zero_release_bg.m4a",
-    "audio_url":        "https://www.youtube.com/watch?v=Ri8WF0yGjp8",
-    "audio_start":      0.0,
-    "audio_fade_in":    0.35,
-    "audio_fade_out":   1.0
   }
 }
