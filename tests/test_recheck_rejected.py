@@ -158,6 +158,87 @@ class RecheckRejectedPassTest(unittest.TestCase):
         self.assertTrue(digests["UC_hwasa"])
 
 
+
+class RecheckRejectedFixedPointTest(unittest.TestCase):
+    """
+    A stage credited as "TOMORROW X TOGETHER - ..." shares no artist word
+    with the song's attached stages ("TXT (투모로우바이투게더) - ..."), so it
+    matches only after the bilingual "투모로우바이투게더 (TOMORROW X
+    TOGETHER) - ..." stage is attached. The bridging stage sits on a
+    channel checked after one of the stages it unlocks.
+    """
+
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        self.enterContext(mock.patch.object(db, "get_connection", return_value=self.conn))
+        self.enterContext(
+            mock.patch.object(discovery, "attach_only_channel_ids", return_value={"UC_mbc", "UC_mnet"})
+        )
+        self.enterContext(
+            mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run"))
+        )
+
+        add_channel(self.conn, "UC_txt", "kpop", "Tomorrow X Together", "wikidata")
+        add_channel(self.conn, "UC_mbc", "kpop", "MBC WORLD", "manual")
+        add_channel(self.conn, "UC_mnet", "kpop", "Mnet K-POP", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 "
+            "WHERE channel_id IN ('UC_mbc', 'UC_mnet')"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_txt', 'TXT (투모로우바이투게더) ''Deja Vu'' Official MV', '2026-01-01')"
+        )
+        add_video(self.conn, "dv_mv", "UC_txt", title="TXT (투모로우바이투게더) 'Deja Vu' Official MV", song_id=1)
+        add_video(
+            self.conn, "dv_mcd", "UC_mnet",
+            title="TXT (투모로우바이투게더) - Deja Vu #엠카운트다운 EP.840 | Mnet 240404 방송", song_id=1,
+        )
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00', 'grouping')",
+            [
+                ("dv_bridge", "UC_mnet",
+                 "[SHINE STAGE 특집] 투모로우바이투게더 (TOMORROW X TOGETHER) - Deja Vu #엠카운트다운 EP.842 | Mnet 240509 방송"),
+                ("dv_mama", "UC_mnet", "[#2024MAMA] TOMORROW X TOGETHER - Deja Vu | Mnet 241122 broadcast"),
+                ("dv_core", "UC_mbc",
+                 "TOMORROW X TOGETHER - Deja Vu | Show! MusicCore | aired on MBC240413 #TXT"),
+            ],
+        )
+        self.conn.commit()
+
+    def _run(self, **kwargs):
+        with mock.patch.object(
+            catalog, "batch_fetch_metadata", side_effect=lambda urls, **kw: {url: dict(_META_OK) for url in urls}
+        ), redirect_stdout(io.StringIO()):
+            return catalog.recheck_rejected_videos("kpop", **kwargs)
+
+    def test_one_run_attaches_uploads_that_match_only_after_a_sibling_attaches(self):
+        summary = self._run(stale_only=True)
+
+        self.assertEqual(
+            {item["video_id"] for item in summary["attached"]}, {"dv_bridge", "dv_mama", "dv_core"}
+        )
+        self.assertEqual(summary["by_reason"], {"grouping": {"attach": 3}})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM rejected_videos").fetchone()[0], 0)
+        songs = dict(self.conn.execute(
+            "SELECT video_id, song_id FROM videos WHERE video_id IN ('dv_bridge', 'dv_mama', 'dv_core')"
+        ))
+        self.assertEqual(songs, {"dv_bridge": 1, "dv_mama": 1, "dv_core": 1})
+        self.assertEqual(self._run(stale_only=True)["channels_checked"], 0)
+
+    def test_dry_run_reports_every_pass_and_writes_nothing(self):
+        before = [tuple(r) for r in self.conn.execute("SELECT * FROM rejected_videos ORDER BY 1")]
+        summary = self._run(dry_run=True)
+
+        self.assertEqual(summary["rescued"], 3)
+        self.assertEqual(
+            [tuple(r) for r in self.conn.execute("SELECT * FROM rejected_videos ORDER BY 1")], before
+        )
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0], 2)
+
+
 class RulesDigestTest(unittest.TestCase):
     def test_source_digest_ignores_line_endings(self):
         import tempfile
