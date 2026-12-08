@@ -354,7 +354,8 @@ def _eligible_groups(
 
 _STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
 _STUDIO_SIBLING_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visualizer"})
-_PREFERRED_STUDIO_AUDIO_KINDS = frozenset({"audio", "lyric"})
+# Official audio carries the studio master; lyric videos can be mixed quieter, so views only rank inside a tier.
+_STUDIO_AUDIO_TIERS = {"audio": 0, "lyric": 1}
 
 
 def _select_studio_audio_sibling(
@@ -400,7 +401,7 @@ def _select_studio_audio_sibling(
             continue
         data = views_by_id.get(member["video_id"])
         latest = data["latest"] if (data is not None and data["latest"] is not None) else -1
-        tier = 0 if kind in _PREFERRED_STUDIO_AUDIO_KINDS else 1
+        tier = _STUDIO_AUDIO_TIERS.get(kind, 2)
         candidates.append((tier, -latest, idx, member["url"]))
 
     if not candidates:
