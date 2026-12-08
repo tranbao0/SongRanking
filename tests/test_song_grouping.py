@@ -2050,6 +2050,20 @@ class StageSongTieTest(unittest.TestCase):
         self.assertEqual(result.get("kbs"), 13111)
         self.assertEqual(result.get("mbc"), 13111)
 
+    def test_credit_spelling_variants_match(self):
+        existing = [
+            {"video_id": "tt_mv", "title": "PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
+             "song_id": 13111, "song_channel_id": "UC_psy"},
+        ]
+        new = [
+            {"video_id": "sbs", "title": "PSY(싸이) - That That (prod.&ft. SUGA of BTS) @인기가요 inkigayo 20220501"},
+            {"video_id": "mnet", "title": "[추석 특집] PSY (싸이) - That That prod.&ft SUGA of BTS #엠카운트다운 EP.946"},
+        ]
+        result = self._shared(existing, new)
+        self.assertEqual(result.get("sbs"), 13111)
+        self.assertEqual(result.get("mnet"), 13111)
+
+
 class StageSongCoreTest(unittest.TestCase):
     def test_broadcast_residue_leaves_the_song_core(self):
         cases = [
@@ -2089,6 +2103,19 @@ class StageSongCoreTest(unittest.TestCase):
         ):
             with self.subTest(title):
                 self.assertIsNone(song_grouping.event_song_core(title)[0])
+
+    def test_credit_spellings_normalize_to_one_credit(self):
+        feats = {
+            song_grouping.event_song_core(title)[2]
+            for title in (
+                "PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
+                "PSY(싸이) - That That (prod.&ft. SUGA of BTS) @인기가요 inkigayo 20220501",
+                "[추석 특집] PSY (싸이) - That That prod.&ft SUGA of BTS #엠카운트다운 EP.946",
+                "PSY - That That (prod. & featuring SUGA of BTS) [Music Bank]",
+            )
+        }
+        self.assertEqual(len(feats), 1)
+        self.assertIsNotNone(next(iter(feats)))
 
     def test_residue_rules_leave_tier1_keys_unchanged(self):
         for title in (

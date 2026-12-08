@@ -321,7 +321,10 @@ _BROADCAST_STAMP_TAIL_RE = re.compile(
 _GUEST_NOTE_RE = re.compile(r"\s*[\(\[]\s*(?:special\s+)?(?:guest|게스트)\b[^\)\]]*[\)\]]", re.IGNORECASE)
 _QUOTE_AT_EVENT_RE = re.compile(r"^\s+at\s+(?=[^\s|#])", re.IGNORECASE)
 _FEAT_OPEN_RE = re.compile(r"^(?:(?:feat\.?|ft\.?|featuring|with|prod\.?)\b|w/)", re.IGNORECASE)
-_FEAT_INLINE_RE = re.compile(r"\s+(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE)
+_FEAT_INLINE_RE = re.compile(
+    r"\s+(?:prod\.?\s*(?:&|and)\s*)?(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE,
+)
+_CREDIT_WORD_RE = re.compile(r"\b(?:feat|ft|featuring|prod|with|w)\b")
 
 # Grouping runs on Gemini 4 Hydrogen with low thinking.
 _GROUP_MODEL = "gemini-4-hydrogen"
@@ -755,8 +758,8 @@ def _strip_balanced_feat_brackets(text: str) -> tuple[str, list[str]]:
 def _normalize_feat_credit(parts: list[str]) -> str | None:
     if not parts:
         return None
-    joined = " ".join(parts)
-    cleaned = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", joined)).strip().lower()
+    joined = _PUNCT_RE.sub(" ", " ".join(parts)).lower()
+    cleaned = _WHITESPACE_RE.sub(" ", _CREDIT_WORD_RE.sub(" ", joined)).strip()
     return cleaned or None
 
 
