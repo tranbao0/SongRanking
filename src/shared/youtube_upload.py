@@ -279,18 +279,6 @@ def format_empty_release_date(target_date: date | str | None = None) -> str:
     return f"{_MONTH_TITLE_ABBR[day.month - 1]} {day.day}, {day.year}"
 
 
-def empty_release_short_metadata(target_date: date | str | None = None) -> tuple[str, str]:
-    """Return `(title, description)` for an empty-day K-pop daily Short."""
-    date_label = format_empty_release_date(target_date)
-    title = f"New K-Pop Releases ({date_label}) - No New MVs #Shorts"
-    description = (
-        f"No new official K-pop music videos or live clips released on {date_label}. "
-        "Did I miss a song? Comment below!\n\n"
-        "#kpop #shorts #newkpop"
-    )
-    return title, description
-
-
 class AuthorizationTimeoutError(TimeoutError):
     """The browser sign-in did not reach the local callback before the deadline."""
 
@@ -664,22 +652,6 @@ def _resolve_chart_entry(
     return None, None
 
 
-def _chart_allows_empty_slate(
-    csv_path: str | Path,
-    chart_name: str | None = None,
-    *,
-    charts_file: Path | None = None,
-    charts_dir: Path | None = None,
-) -> bool:
-    _, entry = _resolve_chart_entry(
-        csv_path,
-        chart_name=chart_name,
-        charts_file=charts_file,
-        charts_dir=charts_dir,
-    )
-    return bool(entry is not None and entry.get("empty_slate") is True)
-
-
 def infer_chart_settings(
     csv_path: str | Path,
     chart_name: str | None = None,
@@ -816,17 +788,6 @@ def _tracklist_video_link(url: str | None) -> str | None:
     return None
 
 
-def _csv_has_zero_data_rows(csv_path: str | Path) -> bool:
-    path = Path(csv_path).expanduser()
-    if not path.is_file():
-        return False
-    with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if not reader.fieldnames or "rank" not in reader.fieldnames:
-            return False
-        return next(reader, None) is None
-
-
 def read_render_intro_duration(video_path: str | Path | None) -> float:
     """Read the persisted Song #0 intro pre-roll duration from a sibling render_meta.json."""
     if video_path is None:
@@ -877,23 +838,13 @@ def build_tracklist_lines(
 
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
-        has_rank_header = bool(reader.fieldnames and "rank" in reader.fieldnames)
-        total_rows = 0
         active_rows = []
         for row in reader:
-            total_rows += 1
             rank_str = (row.get("rank") or "").strip()
             if rank_str.isascii() and rank_str.isdigit():
                 active_rows.append((int(rank_str), row))
 
     if not active_rows:
-        if has_rank_header and total_rows == 0 and _chart_allows_empty_slate(
-            path,
-            chart_name=chart_name,
-            charts_file=charts_file,
-            charts_dir=charts_dir,
-        ):
-            return []
         raise ValueError(f"Tracklist CSV contains no active ranked rows: {path}")
 
     inferred = infer_chart_settings(
@@ -1059,35 +1010,22 @@ def build_video_body(
     )
     resolved_title = title
     resolved_description = description
-    if (
-        tracklist_csv is not None
-        and tracklist_lines == []
-        and _csv_has_zero_data_rows(tracklist_csv)
-        and definition is not None
-        and definition.get("empty_slate") is True
-    ):
-        default_title, default_description = empty_release_short_metadata(target_day)
-        if resolved_title is None or not str(resolved_title).strip():
-            resolved_title = default_title
-        if not resolved_description.strip():
-            resolved_description = default_description
-    else:
-        if resolved_title is None or not str(resolved_title).strip():
-            inferred_title = default_chart_title(
-                resolved_chart_name or chart_name,
-                active_count=len(tracklist_lines or ()),
-                target_date=target_day,
-            )
-            if inferred_title:
-                resolved_title = inferred_title
-        if not resolved_description.strip() and tracklist_lines:
-            inferred_intro = default_chart_description_intro(
-                resolved_chart_name or chart_name,
-                definition,
-                target_date=target_day,
-            )
-            if inferred_intro:
-                resolved_description = inferred_intro
+    if resolved_title is None or not str(resolved_title).strip():
+        inferred_title = default_chart_title(
+            resolved_chart_name or chart_name,
+            active_count=len(tracklist_lines or ()),
+            target_date=target_day,
+        )
+        if inferred_title:
+            resolved_title = inferred_title
+    if not resolved_description.strip() and tracklist_lines:
+        inferred_intro = default_chart_description_intro(
+            resolved_chart_name or chart_name,
+            definition,
+            target_date=target_day,
+        )
+        if inferred_intro:
+            resolved_description = inferred_intro
 
     clean_title = validate_title(resolved_title or "")
     clean_tags = parse_tags(tags)
