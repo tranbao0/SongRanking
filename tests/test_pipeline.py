@@ -358,6 +358,113 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
         self.assertFalse(bad_first.exists())
         self.assertFalse(bad_second.exists())
 
+    def _run_paired_stage(self, rows, *, aligned_ranks, download=None):
+        """Run offline with pair-destined songs whose studio pairing aligns only for `aligned_ranks`."""
+        pair_calls = []
+
+        def fake_pair(song, visual_clip, out_clip, **kwargs):
+            pair_calls.append((int(song["rank"]), str(visual_clip)))
+            if int(song["rank"]) not in aligned_ranks:
+                return str(visual_clip)
+            return _write_mp4_from_samples(_tone_segment(15.0, -10.0), str(out_clip))
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 1.0},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
+            stack.enter_context(mock.patch.object(pipeline.studio_audio, "should_pair_studio_audio", return_value=True))
+            stack.enter_context(mock.patch.object(pipeline.studio_audio, "pair_clip_with_studio_audio", side_effect=fake_pair))
+            pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(95.0, 110.0)))
+            download_mock = stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=download))
+            encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            self._write_csv(rows)
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(self.csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+        encoded = {int(c.kwargs["rank"]): os.path.basename(c.args[1]) for c in encode_mock.call_args_list}
+        return pick_mock, download_mock, encoded, pair_calls
+
+    @staticmethod
+    def _stage_row(rank, vid, start, end):
+        return {
+            "rank": str(rank), "title": f"Stage {rank}", "artist": "Artist S",
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "peak": "", "is_new_entry": "false",
+            "start": start, "end": end,
+            "years_on_chart": "1", "release_date": "2026.12.01",
+            "last_views": str(300000 - rank), "last_rank": "",
+            "views_baseline": "", "views_baseline_at": "",
+        }
+
+    def test_quiet_live_stage_is_judged_by_the_studio_audio_it_ships_with(self):
+        cached_id = "stgc1234567"
+        fresh_id = "stgf1234567"
+        cached_raw = _write_mp4_from_samples(
+            _tone_segment(15.0, -27.0), str(self.raw_dir / f"{cached_id}_1080p.mp4"),
+        )
+        self.addCleanup(encoding._forget_duration, cached_raw)
+        with mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)):
+            encoding.write_raw_window(cached_raw, "83.00", "98.00")
+        fresh_raw = str(self.raw_dir / f"{fresh_id}_1080p.mp4")
+
+        def fake_download(rank, url, start, end, min_height=None):
+            return _write_mp4_from_samples(_tone_segment(15.0, -27.0), fresh_raw)
+
+        # The quiet live mix fails song-section checks on its own.
+        self.assertIsNotNone(pipeline._clip_failure_reason(cached_raw))
+
+        pick_mock, download_mock, encoded, pair_calls = self._run_paired_stage(
+            [
+                self._stage_row(1, cached_id, "83.00", "98.00"),
+                self._stage_row(2, fresh_id, "142.00", "157.00"),
+            ],
+            aligned_ranks={1, 2},
+            download=fake_download,
+        )
+
+        pick_mock.assert_not_called()
+        self.assertEqual(download_mock.call_count, 1)
+        self.assertEqual(encoded, {
+            1: "studio_raw_rank1.mp4",
+            2: "studio_raw_rank2.mp4",
+        })
+        self.assertIn((2, fresh_raw), pair_calls)
+        self.assertEqual({rank for rank, _ in pair_calls}, {1, 2})
+        self.assertTrue(list(self.raw_dir.glob(f"{cached_id}_*.mp4")))
+
+    def test_stage_whose_shipped_audio_fails_is_never_rendered(self):
+        vid = "stgu1234567"
+        downloads = []
+
+        def fake_download(rank, url, start, end, min_height=None):
+            downloads.append((start, end))
+            out = self.raw_dir / f"{vid}_{len(downloads)}_1080p.mp4"
+            return _write_mp4_from_samples(_tone_segment(15.0, -27.0), str(out))
+
+        pick_mock, _, encoded, pair_calls = self._run_paired_stage(
+            [self._stage_row(1, vid, "83.00", "98.00")],
+            aligned_ranks=set(),
+            download=fake_download,
+        )
+
+        self.assertEqual(downloads, [("83.00", "98.00"), ("95.00", "110.00")])
+        pick_mock.assert_called_once()
+        self.assertEqual(len(pair_calls), 2)
+        self.assertEqual(encoded, {})
+
     def test_saved_csv_retry_blocks_truncated_download_and_accepts_one_arg_pick_mock(self):
         vid = "trnc1234567"
         self._write_csv([

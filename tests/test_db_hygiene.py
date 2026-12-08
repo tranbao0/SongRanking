@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from .context import add_channel, add_video
-from registry import db, db_hygiene, discovery
+from registry import catalog, db, db_hygiene, discovery
 
 
 class CleanDbAnchorsTest(unittest.TestCase):
@@ -532,3 +532,38 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertIn("jEdfjuG0Fx4", remaining)
         self.assertIn("pinned-grouped-mix", remaining)
         self.assertEqual(rejected, {"bts-unpinned-blocked", f"{unpinned_blocked_song}-0"})
+
+    def test_clean_db_keeps_what_attach_only_ingest_admits_and_never_rehomes_from_it(self):
+        self.add_channel("UC_mnet", "Mnet K-POP", shared=True, source="manual")
+        self.add_channel("UC_nct", "NCT DREAM")
+        self.add_channel("UC_huntrx", "HUNTR/X")
+        self.add_channel("UC_ejae", "EJAE")
+        self.add_channel("UC_sony", "Sony Pictures Animation", source="manual_video")
+        self.add_channel("UC_tonight", "The Tonight Show Starring Jimmy Fallon", shared=True, source="performance_source")
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: UC_mnet\n  display_name: Mnet K-POP\n  shared: true\n  attach_only: true\n",
+            encoding="utf-8",
+        )
+        stage_title = "[NCT DREAM - Candy] Comeback Stage | #엠카운트다운 EP.778 | Mnet 221229 방송"
+        stage_song = self.add_song("UC_nct", ("UC_nct", "NCT DREAM 'Candy' MV"), ("UC_mnet", stage_title))
+        golden = self.add_song(
+            "UC_sony",
+            ("UC_sony", "“Golden” KPop Demon Hunters (Soundtrack from the Netflix Film) | HUNTR/X"),
+            ("UC_tonight", "EJAE, Audrey Nuna and Rei Ami from KPop Demon Hunters: Golden | The Tonight Show"),
+            ("UC_tonight", "EJAE, Audrey Nuna & REI AMI from KPop Demon Hunters - Golden (Glowin’ Version)"),
+        )
+        mnet = self.conn.execute("SELECT * FROM channels WHERE channel_id = 'UC_mnet'").fetchone()
+        admitted, blocked = catalog._prefilter_uploads(
+            {**dict(mnet), "require_confirmed_artist": 0},
+            [{"video_id": "ingest", "title": stage_title}],
+            None,
+            None,
+            attach_only=discovery.is_attach_only_channel("kpop", "UC_mnet", mnet["source"]),
+        )
+        self.assertEqual(([u["video_id"] for u in admitted], blocked), (["ingest"], []))
+
+        self.clean()
+
+        videos = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertIn(f"{stage_song}-1", videos)
+        self.assertEqual(self.anchors(self.conn)[golden], "UC_huntrx")

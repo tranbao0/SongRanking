@@ -375,7 +375,9 @@ def _select_studio_audio_sibling(
     rep_title = rep["title"] or rep["canonical_title"] or ""
     rep_channel_id = rep["channel_id"] if "channel_id" in rep.keys() else None
     rep_channel_source = rep["channel_source"] if "channel_source" in rep.keys() else None
-    rep_attach_only = bool(attach_only_channel_ids and rep_channel_id in attach_only_channel_ids)
+    rep_attach_only = discovery.is_attach_only_channel(
+        None, rep_channel_id, rep_channel_source, attach_only_ids=attach_only_channel_ids or frozenset(),
+    )
     rep_studio_live = discovery.is_studio_live_channel(
         None, rep_channel_id, rep_channel_source, studio_live_ids=studio_live_channel_ids,
     )

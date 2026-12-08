@@ -1310,7 +1310,7 @@ def _sync_channel(
             if own_pinned_ids:
                 # Defer pinned uploads to _sync_overrides() so they use manual-video grouping context.
                 new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]
-        attach_only_channel = channel_id in discovery.attach_only_channel_ids(row["genre"])
+        attach_only_channel = discovery.is_attach_only_channel(row["genre"], channel_id, row["source"])
         new_mvs = []
         rejected = []
         details: dict[str, dict] = {}
@@ -1680,7 +1680,9 @@ def recheck_rejected_videos(
                 break
             channel_id = row["channel_id"]
             channel_name = row["display_name"]
-            channel_attach_only = channel_id in attach_only_channels
+            channel_attach_only = discovery.is_attach_only_channel(
+                genre, channel_id, row["source"], attach_only_ids=attach_only_channels,
+            )
             summary["channels_checked"] += 1
 
             rejected_rows = conn.execute(

@@ -137,6 +137,22 @@ def is_performance_source_channel(channel_source: str | None) -> bool:
     return channel_source == PERFORMANCE_SOURCE
 
 
+def is_attach_only_channel(
+    genre: str | None,
+    channel_id: str | None,
+    channel_source: str | None,
+    *,
+    attach_only_ids: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True when a channel's uploads only attach to existing songs: `attach_only` and performance-source channels."""
+    if is_performance_source_channel(channel_source):
+        return True
+    if not channel_id:
+        return False
+    ids = attach_only_ids if attach_only_ids is not None else (attach_only_channel_ids(genre) if genre else ())
+    return channel_id in ids
+
+
 def performance_sources(genre: str) -> list[dict]:
     """Load verified third-party performance channels from `<genre>_performance_sources.yaml`."""
     doc = _load_yaml_dict(CHANNELS_DIR / f"{genre}_performance_sources.yaml")
