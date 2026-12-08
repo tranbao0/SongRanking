@@ -254,9 +254,24 @@ class ZeroReleaseOverlayTest(unittest.TestCase):
         alpha = content[:, :, 3]
         ink_xs = np.where(alpha > 40)[1]
         self.assertGreater(len(ink_xs), 0)
-        self.assertGreaterEqual(int(ink_xs.min()), 88)
-        self.assertLessEqual(int(ink_xs.min()), 98)
+        self.assertGreaterEqual(int(ink_xs.min()), 34)
+        self.assertLessEqual(int(ink_xs.min()), 44)
         self.assertLessEqual(int(ink_xs.max()), 865)
+
+        base_arr = np.array(layers["base_plane"])
+        bar_mid_l = (layers["bar_top_l"] + layers["bar_bottom_l"]) // 2
+        gold_xs = [
+            x for x in range(30)
+            if int(base_arr[bar_mid_l, x, 0]) > 220
+            and int(base_arr[bar_mid_l, x, 1]) > 170
+            and int(base_arr[bar_mid_l, x, 2]) < 70
+            and int(base_arr[bar_mid_l, x, 3]) > 200
+        ]
+        self.assertEqual(gold_xs, list(range(0, 7)))
+        self.assertGreater(
+            int(base_arr[layers["bar_top_l"], 7, 0]),
+            int(base_arr[bar_mid_l, 7, 0]) + 40,
+        )
 
         settled = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
         composed = layers["base_plane"].copy()
@@ -344,40 +359,39 @@ class ZeroReleaseRendererE2ETest(unittest.TestCase):
         self.assertGreater(int(stage_px[2]), int(outer_px[2]) + 30)
 
         cw = self.style["canvas"]["width"]
-        ch = self.style["canvas"]["height"]
-        iphone_crop_x = math.ceil((cw - ch * (920.0 / 1808.0)) / 2.0)
-        android_min_crop_x = math.ceil((cw - ch * (9.0 / (20.0 * (1808.0 / 2000.0)))) / 2.0)
-        android_crop_x = 68
-        self.assertEqual(iphone_crop_x, 52)
-        self.assertGreaterEqual(android_crop_x, android_min_crop_x)
-
         hdr = self.style["header"]
         bar = self.style["bar"]
         self.assertGreaterEqual(hdr["y"], 395)
         self.assertLessEqual(hdr["y"] + hdr["height"], 495)
-        spine_x = hdr["spine_x"]
-        bar_spine_x = bar["spine_x"]
-        self.assertGreaterEqual(spine_x, iphone_crop_x)
-        self.assertGreaterEqual(spine_x, android_crop_x)
-        self.assertLessEqual(spine_x + hdr["spine_width"] - 1, 76)
-        self.assertGreaterEqual(bar_spine_x, iphone_crop_x)
-        self.assertGreaterEqual(bar_spine_x, android_crop_x)
-        self.assertLessEqual(bar_spine_x + bar["spine_width"] - 1, 76)
+        self.assertEqual(hdr["spine_x"], 0)
+        self.assertEqual(hdr["spine_width"], 7)
+        self.assertEqual(hdr["margin_left"], 36)
+        self.assertEqual(hdr["margin_right"], 36)
+        self.assertEqual(bar["spine_x"], 0)
+        self.assertEqual(bar["spine_width"], 7)
+        self.assertEqual(bar["margin_left"], 36)
+        self.assertEqual(bar["right_safe_pad"], 215)
 
-        header_spine = f_hold[hdr["y"] + hdr["height"] // 2, spine_x + 3]
-        bar_spine = f_hold[bar["y"] + bar["solid_height"] // 2, bar_spine_x + 3]
-        for px in (header_spine, bar_spine):
+        def _is_gold_yuv420(px):
+            # 7 px gold spine spans x=0..6; in yuv420p x=6 shares its 2x2 chroma cell with dark x=7.
+            return int(px[0]) > 200 and int(px[1]) > 165 and (int(px[0]) - int(px[2])) > 75
+
+        hdr_mid_y = hdr["y"] + hdr["height"] // 2
+        bar_mid_y = bar["y"] + bar["solid_height"] // 2
+        hdr_gold_xs = [x for x in range(30) if _is_gold_yuv420(f_hold[hdr_mid_y, x])]
+        bar_gold_xs = [x for x in range(30) if _is_gold_yuv420(f_hold[bar_mid_y, x])]
+        self.assertEqual(hdr_gold_xs, list(range(0, 7)))
+        self.assertEqual(bar_gold_xs, list(range(0, 7)))
+        for px in (f_hold[hdr_mid_y, 0], f_hold[hdr_mid_y, 3], f_hold[bar_mid_y, 0], f_hold[bar_mid_y, 3]):
             self.assertGreater(int(px[0]), 210)
             self.assertGreater(int(px[1]), 165)
             self.assertLess(int(px[2]), 80)
 
-        self.assertGreaterEqual(hdr["margin_left"], 88)
-        self.assertLessEqual(hdr["margin_left"], 98)
-        self.assertLessEqual(cw - hdr["margin_right"], 988)
+        self.assertEqual(cw - hdr["margin_right"], 1044)
         bar_layers = zero_release_short.build_zero_release_bar_layers(self.style)
         bar_ink_xs = np.where(np.array(bar_layers["content_plane"])[:, :, 3] > 40)[1]
-        self.assertGreaterEqual(int(bar_ink_xs.min()), 88)
-        self.assertLessEqual(int(bar_ink_xs.min()), 98)
+        self.assertGreaterEqual(int(bar_ink_xs.min()), 34)
+        self.assertLessEqual(int(bar_ink_xs.min()), 44)
         self.assertLessEqual(int(bar_ink_xs.max()), 865)
 
         eye_band_hold = f_hold[805:840, 480:600]
@@ -959,27 +973,36 @@ class ZeroReleaseEdgeCasesTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(csv_file=str(csv_path), offline=True)
 
-    def test_mobile_player_viewport_alignment_and_pill_clearance(self):
+    def test_flush_left_spine_margins_and_pill_clearance(self):
         cw = self.style["canvas"]["width"]
-        ch = self.style["canvas"]["height"]
-        iphone_crop_x = math.ceil((cw - ch * (920.0 / 1808.0)) / 2.0)
-        android_min_crop_x = math.ceil((cw - ch * (9.0 / (20.0 * (1808.0 / 2000.0)))) / 2.0)
-        android_crop_x = 68
-        self.assertEqual(iphone_crop_x, 52)
-        self.assertGreaterEqual(android_crop_x, android_min_crop_x)
-
         hdr = self.style["header"]
         bar = self.style["bar"]
         self.assertGreaterEqual(hdr["y"], 395)
         self.assertLessEqual(hdr["y"] + hdr["height"], 495)
         for section in (hdr, bar):
-            self.assertGreaterEqual(section["spine_x"], iphone_crop_x)
-            self.assertGreaterEqual(section["spine_x"], android_crop_x)
-            self.assertLessEqual(section["spine_x"] + section["spine_width"] - 1, 76)
-            self.assertGreaterEqual(section["margin_left"], 88)
-            self.assertLessEqual(section["margin_left"], 98)
-        self.assertLessEqual(cw - hdr["margin_right"], 988)
-        self.assertLessEqual(cw - bar["right_safe_pad"], 865)
+            self.assertEqual(section["spine_x"], 0)
+            self.assertEqual(section["spine_width"], 7)
+            self.assertEqual(section["margin_left"], 36)
+        self.assertEqual(hdr["margin_right"], 36)
+        self.assertEqual(cw - hdr["margin_right"], 1044)
+        self.assertEqual(bar["right_safe_pad"], 215)
+        self.assertEqual(cw - bar["right_safe_pad"], 865)
+
+        base_canvas = zero_release_short.build_base_canvas(self.style, target_date="2026-12-06")
+        bar_layers = zero_release_short.build_zero_release_bar_layers(self.style)
+        frame = np.array(
+            zero_release_short.render_slate_frame(base_canvas, bar_layers, self.style, 1.65, 7.5, seal_scale=2)
+        )
+
+        def _is_gold_rgb(px):
+            return int(px[0]) > 210 and int(px[1]) > 165 and int(px[2]) < 80
+
+        hdr_mid_y = hdr["y"] + hdr["height"] // 2
+        bar_mid_y = bar["y"] + bar["solid_height"] // 2
+        self.assertEqual([x for x in range(30) if _is_gold_rgb(frame[hdr_mid_y, x])], list(range(0, 7)))
+        self.assertEqual([x for x in range(30) if _is_gold_rgb(frame[bar_mid_y, x])], list(range(0, 7)))
+        self.assertGreater(int(frame[hdr["y"], 7, 0]), int(frame[hdr_mid_y, 7, 0]) + 40)
+        self.assertGreater(int(frame[bar["y"], 7, 0]), int(frame[bar_mid_y, 7, 0]) + 40)
 
     def test_audio_cache_refreshes_on_config_change_and_reuses_when_unchanged_or_offline(self):
         cache_path = self.root / "audio" / "zero_release_bg.m4a"

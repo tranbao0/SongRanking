@@ -4,7 +4,6 @@ import contextlib
 import copy
 import csv
 import io
-import math
 import os
 import shutil
 import subprocess
@@ -48,35 +47,17 @@ class StyleShortsTemplateTest(unittest.TestCase):
         self.assertGreaterEqual(self.style["header"]["y"], 395)
         self.assertLessEqual(self.style["header"]["y"] + self.style["header"]["height"], 495)
         self.assertEqual(self.style["header"]["height"], 86)
-        # Mobile Shorts player occupies 90.4% (1808 / 2000) of screen height above the bottom tab bar.
-        iphone_crop_x = math.ceil((1080 - 1920 * (920.0 / 1808.0)) / 2.0)
-        android_min_crop_x = math.ceil((1080 - 1920 * (9.0 / (20.0 * (1808.0 / 2000.0)))) / 2.0)
-        android_crop_x = 68
-        self.assertEqual(iphone_crop_x, 52)
-        self.assertGreaterEqual(android_crop_x, android_min_crop_x)
-        self.assertEqual(self.style["header"]["spine_x"], 68)
-        self.assertGreaterEqual(self.style["header"]["spine_x"], iphone_crop_x)
-        self.assertGreaterEqual(self.style["header"]["spine_x"], android_crop_x)
-        self.assertLessEqual(
-            self.style["header"]["spine_x"] + self.style["header"]["spine_width"] - 1,
-            76,
-        )
+        self.assertEqual(self.style["header"]["spine_x"], 0)
         self.assertEqual(self.style["header"]["spine_width"], 7)
-        self.assertEqual(self.style["header"]["margin_left"], 90)
-        self.assertEqual(self.style["header"]["margin_right"], 92)
+        self.assertEqual(self.style["header"]["margin_left"], 36)
+        self.assertEqual(self.style["header"]["margin_right"], 36)
         self.assertEqual(self.style["header"]["counter_fontsize"], 30)
         self.assertEqual(self.style["header"]["counter_color"], [220, 223, 235])
         self.assertEqual(self.style["bar"]["y"], 1186)
         self.assertEqual(self.style["bar"]["solid_height"], 178)
-        self.assertEqual(self.style["bar"]["spine_x"], 68)
-        self.assertGreaterEqual(self.style["bar"]["spine_x"], iphone_crop_x)
-        self.assertGreaterEqual(self.style["bar"]["spine_x"], android_crop_x)
-        self.assertLessEqual(
-            self.style["bar"]["spine_x"] + self.style["bar"]["spine_width"] - 1,
-            76,
-        )
+        self.assertEqual(self.style["bar"]["spine_x"], 0)
         self.assertEqual(self.style["bar"]["spine_width"], 7)
-        self.assertEqual(self.style["bar"]["margin_left"], 90)
+        self.assertEqual(self.style["bar"]["margin_left"], 36)
         self.assertEqual(self.style["bar"]["right_safe_pad"], 215)
         self.assertEqual(self.style["transition"]["duration"], 0.4)
         self.assertEqual(self.style["transition"]["overlay_duration"], 0.85)
@@ -121,34 +102,24 @@ class VerticalStackOverlayTest(unittest.TestCase):
         self.assertEqual(img.getpixel((540, 1139)), (255, 255, 255, 145))
         self.assertEqual(img.getpixel((540, 1140))[3], 0)
 
-        # Inset gold spine appears at spine_x on both the top header and lower bar,
-        # while the dark translucent backdrop remains full-bleed to x=0.
+        # Flush gold spine sits at x=0..6 on both top header and lower bar with no dark gap left of it.
         hdr_y = self.style["header"]["y"]
         hdr_mid_y = hdr_y + self.style["header"]["height"] // 2
         bar_y = self.style["bar"]["y"]
         bar_mid_y = bar_y + self.style["bar"]["solid_height"] // 2
-        hdr_spine_x = self.style["header"]["spine_x"]
-        bar_spine_x = self.style["bar"]["spine_x"]
-        hdr_spine = img.getpixel((hdr_spine_x + 3, hdr_mid_y))
-        bar_spine = img.getpixel((bar_spine_x + 3, bar_mid_y))
-        for px in (hdr_spine, bar_spine):
-            self.assertGreater(px[0], 220)
-            self.assertGreater(px[1], 170)
-            self.assertLess(px[2], 70)
+        for x in range(7):
+            for px in (img.getpixel((x, hdr_mid_y)), img.getpixel((x, bar_mid_y))):
+                self.assertGreater(px[0], 220, f"Expected gold spine at x={x}, got {px}")
+                self.assertGreater(px[1], 170, f"Expected gold spine at x={x}, got {px}")
+                self.assertLess(px[2], 70, f"Expected gold spine at x={x}, got {px}")
 
-        # Left overscan area carries only dark translucent backdrop (no spine or rail).
-        hdr_edge = img.getpixel((3, hdr_y))
-        bar_edge = img.getpixel((3, bar_y))
-        self.assertLess(hdr_edge[0], 40)
-        self.assertGreater(hdr_edge[3], 150)
-        self.assertLess(bar_edge[0], 40)
-        self.assertGreater(bar_edge[3], 150)
-
-        # Top hairline rails start flush right of each inset gold spine.
-        hdr_rail_x = hdr_spine_x + self.style["header"]["spine_width"]
-        bar_rail_x = bar_spine_x + self.style["bar"]["spine_width"]
-        self.assertGreater(img.getpixel((hdr_rail_x + 2, hdr_y))[0], img.getpixel((hdr_spine_x - 4, hdr_y))[0] + 40)
-        self.assertGreater(img.getpixel((bar_rail_x + 2, bar_y))[0], img.getpixel((bar_spine_x - 4, bar_y))[0] + 40)
+        # Top hairline rails start flush right of each gold spine at x=7.
+        hdr_rail_x = self.style["header"]["spine_x"] + self.style["header"]["spine_width"]
+        bar_rail_x = self.style["bar"]["spine_x"] + self.style["bar"]["spine_width"]
+        self.assertEqual(hdr_rail_x, 7)
+        self.assertEqual(bar_rail_x, 7)
+        self.assertGreater(img.getpixel((hdr_rail_x, hdr_y))[0], img.getpixel((hdr_rail_x, hdr_mid_y))[0] + 40)
+        self.assertGreater(img.getpixel((bar_rail_x, bar_y))[0], img.getpixel((bar_rail_x, bar_mid_y))[0] + 40)
 
         # Bottom YouTube Shorts caption zone stays completely clear.
         caption_zone = img.crop((0, 1620, 1080, 1920))
@@ -203,12 +174,12 @@ class VerticalStackOverlayTest(unittest.TestCase):
         )
         counter_box = hdr_counter_only.getbbox()
         self.assertIsNotNone(counter_box)
-        self.assertLessEqual(counter_box[2], 988)
+        self.assertLessEqual(counter_box[2], 1044)
         left_strip = ImageChops.difference(hdr_left_only, hdr_counter_only)
         left_box = left_strip.getbbox()
         self.assertIsNotNone(left_box)
-        self.assertGreaterEqual(left_box[0], 88)
-        self.assertLessEqual(left_box[0], 98)
+        self.assertGreaterEqual(left_box[0], 34)
+        self.assertLessEqual(left_box[0], 44)
         self.assertLessEqual(left_box[2], counter_box[0] - 20)
 
     def test_styled_unicode_normalizes_identically_in_vertical_stack(self):
@@ -246,17 +217,19 @@ class VerticalStackOverlayTest(unittest.TestCase):
         self.assertEqual(f_enter_end.tobytes(), static_strip.tobytes())
         self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
 
-        # Mid-swipe frames keep sliding text clipped cleanly right of the inset gold spine.
+        # Mid-swipe frames keep sliding text clipped cleanly right of the flush gold spine.
         spine_right = layers["spine_x"] + layers["spine_w"]
+        self.assertEqual(spine_right, 7)
         no_bg_layers = dict(layers)
         no_bg_layers["base_plane"] = Image.new("RGBA", layers["base_plane"].size, (0, 0, 0, 0))
         no_bg_layers["bar_cfg"] = dict(layers["bar_cfg"], opacity=0.0)
-        for t_norm in (0.15, 0.35, 0.65):
-            mid = overlay._render_bar_transition_frame(no_bg_layers, t_norm, mode="enter")
-            self.assertIsNone(
-                mid.crop((0, 0, spine_right, mid.height)).getbbox(),
-                f"Sliding text bled across inset spine at t_norm={t_norm}",
-            )
+        for mode in ("enter", "exit"):
+            for t_norm in (0.15, 0.35, 0.65):
+                mid = overlay._render_bar_transition_frame(no_bg_layers, t_norm, mode=mode)
+                self.assertIsNone(
+                    mid.crop((0, 0, spine_right, mid.height)).getbbox(),
+                    f"Sliding text bled across flush spine at mode={mode}, t_norm={t_norm}",
+                )
 
         # Verify render_bar_animation final frame matches static hold pixel-identically.
         if _HAS_FFMPEG:
@@ -274,17 +247,7 @@ class VerticalStackOverlayTest(unittest.TestCase):
                 rendered_final = Image.open(out_png).convert("RGBA")
                 self.assertEqual(rendered_final.tobytes(), static_strip.tobytes())
 
-    def test_mobile_overscan_safe_zone_and_top_header_counter(self):
-        # Mobile Shorts player viewport spans 1808 / 2000 (90.4%) of screen height
-        # above the bottom tab bar: 19.5:9 iPhone crops 52 px/side, 20:9 Android crops 68 px/side.
-        cw = self.style["canvas"]["width"]
-        ch = self.style["canvas"]["height"]
-        iphone_crop_x = math.ceil((cw - ch * (920.0 / 1808.0)) / 2.0)
-        android_min_crop_x = math.ceil((cw - ch * (9.0 / (20.0 * (1808.0 / 2000.0)))) / 2.0)
-        android_crop_x = 68
-        self.assertEqual(iphone_crop_x, 52)
-        self.assertGreaterEqual(android_crop_x, android_min_crop_x)
-
+    def test_flush_left_spine_margins_and_top_header_counter(self):
         img = overlay.build_overlay_image(
             self.style,
             rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
@@ -298,37 +261,27 @@ class VerticalStackOverlayTest(unittest.TestCase):
 
         hdr_y = self.style["header"]["y"]
         hdr_h = self.style["header"]["height"]
-        hdr_spine_y = hdr_y + 4
         hdr_mid_y = hdr_y + hdr_h // 2
-        bar_spine_y = self.style["bar"]["y"] + 4
-        bar_mid_y = self.style["bar"]["y"] + self.style["bar"]["solid_height"] // 2
-        hdr_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, hdr_spine_y)))]
-        bar_gold_xs = [x for x in range(img.width) if _is_gold(img.getpixel((x, bar_spine_y)))]
+        bar_y = self.style["bar"]["y"]
+        bar_h = self.style["bar"]["solid_height"]
+        bar_mid_y = bar_y + bar_h // 2
 
-        with self.subTest("gold spines inside mobile safe zone without over-indent"):
-            self.assertTrue(hdr_gold_xs, "Header gold spine missing")
-            self.assertTrue(bar_gold_xs, "Lower bar gold spine missing")
-            self.assertEqual(hdr_gold_xs, list(range(68, 75)))
-            self.assertEqual(bar_gold_xs, list(range(68, 75)))
-            self.assertGreaterEqual(min(hdr_gold_xs), iphone_crop_x)
-            self.assertGreaterEqual(min(hdr_gold_xs), android_crop_x)
-            self.assertLessEqual(max(hdr_gold_xs), 76)
-            self.assertGreaterEqual(min(bar_gold_xs), iphone_crop_x)
-            self.assertGreaterEqual(min(bar_gold_xs), android_crop_x)
-            self.assertLessEqual(max(bar_gold_xs), 76)
-            self.assertEqual(
-                [x for x in range(88) if _is_gold(img.getpixel((x, hdr_mid_y)))],
-                hdr_gold_xs,
-            )
-            self.assertEqual(
-                [x for x in range(88) if _is_gold(img.getpixel((x, bar_mid_y)))],
-                bar_gold_xs,
-            )
+        with self.subTest("flush gold spine at x=0..6 with zero dark gap left of spine"):
+            for y in (hdr_y + 4, hdr_mid_y, hdr_y + hdr_h - 4):
+                gold_xs = [x for x in range(30) if _is_gold(img.getpixel((x, y)))]
+                self.assertEqual(gold_xs, list(range(0, 7)), f"Header spine mismatch at y={y}: {gold_xs}")
+            for y in (bar_y + 4, bar_mid_y, bar_y + bar_h - 4):
+                gold_xs = [x for x in range(30) if _is_gold(img.getpixel((x, y)))]
+                self.assertEqual(gold_xs, list(range(0, 7)), f"Bar spine mismatch at y={y}: {gold_xs}")
 
-        # Dark translucent backdrop remains full-bleed across 0..1080.
-        with self.subTest("full-bleed dark backdrop"):
-            self.assertGreater(img.getpixel((10, hdr_mid_y))[3], 150)
-            self.assertGreater(img.getpixel((10, bar_mid_y))[3], 150)
+        # Hairline rails start at x=7 and dark translucent backdrop fills right of spine.
+        with self.subTest("rails at x=7 and dark translucent backdrop"):
+            self.assertGreater(img.getpixel((7, hdr_y))[0], img.getpixel((7, hdr_mid_y))[0] + 40)
+            self.assertGreater(img.getpixel((7, hdr_y + hdr_h - 1))[0], img.getpixel((7, hdr_mid_y))[0] + 40)
+            self.assertGreater(img.getpixel((7, bar_y))[0], img.getpixel((7, bar_mid_y))[0] + 40)
+            self.assertGreater(img.getpixel((7, bar_y + bar_h - 1))[0], img.getpixel((7, bar_mid_y))[0] + 40)
+            self.assertGreater(img.getpixel((12, hdr_mid_y))[3], 150)
+            self.assertGreater(img.getpixel((12, bar_mid_y))[3], 150)
 
         # Isolate header text pixels with opacity=0 and no MV borders.
         with self.subTest("top header text bounds, pill clearance, and counter"):
@@ -348,22 +301,22 @@ class VerticalStackOverlayTest(unittest.TestCase):
             )
             hdr_bbox = hdr_with_counter.getbbox()
             self.assertIsNotNone(hdr_bbox)
-            self.assertGreaterEqual(hdr_bbox[0], 88)
-            self.assertLessEqual(hdr_bbox[0], 98)
-            self.assertLessEqual(hdr_bbox[2], 988)
+            self.assertGreaterEqual(hdr_bbox[0], 34)
+            self.assertLessEqual(hdr_bbox[0], 44)
+            self.assertLessEqual(hdr_bbox[2], 1044)
             self.assertGreaterEqual(hdr_bbox[1], 395)
             self.assertLessEqual(hdr_bbox[3], 495)
 
-            # Header counter appears in top-header right safe zone.
+            # Header counter appears right-aligned inside margin_right=36.
             counter_diff = ImageChops.difference(hdr_with_counter, hdr_without_counter)
             counter_bbox = counter_diff.getbbox()
             self.assertIsNotNone(counter_bbox, "Counter missing from top header")
-            self.assertGreater(counter_bbox[0], 800)
-            self.assertLessEqual(counter_bbox[2], 988)
+            self.assertGreater(counter_bbox[0], 900)
+            self.assertLessEqual(counter_bbox[2], 1044)
             self.assertGreaterEqual(counter_bbox[1], 395)
             self.assertLessEqual(counter_bbox[3], 495)
 
-        # Lower-bar text aligns in [88..98], stays x <= 865, and omits the counter.
+        # Lower-bar text aligns at margin_left=36, stays x <= 865, and omits the counter.
         with self.subTest("lower bar safe zone and no counter"):
             bar_with_counter = overlay._build_bar_layers(
                 self.style,
@@ -379,14 +332,36 @@ class VerticalStackOverlayTest(unittest.TestCase):
             )["content_plane"]
             bar_bbox = bar_with_counter.getbbox()
             self.assertIsNotNone(bar_bbox)
-            self.assertGreaterEqual(bar_bbox[0], 88)
-            self.assertLessEqual(bar_bbox[0], 98)
+            self.assertGreaterEqual(bar_bbox[0], 34)
+            self.assertLessEqual(bar_bbox[0], 44)
             self.assertLessEqual(bar_bbox[2], 865)
             self.assertEqual(
                 bar_with_counter.tobytes(),
                 bar_without_counter.tobytes(),
                 "Lower bar must not render the i / N counter",
             )
+
+        # Vertical defaults use flush spine_x=0 and margin_left=36 when keys are omitted.
+        with self.subTest("fallback defaults match flush spine and 36 px margins"):
+            minimal = copy.deepcopy(self.style)
+            for key in ("spine_x", "margin_left", "margin_right"):
+                minimal["header"].pop(key, None)
+            for key in ("spine_x", "margin_left"):
+                minimal["bar"].pop(key, None)
+            minimal["header"]["opacity"] = 0.0
+            minimal["video_frame"]["border_alpha"] = 0
+            hdr_fb = overlay.build_frame_overlay_image(
+                minimal, header_title="NEW K-POP TODAY", header_date="DEC 4",
+                item_index=2, total_items=6,
+            )
+            bar_fb = overlay._build_bar_layers(
+                minimal, rank=1, title="Neol (널)", artist="LEE SO-RA (이소라)", peak=1,
+                release_date="2026.12.04", months_on_chart=1, views=500_000,
+                ranked=False, item_index=2, total_items=6,
+            )
+            self.assertEqual(bar_fb["spine_x"], 0)
+            self.assertLessEqual(hdr_fb.getbbox()[0], 44)
+            self.assertLessEqual(bar_fb["content_plane"].getbbox()[0], 44)
 
     def test_transition_filter_complex_uses_dual_frame_overlays_for_counter_crossfade(self):
         dual_fg = overlay.build_transition_filter_complex(
@@ -979,7 +954,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             frames = _count_video_frames(final)
             self.assertEqual(frames, expected_frames)
 
-            # Sample early, mid, and late transition frames to confirm the inset gold
+            # Sample early, mid, and late transition frames to confirm the flush gold
             # header spine and title stay intact while the counter crossfades 1 / 2 -> 2 / 2.
             hdr_mid_y = style["header"]["y"] + style["header"]["height"] // 2
             title_box = (
@@ -1090,11 +1065,15 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                     "-frames:v", "1", out_png,
                 ], check=True)
                 im = Image.open(out_png)
-                for sx in (hdr_sx + 1, hdr_sx + 3, hdr_sx + 5):
+                for sx in (0, 2, 5):
                     px = im.getpixel((sx, hdr_mid_y))
                     self.assertGreater(px[0], 200, f"{label} spine at x={sx} moved: {px}")
                     self.assertGreater(px[1], 150, f"{label} spine at x={sx} moved: {px}")
                     self.assertLess(px[2], 90, f"{label} spine at x={sx} moved: {px}")
+                px6 = im.getpixel((6, hdr_mid_y))
+                self.assertGreater(px6[0], 190, f"{label} spine edge at x=6 moved: {px6}")
+                self.assertGreater(px6[1], 150, f"{label} spine edge at x=6 moved: {px6}")
+                self.assertGreater(px6[0] - px6[2], 60, f"{label} spine edge at x=6 moved: {px6}")
                 title_crop = im.crop(title_box).convert("L")
                 counter_crop = im.crop(counter_box).convert("L")
                 self.assertGreater(max(title_crop.tobytes()), 200)
