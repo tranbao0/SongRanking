@@ -1992,6 +1992,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         self.assertNotEqual(res_kol["kol_mv"], res_kol["kol_vcr"])
 
 
+
 class StageSongTieTest(unittest.TestCase):
     def setUp(self):
         self.conn = make_db()
@@ -2033,6 +2034,76 @@ class StageSongTieTest(unittest.TestCase):
         return song_grouping.group_channel_videos(
             self.conn, channel_id, existing, new, use_ai=False, attach_only=True,
         )
+
+    def test_plain_stage_prefers_the_base_song_over_a_credited_version(self):
+        titles = [
+            "HWASA ファサ 화사 - Good Goodbye [Music Bank] | KBS WORLD TV 251024",
+            "HWASA - Good Goodbye [The Seasons S9 EP.3] | KBS WORLD TV 260424",
+            "Good Goodbye - 화사 (HWASA) [뮤직뱅크/Music Bank] | KBS 251024 방송",
+            "[4K] HWASA “Good Goodbye” Band LIVE [it's Live] K-POP live music show",
+        ]
+        for title in titles:
+            with self.subTest(title):
+                result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+                self.assertEqual(result.get("n1"), 14880)
+
+    def test_credited_stage_lands_on_the_song_carrying_the_credit(self):
+        title = "[세로] 화사(HWASA) - Good Goodbye (with. Duomo) (Classic VER.) [더 시즌즈] | KBS 260417 방송"
+        result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+        self.assertEqual(result.get("n1"), 17962)
+
+    def test_stage_with_an_unmatched_qualifier_stays_unattached(self):
+        for title in (
+            "HWASA - Good Goodbye (Remix Ver.) [Music Bank] | KBS WORLD TV 251024",
+            "HWASA - Good Goodbye (feat. Someone Else) [Music Bank] | KBS WORLD TV 251024",
+        ):
+            with self.subTest(title):
+                result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+                self.assertNotIn("n1", result)
+
+    def test_duplicate_plain_songs_stay_unattached(self):
+        existing = [
+            {"video_id": "bebe_own", "title": "STAYC(스테이씨) 'BEBE' MV", "song_id": 501,
+             "song_channel_id": "UC_stayc"},
+            {"video_id": "bebe_1thek", "title": "[MV] STAYC(스테이씨) _ BEBE", "song_id": 502,
+             "song_channel_id": "UC_stayc"},
+        ]
+        result = self._shared(existing, [{"video_id": "n1", "title": "STAYC - BEBE [Music Bank] | KBS WORLD TV 231020"}])
+        self.assertNotIn("n1", result)
+
+    def test_plain_stage_in_the_same_batch_joins_the_base_song(self):
+        batch = [
+            {"video_id": "mv", "title": "화사 (HWASA) - 'Good Goodbye' MV"},
+            {"video_id": "duomo", "title": "화사 (HWASA) - ‘Good Goodbye (with. Duomo)’ Official Video"},
+            {"video_id": "stage", "title": "화사 (HWASA) - 'Good Goodbye' [Music Bank] KBS 251024 방송"},
+        ]
+        result = song_grouping.group_channel_videos(self.conn, "UC_hwasa", [], batch, use_ai=False)
+        self.assertEqual(result["stage"], result["mv"])
+        self.assertNotEqual(result["mv"], result["duomo"])
+
+    def test_plain_art_track_prefers_the_base_song(self):
+        existing = [v for v in self.hwasa_songs if v["video_id"] != "gg_audio"]
+        result = self._own("UC_hwasa", existing, [
+            {"video_id": "a1", "title": "Good Goodbye", "video_kind": "audio"},
+            {"video_id": "a2", "title": "Good Goodbye (with. Duomo)", "video_kind": "audio"},
+        ])
+        self.assertEqual(result.get("a1"), 14880)
+        self.assertEqual(result.get("a2"), 17962)
+
+    def test_plain_art_track_prefers_the_base_song_without_credited_uploads(self):
+        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
+        existing = [
+            {"video_id": "st_stage", "title": "TWICE “Strategy” Special Stage",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_lyric", "title": "TWICE “Strategy” Official Lyric Video (from the Netflix film KPop Demon Hunters)",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_megan", "title": "TWICE “Strategy (feat. Megan Thee Stallion)” Official Lyric Video",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_dance", "title": "TWICE \"Strategy\" 🚨Warning🚨: EXTREME DANCE VIDEO",
+             "song_id": 22056, "song_channel_id": "UC_twice"},
+        ]
+        result = self._own("UC_twice", existing, [{"video_id": "a1", "title": "Strategy", "video_kind": "audio"}])
+        self.assertEqual(result.get("a1"), 22056)
 
     def test_medley_song_never_blocks_the_base_song(self):
         existing = [
