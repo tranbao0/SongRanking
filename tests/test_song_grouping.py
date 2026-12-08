@@ -2105,6 +2105,28 @@ class StageSongTieTest(unittest.TestCase):
         result = self._own("UC_twice", existing, [{"video_id": "a1", "title": "Strategy", "video_kind": "audio"}])
         self.assertEqual(result.get("a1"), 22056)
 
+    def test_stage_label_quote_leaves_the_performer(self):
+        title = "'COMEBACK' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송"
+        self.assertEqual(self.index.match_performer(title), "HWASA")
+        result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+        self.assertEqual(result.get("n1"), 14880)
+
+    def test_stage_label_quote_leaves_the_performer_slots(self):
+        title = "BAE173 - Fifty-Fifty #엠카운트다운 EP.833 | Mnet 240314 방송"
+        self.assertEqual(
+            song_grouping._extract_performer_slots("'COMEBACK' " + title),
+            song_grouping._extract_performer_slots(title),
+        )
+
+    def test_other_leading_quotes_keep_the_performer_unread(self):
+        for title in (
+            "'미니 팬미팅' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
+            "'엠카드림' 오늘의 M-Z 화사 (HWASA), STAYC #엠카운트다운 EP.950 | Mnet 261022 방송",
+            "'COMEBACK' 화사 (HWASA) Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
+        ):
+            with self.subTest(title):
+                self.assertIsNone(self.index.match_performer(title))
+
     def test_medley_song_never_blocks_the_base_song(self):
         existing = [
             {"video_id": "medley",

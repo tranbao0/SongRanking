@@ -1445,7 +1445,7 @@ def _split_at_matches(text: str, matches: list[re.Match]) -> list[str]:
 
 
 def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
-    text = normalize_text(title).strip()
+    text = _strip_stage_label(normalize_text(title).strip())[0]
     text = _TRAILING_HANDLE_RE.sub("", text).strip()
     m_stage_brkt = _LEADING_BRACKET_RE.match(text)
     if m_stage_brkt:
