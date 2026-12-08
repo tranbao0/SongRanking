@@ -22,6 +22,7 @@ docstring) - it doesn't belong in a chart until it's grouped.
 """
 
 import json
+import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +33,16 @@ from shared import config, metadata, mv_filter, shutdown, youtube_api
 from shared.dates import months_since
 
 CHARTS_FILE = config.CHARTS_FILE
+
+
+def _open_snapshot_connection():
+    """Return a read-only connection to the local registry working DB, if present."""
+    path = Path(db.LOCAL_WORKING_DB_PATH)
+    if not path.is_file():
+        return None
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def resolve_style_path(style_name: str | Path | None, default_style: str | Path = config.STYLE_FILE) -> Path:
@@ -454,23 +465,64 @@ _LATEST_AND_BASELINE_VIEWS_SQL = """
 """
 
 
+_VIEWS_AS_OF_SQL = """
+    SELECT v.video_id,
+           (SELECT s.views FROM view_snapshots s
+             WHERE s.video_id = v.video_id AND s.snapshot_date = ?) AS latest,
+           NULL AS baseline
+    FROM videos v
+    JOIN channels c ON c.channel_id = v.channel_id
+    WHERE c.genre = ?
+"""
+
+_VIEWS_AND_BASELINE_AS_OF_SQL = """
+    SELECT v.video_id,
+           (SELECT s.views FROM view_snapshots s
+             WHERE s.video_id = v.video_id AND s.snapshot_date = ?) AS latest,
+           (SELECT s.views FROM view_snapshots s
+             WHERE s.video_id = v.video_id AND s.snapshot_date <= ?
+             ORDER BY s.snapshot_date DESC LIMIT 1) AS baseline
+    FROM videos v
+    JOIN channels c ON c.channel_id = v.channel_id
+    WHERE c.genre = ?
+"""
+
+_GENRE_SNAPSHOT_DATES_SQL = """
+    SELECT DISTINCT s.snapshot_date
+    FROM view_snapshots s
+    JOIN videos v ON v.video_id = s.video_id
+    JOIN channels c ON c.channel_id = v.channel_id
+    WHERE c.genre = ? AND v.song_id IS NOT NULL
+    ORDER BY s.snapshot_date ASC
+"""
+
+
 def _latest_and_baseline_views(
     conn,
     genre: str,
     window_days: int | None,
     *,
     reference_date: date | None = None,
+    as_of_date: date | None = None,
 ) -> dict[str, dict]:
     """
     Per video_id: {"latest": int, "baseline": int | None}. baseline is the
     snapshot nearest but not after (reference_date - window_days); None if
     there's no snapshot that old yet (too little history to compute an
-    accurate delta, so callers should skip rather than guess).
+    accurate delta, so callers should skip rather than guess). When
+    `as_of_date` is set, latest is the snapshot taken on that date.
 
     Videos with no snapshots at all are omitted entirely, so a caller
     can't mistake "never measured" for a real zero.
     """
-    if window_days:
+    if as_of_date is not None:
+        as_of_iso = as_of_date.isoformat()
+        if window_days:
+            cutoff = (as_of_date - timedelta(days=window_days)).isoformat()
+            rows = conn.execute(_VIEWS_AND_BASELINE_AS_OF_SQL, (as_of_iso, cutoff, genre))
+        else:
+            rows = conn.execute(_VIEWS_AS_OF_SQL, (as_of_iso, genre))
+    elif window_days:
         ref_day = reference_date or date.today()
         cutoff = (ref_day - timedelta(days=window_days)).isoformat()
         rows = conn.execute(_LATEST_AND_BASELINE_VIEWS_SQL, (cutoff, genre))
@@ -794,6 +846,325 @@ def _sort_chart_entries(entries: list[dict], metric: str) -> list[dict]:
     raise ValueError(f"Unknown chart metric: {metric!r}")
 
 
+def _rank_chart_entries(
+    conn,
+    definition: dict,
+    *,
+    video_rows: list | None = None,
+    artist_index=None,
+    excluded_index=None,
+    target_day: date | None = None,
+    target_date_iso: str | None = None,
+    enforce_upper_bound: bool = False,
+    completed_days_only: bool = False,
+    views_by_id: dict[str, dict] | None = None,
+) -> tuple[list[dict], dict[str, dict]]:
+    """Build and filter eligible song group entries, from latest views unless `views_by_id` is given."""
+    chart_name = definition.get("name")
+    genre = definition["genre"]
+    metric = definition["metric"]
+    window_days = definition.get("window_days")
+    published_within_days = _validate_published_within_days(
+        definition.get("published_within_days"), chart_name=chart_name
+    )
+    required_video_kinds = definition.get("required_video_kinds")
+    min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
+        definition.get("min_unconfirmed_distributor_views"), chart_name=chart_name
+    )
+
+    rows = _video_rows(conn, genre) if video_rows is None else video_rows
+    groups = _eligible_groups(
+        rows,
+        published_within_days,
+        required_video_kinds,
+        latest_release_date_only=False,
+        target_date_iso=target_date_iso,
+        target_date=target_day,
+        enforce_upper_bound=enforce_upper_bound,
+        completed_days_only=completed_days_only,
+    )
+
+    if views_by_id is None:
+        views_by_id = _latest_and_baseline_views(
+            conn,
+            genre,
+            window_days if metric == "gained" else None,
+            reference_date=target_day,
+        )
+
+    entries = [
+        e
+        for e in (
+            _build_group_entry(m, views_by_id, required_video_kinds)
+            for m in groups.values()
+        )
+        if e is not None
+    ]
+
+    if metric not in ("newest", "cumulative", "gained"):
+        raise ValueError(f"Unknown chart metric: {metric!r}")
+
+    entries = [
+        e for e in entries
+        if not _is_excluded_song_group(e["members"], excluded_index)
+    ]
+    if min_unconfirmed_distributor_views:
+        entries = [
+            e for e in entries
+            if e["cumulative"] >= min_unconfirmed_distributor_views
+            or _is_confirmed_song_group(e["members"], artist_index)
+        ]
+    if metric == "gained":
+        entries = [e for e in entries if e["gained"] is not None]
+
+    return entries, views_by_id
+
+
+def _window_tolerance_days(days: int) -> int:
+    return min(7, max(1, int(days) // 2))
+
+
+def _select_prior_snapshot_date(
+    snap_dates: list[date],
+    definition: dict,
+    *,
+    target_day: date | None = None,
+    explicit_target_date: bool = False,
+) -> date | None:
+    """Pick the comparison snapshot date for seeding a missing chart baseline."""
+    if len(snap_dates) < 2:
+        return None
+    latest_snap = snap_dates[-1]
+    upper_bound = (
+        target_day
+        if (explicit_target_date and target_day is not None and target_day < latest_snap)
+        else latest_snap
+    )
+    earlier = [d for d in snap_dates if d < upper_bound]
+    if not earlier:
+        return None
+
+    metric = definition.get("metric")
+    window_days = definition.get("window_days")
+    if metric == "gained" and window_days:
+        window = int(window_days)
+        window_tol = _window_tolerance_days(window)
+        anchor = target_day or latest_snap
+        delta_days = int(definition.get("views_delta_days") or window)
+        desired = anchor - timedelta(days=delta_days)
+        delta_tol = _window_tolerance_days(delta_days)
+        candidates = []
+        for d in earlier:
+            if d >= anchor or abs((d - desired).days) > delta_tol:
+                continue
+            cutoff = d - timedelta(days=window)
+            baseline_snap = max((s for s in snap_dates if s <= cutoff), default=None)
+            if baseline_snap is not None and (cutoff - baseline_snap).days <= window_tol:
+                candidates.append(d)
+        if not candidates:
+            return None
+        return min(candidates, key=lambda d: (abs((d - desired).days), d > desired))
+
+    delta_days = definition.get("views_delta_days")
+    if delta_days:
+        anchor = target_day or latest_snap
+        desired = anchor - timedelta(days=int(delta_days))
+        return min(earlier, key=lambda d: (abs((d - desired).days), d > desired))
+    return earlier[-1]
+
+
+_MIN_SEED_TRACKED_SHARE = 0.5
+
+
+def _tracked_split(
+    members: list, latest_views: dict, prior_views: dict, untracked_ids: set,
+) -> tuple[float, float, int]:
+    """
+    Return the share of a song's current views held by members with a
+    prior-date snapshot, its old views scaled from those members' growth,
+    and its current views.
+    """
+    total = tracked = tracked_old = 0
+    for v in members:
+        data = latest_views.get(v["video_id"])
+        if data is None:
+            continue
+        total += data["latest"]
+        if v["video_id"] not in untracked_ids and v["video_id"] in prior_views:
+            tracked += data["latest"]
+            tracked_old += prior_views[v["video_id"]]["latest"]
+    if not tracked:
+        return 0.0, float(total), total
+    return tracked / total, total * tracked_old / tracked, total
+
+
+def snapshot_baseline_history(
+    name: str,
+    *,
+    definition: dict | None = None,
+    target_date: date | str | None = None,
+    allow_incomplete_date: bool = False,
+    today: date | None = None,
+) -> dict[str, dict]:
+    """
+    Derive prior-date chart history from view_snapshots for a ranked chart
+    that has no CSV baseline yet. Returns {} when the chart is unranked or
+    when no earlier comparison snapshot date exists.
+    """
+    chart_def = definition if definition is not None else _load_definition(name)
+    if not chart_def or not chart_def.get("ranked", True):
+        return {}
+    genre = chart_def.get("genre")
+    metric = chart_def.get("metric")
+    limit = chart_def.get("limit")
+    if not genre or not metric or not limit or int(limit) <= 0:
+        return {}
+
+    target_day = resolve_chart_target_date(
+        chart_def, target_date, allow_incomplete_date=allow_incomplete_date, today=today,
+    )
+    conn = _open_snapshot_connection()
+    if conn is None:
+        return {}
+    try:
+        snap_dates = sorted({
+            date.fromisoformat(str(row["snapshot_date"])[:10])
+            for row in conn.execute(_GENRE_SNAPSHOT_DATES_SQL, (genre,)).fetchall()
+        })
+
+        prior_date = _select_prior_snapshot_date(
+            snap_dates,
+            chart_def,
+            target_day=target_day,
+            explicit_target_date=target_date is not None,
+        )
+        if prior_date is None:
+            return {}
+
+        patterns_by_genre, _ = catalog._confirmed_artists(conn)
+        artist_index = song_grouping.build_artist_index(patterns_by_genre.get(genre, ()))
+        excluded_index = catalog._excluded_artist_index(genre)
+        all_rows = _video_rows(conn, genre)
+        latest_views = _latest_and_baseline_views(conn, genre, None)
+        window_days = chart_def.get("window_days") if metric == "gained" else None
+        prior_views = _latest_and_baseline_views(
+            conn, genre, window_days, as_of_date=prior_date,
+        )
+
+        prior_iso = prior_date.isoformat()
+        untracked_ids = {
+            r["video_id"] for r in all_rows
+            if r["published_at"][:10] <= prior_iso
+            and r["video_id"] in latest_views
+            and r["video_id"] not in prior_views
+        }
+        # A member published by prior_date but not snapshotted on it counts at
+        # its current views on both sides, so a song's change is measured over
+        # its tracked members only. On a cumulative or newest chart its
+        # unmeasured growth makes the old value an upper bound, so a song gets
+        # no seed when such members hold most of its views or when scaling them
+        # by the tracked growth moves its old rank. On a gained chart it has no
+        # prior-window baseline, so it gains nothing, as in the live ranking.
+        ranking_views = {**latest_views, **prior_views}
+        entries, _ = _rank_chart_entries(
+            conn,
+            chart_def,
+            video_rows=all_rows,
+            artist_index=artist_index,
+            excluded_index=excluded_index,
+            target_day=prior_date,
+            target_date_iso=prior_iso if chart_def.get("target_date_only") else None,
+            enforce_upper_bound=True,
+            completed_days_only=True,
+            views_by_id=ranking_views,
+        )
+        if chart_def.get("latest_release_date_only") and entries:
+            latest_date = max(e["published_at"][:10] for e in entries)
+            entries = [e for e in entries if e["published_at"][:10] == latest_date]
+
+        required = _validate_required_video_kinds(chart_def.get("required_video_kinds"))
+        current_rows = (
+            [r for r in all_rows if r["published_at"][:10] <= target_day.isoformat()]
+            if (chart_def.get("completed_days_only") and target_day is not None)
+            else all_rows
+        )
+        current_groups = _group_videos(current_rows)
+
+        splits = {
+            e["representative"]["song_id"]: _tracked_split(
+                e["members"], latest_views, prior_views, untracked_ids,
+            )
+            for e in entries
+        }
+        ordered = _sort_chart_entries(entries, metric)
+        prior_ranks = {
+            e["representative"]["song_id"]: rank for rank, e in enumerate(ordered, start=1)
+        }
+
+        # A second ranking takes the other end of each unmeasured value, and a
+        # song whose rank differs between the two gets no seed. A song with no
+        # tracked member shrinks by its own growth between the two newest
+        # snapshot dates, stretched back to the prior date, or else by the
+        # fastest growth among the chart's seeded songs.
+        alt_entries = []
+        if metric == "cumulative":
+            growth = [
+                total / old
+                for share, old, total in (
+                    splits[e["representative"]["song_id"]] for e in ordered[:int(limit)]
+                )
+                if share >= _MIN_SEED_TRACKED_SHARE and old > 0
+            ]
+            top_growth = max(growth, default=1.0)
+            recent_views, stretch = {}, 1.0
+            if snap_dates[-2] > prior_date:
+                recent_views = _latest_and_baseline_views(
+                    conn, genre, None, as_of_date=snap_dates[-2],
+                )
+                stretch = (snap_dates[-1] - prior_date) / (snap_dates[-1] - snap_dates[-2])
+            for e in entries:
+                share, old, total = splits[e["representative"]["song_id"]]
+                if not share:
+                    recent_share, recent_old, _ = _tracked_split(
+                        e["members"], latest_views, recent_views, set(),
+                    )
+                    if recent_share >= _MIN_SEED_TRACKED_SHARE and recent_old > 0:
+                        old = total / (total / recent_old) ** stretch
+                    else:
+                        old = total / top_growth
+                alt_entries.append({**e, "cumulative": old})
+        alt_ordered = _sort_chart_entries(alt_entries, metric) if alt_entries else ordered
+        alt_ranks = {
+            e["representative"]["song_id"]: rank for rank, e in enumerate(alt_ordered, start=1)
+        }
+
+        history: dict[str, dict] = {}
+        for entry in ordered + [
+            e for e in alt_ordered if e["representative"]["song_id"] not in prior_ranks
+        ]:
+            sid = entry["representative"]["song_id"]
+            prior_rank = prior_ranks.get(sid)
+            current_reps = _ordered_representatives(
+                current_groups.get(sid, entry["members"]), latest_views, required,
+            )
+            if not current_reps:
+                continue
+            if (
+                prior_rank is None
+                or (metric != "gained" and splits[sid][0] < _MIN_SEED_TRACKED_SHARE)
+                or alt_ranks.get(sid) != prior_rank
+            ):
+                history[current_reps[0]["url"]] = {"_untracked_prior": True}
+            elif prior_rank <= int(limit):
+                history[current_reps[0]["url"]] = {
+                    "last_views": str(entry["cumulative"]),
+                    "last_rank": str(prior_rank),
+                }
+        return history
+    finally:
+        conn.close()
+
+
 def compute_chart(
     name: str,
     limit: int | None = None,
@@ -827,7 +1198,7 @@ def compute_chart(
     enforce_upper_bound = target_date is not None or completed_days_only
     target_day = resolve_chart_target_date(
         definition, target_date, allow_incomplete_date=allow_incomplete_date, today=today,
-    )
+    ) or today
     target_date_iso = target_day.isoformat() if (target_date_only and target_day is not None) else None
     min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
         definition.get("min_unconfirmed_distributor_views"), chart_name=name
@@ -872,48 +1243,16 @@ def compute_chart(
             if snapshot_errors:
                 raise RuntimeError(f"Live verification lookup failed: {snapshot_errors[0]}")
 
-        groups = _eligible_groups(
-            _video_rows(conn, genre), published_within_days, required_video_kinds,
-            latest_release_date_only=False,
+        entries, views_by_id = _rank_chart_entries(
+            conn,
+            definition,
+            artist_index=artist_index,
+            excluded_index=excluded_index,
+            target_day=target_day,
             target_date_iso=target_date_iso,
-            target_date=target_day,
             enforce_upper_bound=enforce_upper_bound,
             completed_days_only=completed_days_only,
         )
-
-        # "gained" is the only metric that needs a baseline snapshot; the
-        # others just want each video's latest view count.
-        views_by_id = _latest_and_baseline_views(
-            conn,
-            genre,
-            window_days if metric == "gained" else None,
-            reference_date=target_day,
-        )
-
-        entries = [
-            e
-            for e in (
-                _build_group_entry(m, views_by_id, required_video_kinds)
-                for m in groups.values()
-            )
-            if e is not None
-        ]
-
-        if metric not in ("newest", "cumulative", "gained"):
-            raise ValueError(f"Unknown chart metric: {metric!r}")
-
-        entries = [
-            e for e in entries
-            if not _is_excluded_song_group(e["members"], excluded_index)
-        ]
-        if min_unconfirmed_distributor_views:
-            entries = [
-                e for e in entries
-                if e["cumulative"] >= min_unconfirmed_distributor_views
-                or _is_confirmed_song_group(e["members"], artist_index)
-            ]
-        if metric == "gained":
-            entries = [e for e in entries if e["gained"] is not None]
 
         if latest_release_date_only and verify_live:
             selected = []
