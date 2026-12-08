@@ -1211,6 +1211,7 @@ def needs_studio_audio(
     video_kind: str | None = None,
     *,
     attach_only: bool = False,
+    studio_live: bool = False,
 ) -> bool:
     """Return True when a clip likely carries room-mic, live-crowd, or movie-SFX audio."""
     title = raw_title or ""
@@ -1227,6 +1228,8 @@ def needs_studio_audio(
         return False
     if kind == "dance_practice":
         return True
+    if studio_live:
+        return False
     if text and (
         _STUDIO_LIVE_SESSION_RE.search(text)
         or (attach_only and (_ATTACH_ONLY_STUDIO_LIVE_RE.search(text) or _is_special_clip_live(text)))

@@ -1154,6 +1154,8 @@ def _sync_channel(
     """
     channel_id = row["channel_id"]
     try:
+        if discovery.is_performance_source_channel(row["source"]):
+            return 0
         if row["source"] == "manual_video":
             added = _sync_manual_video_channel(
                 conn, youtube, channel_id, row["genre"],
@@ -1564,7 +1566,12 @@ def sync_videos(
             ):
                 manual_video_siblings.setdefault(sibling["genre"], []).append(sibling["channel_id"])
 
-        status_channel_ids = [row["channel_id"] for row in rows if row["source"] != "manual_video"]
+        status_channel_ids = [
+            row["channel_id"]
+            for row in rows
+            if row["source"] != "manual_video"
+            and not discovery.is_performance_source_channel(row["source"])
+        ]
         try:
             channel_statuses = _prefetch_channel_statuses(youtube, status_channel_ids)
         except api_budget.QuotaExceededError as e:
@@ -1650,10 +1657,10 @@ def recheck_rejected_videos(
             "c.is_shared, c.require_confirmed_artist "
             "FROM channels c "
             "JOIN rejected_videos r ON r.channel_id = c.channel_id "
-            "WHERE c.genre = ? AND c.source != 'manual_video'"
+            "WHERE c.genre = ? AND c.source NOT IN ('manual_video', ?)"
             "  AND (r.reason IN ('title', 'grouping') OR r.reason IS NULL)"
         )
-        params: list = [genre]
+        params: list = [genre, discovery.PERFORMANCE_SOURCE]
         if channel_ids:
             placeholders = ",".join("?" for _ in channel_ids)
             query += f" AND c.channel_id IN ({placeholders})"

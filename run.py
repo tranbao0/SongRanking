@@ -34,6 +34,7 @@ Usage:
   python run.py merge-versions --genre kpop  # one genre only
 
   python run.py sync-art-tracks           # discover and sync official YouTube Music Art Tracks
+  python run.py discover-performances     # discover official US/global TV, award, radio, and session performances
   python run.py recheck-rejected          # re-evaluate rejected uploads against current title rules
 
   python run.py audit                     # force a grouping-quality audit on the local working DB
@@ -228,6 +229,27 @@ def main():
         sub_ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
         sub_ai.add_argument("--no-ai", action="store_false", dest="ai",
                             help="Use free grouping only (default)")
+
+    discover_performances = commands.add_parser("discover-performances")
+    discover_performances.add_argument(
+        "--genre", default="kpop", metavar="GENRE", help="Genre to process (default: kpop)",
+    )
+    discover_performances.add_argument(
+        "--song-id", action="append", type=int, dest="song_ids", metavar="SONG_ID",
+        help="Target song ID. Repeat to process specific songs.",
+    )
+    discover_performances.add_argument(
+        "--top", type=int, metavar="N",
+        help="Target the top N songs in the genre by latest cumulative views (default: 200 if no --song-id).",
+    )
+    discover_performances.add_argument(
+        "--channel", action="append", metavar="CHANNEL_ID",
+        help="Allowlisted performance channel ID to search. Repeat for specific channels.",
+    )
+    discover_performances.add_argument(
+        "--dry-run", action="store_true",
+        help="Preview discovered and admitted performances without writing to the local registry.",
+    )
 
     audit = commands.add_parser("audit")
     audit.add_argument("--prompt", metavar="TEXT", help="Extra instructions for the grouping audit")
@@ -532,6 +554,41 @@ def main():
             f"{summary['unmatched']} unmatched, {summary['rejected']} rejected."
         )
         _print_push_reminder(bool(summary["added"] or summary["rejected"]))
+        return
+
+    if args.command == "discover-performances":
+        from registry import performance_discovery
+
+        summary = performance_discovery.discover_performances(
+            args.genre,
+            song_ids=args.song_ids,
+            top=args.top,
+            channel_ids=args.channel,
+            dry_run=args.dry_run,
+        )
+        mode = " (dry run)" if args.dry_run else ""
+        print(
+            f"  [performance_discovery]{mode} {summary['songs_checked']} song(s), "
+            f"{summary['channels_checked']} channel(s), {summary['candidates']} found, "
+            f"{summary['admitted']} admitted, {summary['blocked']} blocked, "
+            f"{summary['added']} added, {len(summary['errors'])} error(s)."
+        )
+        for cid, stats in summary["by_channel"].items():
+            if stats["found"] or stats["admitted"] or stats["blocked"]:
+                print(
+                    f"    {stats['display_name']} ({cid}): "
+                    f"found={stats['found']} admitted={stats['admitted']} "
+                    f"blocked={stats['blocked']} known={stats['already_known']}"
+                )
+        for bucket, items in sorted(summary["admitted_by_bucket"].items()):
+            print(f"    [{bucket}] ({len(items)} admitted):")
+            for item in sorted(items, key=lambda x: -x["views"])[:20]:
+                print(
+                    f"      {item['video_id']} | song={item['song_id']} | "
+                    f"{item['views']:,} views | {item['channel_name']} | {item['title']}"
+                )
+        if not args.dry_run:
+            _print_push_reminder(bool(summary["added"]))
         return
 
     if args.command == "recheck-rejected":

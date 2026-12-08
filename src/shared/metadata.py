@@ -58,6 +58,7 @@ def fetch_metadata(url):
 
     return {
         "title": data.get("title") or "",
+        "channel_id": data.get("channel_id") or "",
         "views": views,
         "duration": int(data.get("duration") or 0),
         "release_year": release_year,
