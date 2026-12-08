@@ -20,7 +20,7 @@ FIELDNAMES = [
 ]
 
 _HISTORY_KEYS = (
-    "last_views", "last_rank", "peak", "start", "end",
+    "url", "last_views", "last_rank", "peak", "start", "end",
     "views_baseline", "views_baseline_at", "title_cleaned", "audio_url",
     "view_sources",
 )
@@ -29,6 +29,11 @@ _HISTORY_KEYS = (
 def format_view_sources(raw) -> str:
     """Serialize View Sources as a compact CSV cell such as 'MV:65,DANCE:27,PERF:5,AUDIO:3'."""
     return ",".join(f"{bucket}:{pct}" for bucket, pct in mv_filter.parse_view_sources(raw))
+
+
+def _state_key(row: dict) -> str:
+    """Chart identity of a row: the act on act charts, the video url otherwise."""
+    return row.get("act") or row["url"]
 
 
 def _has_baseline_history(history: dict[str, dict]) -> bool:
@@ -49,8 +54,9 @@ def load_history(
     today: date | None = None,
 ):
     """
-    Return a dict keyed by URL containing last_views, last_rank, peak,
-    start, end, views baseline, and title cleanup status from the previous run's CSV.
+    Return a dict keyed by URL (by act on act charts) containing url,
+    last_views, last_rank, peak, start, end, views baseline, and title
+    cleanup status from the previous run's CSV.
 
     When a ranked chart has no prior CSV baseline (missing CSV or empty
     last_rank/last_views across all rows), seed baseline history from
@@ -60,7 +66,7 @@ def load_history(
     csv_history = {}
     if os.path.exists(csv_path):
         csv_history = {
-            row["url"]: {k: row.get(k, "") for k in _HISTORY_KEYS}
+            _state_key(row): {k: row.get(k, "") for k in _HISTORY_KEYS}
             for row in load_songs(csv_path)
         }
     if _has_baseline_history(csv_history) or not chart_name:
@@ -130,11 +136,14 @@ def songs_from_search(results, history):
     """
     Convert search_kpop() results into pipeline song dicts, merging in
     history (last_views, last_rank, peak, clip timestamps, views baseline)
-    by URL. Pre-populates _meta so pre_fetch_all skips redundant yt-dlp calls.
+    by URL, or by act on act charts. Clip timestamps, audio, and view
+    sources carry over only while the act's featured video stays the same.
+    Pre-populates _meta so pre_fetch_all skips redundant yt-dlp calls.
     """
     songs = []
     for r in results:
-        hist = history.get(r["url"], {})
+        hist = history.get(_state_key(r), {})
+        video_hist = hist if hist.get("url", r["url"]) == r["url"] else {}
         song = {
             "title":          r["title"],
             "artist":         r["uploader"],
@@ -142,8 +151,8 @@ def songs_from_search(results, history):
             "rank":           "",
             "peak":           hist.get("peak", ""),
             "is_new_entry":   "false",
-            "start":          hist.get("start") or "00:01:00",
-            "end":            hist.get("end")   or "00:01:15",
+            "start":          video_hist.get("start") or "00:01:00",
+            "end":            video_hist.get("end")   or "00:01:15",
             "years_on_chart": str(r["years_on_chart"]),
             "release_date":   r["release_date"],
             "last_views":     hist.get("last_views", ""),
@@ -159,17 +168,20 @@ def songs_from_search(results, history):
                 "months_on_chart": r["months_on_chart"],
             },
         }
-        audio_url = (r.get("audio_url") or hist.get("audio_url") or "").strip()
+        audio_url = (r.get("audio_url") or video_hist.get("audio_url") or "").strip()
         if audio_url:
             song["audio_url"] = audio_url
         if r.get("credit_act"):
             song["_credit_act"] = r["credit_act"]
             song["_credit_aliases"] = tuple(r.get("credit_aliases") or ())
-        view_sources = format_view_sources(r.get("view_sources") or hist.get("view_sources"))
+        view_sources = format_view_sources(r.get("view_sources") or video_hist.get("view_sources"))
         if view_sources:
             song["view_sources"] = view_sources
         if hist.get("_untracked_prior"):
             song["_untracked_prior"] = True
+        if r.get("act"):
+            song["act"] = r["act"]
+            song["releases"] = str(r["releases"])
         songs.append(song)
     return songs
 
@@ -366,12 +378,13 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
       if they return next run.
     - Songs new to the CSV are added as fresh rows.
     - Chart CSVs record whether title cleanup completed for each song.
+    - Act charts key rows by act and record its act and releases.
     """
     today = today or date.today()
-    current_urls = {s["url"] for s in songs}
-    views_map    = {s["url"]: s["_meta"]["views"] for s in songs}
-    rank_map     = {s["url"]: s["rank"] for s in songs}
-    peak_map     = {s["url"]: s.get("peak", s["rank"]) for s in songs}
+    current_keys = {_state_key(s) for s in songs}
+    views_map    = {_state_key(s): s["_meta"]["views"] for s in songs}
+    rank_map     = {_state_key(s): s["rank"] for s in songs}
+    peak_map     = {_state_key(s): s.get("peak", s["rank"]) for s in songs}
 
     existing_rows = {}
     fieldnames    = list(FIELDNAMES)
@@ -382,7 +395,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             fieldnames = list(reader.fieldnames or fieldnames)
         for row in rows:
             row.setdefault("title_cleaned", "true")
-            existing_rows[row["url"]] = row
+            existing_rows[_state_key(row)] = row
 
     for col in ("start", "end", "last_views", "last_rank", "release_date",
                 "views_baseline", "views_baseline_at"):
@@ -396,13 +409,16 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     has_view_sources = any(format_view_sources(song.get("view_sources")) for song in songs)
     if has_view_sources and "view_sources" not in fieldnames:
         fieldnames.append("view_sources")
+    if any(song.get("act") for song in songs):
+        fieldnames.extend(col for col in ("act", "releases") if col not in fieldnames)
 
     chart_rows = []
     for song in songs:
         url = song["url"]
+        key = _state_key(song)
         start = song.get("start").strip() if isinstance(song.get("start"), str) else ""
         end   = song.get("end").strip()   if isinstance(song.get("end"), str)   else ""
-        row = existing_rows.get(url) or {
+        row = existing_rows.get(key) or {
             "rank":          song["rank"],
             "title":         song["title"],
             "artist":        song["artist"],
@@ -418,10 +434,14 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             "views_baseline": "",
             "views_baseline_at": "",
         }
-        current_views = views_map[url]
-        row["rank"]         = str(rank_map[url])
+        current_views = views_map[key]
+        row["rank"]         = str(rank_map[key])
         row["title"]        = song["title"]
         row["artist"]       = song["artist"]
+        row["url"]          = url
+        if song.get("act"):
+            row["act"]      = song["act"]
+            row["releases"] = song["releases"]
         row["title_cleaned"] = song.get("title_cleaned", "false")
         if "audio_url" in fieldnames:
             row["audio_url"] = (song.get("audio_url") or "").strip()
@@ -431,8 +451,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             row["start"]    = start
             row["end"]      = end
         row["last_views"]   = str(current_views)
-        row["last_rank"]    = str(rank_map[url]) if ranked else ""
-        row["peak"]         = str(peak_map[url]) if ranked else ""
+        row["last_rank"]    = str(rank_map[key]) if ranked else ""
+        row["peak"]         = str(peak_map[key]) if ranked else ""
         row["release_date"] = song["_meta"]["release_date"]
         _update_views_baseline(row, song, current_views, views_delta_days, today)
         chart_rows.append(row)
@@ -441,8 +461,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
 
     # Songs from previous runs no longer on chart: keep last_views, clear rank and last_rank
     offchart_rows = []
-    for url, row in existing_rows.items():
-        if url not in current_urls:
+    for key, row in existing_rows.items():
+        if key not in current_keys:
             row["rank"] = ""
             row["last_rank"] = ""
             offchart_rows.append(row)

@@ -139,7 +139,7 @@ Press `Ctrl+C` a second time to stop immediately and terminate helper processes.
 ## Charts configuration
 
 Named charts live in `data/charts.yaml`.
-The repository ships with eight K-pop and J-pop charts (`kpop_alltime`, `kpop_weekly_gainers`, `kpop_newest`, `kpop_new_week`, `kpop_released_today`, `kpop_top_year`, `jpop_alltime`, and `jpop_newest`).
+The repository ships with eleven K-pop and J-pop charts (`kpop_alltime`, `kpop_weekly_gainers`, `kpop_newest`, `kpop_new_week`, `kpop_released_today`, `kpop_top_year`, `kpop_songs_of_year`, `kpop_girl_group_songs_of_year`, `kpop_girl_group_acts_of_year`, `jpop_alltime`, and `jpop_newest`).
 
 ```yaml
 - name: kpop_released_today
@@ -164,6 +164,30 @@ The repository ships with eight K-pop and J-pop charts (`kpop_alltime`, `kpop_we
 Each song group selects its representative upload for rendering from its eligible uploads, preferring visual formats and highest views.
 `required_video_kinds` accepts `mv`, `live_clip`, `audio`, `performance`, `dance_practice`, `stage`, `lyric`, `visualizer`, and `other`.
 For `gained` charts, `window_days` depends on daily snapshot history accumulated by `sync`.
+
+Release-year, category, and act charts use three more keys:
+
+```yaml
+- name: kpop_girl_group_acts_of_year
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: current               # current (this KST year) or a four-digit year
+  act_category: girl_group            # girl_group | boy_group | female | male | female_solo | male_solo
+  entity: act                         # song (default) | act
+  views_delta_days: 30
+  style: style_acts.json
+```
+
+`release_year` keeps songs released in that KST calendar year.
+Use `python run.py chart --name kpop_songs_of_year --year 2025` to chart another year.
+Each year keeps its own state CSV, `data/charts/<name>-<year>.csv`.
+`act_category` keeps songs credited to an act of that category.
+Collaborations across genders count only toward `female` and `male`.
+An act chart ranks acts by the summed views of their qualifying songs and features each act's highest-viewed song.
+Songs billed with `x`, `&`, or `(with ...)` credit each act; `feat.` credits only the lead act.
+An act chart saves its ranking without a video until its style template exists.
+`limit` defaults to 10 for act charts, 50 for category song charts, and 100 for release-year song charts.
 
 ## Channel curation and genres
 

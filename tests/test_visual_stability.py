@@ -237,6 +237,9 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             },
             "kpop_newest": {"empty": True},
             "jpop_newest": {"empty": True},
+            "kpop_songs_of_year": {"empty": True},
+            "kpop_girl_group_songs_of_year": {"empty": True},
+            "kpop_girl_group_acts_of_year": {"empty": True},
             "kpop_new_week": {
                 "must_include": ("K-pop", "music videos and live clips", "last 7 days", "up to 100 tracks", "oldest to newest"),
                 "must_exclude": ("J-pop", "views gained", "365 days", "Use the timestamps", "Use the links"),

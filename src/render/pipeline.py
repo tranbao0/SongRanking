@@ -190,19 +190,20 @@ def _clip_failure_reason(path):
     return "non-song audio"
 
 
-def _chart_name_for_csv(csv_file) -> str | None:
-    """Return the chart name when csv_file is a defined chart's state CSV."""
+def _chart_for_csv(csv_file) -> tuple[str, int | None] | None:
+    """Return the chart name and release year when csv_file is a defined chart's state CSV."""
     if not csv_file:
         return None
     path = Path(csv_file).resolve()
     if path.parent != config.CHARTS_DIR.resolve() or path.suffix.lower() != ".csv":
         return None
-    from charts import load_definition
+    from charts import chart_name_for_csv_stem, load_definition
+    name, year = chart_name_for_csv_stem(path.stem)
     try:
-        load_definition(path.stem)
+        load_definition(name, release_year=year)
     except ValueError:
         return None
-    return path.stem
+    return name, year
 
 
 def _load_offline(csv_path, limit, label, active_only=False):
@@ -314,12 +315,39 @@ def _resolve_style(style_path, definition):
     return load_style(resolved_style_path)
 
 
+def _save_act_chart_without_template(songs, csv_path, definition, style_path, history,
+                                     batch_fetch_metadata, views_delta_days):
+    """
+    Act charts render only with their own overlay template. Without it,
+    save and print a freshly computed ranking (`history` is set), then stop
+    before any download. A ranking loaded from the CSV stays as saved.
+    """
+    from charts import resolve_style_path
+    style_name = style_path if style_path is not None else definition.get("style")
+    if style_name and resolve_style_path(style_name, default_style=STYLE_FILE).is_file():
+        return
+    if history is not None:
+        songs = pre_fetch_all(songs, batch_fetch_metadata, views_delta_days=views_delta_days, preserve_order=True)
+        determine_badges(songs, history=history)
+        save_run_state(songs, csv_path, views_delta_days=views_delta_days)
+        _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
+        print("Act chart rankings:")
+        for s in songs:
+            change = s["_rank_change"] or "(new)"
+            print(f"  {s['rank']:>3}. {s['act']} {change} - {s['releases']} releases, "
+                  f"{s['_meta']['views']:,} views, peak {s['peak']} - featuring {s['title']}")
+    raise ValueError(
+        f"Act chart {definition['name']!r} has no overlay template "
+        f"{style_name or '(set style in data/charts.yaml)'}; the ranking is saved in {csv_path} without a video."
+    )
+
+
 def run_pipeline(search=None, limit=None, no_filter=False,
                   download_workers=config.DEFAULT_DOWNLOAD_WORKERS, encode_workers=3, clean_titles=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
                   target_date=None, bookends=None, *, allow_incomplete_date: bool = False,
-                  segment_cache=True):
+                  segment_cache=True, release_year=None):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly.
@@ -339,21 +367,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     csv_only_rebuild = False
 
     if not chart_name and not search and csv_file:
-        matched_chart = _chart_name_for_csv(csv_file)
+        matched_chart = _chart_for_csv(csv_file)
         if matched_chart:
-            chart_name = matched_chart
+            chart_name, release_year = matched_chart
             offline = True
             csv_only_rebuild = target_date is None
 
     history = None
     if chart_name:
-        from charts import compute_chart, load_definition, resolve_chart_target_date
+        from charts import chart_csv_path, compute_chart, load_definition, resolve_chart_target_date
         from shared.title_cleaner import (
             clean_titles as clean_titles_fn,
             needs_latin_name,
         )
-        csv_path = config.CHARTS_DIR / f"{chart_name}.csv"
-        definition = load_definition(chart_name)
+        definition = load_definition(chart_name, release_year=release_year)
+        csv_path = chart_csv_path(chart_name, definition)
         resolved_target_date = resolve_chart_target_date(
             definition, target_date, allow_incomplete_date=allow_incomplete_date,
         )
@@ -402,6 +430,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     compute_kwargs["target_date"] = resolved_target_date
                 if allow_incomplete_date:
                     compute_kwargs["allow_incomplete_date"] = True
+                if release_year is not None:
+                    compute_kwargs["release_year"] = release_year
                 results = compute_chart(chart_name, **compute_kwargs)
             except Exception as e:
                 if shutdown.requested():
@@ -487,6 +517,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
         if raw_title_count:
             print(f"WARNING - Title cleanup left raw titles for {raw_title_count} song(s).")
+        if definition.get("entity") == "act":
+            for song in songs:
+                song["artist"] = song["act"]
+            _save_act_chart_without_template(
+                songs, csv_path, definition, style_path, history, batch_fetch_metadata, views_delta_days,
+            )
     elif search:
         csv_path = DATA_FILE
         from shared.title_cleaner import clean_titles as clean_titles_fn
