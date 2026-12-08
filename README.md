@@ -80,6 +80,7 @@ python run.py chart --name kpop_alltime             # compute and render a chart
 python run.py chart --name kpop_alltime --limit 20  # cap the chart at 20 songs
 python run.py chart --name kpop_released_today --date 2026-12-06  # render a date-scoped Short
 python run.py chart --name kpop_new_week --no-bookends            # skip intro and outro bookends
+python run.py chart --name kpop_alltime --debut                   # render the first episode without movement, view gains, or badges
 ```
 
 A `sync` without `--genre` updates every genre already in the registry, or all supported genres when the registry is empty.

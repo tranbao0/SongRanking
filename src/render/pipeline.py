@@ -16,7 +16,7 @@ from render.encoding import (
 )
 from render.chart_state import (
     DATA_FILE, load_history, songs_from_search, pre_fetch_all,
-    determine_badges, save_run_state, load_songs, clean_csv_titles,
+    determine_badges, save_run_state, load_songs, clean_csv_titles, without_baseline,
     songs_from_csv,
 )
 from shared import config, shutdown
@@ -317,7 +317,7 @@ def _resolve_style(style_path, definition):
 
 
 def _save_act_chart_without_template(songs, csv_path, definition, style_path, history,
-                                     batch_fetch_metadata, views_delta_days):
+                                     batch_fetch_metadata, views_delta_days, debut=False):
     """
     Act charts render only with their own overlay template. Without it,
     save and print a freshly computed ranking (`history` is set), then stop
@@ -330,7 +330,7 @@ def _save_act_chart_without_template(songs, csv_path, definition, style_path, hi
     if history is not None:
         songs = pre_fetch_all(songs, batch_fetch_metadata, views_delta_days=views_delta_days, preserve_order=True)
         determine_badges(songs, history=history)
-        save_run_state(songs, csv_path, views_delta_days=views_delta_days)
+        save_run_state(songs, csv_path, views_delta_days=views_delta_days, debut=debut)
         _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
         print("Act chart rankings:")
         for s in songs:
@@ -348,12 +348,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
                   target_date=None, bookends=None, *, allow_incomplete_date: bool = False,
-                  segment_cache=True, release_year=None, render_backend="auto"):
+                  segment_cache=True, release_year=None, render_backend="auto", debut=False):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly. `render_backend` is "auto",
     "cpu", or a name from encoding.RENDER_BACKENDS; `encode_workers` None
-    sizes the encode pool from the chosen backend and CPU cores.
+    sizes the encode pool from the chosen backend and CPU cores. `debut`
+    renders a first episode: the saved CSV's comparison fields are ignored, so
+    the chart has no movement, view gains, or badges, and each peak is its rank.
     """
     if clean_titles:
         clean_csv_titles(DATA_FILE)
@@ -464,13 +466,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     else:
                         print("Chart produced no results (registry empty for this genre - run `sync` first?). Exiting.")
                     return
-                history = load_history(
-                    csv_path,
-                    chart_name=chart_name if ranked else None,
-                    definition=definition,
-                    target_date=target_date,
-                    allow_incomplete_date=allow_incomplete_date,
-                )
+                history = load_history(csv_path, debut=debut)
                 songs   = songs_from_search(results, history)
 
                 cached_rows = {
@@ -525,6 +521,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 song["artist"] = song["act"]
             _save_act_chart_without_template(
                 songs, csv_path, definition, style_path, history, batch_fetch_metadata, views_delta_days,
+                debut=debut,
             )
     elif search:
         csv_path = DATA_FILE
@@ -535,7 +532,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         if not results:
             print("No search results returned. Exiting.")
             return
-        history = load_history(csv_path)
+        history = load_history(csv_path, debut=debut)
         songs   = songs_from_search(results, history)
         print("Cleaning up titles via AI...")
         songs = clean_titles_fn(songs)
@@ -592,6 +589,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     clips_dir = os.path.join(CLIPS_DIR, run_slug)
     os.makedirs(clips_dir, exist_ok=True)
 
+    if debut:
+        songs = [without_baseline(song) for song in songs]
     songs = pre_fetch_all(
         songs, batch_fetch_metadata,
         views_delta_days=views_delta_days,
@@ -600,7 +599,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     if ranked:
         if history is None:
-            history = load_history(csv_path)
+            history = load_history(csv_path, debut=debut)
         determine_badges(songs, history=history)
 
     if not ranked:
@@ -1412,7 +1411,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 print(f"WARNING - Thumbnail generation failed: {exc}\n")
 
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
-                       track_title_cleanup=bool(chart_name))
+                       track_title_cleanup=bool(chart_name), debut=debut)
         _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 

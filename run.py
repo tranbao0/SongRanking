@@ -198,6 +198,8 @@ def main():
     chart.add_argument("--name", metavar="CHART_NAME", required=True, help="Chart name from data/charts.yaml")
     chart.add_argument("--date", metavar="YYYY-MM-DD",
                        help="Target calendar date for date-scoped and window-bounded charts")
+    chart.add_argument("--debut", action="store_true",
+                       help="Render the first episode: no movement, view gains, or badges, and each peak is its rank")
 
     for render in (csv, search, chart):
         render.add_argument("--limit", type=int, help="Max songs to process")
@@ -751,6 +753,7 @@ def main():
                 target_date=target_date,
                 allow_incomplete_date=args.allow_incomplete_date,
                 release_year=args.year,
+                debut=args.debut,
                 **render_overrides,
             )
         except ValueError as e:

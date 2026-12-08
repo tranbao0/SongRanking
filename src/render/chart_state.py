@@ -36,66 +36,35 @@ def _state_key(row: dict) -> str:
     return row.get("act") or row["url"]
 
 
-def _has_baseline_history(history: dict[str, dict]) -> bool:
-    return any(
-        str(row.get("last_rank") or "").strip()
-        or str(row.get("last_views") or "").strip()
-        for row in history.values()
-    )
+# Prior-episode comparison fields. A debut episode clears them so movement,
+# view gains, badges, and peaks start from this episode's own ranking.
+BASELINE_KEYS = ("last_views", "last_rank", "peak", "views_baseline", "views_baseline_at")
 
 
-def load_history(
-    csv_path,
-    *,
-    chart_name: str | None = None,
-    definition: dict | None = None,
-    target_date=None,
-    allow_incomplete_date: bool = False,
-    today: date | None = None,
-):
+def without_baseline(row: dict) -> dict:
+    """Return a copy of a chart row with its prior-episode comparison fields cleared."""
+    return {**row, **{key: "" for key in BASELINE_KEYS}}
+
+
+def load_history(csv_path, *, debut: bool = False):
     """
     Return a dict keyed by URL (by act on act charts) containing url,
     last_views, last_rank, peak, start, end, views baseline, and title
     cleanup status from the previous run's CSV.
 
-    When a ranked chart has no prior CSV baseline (missing CSV or empty
-    last_rank/last_views across all rows), seed baseline history from
-    historical view_snapshots in the registry DB. An existing CSV baseline
-    stays authoritative and is never overwritten.
+    A chart without a saved CSV has no history. With `debut`, the saved CSV
+    is a draft: its clip windows and cleaned titles carry over, and its
+    comparison fields are cleared.
     """
-    csv_history = {}
-    if os.path.exists(csv_path):
-        csv_history = {
-            _state_key(row): {k: row.get(k, "") for k in _HISTORY_KEYS}
-            for row in load_songs(csv_path)
-        }
-    if _has_baseline_history(csv_history) or not chart_name:
-        return csv_history
-
-    import charts
-    seeded = charts.snapshot_baseline_history(
-        chart_name,
-        definition=definition,
-        target_date=target_date,
-        allow_incomplete_date=allow_incomplete_date,
-        today=today,
-    )
-    if not seeded:
-        return csv_history
-    if not csv_history:
-        return seeded
-
-    merged = {url: dict(row) for url, row in csv_history.items()}
-    for url, seeded_row in seeded.items():
-        if url in merged:
-            for key in ("last_views", "last_rank", "peak"):
-                if not str(merged[url].get(key) or "").strip():
-                    merged[url][key] = seeded_row.get(key, "")
-            if seeded_row.get("_untracked_prior"):
-                merged[url]["_untracked_prior"] = True
-        else:
-            merged[url] = dict(seeded_row)
-    return merged
+    if not os.path.exists(csv_path):
+        return {}
+    history = {
+        _state_key(row): {k: row.get(k, "") for k in _HISTORY_KEYS}
+        for row in load_songs(csv_path)
+    }
+    if debut:
+        history = {key: without_baseline(row) for key, row in history.items()}
+    return history
 
 
 def _baseline_is_active(baseline_at: str, views_delta_days: int | None, today: date) -> bool:
@@ -177,8 +146,6 @@ def songs_from_search(results, history):
         view_sources = format_view_sources(r.get("view_sources") or video_hist.get("view_sources"))
         if view_sources:
             song["view_sources"] = view_sources
-        if hist.get("_untracked_prior"):
-            song["_untracked_prior"] = True
         if r.get("act"):
             song["act"] = r["act"]
             song["releases"] = str(r["releases"])
@@ -310,12 +277,8 @@ def determine_badges(songs, history=None):
         elif last_views and not last_rank:
             song["_entry_type"] = "re_entry"
         elif not last_views:
-            # Suppress new_entry on debut charts, untracked prior songs, and expanded tail ranks.
-            if (
-                not has_prior_chart
-                or song.get("_untracked_prior")
-                or (prev_max_rank > 0 and new_rank > prev_max_rank)
-            ):
+            # Suppress new_entry on debut charts and expanded tail ranks.
+            if not has_prior_chart or (prev_max_rank > 0 and new_rank > prev_max_rank):
                 song["_entry_type"] = ""
             else:
                 song["_entry_type"] = "new_entry"
@@ -364,7 +327,7 @@ def _update_views_baseline(row: dict, song: dict, current_views: int,
 
 def save_run_state(songs, csv_path, views_delta_days: int | None = None,
                    today: date | None = None, ranked: bool = True,
-                   *, track_title_cleanup: bool = True):
+                   *, track_title_cleanup: bool = True, debut: bool = False):
     """
     Persist current chart state to CSV:
     - Current chart songs: update rank (list position), last_views, clip
@@ -379,6 +342,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     - Songs new to the CSV are added as fresh rows.
     - Chart CSVs record whether title cleanup completed for each song.
     - Act charts key rows by act and record its act and releases.
+    - With `debut`, the saved CSV is a draft: its comparison fields and its
+      off-chart rows are dropped, so the next episode compares against this one.
     """
     today = today or date.today()
     current_keys = {_state_key(s) for s in songs}
@@ -395,7 +360,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             fieldnames = list(reader.fieldnames or fieldnames)
         for row in rows:
             row.setdefault("title_cleaned", "true")
-            existing_rows[_state_key(row)] = row
+            existing_rows[_state_key(row)] = without_baseline(row) if debut else row
 
     for col in ("start", "end", "last_views", "last_rank", "release_date",
                 "views_baseline", "views_baseline_at"):
@@ -462,7 +427,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     # Songs from previous runs no longer on chart: keep last_views, clear rank and last_rank
     offchart_rows = []
     for key, row in existing_rows.items():
-        if key not in current_keys:
+        if key not in current_keys and not debut:
             row["rank"] = ""
             row["last_rank"] = ""
             offchart_rows.append(row)
