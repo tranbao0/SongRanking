@@ -1992,5 +1992,233 @@ class GroupChannelVideosTest(unittest.TestCase):
         self.assertNotEqual(res_kol["kol_mv"], res_kol["kol_vcr"])
 
 
+
+class StageSongTieTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db()
+        self.addCleanup(self.conn.close)
+        add_channel(self.conn, "UC_hwasa", "kpop", "HWASA", "wikidata")
+        add_channel(self.conn, "UC_psy", "kpop", "PSY", "wikidata")
+        add_channel(self.conn, "UC_stayc", "kpop", "STAYC", "wikidata")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS WORLD TV", "manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_kbs'")
+        self.conn.commit()
+        patterns = song_grouping.ArtistPatterns(
+            [
+                ("HWASA", song_grouping.artist_pattern("HWASA", ("HWASA", "화사"))),
+                ("PSY", song_grouping.artist_pattern("PSY", ("PSY", "싸이"))),
+                ("STAYC", song_grouping.artist_pattern("STAYC", ("STAYC", "스테이씨"))),
+            ],
+            match_terms={"HWASA": ("HWASA", "화사"), "PSY": ("PSY", "싸이"), "STAYC": ("STAYC", "스테이씨")},
+        )
+        self.index = song_grouping.build_artist_index(patterns)
+        self.homes = {"HWASA": ["UC_hwasa"], "PSY": ["UC_psy"], "STAYC": ["UC_stayc"]}
+        self.hwasa_songs = [
+            {"video_id": "gg_mv", "title": "화사 (HWASA) - 'Good Goodbye' MV",
+             "song_id": 14880, "song_channel_id": "UC_hwasa"},
+            {"video_id": "gg_audio", "title": "Good Goodbye", "song_id": 14880, "song_channel_id": "UC_hwasa"},
+            {"video_id": "gg_duomo", "title": "화사 (HWASA) - ‘Good Goodbye (with. Duomo)’ Official Video",
+             "song_id": 17962, "song_channel_id": "UC_hwasa"},
+            {"video_id": "gg_classic",
+             "title": "화사(HWASA) - Good Goodbye (with. Duomo) (Classic VER.) [더 시즌즈-성시경의 고막남친] | KBS 260410 방송",
+             "song_id": 17962, "song_channel_id": "UC_hwasa"},
+        ]
+
+    def _shared(self, existing, new):
+        return song_grouping.group_channel_videos(
+            self.conn, "UC_kbs", existing, new, artist_patterns=self.index,
+            artist_home_channels=self.homes, use_ai=False, attach_only=True,
+        )
+
+    def _own(self, channel_id, existing, new):
+        return song_grouping.group_channel_videos(
+            self.conn, channel_id, existing, new, use_ai=False, attach_only=True,
+        )
+
+    def test_plain_stage_prefers_the_base_song_over_a_credited_version(self):
+        titles = [
+            "HWASA ファサ 화사 - Good Goodbye [Music Bank] | KBS WORLD TV 251024",
+            "HWASA - Good Goodbye [The Seasons S9 EP.3] | KBS WORLD TV 260424",
+            "Good Goodbye - 화사 (HWASA) [뮤직뱅크/Music Bank] | KBS 251024 방송",
+            "[4K] HWASA “Good Goodbye” Band LIVE [it's Live] K-POP live music show",
+        ]
+        for title in titles:
+            with self.subTest(title):
+                result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+                self.assertEqual(result.get("n1"), 14880)
+
+    def test_credited_stage_lands_on_the_song_carrying_the_credit(self):
+        title = "[세로] 화사(HWASA) - Good Goodbye (with. Duomo) (Classic VER.) [더 시즌즈] | KBS 260417 방송"
+        result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+        self.assertEqual(result.get("n1"), 17962)
+
+    def test_stage_with_an_unmatched_qualifier_stays_unattached(self):
+        for title in (
+            "HWASA - Good Goodbye (Remix Ver.) [Music Bank] | KBS WORLD TV 251024",
+            "HWASA - Good Goodbye (feat. Someone Else) [Music Bank] | KBS WORLD TV 251024",
+        ):
+            with self.subTest(title):
+                result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+                self.assertNotIn("n1", result)
+
+    def test_duplicate_plain_songs_stay_unattached(self):
+        existing = [
+            {"video_id": "bebe_own", "title": "STAYC(스테이씨) 'BEBE' MV", "song_id": 501,
+             "song_channel_id": "UC_stayc"},
+            {"video_id": "bebe_1thek", "title": "[MV] STAYC(스테이씨) _ BEBE", "song_id": 502,
+             "song_channel_id": "UC_stayc"},
+        ]
+        result = self._shared(existing, [{"video_id": "n1", "title": "STAYC - BEBE [Music Bank] | KBS WORLD TV 231020"}])
+        self.assertNotIn("n1", result)
+
+    def test_plain_stage_in_the_same_batch_joins_the_base_song(self):
+        batch = [
+            {"video_id": "mv", "title": "화사 (HWASA) - 'Good Goodbye' MV"},
+            {"video_id": "duomo", "title": "화사 (HWASA) - ‘Good Goodbye (with. Duomo)’ Official Video"},
+            {"video_id": "stage", "title": "화사 (HWASA) - 'Good Goodbye' [Music Bank] KBS 251024 방송"},
+        ]
+        result = song_grouping.group_channel_videos(self.conn, "UC_hwasa", [], batch, use_ai=False)
+        self.assertEqual(result["stage"], result["mv"])
+        self.assertNotEqual(result["mv"], result["duomo"])
+
+    def test_plain_art_track_prefers_the_base_song(self):
+        existing = [v for v in self.hwasa_songs if v["video_id"] != "gg_audio"]
+        result = self._own("UC_hwasa", existing, [
+            {"video_id": "a1", "title": "Good Goodbye", "video_kind": "audio"},
+            {"video_id": "a2", "title": "Good Goodbye (with. Duomo)", "video_kind": "audio"},
+        ])
+        self.assertEqual(result.get("a1"), 14880)
+        self.assertEqual(result.get("a2"), 17962)
+
+    def test_plain_art_track_prefers_the_base_song_without_credited_uploads(self):
+        add_channel(self.conn, "UC_twice", "kpop", "TWICE", "wikidata")
+        existing = [
+            {"video_id": "st_stage", "title": "TWICE “Strategy” Special Stage",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_lyric", "title": "TWICE “Strategy” Official Lyric Video (from the Netflix film KPop Demon Hunters)",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_megan", "title": "TWICE “Strategy (feat. Megan Thee Stallion)” Official Lyric Video",
+             "song_id": 6656, "song_channel_id": "UC_twice"},
+            {"video_id": "st_dance", "title": "TWICE \"Strategy\" 🚨Warning🚨: EXTREME DANCE VIDEO",
+             "song_id": 22056, "song_channel_id": "UC_twice"},
+        ]
+        result = self._own("UC_twice", existing, [{"video_id": "a1", "title": "Strategy", "video_kind": "audio"}])
+        self.assertEqual(result.get("a1"), 22056)
+
+    def test_stage_label_quote_leaves_the_performer(self):
+        title = "'COMEBACK' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송"
+        self.assertEqual(self.index.match_performer(title), "HWASA")
+        result = self._shared(self.hwasa_songs, [{"video_id": "n1", "title": title}])
+        self.assertEqual(result.get("n1"), 14880)
+
+    def test_stage_label_quote_leaves_the_performer_slots(self):
+        title = "BAE173 - Fifty-Fifty #엠카운트다운 EP.833 | Mnet 240314 방송"
+        self.assertEqual(
+            song_grouping._extract_performer_slots("'COMEBACK' " + title),
+            song_grouping._extract_performer_slots(title),
+        )
+
+    def test_other_leading_quotes_keep_the_performer_unread(self):
+        for title in (
+            "'미니 팬미팅' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
+            "'엠카드림' 오늘의 M-Z 화사 (HWASA), STAYC #엠카운트다운 EP.950 | Mnet 261022 방송",
+            "'COMEBACK' 화사 (HWASA) Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
+        ):
+            with self.subTest(title):
+                self.assertIsNone(self.index.match_performer(title))
+
+    def test_medley_song_never_blocks_the_base_song(self):
+        existing = [
+            {"video_id": "medley",
+             "title": "PSY - ‘That That’ + ‘강남스타일‘ Live Performance at 골든디스크어워즈 with 틱톡 | JTBC 230107",
+             "song_id": 12427, "song_channel_id": "UC_psy"},
+            {"video_id": "tt_mv", "title": "PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
+             "song_id": 13111, "song_channel_id": "UC_psy"},
+        ]
+        new = [
+            {"video_id": "kbs", "title": "PSY - 'That That (prod. & feat. SUGA of BTS)' [뮤직뱅크/Music Bank] KBS 220429 방송"},
+            {"video_id": "mbc", "title": "PSY - 'That That (prod. & feat. SUGA of BTS)' [쇼! 음악중심] MBC 220430 방송"},
+        ]
+        result = self._own("UC_psy", existing, new)
+        self.assertEqual(result.get("kbs"), 13111)
+        self.assertEqual(result.get("mbc"), 13111)
+
+    def test_credit_spelling_variants_match(self):
+        existing = [
+            {"video_id": "tt_mv", "title": "PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
+             "song_id": 13111, "song_channel_id": "UC_psy"},
+        ]
+        new = [
+            {"video_id": "sbs", "title": "PSY(싸이) - That That (prod.&ft. SUGA of BTS) @인기가요 inkigayo 20220501"},
+            {"video_id": "mnet", "title": "[추석 특집] PSY (싸이) - That That prod.&ft SUGA of BTS #엠카운트다운 EP.946"},
+        ]
+        result = self._shared(existing, new)
+        self.assertEqual(result.get("sbs"), 13111)
+        self.assertEqual(result.get("mnet"), 13111)
+
+
+class StageSongCoreTest(unittest.TestCase):
+    def test_broadcast_residue_leaves_the_song_core(self):
+        cases = [
+            ("화사 (HWASA) - Good Goodbye #엠카운트다운 EP.910 | Mnet 251023 방송", "good goodbye"),
+            ("'COMEBACK' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송", "good goodbye"),
+            ("'최초 공개/4K' IVE - Looks Can Kill #엠카운트다운 EP.950 | Mnet 261022 방송", "looks can kill"),
+            ("'HOT DEBUT' A2O LITE - NEON #엠카운트다운 EP.949 | Mnet 261015 방송", "neon"),
+            ("PSY - 'That That (prod. & feat. SUGA of BTS)' [뮤직뱅크/Music Bank] KBS 220429 방송", "that that"),
+            ("[2025 MBC 가요대제전] MINHO (민호) - TEMPO, MBC 251231 방송", "tempo"),
+            ("화사 (HWASA) - ‘Good Goodbye’ at 싸이흠뻑쇼 SUMMERSWAG 2026", "good goodbye"),
+            ("화사 (HWASA) - ‘Good Goodbye’ at Rock in Rio 2026", "good goodbye"),
+            ("HWASA 'Good Goodbye' at 연세대학교 | 2026 연세여 사랑한다", "good goodbye"),
+            ("Good Goodbye (Special Guest. 휘인 of 마마무) - 화사 (HWASA) [뮤직뱅크/Music Bank] | KBS 251017 방송",
+             "good goodbye"),
+        ]
+        names = frozenset({"HWASA", "화사", "PSY", "싸이", "IVE", "A2O LITE", "MINHO", "민호"})
+        for title, core in cases:
+            with self.subTest(title):
+                got, is_event, feat, _ = song_grouping.event_song_core(title, artist_names=names)
+                self.assertEqual(got, core)
+                self.assertTrue(is_event)
+                if "Special Guest" in title:
+                    self.assertIsNone(feat)
+
+    def test_song_hashtags_stay_in_the_core(self):
+        first = song_grouping.event_song_core("Kim Nam Joo (김남주) [BAD JOO’S] Special Stage #My_Name")[0]
+        second = song_grouping.event_song_core(
+            "Kim Nam Joo (김남주) [BAD JOO’S] Special Stage #첫만남은계획대로되지않아 #Baggy_Jeans #Guilty"
+        )[0]
+        self.assertNotEqual(first, second)
+
+    def test_non_stage_labels_and_medleys_keep_no_core(self):
+        for title in (
+            "'엠카드림' 오늘의 M-Zㅣ니 Xdinary Heroes, NCT WISH, Hearts2Hearts #엠카운트다운 EP.950 | Mnet 261022 방송",
+            "'미니 팬미팅' IVE #엠카운트다운 EP.950 | Mnet 261022 방송",
+            "PSY - ‘That That’ + ‘강남스타일‘ Live Performance at 골든디스크어워즈 with 틱톡 | JTBC 230107",
+        ):
+            with self.subTest(title):
+                self.assertIsNone(song_grouping.event_song_core(title)[0])
+
+    def test_credit_spellings_normalize_to_one_credit(self):
+        feats = {
+            song_grouping.event_song_core(title)[2]
+            for title in (
+                "PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
+                "PSY(싸이) - That That (prod.&ft. SUGA of BTS) @인기가요 inkigayo 20220501",
+                "[추석 특집] PSY (싸이) - That That prod.&ft SUGA of BTS #엠카운트다운 EP.946",
+                "PSY - That That (prod. & featuring SUGA of BTS) [Music Bank]",
+            )
+        }
+        self.assertEqual(len(feats), 1)
+        self.assertIsNotNone(next(iter(feats)))
+
+    def test_residue_rules_leave_tier1_keys_unchanged(self):
+        for title in (
+            "화사 (HWASA) - Good Goodbye #엠카운트다운 EP.910 | Mnet 251023 방송",
+            "'COMEBACK' 화사 (HWASA) - Good Goodbye #엠카운트다운 EP.909 | Mnet 251016 방송",
+            "Good Goodbye (Special Guest. 휘인 of 마마무) - 화사 (HWASA) [뮤직뱅크/Music Bank] | KBS 251017 방송",
+        ):
+            with self.subTest(title):
+                self.assertNotEqual(normalize_title(title), normalize_title("화사 (HWASA) - Good Goodbye"))
+
+
 if __name__ == "__main__":
     unittest.main()

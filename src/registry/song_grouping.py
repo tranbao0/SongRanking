@@ -303,8 +303,28 @@ _STUDIO_RELEASE_RE = re.compile(
     r"\b(?:official\s+(?:m\s*/\s*v|mv|music\s+video|audio|visualizer)|visualizer)\b",
     re.IGNORECASE,
 )
+# Broadcast residue around a stage's song slot. Applied only when reading a
+# stage's song core, so tier-1 match keys keep their full text.
+_STAGE_LABEL_QUOTE_RE = re.compile(
+    r"^['‘’\"“”]\s*(?:최초\s*공개|단독\s*공개|comeback|(?:hot\s+)?(?:solo\s+|unit\s+)?debut|"
+    r"special\s+stage|1위|world\s+premiere)(?:\s*/\s*4k)?\s*['‘’\"“”]\s+",
+    re.IGNORECASE,
+)
+_SHOW_HASHTAG_TAIL_RE = re.compile(
+    r"\s+#(?:엠카운트다운|m_?countdown|인기가요|inkigayo|뮤직뱅크|music_?bank|음악중심|music_?core|"
+    r"더시즌즈|the_?seasons)(?:\s+ep\.?\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+_BROADCAST_STAMP_TAIL_RE = re.compile(
+    r"(?:\s*,\s*|\s+)(?:kbs\s*2?|sbs|mbc|mnet|jtbc)\s*\d{6}(?:\s*방송)?\s*$", re.IGNORECASE,
+)
+_GUEST_NOTE_RE = re.compile(r"\s*[\(\[]\s*(?:special\s+)?(?:guest|게스트)\b[^\)\]]*[\)\]]", re.IGNORECASE)
+_QUOTE_AT_EVENT_RE = re.compile(r"^\s+at\s+(?=[^\s|#])", re.IGNORECASE)
 _FEAT_OPEN_RE = re.compile(r"^(?:(?:feat\.?|ft\.?|featuring|with|prod\.?)\b|w/)", re.IGNORECASE)
-_FEAT_INLINE_RE = re.compile(r"\s+(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE)
+_FEAT_INLINE_RE = re.compile(
+    r"\s+(?:prod\.?\s*(?:&|and)\s*)?(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE,
+)
+_CREDIT_WORD_RE = re.compile(r"\b(?:feat|ft|featuring|prod|with|w)\b")
 
 # Grouping runs on Gemini 4 Hydrogen with low thinking.
 _GROUP_MODEL = "gemini-4-hydrogen"
@@ -738,8 +758,8 @@ def _strip_balanced_feat_brackets(text: str) -> tuple[str, list[str]]:
 def _normalize_feat_credit(parts: list[str]) -> str | None:
     if not parts:
         return None
-    joined = " ".join(parts)
-    cleaned = _WHITESPACE_RE.sub(" ", _PUNCT_RE.sub(" ", joined)).strip().lower()
+    joined = _PUNCT_RE.sub(" ", " ".join(parts)).lower()
+    cleaned = _WHITESPACE_RE.sub(" ", _CREDIT_WORD_RE.sub(" ", joined)).strip()
     return cleaned or None
 
 
@@ -787,6 +807,29 @@ def _matches_any_artist_name(text: str, artist_names: frozenset[str] | set[str],
     return any(_rhs_matches_artist(text, name) for name in artist_names if name)
 
 
+def _strip_stage_tails(text: str) -> tuple[str, bool]:
+    is_event = False
+    text = _GUEST_NOTE_RE.sub("", text)
+    while True:
+        tail = _BROADCAST_STAMP_TAIL_RE.search(text) or _SHOW_HASHTAG_TAIL_RE.search(text)
+        if not tail or tail.start() == 0:
+            break
+        text = text[:tail.start()]
+        is_event = True
+    spans = _find_quoted_song_spans(text)
+    if len(spans) == 1 and _QUOTE_AT_EVENT_RE.match(text[spans[0][1]:]):
+        text = text[:spans[0][1]]
+        is_event = True
+    return text.strip(), is_event
+
+
+def _strip_stage_label(text: str) -> tuple[str, bool]:
+    m = _STAGE_LABEL_QUOTE_RE.match(text)
+    if m and _top_level_matches(text[m.end():], _SPACED_DASH_RE):
+        return text[m.end():], True
+    return text, False
+
+
 def event_song_core(
     title: str, *, artist_names: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[str | None, bool, str | None, str | None]:
@@ -795,7 +838,8 @@ def event_song_core(
         return None, False, None, None
 
     text, is_live_event = _preprocess_title(title)
-    if _SPECIAL_STAGE_RE.search(raw):
+    text, tail_event = _strip_stage_tails(text)
+    if tail_event or _SPECIAL_STAGE_RE.search(raw):
         is_live_event = True
 
     text = text.strip()
@@ -811,6 +855,9 @@ def event_song_core(
         if not m_brkt:
             break
         text = text[m_brkt.end():].strip()
+    text, label_event = _strip_stage_label(text)
+    if label_event:
+        is_live_event = True
 
     text_nb, feats = _strip_balanced_feat_brackets(text)
     text_nb = _WHITESPACE_RE.sub(" ", text_nb).strip()
@@ -1398,7 +1445,7 @@ def _split_at_matches(text: str, matches: list[re.Match]) -> list[str]:
 
 
 def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
-    text = normalize_text(title).strip()
+    text = _strip_stage_label(normalize_text(title).strip())[0]
     text = _TRAILING_HANDLE_RE.sub("", text).strip()
     m_stage_brkt = _LEADING_BRACKET_RE.match(text)
     if m_stage_brkt:
@@ -1763,6 +1810,8 @@ def _local_cluster(
     group_is_event_only: dict = {}
     group_feats: dict = {}
     group_dash_lhs: dict = {}
+    group_qualified: dict = {}
+    base_groups: set = set()
     by_core: dict[tuple, list] = {}
 
     for gk in group_keys:
@@ -1772,10 +1821,14 @@ def _local_cluster(
         feats: set[str] = set()
         dash_lhs_set: set[str] = set()
         seen_cores: set[tuple] = set()
+        qualified = False
         for v in members:
             scope = scope_for_video(v)
             artist_names = artist_names_for_scope(scope)
             core, is_ev, feat, dash_lhs = event_song_core(v["title"], artist_names=artist_names)
+            qualified = qualified or _has_version_qualifier(v["title"])
+            if _is_base_upload(v["title"], is_ev, feat):
+                base_groups.add(gk)
             if not is_ev:
                 all_event = False
             if feat:
@@ -1788,6 +1841,7 @@ def _local_cluster(
         group_is_event_only[gk] = all_event and has_core
         group_feats[gk] = feats
         group_dash_lhs[gk] = dash_lhs_set
+        group_qualified[gk] = qualified
         for scoped_core in seen_cores:
             by_core.setdefault(scoped_core, []).append(gk)
 
@@ -1812,9 +1866,17 @@ def _local_cluster(
         if not event_gks:
             continue
         if studio_gks:
-            if len(studio_gks) == 1 and scoped_core not in existing_studio_cores:
-                target = studio_gks[0]
-                for ev_gk in event_gks:
+            if scoped_core in existing_studio_cores:
+                continue
+            for ev_gk in event_gks:
+                ev_feats = group_feats[ev_gk]
+                if len(studio_gks) > 1 and len(ev_feats) > 1:
+                    continue
+                named = _narrow_same_core_songs(
+                    studio_gks, next(iter(ev_feats), None), group_qualified[ev_gk], group_feats, base_groups,
+                )
+                if len(named) == 1:
+                    target = named[0]
                     if (
                         event_core_compatible(group_feats[ev_gk], group_feats[target])
                         and event_only_dash_compatible([group_dash_lhs[ev_gk], group_dash_lhs[target]])
@@ -2198,6 +2260,43 @@ def _bilingual_script_parts(key: str) -> list[str]:
     return parts
 
 
+_BRACKETED_VER_RE = re.compile(r"[\(\[][^\)\]]*\bver(?:sion)?\b[^\)\]]*[\)\]]", re.IGNORECASE)
+
+
+def _has_version_qualifier(title: str) -> bool:
+    raw = normalize_text(title)
+    return bool(
+        _EXISTING_VARIANT_ONLY_RE.search(raw) or _BRACKETED_VER_RE.search(raw) or _INLINE_VER_RE.search(raw)
+    )
+
+
+def _is_base_upload(title: str, is_event: bool, feat: str | None) -> bool:
+    return not is_event and not feat and not _has_version_qualifier(title)
+
+
+def _narrow_same_core_songs(
+    song_ids, cand_feat: str | None, cand_qualified: bool,
+    feats_by_song: dict, base_songs: set,
+) -> list:
+    """
+    Narrow two or more songs sharing a candidate's core to the one it names.
+    A credited candidate keeps the songs carrying its credit, and a plain
+    candidate keeps the base songs (an upload with no credit and no version
+    qualifier), and among several base songs the single one with no credited
+    upload. A candidate with another qualifier names none of them.
+    """
+    song_ids = list(song_ids)
+    if len(song_ids) < 2:
+        return song_ids
+    if cand_feat:
+        return [sid for sid in song_ids if cand_feat in feats_by_song.get(sid, ())]
+    if cand_qualified:
+        return []
+    base = [sid for sid in song_ids if sid in base_songs]
+    uncredited = [sid for sid in base if not feats_by_song.get(sid)]
+    return uncredited if len(base) > 1 and len(uncredited) == 1 else base
+
+
 def _strip_feat_credits(text: str) -> tuple[str, list[str]]:
     base, feats = _strip_balanced_feat_brackets(text)
     m_inline = _FEAT_INLINE_RE.search(base)
@@ -2217,6 +2316,7 @@ def _match_bare_art_tracks(
 ) -> dict[str, int]:
     """Match bare YouTube Music Art Track titles to existing songs on a non-shared channel."""
     song_has_plain: dict[int, bool] = {}
+    base_sids: set[int] = set()
     exact_to_sids: dict[str, set[int]] = {}
     tokens_to_sids: dict[frozenset[str], set[int]] = {}
     norm_artist_names = {_finalize_title_key(name) for name in artist_names if name} - {""}
@@ -2238,7 +2338,9 @@ def _match_bare_art_tracks(
             keys.add(norm_no_feat)
 
         song_keys: set[str] = set()
-        core, _, _, _ = event_song_core(raw_title, artist_names=artist_names)
+        core, is_ev, feat, _ = event_song_core(raw_title, artist_names=artist_names)
+        if _is_base_upload(raw_title, is_ev, feat):
+            base_sids.add(song_id)
         if core:
             song_keys.add(core)
         else:
@@ -2276,9 +2378,8 @@ def _match_bare_art_tracks(
         def _compatible(sids: set[int]) -> list[int]:
             plain = [sid for sid in sids if song_has_plain.get(sid)]
             if art_feat:
-                return [sid for sid in plain if art_feat in existing_feats.get(sid, set())]
-            no_feat = [sid for sid in plain if not existing_feats.get(sid)]
-            return no_feat if len(no_feat) == 1 else plain
+                plain = [sid for sid in plain if art_feat in existing_feats.get(sid, set())]
+            return _narrow_same_core_songs(plain, art_feat, False, existing_feats, base_sids)
 
         exact_hits = _compatible(exact_to_sids.get(art_norm, set()))
         if len(exact_hits) == 1:
@@ -2378,6 +2479,7 @@ def group_channel_videos(
         existing_feats: dict[int, set[str]] = {}
         existing_dash_lhs: dict[int, set[str]] = {}
         existing_studio_keys_by_sid: dict[int, set] = {}
+        existing_base_sids: set[int] = set()
         existing_by_core: dict[tuple, set[int]] = {}
         existing_by_core_part: dict[tuple, set[int]] = {}
         known_existing = [
@@ -2391,6 +2493,8 @@ def group_channel_videos(
             if not is_ev:
                 mkey = _match_key(v["title"], artist_index) or v["video_id"]
                 existing_studio_keys_by_sid.setdefault(song_id, set()).add(mkey)
+            if _is_base_upload(v["title"], is_ev, feat):
+                existing_base_sids.add(song_id)
             if feat:
                 existing_feats.setdefault(song_id, set()).add(feat)
             if dash_lhs:
@@ -2427,13 +2531,15 @@ def group_channel_videos(
         for v, scope, core, is_ev, feat, dash_lhs in parsed_unresolved:
             matched_sid = None
             if core is not None and scope is not None:
+                qualified = _has_version_qualifier(v["title"])
                 candidates = existing_by_core.get((scope, core))
                 if not candidates and is_ev:
                     part_candidates = existing_by_core_part.get((scope, core))
                     if part_candidates:
-                        part_studio_sids = [
-                            sid for sid in part_candidates if not existing_is_event_only.get(sid, False)
-                        ]
+                        part_studio_sids = _narrow_same_core_songs(
+                            [sid for sid in part_candidates if not existing_is_event_only.get(sid, False)],
+                            feat, qualified, existing_feats, existing_base_sids,
+                        )
                         if len(part_studio_sids) == 1:
                             candidates = {part_studio_sids[0]}
                 if candidates:
@@ -2448,8 +2554,12 @@ def group_channel_videos(
                     v_dash = {dash_lhs} if dash_lhs else set()
                     target = None
                     if is_ev and studio_sids:
-                        if total_studio_count == 1:
-                            target = studio_sids[0]
+                        if not extra_batch_studio:
+                            named = _narrow_same_core_songs(
+                                studio_sids, feat, qualified, existing_feats, existing_base_sids,
+                            )
+                            if len(named) == 1:
+                                target = named[0]
                     elif is_ev:
                         if len(event_sids) == 1 and total_studio_count <= 1:
                             target = event_sids[0]
