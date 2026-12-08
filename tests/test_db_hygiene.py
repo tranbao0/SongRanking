@@ -115,6 +115,47 @@ class CleanDbAnchorsTest(unittest.TestCase):
             unmatched_shared: "show-a",
         })
 
+    def test_attach_only_channels_never_become_anchors(self):
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: show-a\n"
+            "  display_name: Broadcaster A\n"
+            "  shared: true\n"
+            "  require_confirmed_artist: true\n"
+            "  attach_only: true\n",
+            encoding="utf-8",
+        )
+        stage_only = self.add_song("alpha", ("show-a", "NiziU - Jolly Jolly [Music Bank] | KBS WORLD TV"))
+
+        self.assertIn("  Re-anchor 0 song(s) to the channel of their artist.", self.clean())
+        self.assertEqual(self.anchors(self.conn)[stage_only], "alpha")
+
+    def test_songs_owned_by_attach_only_channels_are_removed_and_uploads_rejected(self):
+        (self.path.parent / "kpop_manual.yaml").write_text(
+            "- channel_id: show-a\n"
+            "  display_name: Broadcaster A\n"
+            "  shared: true\n"
+            "  require_confirmed_artist: true\n"
+            "  attach_only: true\n",
+            encoding="utf-8",
+        )
+        owned = self.add_song("show-a", ("show-a", "[DEBUT & PRESENT STAGE] Through the Years"))
+        joined = self.add_song(
+            "show-a",
+            ("show-a", "NiziU - Jolly Jolly [Music Bank]"),
+            ("alpha", "NiziU 'Jolly Jolly' M/V"),
+        )
+        stage_only = self.add_song("alpha", ("show-a", "NiziU - Take a picture [Music Bank]"))
+
+        self.assertIn("  Remove 1 song(s) that only attach-only channels upload.", self.clean())
+        anchors = self.anchors(self.conn)
+        self.assertNotIn(owned, anchors)
+        self.assertIn(joined, anchors)
+        self.assertIn(stage_only, anchors)
+        self.assertEqual(
+            [tuple(r) for r in self.conn.execute("SELECT video_id, reason FROM rejected_videos")],
+            [(f"{owned}-0", "grouping")],
+        )
+
     def test_blocked_grouped_uploads_are_excised_while_manual_videos_survive(self):
         bad_solo = self.add_song(
             "alpha", ("alpha", "[몬채널][B] EP.525 THE X : NEXUS ENCORE MD&poster shooting"),
