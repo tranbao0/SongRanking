@@ -913,7 +913,9 @@ class SingleSongEventStageTest(unittest.TestCase):
             ("[Air Cam4K] Kiiikiii '404(New Era)' (KiiiKiii Sky Cam) @SBS Inkigayo 260201", None),
             ("[AirCam4K] NEXZ 'Beat-Boxer' (NEXZ Sky Cam) @SBS Inkigayo 251102", None),
             ("[항공캠4K] 정국 'Seven (feat. Latto)' (Jung Kook Sky Cam) @SBS Inkigayo 230730", None),
-            ("Stray Kids \"Get Cool\" Dance Practice (Full Cam Ver.)", "Stray Kids"),
+            ("[VVS] VANNER 'PURGE DAY' (FULL CAM) @PEAK TIME CONCERT", "Vanner"),
+            ("TEEN TOP 'Everglow (Stage Performance Full Cam)' @2026 TEEN TOP CONCERT", "Teen Top"),
+            ("WINNER - HOLIDAY IN THE CITY 'I LOVE U' STAGE FULL CAM", "Winner"),
             ("AIMERS 또 한번의 겨울 Special Live Clip (Full Cam Fix ver.)", "Aimers"),
         )
         for title, channel_name in cams:
@@ -931,6 +933,26 @@ class SingleSongEventStageTest(unittest.TestCase):
                     self.assertTrue(mv_filter.is_valid_mv(
                         title, 220, channel_name="Artist", attach_only=attach_only
                     ))
+
+    def test_dance_practice_full_cam_version_stays_in_the_dance_bucket(self):
+        titles = (
+            ("Stray Kids \"Get Cool\" Dance Practice (Full Cam Ver.)", "Stray Kids"),
+            ("Stray Kids \"I am YOU\" Dance Practice (Full Cam Ver.)", "Stray Kids"),
+            ("ARTIST 'Song' Choreography (Full Cam Ver.)", "ARTIST"),
+            ("ARTIST 'Song' Choreography Video (Full Cam ver.)", "ARTIST"),
+        )
+        for title, channel_name in titles:
+            for attach_only in (False, True):
+                with self.subTest(title=title, attach_only=attach_only):
+                    self.assertFalse(mv_filter.is_explicitly_blocked_title(
+                        title, channel_name=channel_name, attach_only=attach_only
+                    ))
+                    self.assertTrue(mv_filter.is_valid_mv(
+                        title, 220, channel_name=channel_name, attach_only=attach_only
+                    ))
+                    kind = mv_filter.video_kind(title, attach_only=attach_only)
+                    self.assertEqual(kind, "dance_practice")
+                    self.assertEqual(mv_filter.view_source_bucket(title, kind), "DANCE")
 
 
 if __name__ == "__main__":
