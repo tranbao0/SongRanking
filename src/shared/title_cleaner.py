@@ -14,6 +14,7 @@ import concurrent.futures
 import functools
 import json
 import re
+import sqlite3
 import unicodedata
 from pathlib import Path
 
@@ -72,9 +73,18 @@ distributor, label, or studio channel name (such as "1theK", "HYBE LABELS", \
 extract the performing artist from the video title so the artist field names \
 the performer.
 - If you cannot determine a clean title, use the original title for the next step.
-- Bilingual format: format every bilingual song title and artist name as \
-"English / Romanized (Hangul)" with a single space before "(". Apply this to \
-both newly romanized Hangul-only names and existing YouTube bilingual pairs. \
+- Bilingual format: format bilingual song titles as \
+"English / Romanized (Hangul)" with a single space before "(" (such as \
+"FIRE (불타오르네)" or "GANGNAM STYLE (강남스타일)"). Apply this to both newly \
+romanized Hangul-only names and existing YouTube bilingual pairs. \
+For artist names that have an official Latin/English name (such as "BTS", \
+"HWASA", "ZICO", "WENDY", "TWICE", or "BLACKPINK"), output only the clean \
+official Latin name without redundant parenthetical Hangul (for example, \
+BTS (방탄소년단) -> BTS, HWASA (화사) -> HWASA, ZICO (지코) -> ZICO, \
+WENDY (웬디) -> WENDY), and use one consistent spelling for every song by \
+the same act. Keep "English / Romanized (Hangul)" for artists whose canonical \
+name is Korean-only or a romanized Korean personal name (such as \
+이소라 -> Lee So-ra (이소라) or 한동근 -> Han Dong Geun (한동근)). \
 When a song name or artist name has letters with no Latin letters, use the \
 official English name or a standard romanization before "(Hangul)". Keep \
 pure-English names (such as "Renegade", "IVE", "Shadows", "Wendy") plain \
@@ -239,6 +249,10 @@ _KNOWN_GROUP_KOREAN_NAMES: dict[str, frozenset[str]] = {
     "saja boys": frozenset({"사자보이즈"}),
 }
 
+_ALL_KNOWN_GROUP_KOREAN_NAMES: frozenset[str] = frozenset().union(
+    *_KNOWN_GROUP_KOREAN_NAMES.values()
+)
+
 # Indexed by Unicode Hangul syllable choseong order: ㄱ ㄲ ㄴ ㄷ ㄸ ㄹ ㅁ ㅂ ㅃ ㅅ ㅆ ㅇ ㅈ ㅉ ㅊ ㅋ ㅌ ㅍ ㅎ.
 _CHOSEONG_LATIN: tuple[frozenset[str], ...] = (
     frozenset({"g", "k"}),
@@ -271,6 +285,16 @@ _SURNAME_LATIN_EXCEPTIONS: dict[str, frozenset[str]] = {
     "나": frozenset({"r"}),
     "황": frozenset({"w"}),
 }
+
+_KOREAN_SURNAMES: frozenset[str] = frozenset(
+    "김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진나지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용예경봉사부가복태목형계피두감음빈동온호범좌승간갈단견당평옹"
+)
+
+_KOREAN_COMPOUND_SURNAMES: frozenset[str] = frozenset({
+    "남궁", "선우", "제갈", "황보", "사공", "서문", "독고", "동방", "어금", "망절",
+})
+
+_PERSONAL_NAME_WORD_RE = re.compile(r"^[A-Za-z]+(?:-[A-Za-z]+)?$")
 
 _UNCLEANED_TITLE_RE = re.compile(
     r"^\s*\[(?:MV|M/V|CHOREOGRAPHY|BANGTAN\s+BOMB|STATION)\]"
@@ -384,6 +408,297 @@ def _has_letters_without_latin(text: str) -> bool:
 
 def _normalize_key(text: str) -> str:
     return re.sub(r"\s+", " ", normalize_text(text).strip()).lower()
+
+
+def _canonical_artist_key(text: str) -> str:
+    folded = unicodedata.normalize("NFD", normalize_text(text).strip())
+    stripped = "".join(ch for ch in folded if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[\s\-]+", "", stripped).lower()
+
+
+def _extract_alias_hangul(latin_key: str, raw_term: object) -> str | None:
+    if not isinstance(raw_term, str):
+        return None
+    term = _normalize_paren_spacing(raw_term)
+    if not term or not _has_hangul(term):
+        return None
+    if not _has_latin(term):
+        if "(" in term or ")" in term:
+            return None
+        return re.sub(r"\s+", "", term)
+    split = _split_trailing_paren(term)
+    if split:
+        outer, inner, _ = split
+        if (
+            _has_latin(outer)
+            and not _has_hangul(outer)
+            and _has_hangul(inner)
+            and not _has_latin(inner)
+            and "(" not in inner
+            and ")" not in inner
+            and _canonical_artist_key(outer) == latin_key
+        ):
+            return re.sub(r"\s+", "", inner)
+        if (
+            _has_hangul(outer)
+            and not _has_latin(outer)
+            and _has_latin(inner)
+            and not _has_hangul(inner)
+            and "(" not in outer
+            and ")" not in outer
+            and _canonical_artist_key(inner) == latin_key
+        ):
+            return re.sub(r"\s+", "", outer)
+        return None
+    if "(" in term or ")" in term:
+        return None
+    latin_tokens: list[str] = []
+    hangul_tokens: list[str] = []
+    for tok in term.split():
+        has_l = _has_latin(tok)
+        has_h = _has_hangul(tok)
+        if has_l and not has_h:
+            latin_tokens.append(tok)
+        elif has_h and not has_l:
+            hangul_tokens.append(tok)
+        else:
+            return None
+    if latin_tokens and hangul_tokens and _canonical_artist_key(" ".join(latin_tokens)) == latin_key:
+        return "".join(hangul_tokens)
+    return None
+
+
+@functools.cache
+def _load_canonical_latin_artists(
+    channels_dir: Path,
+    db_path: Path,
+    db_sig: tuple[int, int] | None,
+) -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+    artists = {_canonical_artist_key(name) for name in _KNOWN_GROUP_KOREAN_NAMES}
+    alias_hangul_pairs: set[tuple[str, str]] = set()
+
+    def _add_latin(raw_name: object) -> str | None:
+        if not isinstance(raw_name, str):
+            return None
+        name = normalize_text(raw_name).strip()
+        if name and _has_latin(name) and not _has_hangul(name):
+            key = _canonical_artist_key(name)
+            artists.add(key)
+            return key
+        return None
+
+    try:
+        manual_paths = sorted(channels_dir.glob("*_manual.yaml"))
+    except OSError:
+        manual_paths = []
+    for path in manual_paths:
+        try:
+            entries = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and not entry.get("shared"):
+                    _add_latin(entry.get("display_name"))
+
+    try:
+        alias_paths = sorted(channels_dir.glob("*_aliases.yaml"))
+    except OSError:
+        alias_paths = []
+    for path in alias_paths:
+        try:
+            entries = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                artist_key = _add_latin(entry.get("artist"))
+                for alias in entry.get("aliases") or ():
+                    if isinstance(alias, str):
+                        _add_latin(alias)
+                        if artist_key:
+                            hangul = _extract_alias_hangul(artist_key, alias)
+                            if hangul:
+                                alias_hangul_pairs.add((artist_key, hangul))
+                    elif isinstance(alias, dict):
+                        alias_key = _add_latin(alias.get("name"))
+                        raw_match = alias.get("match")
+                        if alias_key and isinstance(raw_match, list):
+                            for term in raw_match:
+                                hangul = _extract_alias_hangul(alias_key, term)
+                                if hangul:
+                                    alias_hangul_pairs.add((alias_key, hangul))
+
+    try:
+        act_type_paths = sorted(channels_dir.glob("*_act_types.yaml"))
+    except OSError:
+        act_type_paths = []
+    for path in act_type_paths:
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("acts"), dict):
+            for act_name in data["acts"]:
+                _add_latin(act_name)
+
+    if db_sig is not None:
+        conn = None
+        try:
+            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+            rows = conn.execute(
+                "SELECT display_name FROM channels WHERE is_shared = 0 AND source IN ('wikidata', 'manual')"
+            ).fetchall()
+            for (display_name,) in rows:
+                _add_latin(display_name)
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    return frozenset(artists), frozenset(alias_hangul_pairs)
+
+
+def _canonical_latin_artists() -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+    channels_dir = Path(config.CHANNELS_DIR)
+    db_path = Path(config.LOCAL_WORKING_DB_PATH)
+    try:
+        stat = db_path.stat()
+        db_sig: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        db_sig = None
+    return _load_canonical_latin_artists(channels_dir, db_path, db_sig)
+
+
+def _split_x_collab_parts(text: str) -> tuple[list[str], list[str]]:
+    parts: list[str] = []
+    connectors: list[str] = []
+    depth = 0
+    part_start = 0
+    for match in re.finditer(r"\S+", text):
+        tok = match.group(0)
+        if depth == 0 and tok.lower() == "x":
+            left = text[part_start:match.start()].strip()
+            right = text[match.end():].strip()
+            if left and right and not (
+                left.lower().endswith("tomorrow") and right.lower().startswith("together")
+            ):
+                parts.append(left)
+                connectors.append(tok)
+                part_start = match.end()
+                continue
+        for ch in tok:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]" and depth > 0:
+                depth -= 1
+    tail = text[part_start:].strip()
+    if tail:
+        parts.append(tail)
+    if not parts:
+        return [text], []
+    return parts, connectors
+
+
+def _matches_two_syllable_word(word: str, first: str, second: str) -> bool:
+    if "-" in word:
+        left, _, right = word.partition("-")
+        return (
+            bool(left)
+            and bool(right)
+            and left[0].lower() in _syllable_latin_initials(first)
+            and right[0].lower() in _syllable_latin_initials(second)
+        )
+    lowered = word.lower()
+    return (
+        len(lowered) >= 2
+        and lowered[0] in _syllable_latin_initials(first)
+        and any(ch in _syllable_latin_initials(second) for ch in lowered[1:])
+    )
+
+
+def _matches_romanized_given_name(words: list[str], syllables: list[str]) -> bool:
+    if len(syllables) == 1:
+        return (
+            len(words) == 1
+            and "-" not in words[0]
+            and words[0][0].lower() in _syllable_latin_initials(syllables[0])
+        )
+    if len(syllables) == 2:
+        if len(words) == 2:
+            return (
+                "-" not in words[0]
+                and "-" not in words[1]
+                and words[0][0].lower() in _syllable_latin_initials(syllables[0])
+                and words[1][0].lower() in _syllable_latin_initials(syllables[1])
+            )
+        if len(words) == 1:
+            return _matches_two_syllable_word(words[0], syllables[0], syllables[1])
+    return False
+
+
+def _is_romanized_korean_personal_name(outer: str, inner: str) -> bool:
+    # Keep Romanized (Hangul) for surname-plus-given-name romanizations regardless of registry rows.
+    inner_compact = re.sub(r"\s+", "", inner.strip())
+    if not inner_compact or not all(0xAC00 <= ord(ch) <= 0xD7A3 for ch in inner_compact):
+        return False
+    syllables = list(inner_compact)
+    if not (2 <= len(syllables) <= 4):
+        return False
+    words = outer.strip().split()
+    if not (2 <= len(words) <= 3) or not all(_PERSONAL_NAME_WORD_RE.match(w) for w in words):
+        return False
+
+    splits: list[tuple[list[str], list[str]]] = []
+    if len(syllables) in (2, 3) and syllables[0] in _KOREAN_SURNAMES:
+        splits.append((syllables[:1], syllables[1:]))
+    if len(syllables) in (3, 4) and "".join(syllables[:2]) in _KOREAN_COMPOUND_SURNAMES:
+        splits.append((syllables[:2], syllables[2:]))
+
+    for surname_syls, given_syls in splits:
+        def _matches_surname(word: str) -> bool:
+            if len(surname_syls) == 1:
+                return "-" not in word and word[0].lower() in _syllable_latin_initials(surname_syls[0])
+            return _matches_two_syllable_word(word, surname_syls[0], surname_syls[1])
+
+        if _matches_surname(words[0]) and _matches_romanized_given_name(words[1:], given_syls):
+            return True
+        if _matches_surname(words[-1]) and _matches_romanized_given_name(words[:-1], given_syls):
+            return True
+    return False
+
+
+def _strip_redundant_artist_hangul(
+    core: str,
+    canonical_artists: frozenset[str],
+    alias_hangul_pairs: frozenset[tuple[str, str]] = frozenset(),
+) -> str:
+    split = _split_trailing_paren(core)
+    if not split:
+        return core
+    outer, inner, _ = split
+    if not (_has_latin(outer) and not _has_hangul(outer) and _has_hangul(inner) and not _has_latin(inner)):
+        return core
+    outer_compact = _canonical_artist_key(outer)
+    if outer_compact not in canonical_artists:
+        return core
+    inner_compact = re.sub(r"\s+", "", inner.strip())
+    known_korean = _KNOWN_GROUP_KOREAN_NAMES.get(_normalize_key(outer))
+    if known_korean and inner_compact in known_korean:
+        return outer
+    if "(" in inner or ")" in inner:
+        return core
+    # Curated alias pairings identify official Latin stage names before the personal-name check.
+    if (outer_compact, inner_compact) in alias_hangul_pairs:
+        return outer
+    if inner_compact in _ALL_KNOWN_GROUP_KOREAN_NAMES and not _hangul_matches_latin_artist(inner, outer):
+        return core
+    if _is_romanized_korean_personal_name(outer, inner):
+        return core
+    return outer
 
 
 def _normalize_paren_spacing(text: str) -> str:
@@ -765,6 +1080,19 @@ def _format_single_segment(text: str, *, is_title: bool) -> str:
                     formatted = _format_artist_pair(left, right)
                     if formatted is not None:
                         core = formatted
+    if not is_title:
+        canonical_artists, alias_hangul_pairs = _canonical_latin_artists()
+        stripped = _strip_redundant_artist_hangul(core, canonical_artists, alias_hangul_pairs)
+        if stripped != core:
+            core = stripped
+        else:
+            x_parts, x_connectors = _split_x_collab_parts(core)
+            if x_connectors:
+                stripped_parts = [
+                    _strip_redundant_artist_hangul(part, canonical_artists, alias_hangul_pairs)
+                    for part in x_parts
+                ]
+                core = _join_artist_credits(stripped_parts, x_connectors)
     return f"{core} {' '.join(tags)}" if tags else core
 
 
@@ -827,6 +1155,111 @@ def format_bilingual_name(text: str, *, is_title: bool = True) -> str:
             formatted_segments.append(_join_artist_credits(formatted_parts, connectors))
         return ", ".join(formatted_segments)
     return _format_single_segment(cleaned, is_title=True)
+
+
+def _artist_core_identity(core: str) -> tuple[str | None, bool]:
+    if _has_latin(core) and not _has_hangul(core):
+        return _canonical_artist_key(core), True
+    split = _split_trailing_paren(core)
+    if not split:
+        return None, False
+    outer, inner, _ = split
+    if not (_has_latin(outer) and not _has_hangul(outer) and _has_hangul(inner) and not _has_latin(inner)):
+        return None, False
+    if "(" in inner or ")" in inner:
+        return None, False
+    inner_compact = re.sub(r"\s+", "", inner.strip())
+    if inner_compact in _ALL_KNOWN_GROUP_KOREAN_NAMES and not _hangul_matches_latin_artist(inner, outer):
+        return None, False
+    return _canonical_artist_key(outer), False
+
+
+def _transform_artist_cores(artist: str, transform) -> str:
+    segments = _split_top_level_commas(artist)
+    if not segments:
+        return artist
+    out_segments: list[str] = []
+    for segment in segments:
+        parts, connectors = _split_top_level_artist_credits(segment)
+        out_parts: list[str] = []
+        for part in parts:
+            core, tags = _peel_group_tags(part)
+            x_parts, x_connectors = _split_x_collab_parts(core)
+            if x_connectors:
+                new_x_parts = []
+                for x_part in x_parts:
+                    x_core, x_tags = _peel_group_tags(x_part)
+                    x_core = transform(x_core)
+                    new_x_parts.append(f"{x_core} {' '.join(x_tags)}" if x_tags else x_core)
+                new_core = _join_artist_credits(new_x_parts, x_connectors)
+            else:
+                new_core = transform(core)
+            out_parts.append(f"{new_core} {' '.join(tags)}" if tags else new_core)
+        out_segments.append(_join_artist_credits(out_parts, connectors))
+    return ", ".join(out_segments)
+
+
+def normalize_chart_artists(songs: list[dict], *, only_cleaned: bool = False) -> list[dict]:
+    """
+    Normalize artist display names deterministically across a chart and unify
+    conflicting spellings of the same act to one canonical spelling.
+    """
+    eligible: list[tuple[int, dict]] = []
+    for idx, song in enumerate(songs):
+        artist = song.get("artist")
+        if not isinstance(artist, str) or not artist.strip():
+            continue
+        if only_cleaned and song.get("title_cleaned") != "true":
+            continue
+        if has_uncleaned_metadata(song.get("title", ""), artist):
+            continue
+        song["artist"] = format_bilingual_name(artist, is_title=False)
+        eligible.append((idx, song))
+
+    # Track per-act spelling statistics so conflicting variants unify deterministically.
+    stats: dict[str, dict[str, list]] = {}
+    for order_idx, (_, song) in enumerate(eligible):
+        raw_rank = str(song.get("rank") or "").strip()
+        rank_val = int(raw_rank) if raw_rank.isdigit() else 10**9
+
+        def _record(core: str) -> str:
+            act_key, is_plain = _artist_core_identity(core)
+            if act_key:
+                variants = stats.setdefault(act_key, {})
+                entry = variants.get(core)
+                if entry is None:
+                    variants[core] = [is_plain, 1, rank_val, order_idx]
+                else:
+                    entry[1] += 1
+                    if rank_val < entry[2]:
+                        entry[2] = rank_val
+            return core
+
+        _transform_artist_cores(song["artist"], _record)
+
+    canonical_by_key: dict[str, str] = {}
+    for act_key, variants in stats.items():
+        if len(variants) <= 1:
+            continue
+        canonical_by_key[act_key] = max(
+            variants,
+            key=lambda name: (
+                variants[name][0],
+                variants[name][1],
+                -variants[name][2],
+                -variants[name][3],
+            ),
+        )
+
+    if canonical_by_key:
+        def _replace(core: str) -> str:
+            act_key, _ = _artist_core_identity(core)
+            return canonical_by_key.get(act_key, core) if act_key else core
+
+        for _, song in eligible:
+            song["artist"] = _transform_artist_cores(song["artist"], _replace)
+
+    return songs
 
 
 def needs_latin_name(text: str, *, is_title: bool = True) -> bool:

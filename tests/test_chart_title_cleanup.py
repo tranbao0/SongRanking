@@ -313,7 +313,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 self.assertEqual(
                     rows,
                     [
-                        ("Blood Sweat & Tears (피 땀 눈물)", "BTS (방탄소년단)", "true"),
+                        ("Blood Sweat & Tears (피 땀 눈물)", "BTS", "true"),
                         ("Soda Pop", "Saja Boys", "true"),
                         ("Golden", "HUNTR/X", "true"),
                     ],
@@ -495,7 +495,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
             rows,
             [
                 ("White Snow (흰눈) (2027)", "Lee So-ra (이소라)", "true"),
-                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS (방탄소년단)", "true"),
+                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS", "true"),
             ],
         )
 
@@ -513,7 +513,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
             rows,
             [
                 ("White Snow (흰눈) [2027]", "Lee So-ra (이소라)", "true"),
-                ("White Snow (흰눈) (2027)", "BTS (방탄소년단)", "true"),
+                ("White Snow (흰눈) (2027)", "BTS", "true"),
             ],
         )
 
@@ -565,7 +565,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.assertEqual(
             rows,
             [
-                ("Neol (널)", "BTS (방탄소년단)", "true"),
+                ("Neol (널)", "BTS", "true"),
                 ("Shadows", "WENDY", "true"),
             ],
         )
@@ -617,8 +617,8 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 ("널 (Neol)", "이소라 (Lee So-ra)"),
                 ("피 땀 눈물 (Blood Sweat & Tears) Official MV", "HYBE LABELS"),
                 ("White Snow (흰눈) (2027)", "Lee So-ra (이소라)"),
-                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS (방탄소년단)"),
+                ("Boy With Luv (작은 것들을 위한 시) (feat. Halsey)", "BTS"),
                 ("White Snow (흰눈) [2027]", "Lee So-ra (이소라)"),
-                ("White Snow (흰눈) (2027)", "BTS (방탄소년단)"),
+                ("White Snow (흰눈) (2027)", "BTS"),
             ],
         )

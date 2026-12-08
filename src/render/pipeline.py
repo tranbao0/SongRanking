@@ -21,7 +21,11 @@ from render.chart_state import (
 )
 from shared import config, shutdown
 from shared.cache_cleanup import is_render_intermediate_name
-from shared.title_cleaner import format_bilingual_name, has_uncleaned_metadata
+from shared.title_cleaner import (
+    format_bilingual_name,
+    has_uncleaned_metadata,
+    normalize_chart_artists,
+)
 
 _DEFAULT_START = "00:01:00"
 _DEFAULT_END   = "00:01:15"
@@ -212,6 +216,7 @@ def _load_offline(csv_path, limit, label, active_only=False):
         ):
             song["title"] = format_bilingual_name(song.get("title", ""), is_title=True)
             song["artist"] = format_bilingual_name(song.get("artist", ""), is_title=False)
+    normalize_chart_artists(songs, only_cleaned=True)
     if active_only:
         songs = [s for s in songs if (s.get("rank") or "").strip()]
         songs.sort(key=lambda s: int(s["rank"]))
@@ -602,8 +607,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 if pending_cleanup:
                     print(f"Cleaning up titles via Gemini for {len(pending_cleanup)} song(s)...")
                     clean_titles_fn(pending_cleanup)
+                    normalize_chart_artists(songs, only_cleaned=True)
                     _save_pending_titles(csv_path, pending_titles, songs)
                 else:
+                    normalize_chart_artists(songs, only_cleaned=True)
                     print("Reusing cleaned titles for all songs on this chart.\n")
         raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
         if raw_title_count:
@@ -630,12 +637,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             if extra:
                 print(f"  Merging {len(extra)} existing CSV song(s) into ranking.\n")
                 songs = songs + extra
+        normalize_chart_artists(songs, only_cleaned=True)
     else:
         csv_path = csv_file or DATA_FILE
         if offline:
             songs = _load_offline(csv_path, limit, "songs")
         else:
             songs = load_songs(csv_path)
+            normalize_chart_artists(songs, only_cleaned=True)
             if limit:
                 songs.sort(key=lambda s: int(s.get("rank") or 9999))
                 songs = songs[:limit]
