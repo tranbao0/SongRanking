@@ -303,6 +303,23 @@ _STUDIO_RELEASE_RE = re.compile(
     r"\b(?:official\s+(?:m\s*/\s*v|mv|music\s+video|audio|visualizer)|visualizer)\b",
     re.IGNORECASE,
 )
+# Broadcast residue around a stage's song slot. Applied only when reading a
+# stage's song core, so tier-1 match keys keep their full text.
+_STAGE_LABEL_QUOTE_RE = re.compile(
+    r"^['‘’\"“”]\s*(?:최초\s*공개|단독\s*공개|comeback|(?:hot\s+)?(?:solo\s+|unit\s+)?debut|"
+    r"special\s+stage|1위|world\s+premiere)(?:\s*/\s*4k)?\s*['‘’\"“”]\s+",
+    re.IGNORECASE,
+)
+_SHOW_HASHTAG_TAIL_RE = re.compile(
+    r"\s+#(?:엠카운트다운|m_?countdown|인기가요|inkigayo|뮤직뱅크|music_?bank|음악중심|music_?core|"
+    r"더시즌즈|the_?seasons)(?:\s+ep\.?\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+_BROADCAST_STAMP_TAIL_RE = re.compile(
+    r"(?:\s*,\s*|\s+)(?:kbs\s*2?|sbs|mbc|mnet|jtbc)\s*\d{6}(?:\s*방송)?\s*$", re.IGNORECASE,
+)
+_GUEST_NOTE_RE = re.compile(r"\s*[\(\[]\s*(?:special\s+)?(?:guest|게스트)\b[^\)\]]*[\)\]]", re.IGNORECASE)
+_QUOTE_AT_EVENT_RE = re.compile(r"^\s+at\s+(?=[^\s|#])", re.IGNORECASE)
 _FEAT_OPEN_RE = re.compile(r"^(?:(?:feat\.?|ft\.?|featuring|with|prod\.?)\b|w/)", re.IGNORECASE)
 _FEAT_INLINE_RE = re.compile(r"\s+(?:\b(?:feat\.?|ft\.?|featuring)\b|w/)\s*(.*)$", re.IGNORECASE)
 
@@ -787,6 +804,29 @@ def _matches_any_artist_name(text: str, artist_names: frozenset[str] | set[str],
     return any(_rhs_matches_artist(text, name) for name in artist_names if name)
 
 
+def _strip_stage_tails(text: str) -> tuple[str, bool]:
+    is_event = False
+    text = _GUEST_NOTE_RE.sub("", text)
+    while True:
+        tail = _BROADCAST_STAMP_TAIL_RE.search(text) or _SHOW_HASHTAG_TAIL_RE.search(text)
+        if not tail or tail.start() == 0:
+            break
+        text = text[:tail.start()]
+        is_event = True
+    spans = _find_quoted_song_spans(text)
+    if len(spans) == 1 and _QUOTE_AT_EVENT_RE.match(text[spans[0][1]:]):
+        text = text[:spans[0][1]]
+        is_event = True
+    return text.strip(), is_event
+
+
+def _strip_stage_label(text: str) -> tuple[str, bool]:
+    m = _STAGE_LABEL_QUOTE_RE.match(text)
+    if m and _top_level_matches(text[m.end():], _SPACED_DASH_RE):
+        return text[m.end():], True
+    return text, False
+
+
 def event_song_core(
     title: str, *, artist_names: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[str | None, bool, str | None, str | None]:
@@ -795,7 +835,8 @@ def event_song_core(
         return None, False, None, None
 
     text, is_live_event = _preprocess_title(title)
-    if _SPECIAL_STAGE_RE.search(raw):
+    text, tail_event = _strip_stage_tails(text)
+    if tail_event or _SPECIAL_STAGE_RE.search(raw):
         is_live_event = True
 
     text = text.strip()
@@ -811,6 +852,9 @@ def event_song_core(
         if not m_brkt:
             break
         text = text[m_brkt.end():].strip()
+    text, label_event = _strip_stage_label(text)
+    if label_event:
+        is_live_event = True
 
     text_nb, feats = _strip_balanced_feat_brackets(text)
     text_nb = _WHITESPACE_RE.sub(" ", text_nb).strip()
