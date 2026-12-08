@@ -900,6 +900,38 @@ class SingleSongEventStageTest(unittest.TestCase):
         self.assertTrue(mv_filter.is_valid_mv(broadcast_stage, 220, attach_only=True))
         self.assertTrue(mv_filter.is_attach_only_stage(broadcast_stage, attach_only=True))
 
+    def test_alternate_camera_angles_are_blocked_on_every_channel(self):
+        cams = (
+            ("[HomeTheaterFullCam4K] Billlie 'ZAP' @SBSKPOPCON Billlie COMEBACK SHOWCASE 260506", None),
+            ("[In-Room 1st Row FullCam 4K] &TEAM 'Love Jang' @UNVEIL &TEAM COMEBACK SHOWCASE 260908", None),
+            ("[Front Row at Home Full Cam 4K] EPEX 'ECHO' @SBSKPOPCON EPEX COMEBACK SHOWCASE 260609", None),
+            ("[#음중풀캠8K] NAYEON (나연) – ABCD 풀캠 | 쇼! 음악중심 | MBC240615방송", None),
+            ("[초고화질 8K] 아일릿 'Magnetic' (ILLIT FullCam)│@SBS Inkigayo 240331", None),
+            ("[Full Cam] TXT(투모로우바이투게더) - Good Boy Gone Bad (4K) | @TXT COMEBACKSHOW : Thursday's Child", None),
+            ("[SkyCam4K] ITZY 'TUNNEL VISION' (ITZY Sky Cam) @SBS Inkigayo 251116", None),
+            ("[4K Sky Cam] CORTIS 'What You Want' @SBS Inkigayo 250824", None),
+            ("[Air Cam4K] Kiiikiii '404(New Era)' (KiiiKiii Sky Cam) @SBS Inkigayo 260201", None),
+            ("[AirCam4K] NEXZ 'Beat-Boxer' (NEXZ Sky Cam) @SBS Inkigayo 251102", None),
+            ("[항공캠4K] 정국 'Seven (feat. Latto)' (Jung Kook Sky Cam) @SBS Inkigayo 230730", None),
+            ("Stray Kids \"Get Cool\" Dance Practice (Full Cam Ver.)", "Stray Kids"),
+            ("AIMERS 또 한번의 겨울 Special Live Clip (Full Cam Fix ver.)", "Aimers"),
+        )
+        for title, channel_name in cams:
+            for attach_only in (False, True):
+                with self.subTest(title=title, attach_only=attach_only):
+                    self.assertTrue(mv_filter.is_explicitly_blocked_title(
+                        title, channel_name=channel_name, attach_only=attach_only
+                    ))
+                    self.assertFalse(mv_filter.is_valid_mv(
+                        title, 220, channel_name=channel_name, attach_only=attach_only
+                    ))
+        for title in ("Artist 'Full Camera Roll' Official MV", "Artist 'Fair Camp' Official MV"):
+            for attach_only in (False, True):
+                with self.subTest(title=title, attach_only=attach_only):
+                    self.assertTrue(mv_filter.is_valid_mv(
+                        title, 220, channel_name="Artist", attach_only=attach_only
+                    ))
+
 
 if __name__ == "__main__":
     unittest.main()

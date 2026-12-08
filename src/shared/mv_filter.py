@@ -93,6 +93,8 @@ _NON_SONG_PROMO_RE = re.compile(
     r"\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
     r"|(?=\s*(?:$|[|/),!?.#:~\-+]|[^\x00-\x7f])))"
     r"|\bfan\s*cam\b|\bfollow\s*cam\b|직캠|셀캠"
+    # Single-camera angle cuts; "HomeTheaterFullCam4K" has no word boundaries.
+    r"|full\s*cam(?![a-z])|(?<![a-z])(?:sky|air)\s*cam(?![a-z])|풀\s*캠|항공\s*캠|스카이\s*캠|에어\s*캠"
     r"|\b(?:\d+(?:st|nd|rd|th)\s+(?:win|place|award)|win\s*&|won\s+(?:the\s+1st|on|at)|place\s+pledge)\b"
     r"|\bwon\s+@"
     r"|\bday[\s-]*log\b|\bshooting\s+(?:day|log|diary|vlog|clip|film|video)\b"
