@@ -119,6 +119,29 @@ _NON_SONG_PROMO_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_ATTACH_ONLY_BLOCK_RE = re.compile(
+    r"(?:"
+    r"인터뷰|메들리|모아\s*듣기"
+    r"|(?:music\s*bank|music\s*core)[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
+    r")",
+    re.IGNORECASE,
+)
+_ATTACH_ONLY_PROMO_RE = re.compile(
+    r"(?:"
+    r"[\(\[][^\)\]]*\bbehind\b[^\)\]]*[\)\]]|\bbehind\b(?=\s*[\)\]])"
+    r"|\bface\s*cam\b|\bunfiltered\s+cam\b|\beye\s*contact\b"
+    r"|페이스캠|안방1열|아이컨택|앵콜캠|포커스캠|원캠|멤버캠|직찍|\(\s*[가-힣]{2,4}\s+cam\s*\)"
+    r"|\bmr\s*removed\b|mr\s*제거|mr은\s*거들뿐|\bvocals?\s+only\s+live\b"
+    r"|\bkilling\s+(?:voice|verse)\b|킬링\s*보이스|킬링\s*벌스"
+    r"|\b100[\s-]*seconds?\s+listen\b|100초로\s*보는|\ball\s+moments\b"
+    r"|\bmafia\s+dance\b|마피아\s*댄스|\bdance\s+trap\s+battle\b|함정판\s*댄스"
+    r"|\bmasked\s+singer\b|복면가왕|불후의\s*명곡"
+    r"|\bv[\s-]?log\b|브이로그|일기"
+    r"|\bchat\s+(?:event|room)\b|\blive\s+chat\b|\bsecret\s+chat\b|채팅\s*(?:이벤트|방)"
+    r"|\bletter\s+to\b|\b(?:fan|video|handwritten|voice)\s+letter\b|손편지|영상\s*편지"
+    r")",
+    re.IGNORECASE,
+)
 _DANCE_BREAK_PRACTICE_RE = re.compile(r"\bdance\s+break\s+practice\b", re.IGNORECASE)
 _FOCUS_ENCLOSED_RE = re.compile(
     r"[\(\[]\s*([^\)\]]*?)\bfocus\.?(?:\s+(?:cam|ver\.?|version))?\s*[\)\]]",
@@ -150,6 +173,7 @@ _CHANT_CHOREOGRAPHY = re.compile(
     re.IGNORECASE,
 )
 _PIPE_SEPARATOR_RE = re.compile(r"[ㅣ｜]")
+_ATTACH_ONLY_PIPE_SEPARATOR_RE = re.compile(r"[ㅣ｜│]")
 _BTS_BEHIND_RE = re.compile(r"\(\s*bts\s*:", re.IGNORECASE)
 _EPISODE_NUMBER_RE = re.compile(r"\bep(?:\.\s*|\s+)\d+\b", re.IGNORECASE)
 _EXPLICIT_MV_RE = re.compile(
@@ -161,7 +185,12 @@ _ORIGINAL_SONG_ATTRIBUTION_RE = re.compile(
     r"(?:\boriginal(?:\s+song)?\s+by\b|원곡\s*:?\s*)\s*([^()\[\]|]+)",
     re.IGNORECASE,
 )
+_ATTACH_ONLY_ORIGINAL_SONG_ATTRIBUTION_RE = re.compile(
+    r"(?:\boriginal(?:\s+song)?\s+by\b\s*,?|원곡\s*:?\s*)\s*([^()\[\]|]+)",
+    re.IGNORECASE,
+)
 _INLINE_ATTRIBUTION_RE = re.compile(r"(?:\boriginal(?:\s+song)?\s+by\b|원곡)", re.IGNORECASE)
+_ATTACH_ONLY_INLINE_ATTRIBUTION_RE = re.compile(r"(?:\boriginal(?:\s+song)?\s+by\b\s*,?|원곡)", re.IGNORECASE)
 _NAME_KEY_RE = re.compile(r"[\W_]+")
 _MIRRORED_COVER_CONTEST = re.compile(r"\[mirrored\].*cover\s+contest", re.IGNORECASE)
 _COVER_MARKERS = re.compile(
@@ -178,13 +207,26 @@ _COVER_MARKERS = re.compile(
     r")",
     re.IGNORECASE,
 )
+_ATTACH_ONLY_COVER_MARKERS = re.compile(
+    r"(?:"
+    r"\boriginal(?:\s+song)?\s+by\b\s*,"
+    r"|(?:^|[\(\)\[\]\|])\s*covers(?:\s+(?:stage|dance|performance|video|clip|mv|m/v))?(?=\s*[\)\]\|.:+\(@]|$|\s+(?:practice|video|clip|ver\.?|version)\b)"
+    r"|\bcovers(?=\s*[\)\]\|.:]|$)"
+    r"|(?:^|[\s\(\[\|])커버(?=\s*[\(\)\[\]\|.:]|$|영상|무대|댄스|보컬)"
+    r")",
+    re.IGNORECASE,
+)
 _INTRO_PLUS_MEDLEY = re.compile(r"\bintro\s*\+\s*\S", re.IGNORECASE)
+_ATTACH_ONLY_INTRO_PLUS_MEDLEY = re.compile(r"\bintro\.?\s*\+\s*\S", re.IGNORECASE)
 _QUOTED_PAIR_MEDLEY = re.compile(
     rf"(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})\s*(?:\+|&)\s*(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED})"
 )
 _PAREN_RE = re.compile(r"\([^)]*\)")
 _PLUS_ATTACHED_BRACKET_RE = re.compile(r"\+[\(\[][^\)\]]*[\)\]]")
 _SPACED_PLUS_RE = re.compile(r"\S\s+\+\s+\S")
+_UNSPACED_MEDLEY_PLUS_RE = re.compile(
+    r"(?:[A-Za-z가-힣]{3,}[^\s+]*\+[A-Za-z가-힣]{2,}|[A-Za-z가-힣]{2,}\+[A-Za-z가-힣]{3,}|\)\+[A-Za-z가-힣]{2,})"
+)
 _NO1_PLUS_RE = re.compile(r"\+\s*no\.?\s*1\s+of\s+the\s+week\b", re.IGNORECASE)
 _MEDLEY_TAIL_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*|\s+@")
 _LATIN_TITLE_PART_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9\s\-'.!&]*")
@@ -273,6 +315,51 @@ MAX_DURATION = 720
 # like "01. REBEL HEART". Roughly half of short unmarked titles are of
 # that kind. Widen this pattern to accept more of those.
 _LIVE_FORMAT_PATTERN = r"\blive\s+(?:ver\b\.?|version\b|session\b|video\b)"
+_THIRD_PARTY_PERF_RE = re.compile(
+    r"(?:"
+    r"(?:\[\s*be\s+original\s*\]|\|\s*be\s+original\b)"
+    r"|\bstudio\s+choom\s+original\b"
+    r"|\bmove\s+to\s+performance\b"
+    r"|\bmove\s+rec(?:\.(?!\w)|\b)"
+    r"|(?:\[\s*be\s+basic\s*\]|\|\s*be\s+basic\b)"
+    r"|(?:\[\s*(?:suit\s+dance|수트\s*댄스)\s*\]|\|\s*(?:suit\s+dance|수트\s*댄스)\b)"
+    r"|\b1thekillpo\b|원더킬포"
+    r"|\bgap\s+crush\b|내돌의\s*온도차"
+    r"|(?:\[\s*on\s+the\s+spot\s*\]|\|\s*on\s+the\s+spot\b)"
+    r"|\bdance\s+society\b"
+    r"|(?:\[\s*(?:relay\s+dance|릴레이\s*댄스)\s*\]|\|\s*(?:relay\s+dance|릴레이\s*댄스)\b)"
+    r"|\bperformance\s*37\b"
+    r")",
+    re.IGNORECASE,
+)
+_THIRD_PARTY_LIVE_PATTERN = (
+    r"\bband\s+live\b"
+    r"|(?:\[\s*it'?s\s+(?:k-?pop\s+)?live[^\]]*\]|\|\s*it'?s\s+(?:k-?pop\s+)?live\b)"
+    r"|\bdingo\s+live\b|딩고\s*라이브"
+    r"|\bsero\s+live\b|세로\s*라이브"
+    r"|(?:\[\s*o['’]?clock\s*\]|\|\s*o['’]?clock\b)|오클락\s*\)\s*\|\s*(?:딩고\s*뮤직|dingo\s+music)"
+    r"|\bmoving\s+voices\b|무빙\s*보이스"
+    r"|(?:\[\s*texted\s*\]|\|\s*texted\b)"
+    r"|\bdancear\b|댄스이어"
+)
+_THIRD_PARTY_LIVE_RE = re.compile(rf"(?:{_THIRD_PARTY_LIVE_PATTERN})", re.IGNORECASE)
+_SPECIAL_CLIP_RE = re.compile(r"(?:\bspecial\s+clip\b|스페셜\s*클립)", re.IGNORECASE)
+_LIVE_STAGE_MARKER_RE = re.compile(
+    r"(?:"
+    r"[\(\[]\s*live(?:\s+(?:ver\.?|version|clip|stage|session|performance|video))?\s*[\)\]]"
+    r"|(?:^|\|)\s*live\s*(?:\||$)"
+    r"|\blive\s+(?:ver\.?|version|clip|stage|session|performance|video)\b"
+    r"|\b(?:band|acoustic|studio|vocal)\s+live\b"
+    r"|라이브(?=\s*(?:$|[|(\[)\]🎤🎵🎶]|ver|버전|클립|무대|영상|퍼포먼스|세션))"
+    r")",
+    re.IGNORECASE,
+)
+_PERF_CUE_RE = re.compile(r"(?:\bperformance\b|퍼포먼스)", re.IGNORECASE)
+_BROADCAST_EPISODE_PREFIX_RE = re.compile(
+    r"(?:\b(?:m\s*countdown|music\s*bank|show!?\s*music\s*core|inkigayo)\b|엠카운트다운)"
+    r"(?:\s+\d{2,6}(?:[/.]\d{2}){0,2})?\s*$",
+    re.IGNORECASE,
+)
 _BASELINE_BROADCAST_STAGE_PATTERN = (
     r"\b(?:sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core"
     r"|sbs\s+gayo\s+daejun|music\s+blood|mnet\s+k-?con)\b"
@@ -292,7 +379,29 @@ _EXTRA_BROADCAST_STAGE_PATTERN = (
     r"|\b\d{4}\s+inkigayo\b"
     r"|\b(?:kbs2?\s+뮤직뱅크|sbs\s+인기가요)\b"
 )
+_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_PATTERN = (
+    r"[\(\[]\s*더\s*시즌즈[^\)\]]*[\)\]]"
+    r"|[\(\[]\s*#?20\d{2}\s*mama(?:\s+in\s+[^\)\]]+)?\s*[\)\]]"
+    r"|[\(\[]\s*(?:(?:20\d{2}|kbs2?)\s+)?musicbank(?:\s+\d+)?\s*[\)\]]"
+    r"|[\(\[]\s*(?:(?:20\d{2}|mbc)\s+)?show!?\s*music\s*core\s*[\)\]]"
+    r"|[\(\[]\s*(?:뮤직뱅크[^\)\]]*|(?:20\d{2}\s+)?(?:sbs|kbs|mbc)\s+가요대(?:전|축제|제전))\s*[\)\]]"
+    r"|(?:^|\s)@\s*popular\s+song\s+inkigayo\b"
+    r"|\bshow!?\s*musiccore\b"
+    r"|\bshow!?\s*music\s*core\s+\d{6,8}\b"
+    r"|\b(?:\d{4,6}\s+)?(?:(?:kbs2?\s+)?musicbank|(?:mbc\s+)?musiccore)\b"
+    r"(?!\s*(?:ver\.?|version|behind|backstage|playlist|k-?chart|gfj|global\s+festival))"
+    r"|\|\s*(?:sbs|kbs|mbc|mnet)\s*\d{6}\s*방송"
+    r"|\bone\s+take\s+stage\b"
+    r"|\bcomeback\s*show\b"
+    r"|#엠카운트다운"
+)
 _BROADCAST_STAGE_PATTERN = rf"(?:{_BASELINE_BROADCAST_STAGE_PATTERN}|{_EXTRA_BROADCAST_STAGE_PATTERN})"
+_ATTACH_ONLY_EXTRA_COMBINED_PATTERN = (
+    rf"(?:{_EXTRA_BROADCAST_STAGE_PATTERN}|{_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_PATTERN})"
+)
+_ATTACH_ONLY_BROADCAST_STAGE_PATTERN = (
+    rf"(?:{_BROADCAST_STAGE_PATTERN}|{_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_PATTERN})"
+)
 _CONCERT_TOUR_STAGE_PATTERN = (
     r"\b(?:japan\s+dome\s+tour|world\s+tour\s+in|(?:dome|arena)\s+tour\s+\d{4}|live\s+concert)\b"
     r"|(?:^|\s)@\s*(?:[^|()\[\]#]{0,60}?[\s-])?(?:"
@@ -308,6 +417,8 @@ _CONCERT_TOUR_STAGE_PATTERN = (
 _BASELINE_BROADCAST_STAGE_RE = re.compile(_BASELINE_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _EXTRA_BROADCAST_STAGE_RE = re.compile(_EXTRA_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _BROADCAST_STAGE_RE = re.compile(_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
+_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_RE = re.compile(_ATTACH_ONLY_EXTRA_COMBINED_PATTERN, re.IGNORECASE)
+_ATTACH_ONLY_BROADCAST_STAGE_RE = re.compile(_ATTACH_ONLY_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _CONCERT_TOUR_STAGE_RE = re.compile(_CONCERT_TOUR_STAGE_PATTERN, re.IGNORECASE)
 _VENUE_REHEARSAL_RE = re.compile(r"(?:\brehearsal\b|리허설)", re.IGNORECASE)
 _SPECIAL_STAGE_TAG_RE = re.compile(
@@ -325,6 +436,10 @@ _HANGUL_CHAR_RE = re.compile(r"[가-힣]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _SHOW_OR_TOUR_RE = re.compile(
     rf"(?:{_BROADCAST_STAGE_PATTERN}|{_CONCERT_TOUR_STAGE_PATTERN})",
+    re.IGNORECASE,
+)
+_ATTACH_ONLY_SHOW_OR_TOUR_RE = re.compile(
+    rf"(?:{_ATTACH_ONLY_BROADCAST_STAGE_PATTERN}|{_CONCERT_TOUR_STAGE_PATTERN})",
     re.IGNORECASE,
 )
 _BROADCAST_DATE_SHOW_RE = re.compile(
@@ -345,6 +460,7 @@ _NO_SONG_BETWEEN_RE = re.compile(
 _STAGE_TAIL_SPLIT_RE = re.compile(r"\s*[|｜ㅣ]\s*|\s+@")
 _TRACK_NUM_RE = re.compile(r"\[\s*track\s*#?\d+\b", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"#\S+")
+_ATTACH_ONLY_HASHTAG_RE = re.compile(r"(?<!\[)#(?!엠카운트다운\b)\S+")
 _SPACED_DASH_RE = re.compile(r"\s+[-–]\s+")
 
 _BASE_ALLOWED_TYPES_PATTERN = (
@@ -400,10 +516,13 @@ def _is_special_stage_cover_attribution(spaced: str, song_text: str) -> bool:
     return not bilingual
 
 
-def _matches_show_or_tour_stage(norm: str) -> bool:
-    no_hashtags = _HASHTAG_RE.sub(" ", norm)
+def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool:
+    hashtag_re = _ATTACH_ONLY_HASHTAG_RE if attach_only else _HASHTAG_RE
+    show_or_tour_re = _ATTACH_ONLY_SHOW_OR_TOUR_RE if attach_only else _SHOW_OR_TOUR_RE
+    broadcast_re = _ATTACH_ONLY_BROADCAST_STAGE_RE if attach_only else _BROADCAST_STAGE_RE
+    no_hashtags = hashtag_re.sub(" ", norm)
     spaced = no_hashtags.replace("_", " ")
-    show_match = _SHOW_OR_TOUR_RE.search(spaced)
+    show_match = show_or_tour_re.search(spaced)
     if show_match is None:
         return False
     if _CONCERT_TOUR_STAGE_RE.search(show_match.group(0)) and _VENUE_REHEARSAL_RE.search(
@@ -430,7 +549,7 @@ def _matches_show_or_tour_stage(norm: str) -> bool:
             continue
         if re.search(r"[!?]", before_quote) or _PROSE_AFTER_QUOTE_RE.search(after_quote):
             continue
-        if _SHOW_OR_TOUR_RE.search(quoted.group(0)[1:-1].replace("_", " ")):
+        if show_or_tour_re.search(quoted.group(0)[1:-1].replace("_", " ")):
             continue
         if _is_special_stage_cover_attribution(spaced, quoted.group(0)[1:-1].strip()):
             continue
@@ -440,6 +559,7 @@ def _matches_show_or_tour_stage(norm: str) -> bool:
         before = song_region[:dash.start()].strip()
         between = song_region[dash.end():].strip(" ()[]|@'\"‘’“”")
         between_raw = song_region[dash.end():].strip(" |@'\"‘’“”")
+        allow_punct_before = attach_only and bool(broadcast_re.search(show_match.group(0)))
         if (
             before
             and between
@@ -447,29 +567,65 @@ def _matches_show_or_tour_stage(norm: str) -> bool:
             and not _NO_SONG_BETWEEN_RE.fullmatch(between)
             and not _DATE_RANGE_END_RE.search(before)
             and not _DATE_RANGE_START_RE.search(between)
-            and not _SHOW_OR_TOUR_RE.search(before)
-            and not re.search(r"[?!]\s*$", before)
+            and not show_or_tour_re.search(before)
+            and (not re.search(r"[?!]\s*$", before) or allow_punct_before)
             and not _is_special_stage_cover_attribution(spaced, between_raw)
         ):
             return True
     return False
 
 
-def _has_non_broadcast_episode(norm: str) -> bool:
+def _has_non_broadcast_episode(norm: str, *, attach_only: bool = False) -> bool:
+    broadcast_re = _ATTACH_ONLY_BROADCAST_STAGE_RE if attach_only else _BROADCAST_STAGE_RE
     for match in _EPISODE_NUMBER_RE.finditer(norm):
         inside_broadcast_tag = False
         for seg in _BRACKETED_SEGMENT_RE.finditer(norm):
             if seg.start() <= match.start() and match.end() <= seg.end():
-                if _BROADCAST_STAGE_RE.search(seg.group(0).replace("_", " ")):
+                if broadcast_re.search(seg.group(0).replace("_", " ")):
                     inside_broadcast_tag = True
                     break
-        if not inside_broadcast_tag:
-            return True
+        if inside_broadcast_tag:
+            continue
+        if attach_only:
+            prefix = norm[max(0, match.start() - 40):match.start()].replace("_", " ")
+            if _BROADCAST_EPISODE_PREFIX_RE.search(prefix):
+                continue
+        return True
     return False
 
 
-def _has_allowed_type(norm: str) -> bool:
-    return bool(ALLOWED_TYPES.search(_space_underscores(norm)) or _matches_show_or_tour_stage(norm))
+def _is_special_clip_perf(text: str) -> bool:
+    return bool(_SPECIAL_CLIP_RE.search(text) and _PERF_CUE_RE.search(text))
+
+
+def _is_special_clip_live(text: str) -> bool:
+    return bool(
+        _SPECIAL_CLIP_RE.search(text)
+        and _LIVE_STAGE_MARKER_RE.search(text)
+        and not _PERF_CUE_RE.search(text)
+    )
+
+
+def _is_third_party_series(norm: str) -> bool:
+    piped = _ATTACH_ONLY_PIPE_SEPARATOR_RE.sub(" | ", norm)
+    spaced = _space_underscores(piped)
+    return bool(
+        _THIRD_PARTY_PERF_RE.search(spaced)
+        or _THIRD_PARTY_LIVE_RE.search(spaced)
+        or _is_special_clip_perf(spaced)
+        or _is_special_clip_live(spaced)
+    )
+
+
+def _has_allowed_type(norm: str, *, attach_only: bool = False) -> bool:
+    if not attach_only:
+        return bool(ALLOWED_TYPES.search(_space_underscores(norm)) or _matches_show_or_tour_stage(norm))
+    piped = _ATTACH_ONLY_PIPE_SEPARATOR_RE.sub(" | ", norm)
+    return bool(
+        ALLOWED_TYPES.search(_space_underscores(piped))
+        or _is_third_party_series(piped)
+        or _matches_show_or_tour_stage(piped, attach_only=True)
+    )
 
 
 def matches_base_allowed_types(title: str) -> bool:
@@ -477,22 +633,42 @@ def matches_base_allowed_types(title: str) -> bool:
     return bool(_BASE_ALLOWED_TYPES.search(normalize_text(title)))
 
 
-def is_attach_only_stage(title: str) -> bool:
-    """Return True when a title is admitted only through extended broadcast or venue stage patterns."""
-    norm, format_text = _prepare_title(title)
-    if ALLOWED_TYPES.search(_space_underscores(norm)):
-        kind = _classify_kind(norm, format_text)
-        return kind != "mv" and bool(_EPISODE_NUMBER_RE.search(norm)) and not _has_non_broadcast_episode(norm)
-    if not _matches_show_or_tour_stage(norm):
+def is_attach_only_stage(title: str, *, attach_only: bool = False) -> bool:
+    """Return True when a title is admitted only through extended broadcast, performance-series, or venue patterns."""
+    norm, format_text = _prepare_title(title, attach_only=attach_only)
+    if not attach_only:
+        if ALLOWED_TYPES.search(_space_underscores(norm)):
+            kind = _classify_kind(norm, format_text)
+            return kind != "mv" and bool(_EPISODE_NUMBER_RE.search(norm)) and not _has_non_broadcast_episode(norm)
+        if not _matches_show_or_tour_stage(norm):
+            return False
+        spaced = _HASHTAG_RE.sub(" ", norm).replace("_", " ")
+        if _BROADCAST_DATE_SHOW_RE.search(spaced) or _TRACK_NUM_RE.search(norm):
+            return False
+        return not (_BASELINE_BROADCAST_STAGE_RE.search(spaced) and not _EXTRA_BROADCAST_STAGE_RE.search(spaced))
+    kind = _classify_kind(norm, format_text, attach_only=True)
+    if kind == "mv":
         return False
-    spaced = _HASHTAG_RE.sub(" ", norm).replace("_", " ")
+    if _is_third_party_series(norm):
+        return True
+    if _EPISODE_NUMBER_RE.search(norm) and not _has_non_broadcast_episode(norm, attach_only=True):
+        return True
+    spaced = _ATTACH_ONLY_HASHTAG_RE.sub(" ", norm).replace("_", " ")
+    if ALLOWED_TYPES.search(_space_underscores(norm)):
+        return bool(_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_RE.search(spaced))
+    if not _matches_show_or_tour_stage(norm, attach_only=True):
+        return False
     if _BROADCAST_DATE_SHOW_RE.search(spaced) or _TRACK_NUM_RE.search(norm):
         return False
-    return not (_BASELINE_BROADCAST_STAGE_RE.search(spaced) and not _EXTRA_BROADCAST_STAGE_RE.search(spaced))
+    return not (
+        _BASELINE_BROADCAST_STAGE_RE.search(spaced)
+        and not _ATTACH_ONLY_EXTRA_BROADCAST_STAGE_RE.search(spaced)
+    )
 
 
-def _is_medley_title(title: str, *, stage_path: bool = False) -> bool:
-    if _INTRO_PLUS_MEDLEY.search(title) or _QUOTED_PAIR_MEDLEY.search(title):
+def _is_medley_title(title: str, *, stage_path: bool = False, attach_only: bool = False) -> bool:
+    intro_re = _ATTACH_ONLY_INTRO_PLUS_MEDLEY if attach_only else _INTRO_PLUS_MEDLEY
+    if intro_re.search(title) or _QUOTED_PAIR_MEDLEY.search(title):
         return True
     # Strip parenthetical subtitles/event names so titles like 'Sherlock (Clue + Note)' stay intact.
     protected = _PLUS_ATTACHED_BRACKET_RE.sub("+X", title)
@@ -516,16 +692,16 @@ def _is_medley_title(title: str, *, stage_path: bool = False) -> bool:
             len(parts) >= 3 or any(" " in part for part in parts)
         ):
             return True
-    if stage_path:
+    if stage_path or (attach_only and not _QUOTED_TITLE.search(title)):
         unbracketed = _NO1_PLUS_RE.sub(" ", _BRACKETED_SEGMENT_RE.sub(" ", unparenthesized))
         if "=" not in unbracketed:
             song_head = _MEDLEY_TAIL_SPLIT_RE.split(unbracketed, maxsplit=1)[0]
-            if _SPACED_PLUS_RE.search(song_head):
+            if _SPACED_PLUS_RE.search(song_head) or (attach_only and _UNSPACED_MEDLEY_PLUS_RE.search(song_head)):
                 return True
     return False
 
 
-def _strip_self_attribution(text: str, channel_name: str | None) -> str:
+def _strip_self_attribution(text: str, channel_name: str | None, *, attach_only: bool = False) -> str:
     if not channel_name:
         return text
     channel_key = _NAME_KEY_RE.sub("", normalize_text(channel_name)).lower()
@@ -536,14 +712,19 @@ def _strip_self_attribution(text: str, channel_name: str | None) -> str:
         attributed_key = _NAME_KEY_RE.sub("", match.group(1)).lower()
         return "" if attributed_key == channel_key else match.group(0)
 
-    return _ORIGINAL_SONG_ATTRIBUTION_RE.sub(replace, text)
+    attr_re = _ATTACH_ONLY_ORIGINAL_SONG_ATTRIBUTION_RE if attach_only else _ORIGINAL_SONG_ATTRIBUTION_RE
+    return attr_re.sub(replace, text)
 
 
-def _prepare_title(title: str) -> tuple[str, str]:
-    norm = _PIPE_SEPARATOR_RE.sub(" | ", normalize_text(title))
+def _prepare_title(title: str, *, attach_only: bool = False) -> tuple[str, str]:
+    pipe_re = _ATTACH_ONLY_PIPE_SEPARATOR_RE if attach_only else _PIPE_SEPARATOR_RE
+    broadcast_re = _ATTACH_ONLY_BROADCAST_STAGE_RE if attach_only else _BROADCAST_STAGE_RE
+    show_or_tour_re = _ATTACH_ONLY_SHOW_OR_TOUR_RE if attach_only else _SHOW_OR_TOUR_RE
+    hashtag_re = _ATTACH_ONLY_HASHTAG_RE if attach_only else _HASHTAG_RE
+    norm = pipe_re.sub(" | ", normalize_text(title))
     lead_match = _LEADING_BRACKET_PREFIX_RE.match(norm)
     has_leading_broadcast = bool(
-        lead_match and _BROADCAST_STAGE_RE.search(lead_match.group(0).replace("_", " "))
+        lead_match and broadcast_re.search(lead_match.group(0).replace("_", " "))
     )
 
     def mask_song_title(match):
@@ -551,10 +732,10 @@ def _prepare_title(title: str) -> tuple[str, str]:
         inner_spaced = match.group(0)[1:-1].replace("_", " ")
         if ALLOWED_TYPES.search(tail.replace("_", " ")) or (
             (
-                _SHOW_OR_TOUR_RE.search(_HASHTAG_RE.sub(" ", tail).replace("_", " "))
+                show_or_tour_re.search(hashtag_re.sub(" ", tail).replace("_", " "))
                 or (has_leading_broadcast and match.start() >= lead_match.end())
             )
-            and not _SHOW_OR_TOUR_RE.search(inner_spaced)
+            and not show_or_tour_re.search(inner_spaced)
         ):
             return " | "
         return match.group()
@@ -649,15 +830,23 @@ def _is_focus_cam(format_spaced: str, channel_name: str | None = None) -> bool:
     return bool(_FOCUS_UNENCLOSED_RE.search(format_spaced))
 
 
-def _is_meta_title(norm: str, format_text: str, channel_name: str | None = None) -> bool:
+def _is_meta_title(
+    norm: str,
+    format_text: str,
+    channel_name: str | None = None,
+    *,
+    attach_only: bool = False,
+) -> bool:
     norm_spaced = _space_underscores(norm)
     format_spaced = _space_underscores(format_text)
     unquoted = _BRACKETED_SEGMENT_RE.sub(" ", _QUOTED_TITLE.sub(" ", norm_spaced))
     return bool(
         BLOCKLIST.search(norm_spaced)
+        or (attach_only and _ATTACH_ONLY_BLOCK_RE.search(norm_spaced))
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
         or _NON_SONG_PROMO_RE.search(format_spaced)
+        or (attach_only and _ATTACH_ONLY_PROMO_RE.search(format_spaced))
         or (not _QUOTED_TITLE.search(norm) and _DANCE_BREAK_PRACTICE_RE.search(format_spaced))
         or _TOEGUENGIL_PROMO_RE.search(unquoted)
         or _is_focus_cam(format_spaced, channel_name=channel_name)
@@ -666,15 +855,29 @@ def _is_meta_title(norm: str, format_text: str, channel_name: str | None = None)
     )
 
 
-def _classify_kind(norm: str, format_text: str, channel_name: str | None = None) -> str:
-    if _is_meta_title(norm, format_text, channel_name=channel_name):
+def _has_cover_marker(text: str, *, attach_only: bool = False) -> bool:
+    return bool(_COVER_MARKERS.search(text) or (attach_only and _ATTACH_ONLY_COVER_MARKERS.search(text)))
+
+
+def _classify_kind(
+    norm: str,
+    format_text: str,
+    channel_name: str | None = None,
+    *,
+    attach_only: bool = False,
+) -> str:
+    if _is_meta_title(norm, format_text, channel_name=channel_name, attach_only=attach_only):
         return "other"
     text = format_text.replace("_", " ")
     # Explicit non-MV format qualifiers beat a channel-level "[MV]" prefix or "(M/V ver.)" tag.
     if _EXPLICIT_DANCE_RE.search(text):
         return "dance_practice"
-    if _EXPLICIT_PERF_RE.search(text):
+    if _EXPLICIT_PERF_RE.search(text) or (
+        attach_only and (_THIRD_PARTY_PERF_RE.search(text) or _is_special_clip_perf(text))
+    ):
         return "performance"
+    if attach_only and (_THIRD_PARTY_LIVE_RE.search(text) or _is_special_clip_live(text)):
+        return "stage"
     if _VISUALIZER_RE.search(text):
         return "visualizer"
     if _EXPLICIT_LYRIC_RE.search(text):
@@ -685,8 +888,8 @@ def _classify_kind(norm: str, format_text: str, channel_name: str | None = None)
         return "stage"
     mv_text = _MV_VER_MODIFIER_RE.sub(" ", text)
     if _EXPLICIT_MV_RE.search(mv_text):
-        cover_text = _strip_self_attribution(text, channel_name)
-        if _COVER_MARKERS.search(cover_text) and not _MIRRORED_COVER_CONTEST.search(norm):
+        cover_text = _strip_self_attribution(text, channel_name, attach_only=attach_only)
+        if _has_cover_marker(cover_text, attach_only=attach_only) and not _MIRRORED_COVER_CONTEST.search(norm):
             return "other"
         if _MV_CAM_FOCUS_RE.search(text):
             return "performance"
@@ -695,6 +898,8 @@ def _classify_kind(norm: str, format_text: str, channel_name: str | None = None)
         if _EPISODE_NUMBER_RE.search(norm) and not _OFFICIAL_MV_RE.search(format_text):
             return "other"
         return "mv"
+    if attach_only and _K_CHOREO_RE.search(text) and _ATTACH_ONLY_BROADCAST_STAGE_RE.search(text):
+        return "stage"
     if _CHOREO_RE.search(text):
         return "dance_practice"
     if _PERFORMANCE_RE.search(text):
@@ -703,24 +908,34 @@ def _classify_kind(norm: str, format_text: str, channel_name: str | None = None)
         return "audio"
     if _LYRIC_RE.search(text):
         return "lyric"
-    if _STAGE_RE.search(text) or _matches_show_or_tour_stage(norm):
+    if _STAGE_RE.search(text) or _matches_show_or_tour_stage(norm, attach_only=attach_only):
         return "stage"
     return "other"
 
 
-def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> bool:
+def is_explicitly_blocked_title(
+    title: str,
+    channel_name: str | None = None,
+    *,
+    attach_only: bool = False,
+) -> bool:
     """Return True for blocked formats, covers, medleys, award-show rehearsals, and non-vocal renditions."""
-    norm, format_text = _prepare_title(title)
-    if _is_meta_title(norm, format_text, channel_name=channel_name):
+    norm, format_text = _prepare_title(title, attach_only=attach_only)
+    if _is_meta_title(norm, format_text, channel_name=channel_name, attach_only=attach_only):
         return True
-    kind = _classify_kind(norm, format_text, channel_name=channel_name)
-    stage_path = _matches_show_or_tour_stage(norm)
-    if kind != "mv" and (_has_non_broadcast_episode(norm) or _is_medley_title(norm, stage_path=stage_path)):
+    kind = _classify_kind(norm, format_text, channel_name=channel_name, attach_only=attach_only)
+    stage_path = _matches_show_or_tour_stage(norm, attach_only=attach_only)
+    if kind != "mv" and (
+        _has_non_broadcast_episode(norm, attach_only=attach_only)
+        or _is_medley_title(norm, stage_path=stage_path, attach_only=attach_only)
+    ):
         return True
-    cover_text = _strip_self_attribution(format_text, channel_name)
-    norm_attr = _strip_self_attribution(norm, channel_name)
+    cover_text = _strip_self_attribution(format_text, channel_name, attach_only=attach_only)
+    norm_attr = _strip_self_attribution(norm, channel_name, attach_only=attach_only)
+    inline_attr_re = _ATTACH_ONLY_INLINE_ATTRIBUTION_RE if attach_only else _INLINE_ATTRIBUTION_RE
     if (
-        _COVER_MARKERS.search(cover_text) or (stage_path and _INLINE_ATTRIBUTION_RE.search(norm_attr))
+        _has_cover_marker(cover_text, attach_only=attach_only)
+        or (stage_path and inline_attr_re.search(norm_attr))
     ) and not _MIRRORED_COVER_CONTEST.search(norm):
         return True
     if not _QUOTED_TITLE.search(norm) and _AWARD_SHOW_PRACTICE.search(norm):
@@ -728,7 +943,12 @@ def is_explicitly_blocked_title(title: str, channel_name: str | None = None) -> 
     return False
 
 
-def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
+def is_blocked_title(
+    title: str,
+    channel_name: str | None = None,
+    *,
+    attach_only: bool = False,
+) -> bool:
     """
     Title-only check used by is_valid_mv and by callers that pay to learn
     a video's duration. A title rejected here can never pass whatever its
@@ -740,8 +960,8 @@ def is_blocked_title(title: str, channel_name: str | None = None) -> bool:
     """
     normalized = normalize_text(title)
     return (
-        is_explicitly_blocked_title(normalized, channel_name=channel_name)
-        or not _has_allowed_type(normalized)
+        is_explicitly_blocked_title(normalized, channel_name=channel_name, attach_only=attach_only)
+        or not _has_allowed_type(normalized, attach_only=attach_only)
     )
 
 
@@ -751,11 +971,13 @@ def is_valid_mv(
     channel_name: str | None = None,
     tags: list[str] | tuple[str, ...] | None = None,
     description: str | None = None,
+    *,
+    attach_only: bool = False,
 ) -> bool:
     """Return True if the video is likely an official single/MV."""
     if duration < MIN_DURATION or duration > MAX_DURATION:
         return False
-    if is_blocked_title(title, channel_name=channel_name):
+    if is_blocked_title(title, channel_name=channel_name, attach_only=attach_only):
         return False
     if contains_ai_music_marker(title, tags=tags, description=description):
         return False
@@ -813,6 +1035,7 @@ _MV_DERIVED_CLIP_RE = re.compile(
     r"|(?:m\s*/\s*v|mv)\s*(?:\d[\d,]*\s*)?(?:만\s*(?:조회수|뷰)\s*)?(?:공약|돌파|달성))",
     re.IGNORECASE,
 )
+_K_CHOREO_RE = re.compile(r"\bk-?choreo\b", re.IGNORECASE)
 _CHOREO_RE = re.compile(r"choreograph", re.IGNORECASE)
 _PERFORMANCE_RE = re.compile(r"\bperformance\s+(?:version|ver\.?)\b", re.IGNORECASE)
 _AUDIO_RE = re.compile(r"(?:\bofficial\s+audio\b|\baudio\b)", re.IGNORECASE)
@@ -829,6 +1052,10 @@ _STUDIO_LIVE_SESSION_RE = re.compile(
     r"|\blive\s+studio(?:\s+session)?\b"
     r"|\blive\s+(?:at|from|in)\s+(?:the\s+)?studio\b"
     r"|\btiny\s+desk\b|\bit'?s\s+live\b|\bkilling\s+voice\b|\bthe\s+first\s+take\b)",
+    re.IGNORECASE,
+)
+_ATTACH_ONLY_STUDIO_LIVE_RE = re.compile(
+    rf"(?:\bit'?s\s+k-?pop\s+live\b|{_THIRD_PARTY_LIVE_PATTERN})",
     re.IGNORECASE,
 )
 _FILM_CLIP_AUDIO_RE = re.compile(
@@ -888,10 +1115,10 @@ _OTHER_AUDIO_SOURCE_RE = re.compile(
 )
 
 
-def video_kind(title: str) -> str:
+def video_kind(title: str, *, attach_only: bool = False) -> str:
     """Classify an upload title into one of VIDEO_KINDS."""
-    norm, format_text = _prepare_title(title)
-    return _classify_kind(norm, format_text)
+    norm, format_text = _prepare_title(title, attach_only=attach_only)
+    return _classify_kind(norm, format_text, attach_only=attach_only)
 
 
 def view_source_bucket(title: str, video_kind: str | None = None) -> str:
@@ -979,13 +1206,20 @@ def parse_view_sources(raw) -> list[tuple[str, int]]:
     return items
 
 
-def needs_studio_audio(raw_title: str | None, video_kind: str | None = None) -> bool:
+def needs_studio_audio(
+    raw_title: str | None,
+    video_kind: str | None = None,
+    *,
+    attach_only: bool = False,
+) -> bool:
     """Return True when a clip likely carries room-mic, live-crowd, or movie-SFX audio."""
     title = raw_title or ""
-    norm, format_text = _prepare_title(title) if title else ("", "")
+    norm, format_text = _prepare_title(title, attach_only=attach_only) if title else ("", "")
     norm_spaced = norm.replace("_", " ")
     text = format_text.replace("_", " ")
-    kind = (video_kind or "").strip().lower() or (_classify_kind(norm, format_text) if title else "other")
+    kind = (video_kind or "").strip().lower() or (
+        _classify_kind(norm, format_text, attach_only=attach_only) if title else "other"
+    )
 
     if norm_spaced and _FILM_CLIP_AUDIO_RE.search(norm_spaced) and not _SOUNDTRACK_STUDIO_AUDIO_RE.search(norm_spaced):
         return True
@@ -993,7 +1227,10 @@ def needs_studio_audio(raw_title: str | None, video_kind: str | None = None) -> 
         return False
     if kind == "dance_practice":
         return True
-    if text and _STUDIO_LIVE_SESSION_RE.search(text):
+    if text and (
+        _STUDIO_LIVE_SESSION_RE.search(text)
+        or (attach_only and (_ATTACH_ONLY_STUDIO_LIVE_RE.search(text) or _is_special_clip_live(text)))
+    ):
         return False
     if kind == "stage":
         return True

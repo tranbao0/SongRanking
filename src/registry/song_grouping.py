@@ -77,7 +77,7 @@ _VIDEO_TYPE_KEYWORDS = (
 # because a bracket containing only one of these words (e.g. "(Moving Cam)")
 # has no other video-type keyword and would otherwise stay intact.
 _CAMERA_ANGLE_RE = re.compile(
-    r"\b(moving|fix(?:ed)?|cam|close-?up|onetake|one-take|front-?cam|vertical|horizontal)\b",
+    r"\b(moving|fix(?:ed)?|cam|close-?up|onetake|one-take|front-?cam|vertical|horizontal|full\s+focused)\b",
     re.IGNORECASE,
 )
 
@@ -111,19 +111,26 @@ _EVENT_BRACKET_RE = re.compile(
     r"(?:arena|world|japan|dome|concert|live|encore|asia|europe|us|usa)\s+tour|"
     r"tour\s+concert|fashion\s+show|soundtrack|awards?|coachella|lollapalooza|"
     r"glastonbury|waterbomb|summer\s+sonic|weverse\s+con|kyocera\s+dome|"
-    r"tokyo\s+dome|gocheok|sbs\s+inkigayo|m\s*countdown|show!?\s*music\s+core|"
+    r"tokyo\s+dome|gocheok|sbs\s+inkigayo|m\s*countdown|show!?\s*music\s*core|"
     r"sbs\s+gayo\s+daejun|cdtv\s+live!?\s*live!?|music\s+blood|mnet\s+k-?con|"
-    r"the\s+seasons|music\s+bank|golden\s+wave|k-?909|"
-    r"(?:sbs|kbs|mbc)\s+gayo(?:\s+dae\w+)?|inkigayo|(?:mbc\s+)?music\s+core)\b|"
-    r"더\s*시즌즈|뮤직뱅크|골든\s*웨이브|인기가요|쇼!?\s*음악중심|음악중심|가요대(?:전|축제|제전))",
+    r"the\s+seasons|music\s*bank|golden\s+wave|k-?909|"
+    r"(?:sbs|kbs|mbc)\s+gayo(?:\s+dae\w+)?|inkigayo|(?:mbc\s+)?music\s*core|"
+    r"be\s+original|be\s+basic|"
+    r"it'?s\s+(?:k-?pop\s+)?live|relay\s+dance|performance\s*37|"
+    r"comeback\s*show|k-?choreo\w*|one\s+take\s+cam\w*|#?20\d{2}\s*mama)\b|"
+    r"^\[\s*o['’]?clock\s*\]$|"
+    r"더\s*시즌즈|뮤직뱅크|골든\s*웨이브|인기가요|쇼!?\s*음악중심|음악중심|가요대(?:전|축제|제전)|"
+    r"릴레이\s*댄스|최초\s*공개|단독샷캠\w*|뮤뱅\s*원테이크\w*)",
     re.IGNORECASE,
 )
 _AT_EVENT_BRACKET_RE = re.compile(r"^\(\s*@\s*(?!me\s*\)$).+\)$", re.IGNORECASE)
 _LIVE_FROM_BRACKET_RE = re.compile(r"\blive\s+(?:from|at|in|on)\b", re.IGNORECASE)
 _BROADCAST_DATE_SHOW_RE = re.compile(
-    r"\b\d{4}(?:\d{2})?\s+(?:sbs\s+inkigayo|inkigayo|m\s*countdown|show!?\s*music\s+core"
-    r"|(?:mbc\s+)?music\s+core|(?:kbs2?\s+)?music\s+bank(?!\s*(?:global\s+festival|gfj))"
-    r"|sbs\s+gayo\s+daejun|mnet\s+k-?con(?:\s+\d{4})?)\b",
+    r"(?:\b\d{4}(?:\d{2})?\s+(?:sbs\s+inkigayo|inkigayo|m\s*countdown|show!?\s*music\s*core"
+    r"|(?:mbc\s+)?music\s*core|(?:kbs2?\s+)?music\s*bank(?!\s*(?:global\s+festival|gfj))"
+    r"|sbs\s+gayo\s+daejun|mnet\s+k-?con(?:\s+\d{4})?)\b"
+    r"|\b(?:show!?\s*music\s*core|sbs\s+inkigayo|inkigayo|m\s*countdown|music\s*bank)"
+    r"\s+\d{6,8}(?:\s+ep\.?\s*\d+)?\b)",
     re.IGNORECASE,
 )
 _BROADCAST_UNDERSCORE_RE = re.compile(
@@ -154,7 +161,10 @@ _EXISTING_VARIANT_ONLY_RE = re.compile(
 )
 
 _BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
-_QUALITY_BRACKET_RE = re.compile(r"[\(\[\{]\s*(?:4k|uhd|hd|fhd|1080p|60fps)\s*[\)\]\}]", re.IGNORECASE)
+_QUALITY_BRACKET_RE = re.compile(
+    r"[\(\[\{]\s*(?:4k|8k|uhd|hd|fhd|1080p|60fps|eng\s*sub)\s*[\)\]\}]",
+    re.IGNORECASE,
+)
 _INLINE_VER_RE = re.compile(
     r"-\s*(?:(?:jp|jpn|kr|kor|cn|chn|en|eng|korean|japanese|chinese|english|"
     r"mandarin|cantonese|thai|spanish|french|german)\s+)?"
@@ -200,25 +210,49 @@ _PIPE_UPLOAD_LABEL_RE = re.compile(
     r"(?:music\s+video|m\s*/\s*v|mv|lyric(?:s)?\s+video|performance\s+(?:video|film|stage)|"
     r"dance\s+practice(?:\s+video)?|choreography\s+(?:video|practice)|"
     r"live\s+(?:clip|stage|performance|video)|stage\s+(?:video|clip|cam)|"
-    r"song\s+clip|audio(?:\s+clip)?|visualizer|special\s+stage(?:\s+performance)?)"
+    r"song\s+clip|audio(?:\s+clip)?|visualizer|special\s+stage(?:\s+performance)?|"
+    r"studio\s+choom(?:\s+original)?|move\s+to\s+performance|be\s+basic|"
+    r"on\s+the\s+spot|dance\s+society|suit\s+dance|1thekillpo|gap\s+crush|special\s+clip)"
     r"(?:\s*[-–]\s*.+)?$",
     re.IGNORECASE,
 )
 _PIPE_BROADCAST_CHANNEL_RE = re.compile(
-    r"(?:\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|jtbc4?|inkigayo|music\s+bank|music\s+core|"
-    r"m\s+countdown|k-?909|the\s+seasons|golden\s+wave)\b|"
-    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전))",
+    r"(?:\b(?:kbs(?:\s+world\s+tv)?|mnet|sbs|mbc|jtbc4?|inkigayo|music\s*bank|music\s*core|"
+    r"m\s+countdown|k-?909|the\s+seasons|golden\s+wave|comeback\s*show|"
+    r"dingo\s+(?:music|live)|sero\s+live|moving\s+voices)\b|"
+    r"^\s*(?:\[\s*)?o['’]?clock\b|"
+    r"\b(?:sbs|kbs|mbc|mnet)\d{6}(?:\s*방송)?|"
+    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전)|"
+    r"딩고\s*(?:뮤직|라이브)|세로\s*라이브|오클락|무빙\s*보이스)",
     re.IGNORECASE,
 )
 _PIPE_BROADCAST_OR_EVENT_RE = re.compile(
-    r"(?:\b(?:kbs\s+world\s+tv|mnet|sbs|mbc|jtbc4?|inkigayo|music\s+bank|music\s+core|m\s*countdown|"
+    r"(?:\b(?:kbs(?:\s+world\s+tv)?|mnet|sbs|mbc|jtbc4?|inkigayo|music\s*bank|music\s*core|m\s*countdown|"
     r"gayo\s+daejun|cdtv\s+live|music\s+blood|k-?con|k-?909|the\s+seasons|golden\s+wave|"
+    r"comeback\s*show|dingo\s+(?:music|live)|sero\s+live|moving\s+voices|"
+    r"studio\s+choom(?:\s+original)?|move\s+to\s+performance|move\s+rec\.?|be\s+basic|"
+    r"on\s+the\s+spot|dance\s+society|suit\s+dance|1thekillpo|gap\s+crush|special\s+clip|"
+    r"dancear|texted|visual\s+track|one\s+take\s+stage|"
     r"live\s+(?:from|at|in|on)|(?:opening|closing)\s+ceremony|ceremony|world\s+cup|"
     r"championship|fashion\s+show|awards?|festival|concert|tour|fan-?con|fan\s*meeting|"
     r"showcase|finals?|in\s+[a-z][a-z\s]+\s+20\d{2})\b|"
-    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전)|^\s*@\s*\S)",
+    r"^\s*(?:\[\s*)?o['’]?clock\b|"
+    r"\b(?:sbs|kbs|mbc|mnet)\d{6}(?:\s*방송)?|"
+    r"골든\s*웨이브|뮤직뱅크|인기가요|음악중심|가요대(?:전|축제|제전)|"
+    r"딩고\s*(?:뮤직|라이브)|세로\s*라이브|오클락|무빙\s*보이스|^\s*@\s*\S)",
     re.IGNORECASE,
 )
+_PIPE_SERIES_CUT_RE = re.compile(
+    r"(?:\b(?:1thekillpo|suit\s+dance|dance\s+society|gap\s+crush|special\s+clip|"
+    r"on\s+the\s+spot|one\s+take\s+stage|dancear|texted|move\s+rec\.?|visual\s+track)\b"
+    r"|원더킬포|수트\s*댄스|스페셜\s*클립|내돌의\s*온도차|댄스이어)",
+    re.IGNORECASE,
+)
+_STAGE_SUFFIX_LABEL_RE = re.compile(
+    r"^(?:(?:comeback|debut|hot\s+debut|special|goodbye|first)\s+)*stage\b",
+    re.IGNORECASE,
+)
+_TRAILING_BROADCAST_DATE_RE = re.compile(r"\s+(?:20\d{6}|\d{6})\s*$")
 _PIPE_METADATA_TAIL_RE = re.compile(
     r"\b(?:soundtrack|league\s+of\s+legends|sony\s+animation|kpop\s+demon\s+hunters)\b",
     re.IGNORECASE,
@@ -252,7 +286,7 @@ _QUOTED_SONG_AFTER_RE = re.compile(
     r"inst(?:rumental)?\.?|vocal|karaoke|a\s*cappella|acapella|sped|slowed|"
     r"full|short|band|piano|selfcam|fancam|focus|mirrored|feat\.?|ft\.?|"
     r"featuring|w/|with\s+(?!us\b|me\b|you\b|everyone\b|fans\b)|prod\.?|ost|"
-    r"session|original|ai\s+generated|smtown|encore|intro|outro|part|pt\.?)\b)",
+    r"session|original|ai\s+generated|smtown|encore|intro|outro|part|pt\.?|4k|8k|uhd|one\s+take)\b|단독샷)",
     re.IGNORECASE,
 )
 _UNBRACKETED_LIVE_TAIL_RE = re.compile(r"\s+\blive\s+(?:from|at|in|on)\s+[^_:|]+$", re.IGNORECASE)
@@ -514,6 +548,14 @@ def _strip_event_pipe_tails(text: str) -> tuple[str, bool]:
         if not rest or _is_format_header(rest):
             break
         parts.pop(0)
+    head = parts[0].strip()
+    if (
+        len(parts) >= 2
+        and any(_PIPE_SERIES_CUT_RE.search(seg) for seg in parts[1:])
+        and _has_song_before_event(head)
+        and (_has_song_structure(head) or _find_quoted_songs(head))
+    ):
+        return head, True
     is_live_event = False
     while len(parts) >= 2:
         tail = parts[-1].strip()
@@ -639,6 +681,7 @@ def _preprocess_title(title: str) -> tuple[str, bool]:
 
     if is_live_event:
         text = _PERFORMS_VERB_RE.sub("", text)
+        text = _TRAILING_BROADCAST_DATE_RE.sub("", text).strip()
 
     return text, is_live_event
 
@@ -756,6 +799,13 @@ def event_song_core(
         is_live_event = True
 
     text = text.strip()
+    m_stage_brkt = _LEADING_BRACKET_RE.match(text)
+    if m_stage_brkt:
+        brkt_inner = m_stage_brkt.group(0)[1:-1].strip()
+        brkt_rest = text[m_stage_brkt.end():].strip()
+        if " - " in brkt_inner and _STAGE_SUFFIX_LABEL_RE.match(brkt_rest):
+            text = brkt_inner
+            is_live_event = True
     while True:
         m_brkt = _LEADING_BRACKET_RE.match(text)
         if not m_brkt:
@@ -784,6 +834,12 @@ def event_song_core(
         if dashes:
             lhs = text_nb[:dashes[0].start()].strip()
             rhs = text_nb[dashes[0].end():].strip()
+            if is_live_event and "," in rhs:
+                comma_head, comma_tail = rhs.split(",", 1)
+                if " - " in comma_tail or _SPACED_DASH_RE.search(comma_tail):
+                    tail_lhs = _SPACED_DASH_RE.split(comma_tail.strip(), maxsplit=1)[0].strip()
+                    if _matches_any_artist_name(tail_lhs, artist_names, norm_artist_names):
+                        rhs = comma_head.strip()
             rhs_key = _finalize_title_key(rhs)
             if rhs_key and not _matches_any_artist_name(rhs, artist_names, norm_artist_names):
                 song_slot = rhs
@@ -1365,6 +1421,12 @@ def _split_at_matches(text: str, matches: list[re.Match]) -> list[str]:
 def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
     text = normalize_text(title).strip()
     text = _TRAILING_HANDLE_RE.sub("", text).strip()
+    m_stage_brkt = _LEADING_BRACKET_RE.match(text)
+    if m_stage_brkt:
+        brkt_inner = m_stage_brkt.group(1).strip()
+        brkt_rest = text[m_stage_brkt.end():].strip()
+        if " - " in brkt_inner and _STAGE_SUFFIX_LABEL_RE.match(brkt_rest):
+            text = brkt_inner
     leading_brackets: list[str] = []
     while True:
         m_brkt = _LEADING_BRACKET_RE.match(text)
@@ -1445,6 +1507,9 @@ def _extract_performer_slots(title: str) -> tuple[list[str], list[str]]:
                     artist_rhs = last_part[:trailing_brkt.start()].strip()
                     if artist_rhs:
                         secondary.append(artist_rhs)
+                elif len(pipe_parts) >= 2 and any(_PIPE_BROADCAST_CHANNEL_RE.search(seg) for seg in pipe_parts[1:]):
+                    if last_part:
+                        secondary.append(last_part)
         first_slashes = _top_level_matches(first_pipe, _SPACED_SLASH_RE, exclude_mv_slash=True)
         for slash in first_slashes:
             if _QUOTED_SONG.search(first_pipe[:slash.start()]):
@@ -2317,6 +2382,7 @@ def group_channel_videos(
     primary_channel_id: str | None = None,
     video_anchor_channels: dict[str, str] | None = None,
     extra_candidate_channels: list[str] | set[str] | tuple[str, ...] | None = None,
+    attach_only: bool = False,
 ) -> dict[str, int]:
     """
     Assign each of `new_videos` a song_id, additively - `existing_videos`'
@@ -2544,6 +2610,11 @@ def group_channel_videos(
             if art_matches:
                 video_song_map.update(art_matches)
                 unresolved = [v for v in unresolved if v["video_id"] not in art_matches]
+
+    if attach_only:
+        if rejected_out is not None:
+            rejected_out.update(v["video_id"] for v in unresolved)
+        return video_song_map
 
     unmatched_art_tracks: list[dict] = []
     if not use_ai:

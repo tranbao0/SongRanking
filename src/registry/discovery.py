@@ -119,6 +119,16 @@ def _excluded_channel_ids(genre: str) -> set[str]:
     return {e["channel_id"] if isinstance(e, dict) else e for e in entries}
 
 
+def attach_only_channel_ids(genre: str) -> set[str]:
+    """Return channel IDs configured with `attach_only: true` in `<genre>_manual.yaml`."""
+    entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual.yaml")
+    return {
+        e["channel_id"]
+        for e in entries
+        if isinstance(e, dict) and e.get("channel_id") and e.get("attach_only")
+    }
+
+
 def excluded_artists(genre: str) -> list[tuple[str, tuple[str, ...]]]:
     """Return (artist_name, match_terms) tuples from `<genre>_exclude_artists.yaml`."""
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_exclude_artists.yaml")

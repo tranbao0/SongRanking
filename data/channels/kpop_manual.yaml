@@ -55,6 +55,51 @@
   display_name: Music Universe K-909
   shared: true
   require_confirmed_artist: true
+- channel_id: UCEIi7zFR_wE23jFncVtd6-A
+  display_name: "STUDIO CHOOM [스튜디오 춤]"
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCqq-ovGE01ErlXakPihhKDA
+  display_name: 1theK Originals
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCtCiO5t2voB14CmZKTkIzPQ
+  display_name: dingo music
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCB9e3pof1o83aa0kkaoeJGA
+  display_name: "it's Live"
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCbD8EppRX3ZwJSou-TVo90A
+  display_name: Mnet K-POP
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCS_hnpJLQTvBkqALgapi_4g
+  display_name: SBS KPOP
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCe52oeb7Xv_KaJsEzcKXJJg
+  display_name: MBCkpop
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCeLPm9yH_a_QH8n6445G-Ow
+  display_name: KBS Kpop
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
+- channel_id: UCTQVIXvcHrR9jYoJ6qaBAow
+  display_name: M2
+  shared: true
+  require_confirmed_artist: true
+  attach_only: true
 - channel_id: UC_pwIXKXNm5KGhdEVzmY60A
   display_name: Stone Music Entertainment
   shared: true
