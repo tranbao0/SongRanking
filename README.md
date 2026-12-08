@@ -289,7 +289,7 @@ Online `chart`, `csv`, and `search` runs check PyPI once every 24 hours and prin
 ## Tuning worker pools
 
 `src/render/pipeline.py` uses separate download and encode thread pools (`--download-workers`, default `2`; `--encode-workers`, default sized from the render backend and CPU cores).
-Renders use the GPU when ffmpeg can decode, scale, overlay, and encode on it, and use the CPU when it cannot. `python run.py render-backend` shows what works on this machine; `--render-backend` selects one.
+Renders decode, scale, and encode song clips on the GPU when ffmpeg supports it, and use the CPU when it cannot. Overlays always use the CPU. `python run.py render-backend` shows what works on this machine; `--render-backend` selects one.
 
 | Session type | `--download-workers` | `--encode-workers` (GPU) | `--encode-workers` (CPU) | Primary limit |
 |---|:---:|:---:|:---:|---|

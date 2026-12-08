@@ -33,7 +33,7 @@ except ImportError:
 from render import segment_cache, song_section
 from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
-    build_gpu_song_filter_complex, build_song_filter_complex, build_transition_filter_complex,
+    build_song_filter_complex, build_transition_filter_complex,
     extract_beat_envelope, format_header_date, is_vertical_stack,
     render_badge_animation, render_bar_animation,
 )
@@ -98,26 +98,28 @@ _CPU_ENCODE_ARGS = ["-c:v", "libx264", "-preset", "fast", "-crf", "22", "-bf", "
 
 @dataclass(frozen=True)
 class GpuFilters:
-    """FFmpeg arguments that keep a song segment's frames on one GPU from decode to encode."""
+    """
+    FFmpeg arguments that decode and scale a song clip on one GPU and hand
+    CPU frames to the song filter graph, which composites every overlay on
+    the CPU. GPU overlay filters blend chroma with point-sampled alpha, so
+    text edges would change color.
+    """
     encoder: str
-    device: tuple        # global args: create the device as "gpu" and bind filters to it
-    decode: tuple        # input args: decode the clip into device frames
-    upload: str          # moves CPU frames to the device; device frames pass through
-    layer_format: str    # CPU pixel format of overlay layers before upload
-    scale: str           # scale filter template with {w} and {h}
-    overlay: str         # alpha overlay filter
+    device: tuple   # global args: create the device as "gpu"
+    decode: tuple   # input args: decode the clip into device frames
+    scale: str      # filter chain template with {w} and {h}: scale on the device, then download
 
 
 _GPU_BACKENDS = {
     "cuda": GpuFilters(
-        "h264_nvenc", ("-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu"),
+        "h264_nvenc", ("-init_hw_device", "cuda=gpu"),
         ("-hwaccel", "cuda", "-hwaccel_device", "gpu", "-hwaccel_output_format", "cuda"),
-        "hwupload", "yuva420p", "scale_cuda=w={w}:h={h}:format=yuv420p:interp_algo=bicubic", "overlay_cuda",
+        "scale_cuda=w={w}:h={h}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p",
     ),
     "qsv": GpuFilters(
-        "h264_qsv", ("-init_hw_device", "qsv=gpu", "-filter_hw_device", "gpu"),
+        "h264_qsv", ("-init_hw_device", "qsv=gpu"),
         ("-hwaccel", "qsv", "-hwaccel_device", "gpu", "-hwaccel_output_format", "qsv"),
-        "hwupload=extra_hw_frames=64", "bgra", "scale_qsv=w={w}:h={h}:format=nv12", "overlay_qsv",
+        "scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12",
     ),
 }
 # Preference order for "auto": GPU filter backends, then hardware encoders behind CPU filters.
@@ -125,8 +127,7 @@ RENDER_BACKENDS = (*_GPU_BACKENDS, *_HW_ENCODE_ARGS)
 
 # A GPU filter backend must reproduce the CPU filter graph within this PSNR
 # (dB, worst frame) on the probe clip, both sides lossy. A faithful bicubic
-# GPU graph measures about 40; nearest-neighbour scaling drops to 33 and a
-# lost alpha channel to 18.
+# GPU scale measures about 40; nearest-neighbour scaling drops to 33.
 _PROBE_MIN_PSNR = 36.0
 _PROBE_TIMEOUT = 60
 _probe_results = {}
@@ -205,9 +206,9 @@ def _probe_backend(name, run):
                       in_end_frame=8, out_start_frame=20, out_end_frame=26, badge_mov=bar, badge_pos=(0, 0),
                       badge_start_frame=4)
         outs = {}
-        for key, cmd in (("gpu", _build_gpu_song_cmd), ("cpu", _build_song_video_cmd)):
+        for key, codec in (("gpu", name), ("cpu", None)):
             outs[key] = os.path.join(work, f"{key}.mp4")
-            if not run_ok(cmd(gpu if key == "gpu" else None, **{**layout, "out_path": outs[key]})):
+            if not run_ok(_build_song_video_cmd(codec, **{**layout, "out_path": outs[key]})):
                 return False
         compared = run_ok(["ffmpeg", "-hide_banner", "-i", outs["gpu"], "-i", outs["cpu"],
                            "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"])
@@ -217,7 +218,7 @@ def _probe_backend(name, run):
 
 def describe_render_backend(codec):
     if codec in _GPU_BACKENDS:
-        return (f"GPU render: {codec} filters and {_GPU_BACKENDS[codec].encoder}"
+        return (f"GPU render: {codec} decode and scaling, CPU overlays, {_GPU_BACKENDS[codec].encoder}"
                 " (per clip falls back to CPU filters, then CPU)")
     if codec:
         return f"Hardware encoder: {codec} with CPU filters (per clip falls back to CPU)"
@@ -323,14 +324,8 @@ def _build_song_video_cmd(
     video_fade_out_duration=0.0,
 ):
     gpu = _GPU_BACKENDS.get(codec)
-    plain = not (frame_overlay_png or intro_mov or video_fade_in_duration or video_fade_out_duration
-                 or is_vertical_stack(style))
-    if gpu and plain and _fits_canvas(raw_clip, cw, ch):
-        return _build_gpu_song_cmd(
-            gpu, raw_clip, overlay_png, bar_in_mov, bar_out_mov, cw, ch, fps, trim_start, trim_duration,
-            total_frames, bar_y, in_start_frame, in_end_frame, out_start_frame, out_end_frame, out_path,
-            badge_mov=badge_mov, badge_pos=badge_pos, badge_start_frame=badge_start_frame,
-        )
+    if gpu and (is_vertical_stack(style) or not _fits_canvas(raw_clip, cw, ch)):
+        gpu = None
     video_args = _encode_args(codec)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
     if badge_mov:
@@ -348,6 +343,7 @@ def _build_song_video_cmd(
         has_intro_overlay=bool(intro_mov),
         intro_frames=intro_frames,
         video_fade_in_duration=video_fade_in_duration if intro_mov else 0.0,
+        video_scale=gpu.scale.format(w=cw, h=ch) if gpu else None,
     )
     # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
     last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
@@ -368,34 +364,13 @@ def _build_song_video_cmd(
         vout_pad = "[vfade]"
     return [
         "ffmpeg",
+        *((*gpu.device, *gpu.decode) if gpu else ()),
         *_trim_input_args(raw_clip, trim_start, trim_duration),
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
         *extra_inputs,
         "-filter_complex", fg,
         "-map", vout_pad, "-an",
         *video_args,
-        "-r", str(fps), "-fps_mode", "cfr",
-        "-y", out_path,
-    ]
-
-
-def _build_gpu_song_cmd(
-    gpu, raw_clip, overlay_png, bar_in_mov, bar_out_mov, cw, ch, fps, trim_start, trim_duration,
-    total_frames, bar_y, in_start_frame, in_end_frame, out_start_frame, out_end_frame, out_path,
-    badge_mov=None, badge_pos=None, badge_start_frame=0,
-):
-    fg = build_gpu_song_filter_complex(
-        gpu, cw, ch, fps, total_frames, bar_y, in_start_frame, in_end_frame, out_start_frame,
-        badge_pos=badge_pos, badge_start_frame=badge_start_frame,
-    )
-    return [
-        "ffmpeg", *gpu.device, *gpu.decode,
-        *_trim_input_args(raw_clip, trim_start, trim_duration),
-        "-i", overlay_png, "-i", bar_in_mov, "-i", bar_out_mov,
-        *(["-i", badge_mov] if badge_mov else []),
-        "-filter_complex", fg,
-        "-map", "[vout]", "-an",
-        *_encode_args(gpu.encoder),
         "-r", str(fps), "-fps_mode", "cfr",
         "-y", out_path,
     ]

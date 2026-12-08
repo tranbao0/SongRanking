@@ -37,6 +37,12 @@ def _fake_runner(working, psnr_min="45.0"):
 
 
 class DetectRenderBackendTest(unittest.TestCase):
+    def setUp(self):
+        # The probe clip is made to fit the probe canvas; the fake runner never writes it.
+        patcher = mock.patch.object(encoding, "_fits_canvas", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_prefers_gpu_filters_when_they_work(self):
         runner = _fake_runner({"cuda", "h264_nvenc"})
         self.assertEqual(encoding.detect_render_backend(runner=runner), "cuda")
@@ -173,29 +179,35 @@ class GpuSongGraphTest(unittest.TestCase):
         with mock.patch.object(encoding, "_fits_canvas", return_value=fits):
             return encoding._build_song_video_cmd(codec, **{**self.ARGS, **extra})
 
-    def test_plain_segment_stays_on_gpu(self):
-        cmd = self._cmd("cuda", badge_mov="badge.mov", badge_pos=(2132, 1012), badge_start_frame=37)
-        graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn("-hwaccel", cmd)
-        self.assertEqual(graph.count("overlay_cuda"), 4)
-        self.assertNotIn("overlay=", graph)
-        self.assertNotIn("enable=", graph)
-        self.assertIn("h264_nvenc", cmd)
-        # The hold layer is decoded and uploaded once, then repeated on the GPU.
-        self.assertNotIn("-loop", cmd)
-        self.assertIn("setpts=PTS-STARTPTS+58", graph)
-        self.assertIn("trim=end_frame=499", graph)
+    @staticmethod
+    def _graph(cmd):
+        return cmd[cmd.index("-filter_complex") + 1]
 
-    def test_segment_with_fade_uses_cpu_filters_and_hardware_encoder(self):
-        cmd = self._cmd("cuda", video_fade_out_duration=1.0)
-        graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertNotIn("overlay_cuda", graph)
-        self.assertNotIn("-hwaccel", cmd)
-        self.assertIn("h264_nvenc", cmd)
+    def test_landscape_segment_decodes_and_scales_on_gpu_with_cpu_overlays(self):
+        extra = dict(badge_mov="badge.mov", badge_pos=(2132, 1012), badge_start_frame=37)
+        gpu, cpu = self._cmd("cuda", **extra), self._cmd(None, **extra)
+        self.assertEqual(gpu[gpu.index("-hwaccel") + 1], "cuda")
+        self.assertIn("h264_nvenc", gpu)
+        gpu_head = "scale_cuda=w=2560:h=1440:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p"
+        cpu_head = ("scale=2560:1440:force_original_aspect_ratio=decrease,"
+                    "pad=2560:1440:(ow-iw)/2:(oh-ih)/2:color=black")
+        self.assertEqual(self._graph(gpu).replace(gpu_head, cpu_head), self._graph(cpu))
+
+    def test_segment_with_fades_keeps_gpu_decode_and_cpu_fades(self):
+        cmd = self._cmd("cuda", video_fade_in_duration=0.5, video_fade_out_duration=1.0)
+        self.assertIn("-hwaccel", cmd)
+        self.assertIn("fade=t=in", self._graph(cmd))
+        self.assertIn("fade=t=out", self._graph(cmd))
 
     def test_source_that_needs_letterbox_uses_cpu_filters(self):
         cmd = self._cmd("cuda", fits=False)
-        self.assertNotIn("overlay_cuda", cmd[cmd.index("-filter_complex") + 1])
+        self.assertNotIn("-hwaccel", cmd)
+        self.assertIn("pad=2560:1440", self._graph(cmd))
+        self.assertIn("h264_nvenc", cmd)
+
+    def test_vertical_segment_uses_cpu_filters(self):
+        cmd = self._cmd("cuda", style={"layout": "vertical_stack"})
+        self.assertNotIn("-hwaccel", cmd)
         self.assertIn("h264_nvenc", cmd)
 
     def test_cpu_graph_is_unchanged_for_hardware_encoder_only(self):
