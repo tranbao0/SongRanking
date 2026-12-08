@@ -22,13 +22,13 @@ Setup:
 import concurrent.futures
 import json
 import re
-from datetime import date, datetime
+from datetime import date
 from threading import Event
 
 from googleapiclient.errors import HttpError
 
 from shared import api_budget, config
-from shared.dates import months_since
+from shared.dates import months_since, to_kst_date, today_kst
 from shared.mv_filter import is_valid_mv
 
 # Published quota costs. A search is 100x a list - the whole reason the
@@ -102,15 +102,15 @@ def chunked_ids(video_ids: list[str]) -> list[list[str]]:
 
 def _published_date(item: dict) -> date:
     """
-    An item's publish date, falling back to today when the field is
+    An item's KST publish date, falling back to KST today when the field is
     missing or truncated - the alternative is raising on an otherwise
     usable video, and every consumer of this treats the date as
     presentational.
     """
     published = item.get("snippet", {}).get("publishedAt", "")
     if len(published) < 10:
-        return date.today()
-    return datetime.strptime(published[:10], "%Y-%m-%d").date()
+        return today_kst()
+    return to_kst_date(published)
 
 
 def _meta_from_item(item: dict) -> dict:
@@ -138,7 +138,7 @@ def _meta_from_item(item: dict) -> dict:
         "release_year":             release_date.year,
         "release_date":             release_date.strftime("%Y.%m.%d"),
         "published_at":             snippet.get("publishedAt") or f"{release_date.isoformat()}T00:00:00Z",
-        "years_on_chart":           max(1, date.today().year - release_date.year + 1),
+        "years_on_chart":           max(1, today_kst().year - release_date.year + 1),
         "months_on_chart":          months_since(release_date),
         "tags":                     snippet.get("tags", []),
         "description":              snippet.get("description", ""),

@@ -15,17 +15,20 @@ from .context import make_db, add_channel, add_video, add_snapshot
 
 import charts
 from registry import db
+from shared.dates import today_kst
 
 
 class ComputeChartTest(unittest.TestCase):
     def setUp(self):
         self.conn = make_db(keep_open=True)
         self.addCleanup(self.conn.really_close)
-        self.today = date.today()
+        self.today = today_kst()
 
         patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Snapshots here sit on the KST chart day; the live refresh keys on the host day.
+        self.enterContext(mock.patch.object(charts.snapshot, "take_snapshot"))
 
         add_channel(self.conn, "UC_a", genre="kpop", display_name="Artist A")
 
@@ -199,8 +202,8 @@ class ComputeChartTest(unittest.TestCase):
             (1, "before", "2026-11-28T12:00:00Z"),
             (2, "start", "2026-11-29T00:00:00Z"),
             (3, "mid", "2026-12-02T12:00:00Z"),
-            (4, "end", "2026-12-05T23:59:59Z"),
-            (5, "after", "2026-12-06T00:00:00Z"),
+            (4, "end", "2026-12-05T14:59:59Z"),
+            (5, "after", "2026-12-05T15:00:00Z"),
         ]
         for sid, vid, pub in days:
             add_video(self.conn, vid, "UC_a", title=vid, published_at=pub, song_id=sid)
@@ -1695,6 +1698,68 @@ class ComputeChartTest(unittest.TestCase):
             results = charts.compute_chart("t", verify_live=True)
 
         self.assertEqual([(r["id"], r["views"]) for r in results], [("g1_lc", 6000), ("g4_mv", 2000)])
+
+
+class KstReleaseDateTest(unittest.TestCase):
+    """Release dates are KST calendar days on every date-scoped chart."""
+
+    BOUNDARY = (
+        ("a", "2026-12-06T14:59:59Z", date(2026, 12, 6)),
+        ("b", "2026-12-06T15:00:00Z", date(2026, 12, 7)),
+        ("c", "2026-12-07T14:59:59Z", date(2026, 12, 7)),
+        ("d", "2026-12-07T15:00:00Z", date(2026, 12, 8)),
+    )
+
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        self.enterContext(mock.patch.object(db, "get_connection", return_value=self.conn))
+        self.enterContext(mock.patch.object(charts.snapshot, "take_snapshot"))
+        add_channel(self.conn, "UC_a", genre="kpop", display_name="Artist A")
+        for sid, (vid, published_at, _) in enumerate(self.BOUNDARY, 1):
+            add_video(self.conn, vid, "UC_a", title=f"Song {vid.upper()} (Official MV)",
+                      published_at=published_at, song_id=sid)
+            add_snapshot(self.conn, vid, "2026-12-08", 10_000 * sid)
+        add_video(self.conn, "new_year", "UC_a", title="New Year (Official MV)",
+                  published_at="2026-12-31T15:00:00Z", song_id=9)
+        add_snapshot(self.conn, "new_year", "2026-12-08", 5_000)
+        self.conn.commit()
+
+    def _ids(self, name, target_date):
+        results = charts.compute_chart(name, target_date=target_date, today=date(2026, 12, 9))
+        return {r["id"] for r in results}
+
+    def test_boundary_timestamps_convert_to_kst_days(self):
+        from shared import dates
+
+        for _, published_at, expected in self.BOUNDARY:
+            with self.subTest(published_at=published_at):
+                self.assertEqual(dates.to_kst_date(published_at), expected)
+                self.assertEqual(dates.to_kst_date(published_at.replace("Z", "+00:00")), expected)
+                self.assertEqual(dates.to_kst_date(published_at[:-1]), expected)
+                stored = self.conn.execute(
+                    f"SELECT {dates.KST_RELEASE_DATE_SQL} FROM videos WHERE published_at = ?",
+                    (published_at,),
+                ).fetchone()[0]
+                self.assertEqual(stored, expected.isoformat())
+
+    def test_released_today_buckets_by_kst_day(self):
+        self.assertEqual(self._ids("kpop_released_today", "2026-12-06"), {"a"})
+        self.assertEqual(self._ids("kpop_released_today", "2026-12-07"), {"b", "c"})
+        self.assertEqual(self._ids("kpop_released_today", "2026-12-08"), {"d"})
+
+    def test_new_week_window_ends_on_kst_target_day(self):
+        self.assertEqual(self._ids("kpop_new_week", "2026-12-07"), {"a", "b", "c"})
+        self.assertEqual(self._ids("kpop_new_week", "2026-12-08"), {"a", "b", "c", "d"})
+
+    def test_release_date_and_year_display_use_kst(self):
+        results = {r["id"]: r for r in charts.compute_chart("kpop_alltime")}
+        self.assertEqual(
+            {vid: results[vid]["release_date"] for vid, _, _ in self.BOUNDARY},
+            {"a": "2026.12.06", "b": "2026.12.07", "c": "2026.12.07", "d": "2026.12.08"},
+        )
+        self.assertEqual(results["new_year"]["release_year"], 2027)
+        self.assertEqual(results["new_year"]["release_date"], "2027.01.01")
 
 
 class LoadDefinitionRankedTest(unittest.TestCase):
