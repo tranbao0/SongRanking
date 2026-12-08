@@ -269,6 +269,7 @@ class GitSyncTest(unittest.TestCase):
     def _seed_local(self):
         conn = db.get_connection()
         add_channel(conn, "UC_a", display_name="Artist A")
+        conn.execute("UPDATE channels SET rejected_rules_digest = 'rules-v1' WHERE channel_id = 'UC_a'")
         add_video(conn, "v0", "UC_a", song_id=1)
         conn.execute(
             "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (1, 'UC_a', 'Song A', '2026-08-01T00:00:00')"

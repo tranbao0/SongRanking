@@ -1058,7 +1058,7 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
              mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
              redirect_stdout(io.StringIO()):
-            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+            summary = catalog.recheck_rejected_videos("kpop")
 
         self.assertEqual(
             set(fetched_urls),
@@ -1134,7 +1134,7 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
              mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
              redirect_stdout(io.StringIO()):
-            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+            summary = catalog.recheck_rejected_videos("kpop")
 
         self.assertEqual(
             set(fetched_urls),
@@ -1198,7 +1198,7 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
              mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
              redirect_stdout(io.StringIO()):
-            summary = catalog.recheck_rejected_videos("kpop", use_ai=False)
+            summary = catalog.recheck_rejected_videos("kpop")
 
         self.assertEqual(summary["rescued"], 1)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
@@ -1208,8 +1208,8 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         self.assertNotIn("unis_cheer", videos)
         rejected = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
         self.assertNotIn("qc_seasons", rejected)
-        self.assertEqual(rejected.get("idle_cover"), "grouping")
-        self.assertEqual(rejected.get("unis_cheer"), "grouping")
+        self.assertEqual(rejected.get("idle_cover"), "title")
+        self.assertEqual(rejected.get("unis_cheer"), "title")
 
     def test_recheck_rejected_retries_unattached_stages_and_skips_non_stage_grouping_rows(self):
         add_channel(self.conn, "UC_aespa", "kpop", "Aespa", "wikidata")
@@ -1251,13 +1251,13 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
              mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
              redirect_stdout(io.StringIO()):
-            first = catalog.recheck_rejected_videos("kpop", use_ai=False)
+            first = catalog.recheck_rejected_videos("kpop")
 
         self.assertEqual(first["candidates"], 1)
         self.assertEqual(first["rescued"], 0)
-        self.assertEqual(fetched_urls, ["https://www.youtube.com/watch?v=stage_wait"])
+        self.assertEqual(fetched_urls, [])
         rejected_after_first = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
-        self.assertEqual(rejected_after_first, {"stage_wait": "grouping", "non_stage_grp": "grouping"})
+        self.assertEqual(rejected_after_first, {"stage_wait": "title", "non_stage_grp": "grouping"})
 
         self.conn.execute(
             "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
@@ -1270,7 +1270,7 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=_fake_fetch), \
              mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
              redirect_stdout(io.StringIO()):
-            second = catalog.recheck_rejected_videos("kpop", use_ai=False)
+            second = catalog.recheck_rejected_videos("kpop")
 
         self.assertEqual(second["candidates"], 1)
         self.assertEqual(second["rescued"], 1)
@@ -1329,18 +1329,28 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
         self.assertIn(run._PUSH_REMINDER, out.getvalue())
 
         with mock.patch("sys.argv", [
-            "run.py", "recheck-rejected", "--genre", "kpop", "--channel", "UC_a", "--ai",
+            "run.py", "recheck-rejected", "--genre", "kpop", "--channel", "UC_a", "--dry-run",
         ]), \
              mock.patch.object(run.config, "load_env"), \
              mock.patch.object(run.config, "configure_console"), \
              mock.patch.object(
                  catalog, "recheck_rejected_videos",
-                 return_value={"channels_checked": 1, "candidates": 2, "rescued": 0},
+                 return_value={
+                     "channels_checked": 1, "rows_checked": 3, "candidates": 2, "rescued": 1,
+                     "by_reason": {"grouping": {"attach": 1, "no_match": 1}},
+                     "by_channel": {"KBS Kpop": {"attach": 1, "no_match": 1}},
+                     "attached": [{
+                         "video_id": "kbs_stage", "song_id": 7, "channel": "KBS Kpop",
+                         "title": "HWASA - Good Goodbye [Music Bank]", "views": 10, "reason": "grouping",
+                     }],
+                 },
              ) as recheck_fn, \
              redirect_stdout(io.StringIO()) as out2:
             run.main()
 
-        recheck_fn.assert_called_once_with("kpop", channel_ids=["UC_a"], use_ai=True)
+        recheck_fn.assert_called_once_with("kpop", channel_ids=["UC_a"], dry_run=True)
+        self.assertIn("would attach kbs_stage to song 7 (KBS Kpop)", out2.getvalue())
+        self.assertIn("rejected for grouping: attach 1, no_match 1", out2.getvalue())
         self.assertNotIn(run._PUSH_REMINDER, out2.getvalue())
 
 

@@ -37,7 +37,8 @@ Usage:
 
   python run.py sync-art-tracks           # discover and sync official YouTube Music Art Tracks
   python run.py discover-performances     # discover official US/global TV, award, radio, and session performances
-  python run.py recheck-rejected          # re-evaluate rejected uploads against current title rules
+  python run.py recheck-rejected          # attach rejected uploads that now pass the rules to existing songs
+  python run.py recheck-rejected --dry-run  # show what a re-check attaches without saving it
 
   python run.py audit                     # force a grouping-quality audit on the local working DB
   python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
@@ -94,6 +95,24 @@ _AUDIT_PUSH_REMINDER = (
 def _print_push_reminder(changed: bool) -> None:
     if changed:
         print(_PUSH_REMINDER)
+
+
+def _print_recheck_summary(summary: dict, *, dry_run: bool) -> None:
+    def counts(bucket: dict) -> str:
+        return ", ".join(f"{outcome} {bucket[outcome]}" for outcome in sorted(bucket))
+
+    verb = "would attach" if dry_run else "attached"
+    print(
+        f"  [recheck] {summary['channels_checked']} channel(s) checked, "
+        f"{summary['rows_checked']} upload(s) checked, {summary['candidates']} passed the title rules, "
+        f"{summary['rescued']} {verb}."
+    )
+    for reason, bucket in sorted(summary["by_reason"].items()):
+        print(f"    rejected for {reason}: {counts(bucket)}")
+    for channel, bucket in sorted(summary["by_channel"].items()):
+        print(f"    {channel}: {counts(bucket)}")
+    for item in summary["attached"]:
+        print(f"    {verb} {item['video_id']} to song {item['song_id']} ({item['channel']}): {item['title']}")
 
 
 def _release_parts(version: str) -> tuple[int, ...]:
@@ -241,10 +260,12 @@ def main():
         sub.add_argument("--genre", default="kpop", metavar="GENRE", help="Genre to process (default: kpop)")
         sub.add_argument("--channel", action="append", metavar="CHANNEL_ID",
                          help="Channel ID to process. Repeat to filter to specific channels.")
-        sub_ai = sub.add_mutually_exclusive_group()
-        sub_ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
-        sub_ai.add_argument("--no-ai", action="store_false", dest="ai",
-                            help="Use free grouping only (default)")
+    sync_art_tracks_ai = sync_art_tracks.add_mutually_exclusive_group()
+    sync_art_tracks_ai.add_argument("--ai", action="store_true", help="Use Gemini for grouping")
+    sync_art_tracks_ai.add_argument("--no-ai", action="store_false", dest="ai",
+                                    help="Use free grouping only (default)")
+    recheck_rejected.add_argument("--dry-run", action="store_true",
+                                  help="Show what the re-check attaches without saving it")
 
     discover_performances = commands.add_parser("discover-performances")
     discover_performances.add_argument(
@@ -485,6 +506,14 @@ def main():
         )
         print(f"  {video_count} video(s) upserted")
 
+        print("Re-checking rejected uploads against changed rules...")
+        for genre in genres:
+            recheck = catalog.recheck_rejected_videos(genre, stale_only=True)
+            print(
+                f"  {genre}: {recheck['channels_checked']} channel(s) checked, "
+                f"{recheck['rescued']} upload(s) attached"
+            )
+
         print("Taking view snapshot...")
         snapshot_count = sum(snapshot.take_snapshot(genre=g) for g in genres)
         print(f"  {snapshot_count} snapshot row(s) inserted")
@@ -628,13 +657,11 @@ def main():
         from registry import catalog
 
         summary = catalog.recheck_rejected_videos(
-            args.genre, channel_ids=args.channel, use_ai=args.ai,
+            args.genre, channel_ids=args.channel, dry_run=args.dry_run,
         )
-        print(
-            f"  [recheck] {summary['channels_checked']} channel(s) checked, "
-            f"{summary['candidates']} candidate(s), {summary['rescued']} rescued."
-        )
-        _print_push_reminder(bool(summary["rescued"]))
+        _print_recheck_summary(summary, dry_run=args.dry_run)
+        if not args.dry_run:
+            _print_push_reminder(bool(summary["rescued"]))
         return
 
     if args.command == "audit":
