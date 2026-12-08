@@ -229,7 +229,7 @@ class YearlyCategoryComputeTest(unittest.TestCase):
 class ActChartStateTest(unittest.TestCase):
     def _result(self, act, url, views, releases):
         return {"url": url, "title": f"{act} hit", "uploader": act, "views": views, "release_year": 2026,
-                "release_date": "2026.03.01", "years_on_chart": 1, "months_on_chart": 9,
+                "release_date": "2026.03.01", "years_on_chart": 1,
                 "act": act, "act_type": "girl_group", "releases": releases}
 
     def test_history_follows_the_act_when_its_featured_song_changes(self):
@@ -258,7 +258,7 @@ class ActChartDataOnlyRunTest(unittest.TestCase):
                       "style": "style_acts_missing.json", "views_delta_days": 30}
         results = [
             {"url": "u1", "title": "Strategy", "uploader": "TWICE", "views": 2400, "release_year": 2026,
-             "release_date": "2026.03.01", "years_on_chart": 1, "months_on_chart": 9,
+             "release_date": "2026.03.01", "years_on_chart": 1,
              "act": "TWICE", "act_type": "girl_group", "releases": 4},
         ]
         self.enterContext(mock.patch.object(charts, "load_definition", return_value=definition))

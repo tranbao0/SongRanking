@@ -15,7 +15,6 @@ import argparse
 import subprocess
 from datetime import date
 
-from shared.dates import months_since
 from shared.mv_filter import is_valid_mv
 from shared.ytdlp_throttle import run_ytdlp
 
@@ -30,7 +29,7 @@ def search_kpop(query: str, limit: int = 50, filter_mv: bool = True) -> list[dic
     """
     Run yt-dlp search and return a list of result dicts.
     Fields: id, title, uploader, views, upload_date, duration, url, release_date,
-    years_on_chart, months_on_chart
+    years_on_chart
 
     When filter_mv=True (default), removes compilations, playlists, and
     videos outside the typical MV duration range before returning.
@@ -76,7 +75,6 @@ def search_kpop(query: str, limit: int = 50, filter_mv: bool = True) -> list[dic
         release_year = release_date.year
 
         years_on_chart = max(1, date.today().year - release_year + 1)
-        months_on_chart = months_since(release_date)
 
         songs.append({
             "id":              vid_id.strip(),
@@ -88,7 +86,6 @@ def search_kpop(query: str, limit: int = 50, filter_mv: bool = True) -> list[dic
             "release_year":    release_year,
             "release_date":    release_date.strftime("%Y.%m.%d"),
             "years_on_chart":  years_on_chart,
-            "months_on_chart": months_on_chart,
             "url":             f"https://www.youtube.com/watch?v={vid_id.strip()}",
         })
 

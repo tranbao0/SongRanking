@@ -237,6 +237,7 @@ class DebutChartTest(unittest.TestCase):
                 self.assertIsNone(item["views_gained"])
                 self.assertEqual(item["entry_type"], "")
                 self.assertEqual(item["peak"], item["rank"])
+                self.assertEqual(item["months_on_chart"], 1)
 
     def test_chart_without_csv_ignores_view_snapshots(self):
         self._add_songs_with_snapshot_history()
@@ -267,6 +268,7 @@ class DebutChartTest(unittest.TestCase):
                 self.assertEqual(row["last_rank"], row["rank"])
                 self.assertEqual(row["peak"], row["rank"])
                 self.assertEqual(row["views_baseline"], row["last_views"])
+                self.assertEqual(row["months_on_chart"], "1")
 
     def test_offline_debut_ignores_the_csv_baseline(self):
         self._write_csv(self._stale_draft_rows())
@@ -317,6 +319,54 @@ class DebutChartTest(unittest.TestCase):
         self.assertIsNone(by_title["Draft Only"]["views_gained"])
         self.assertEqual(by_title["Draft Only"]["entry_type"], "")
         self.assertEqual(by_title["Draft Only"]["peak"], "4")
+
+        self.assertEqual(
+            {title: item["months_on_chart"] for title, item in by_title.items()},
+            {"Song A": 2, "Song B": 2, "Fresh Hit": 2, "Draft Only": 1},
+        )
+
+    def test_re_entry_continues_its_count(self):
+        self._add_songs_with_snapshot_history()
+        _run_chart_pipeline(self.charts_dir, self.clips_dir, self.definition, debut=True)
+
+        self.definition["limit"] = 2
+        encoded, rows = _run_chart_pipeline(self.charts_dir, self.clips_dir, self.definition)
+        self.assertEqual({e["title"]: e["months_on_chart"] for e in encoded}, {"Song B": 2, "Song A": 2})
+        dropped = next(r for r in rows if r["title"] == "Fresh Hit")
+        self.assertEqual((dropped["rank"], dropped["months_on_chart"]), ("", "1"))
+
+        self.definition["limit"] = 3
+        encoded, _ = _run_chart_pipeline(self.charts_dir, self.clips_dir, self.definition)
+        by_title = {e["title"]: e for e in encoded}
+        self.assertEqual(by_title["Fresh Hit"]["entry_type"], "re_entry")
+        self.assertEqual(
+            {title: item["months_on_chart"] for title, item in by_title.items()},
+            {"Song B": 3, "Song A": 3, "Fresh Hit": 2},
+        )
+
+    def test_overlay_draws_the_stored_count(self):
+        self._add_songs_with_snapshot_history()
+        _run_chart_pipeline(self.charts_dir, self.clips_dir, self.definition, debut=True)
+        encoded, _ = _run_chart_pipeline(self.charts_dir, self.clips_dir, self.definition)
+        top = next(e for e in encoded if e["rank"] == "1")
+
+        drawn_texts = []
+        real_text = ImageDraw.ImageDraw.text
+
+        def record_text(draw_self, xy, text, *args, **kwargs):
+            drawn_texts.append(text)
+            return real_text(draw_self, xy, text, *args, **kwargs)
+
+        style = overlay.load_style(config.TEMPLATES_DIR / "style.json")
+        with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+            overlay.build_overlay_image(
+                style, rank=top["rank"], title=top["title"], artist=top["artist"], peak=top["peak"],
+                release_date=top["release_date"], months_on_chart=top["months_on_chart"],
+                views=top["views"], entry_type=top["entry_type"], views_gained=top["views_gained"],
+                rank_change=top["rank_change"],
+            )
+        after_label = drawn_texts[drawn_texts.index("MONTHS ON CHARTS:"):]
+        self.assertEqual(next(t for t in after_label if t != "MONTHS ON CHARTS:"), "2")
 
     def test_debut_overlay_keeps_the_scoreboard_column(self):
         self._add_songs_with_snapshot_history()

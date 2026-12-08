@@ -37,7 +37,6 @@ def _song(url, views, last_views="", views_baseline="", views_baseline_at="",
             "views": views,
             "release_date": "2024.01.01",
             "years_on_chart": 2,
-            "months_on_chart": 18,
             "release_year": 2024,
         },
     }

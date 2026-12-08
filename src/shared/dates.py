@@ -27,12 +27,3 @@ def to_kst_date(iso_timestamp: str) -> date:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(KST).date()
-
-
-def months_since(release_date: date) -> int:
-    """Whole months elapsed since `release_date` (minimum 1)."""
-    today = today_kst()
-    months = (today.year - release_date.year) * 12 + (today.month - release_date.month)
-    if today.day < release_date.day:
-        months -= 1
-    return max(1, months)

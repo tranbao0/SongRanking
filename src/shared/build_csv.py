@@ -138,8 +138,13 @@ def main():
     mode = "a" if append_mode and os.path.exists(OUTPUT_FILE) else "w"
     write_header = mode == "w" or not os.path.exists(OUTPUT_FILE)
 
+    fieldnames = FIELDNAMES
+    if mode == "a":
+        with open(OUTPUT_FILE, newline="", encoding="utf-8") as f:
+            fieldnames = next(csv.reader(f), None) or FIELDNAMES
+
     with open(OUTPUT_FILE, mode, newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         if write_header:
             writer.writeheader()
         writer.writerows(rows)

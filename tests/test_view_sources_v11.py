@@ -272,7 +272,6 @@ class ViewSourcesStateTest(unittest.TestCase):
                     "release_year": 2024,
                     "release_date": "2024.01.01",
                     "years_on_chart": 3,
-                    "months_on_chart": 24,
                     "view_sources": [("MV", 100)],
                 },
                 {
@@ -283,7 +282,6 @@ class ViewSourcesStateTest(unittest.TestCase):
                     "release_year": 2024,
                     "release_date": "2024.02.01",
                     "years_on_chart": 3,
-                    "months_on_chart": 23,
                     "view_sources": [("PERF", 60), ("LIVE", 40)],
                 },
             ],

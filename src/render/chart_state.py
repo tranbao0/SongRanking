@@ -9,18 +9,17 @@ import os
 from datetime import date, datetime
 
 from shared import config, mv_filter
-from shared.dates import months_since
 
 DATA_FILE = str(config.SONGS_CSV)
 FIELDNAMES = [
-    "rank", "title", "artist", "url", "peak",
+    "rank", "title", "artist", "url", "peak", "months_on_chart",
     "is_new_entry", "start", "end", "years_on_chart", "release_date",
     "last_views", "last_rank",
     "views_baseline", "views_baseline_at",
 ]
 
 _HISTORY_KEYS = (
-    "url", "last_views", "last_rank", "peak", "start", "end",
+    "url", "last_views", "last_rank", "peak", "months_on_chart", "start", "end",
     "views_baseline", "views_baseline_at", "title_cleaned", "audio_url",
     "view_sources",
 )
@@ -37,8 +36,8 @@ def _state_key(row: dict) -> str:
 
 
 # Prior-episode comparison fields. A debut episode clears them so movement,
-# view gains, badges, and peaks start from this episode's own ranking.
-BASELINE_KEYS = ("last_views", "last_rank", "peak", "views_baseline", "views_baseline_at")
+# view gains, badges, peaks, and chart months start from this episode.
+BASELINE_KEYS = ("last_views", "last_rank", "peak", "months_on_chart", "views_baseline", "views_baseline_at")
 
 
 def without_baseline(row: dict) -> dict:
@@ -46,11 +45,23 @@ def without_baseline(row: dict) -> dict:
     return {**row, **{key: "" for key in BASELINE_KEYS}}
 
 
+def months_on_chart(song: dict) -> int:
+    """
+    This episode's MONTHS ON CHARTS for a charted song: its stored count from
+    the previous episode plus one. A song new to the chart starts at 1. A
+    previous CSV row with views but no count has at least that one episode.
+    """
+    stored = str(song.get("months_on_chart") or "").strip()
+    if stored.isdigit():
+        return int(stored) + 1
+    return 2 if str(song.get("last_views") or "").strip() else 1
+
+
 def load_history(csv_path, *, debut: bool = False):
     """
     Return a dict keyed by URL (by act on act charts) containing url,
-    last_views, last_rank, peak, start, end, views baseline, and title
-    cleanup status from the previous run's CSV.
+    last_views, last_rank, peak, months on chart, start, end, views
+    baseline, and title cleanup status from the previous run's CSV.
 
     A chart without a saved CSV has no history. With `debut`, the saved CSV
     is a draft: its clip windows and cleaned titles carry over, and its
@@ -119,6 +130,7 @@ def songs_from_search(results, history):
             "url":            r["url"],
             "rank":           "",
             "peak":           hist.get("peak", ""),
+            "months_on_chart": hist.get("months_on_chart", ""),
             "is_new_entry":   "false",
             "start":          video_hist.get("start") or "00:01:00",
             "end":            video_hist.get("end")   or "00:01:15",
@@ -134,7 +146,6 @@ def songs_from_search(results, history):
                 "release_year":    r["release_year"],
                 "release_date":    r["release_date"],
                 "years_on_chart":  r["years_on_chart"],
-                "months_on_chart": r["months_on_chart"],
             },
         }
         audio_url = (r.get("audio_url") or video_hist.get("audio_url") or "").strip()
@@ -221,7 +232,7 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
 
 def determine_badges(songs, history=None):
     """
-    Assign _entry_type and finalise peak for each song.
+    Assign _entry_type and finalise peak and _months_on_chart for each song.
 
     Badge priority (highest wins):
       highest_jump     - biggest positive rank improvement (needs last_rank)
@@ -238,6 +249,7 @@ def determine_badges(songs, history=None):
             song["peak"] = str(min(new_rank, int(hist_peak_str)))
         else:
             song["peak"] = song["rank"]
+        song["_months_on_chart"] = months_on_chart(song)
 
     prior_rows = list(history.values()) if history is not None else songs
     prior_ranks = [
@@ -336,9 +348,10 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     - When views_delta_days is set, also retain views_baseline until that
       many days have passed since views_baseline_at (see
       _update_views_baseline).
-    - Songs that fell off the chart: keep last_views, clear rank and last_rank
-      so they are excluded from active chart order and detected as re-entries
-      if they return next run.
+    - Ranked charts save each song's months on chart (see months_on_chart).
+    - Songs that fell off the chart: keep last_views and months_on_chart, clear
+      rank and last_rank so they are excluded from active chart order and
+      detected as re-entries that continue their count if they return.
     - Songs new to the CSV are added as fresh rows.
     - Chart CSVs record whether title cleanup completed for each song.
     - Act charts key rows by act and record its act and releases.
@@ -363,7 +376,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             existing_rows[_state_key(row)] = without_baseline(row) if debut else row
 
     for col in ("start", "end", "last_views", "last_rank", "release_date",
-                "views_baseline", "views_baseline_at"):
+                "views_baseline", "views_baseline_at", "months_on_chart"):
         if col not in fieldnames:
             fieldnames.append(col)
     if track_title_cleanup and "title_cleaned" not in fieldnames:
@@ -418,6 +431,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         row["last_views"]   = str(current_views)
         row["last_rank"]    = str(rank_map[key]) if ranked else ""
         row["peak"]         = str(peak_map[key]) if ranked else ""
+        row["months_on_chart"] = str(song.get("_months_on_chart") or months_on_chart(song)) if ranked else ""
         row["release_date"] = song["_meta"]["release_date"]
         _update_views_baseline(row, song, current_views, views_delta_days, today)
         chart_rows.append(row)
@@ -467,7 +481,6 @@ def songs_from_csv(csv_path):
             "release_year":    release.year if release else None,
             "release_date":    release_str,
             "years_on_chart":  int(row.get("years_on_chart") or 1),
-            "months_on_chart": months_since(release) if release else 1,
         }
     return songs
 

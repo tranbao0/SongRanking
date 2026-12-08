@@ -988,11 +988,11 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                 meta = {
                     "https://www.youtube.com/watch?v=drop1234567": {
                         "views": 9000000, "release_date": "2026.12.02",
-                        "release_year": 2026, "years_on_chart": 1, "months_on_chart": 1,
+                        "release_year": 2026, "years_on_chart": 1,
                     },
                     "https://www.youtube.com/watch?v=keep1234567": {
                         "views": 500000, "release_date": "2026.12.01",
-                        "release_year": 2026, "years_on_chart": 1, "months_on_chart": 1,
+                        "release_year": 2026, "years_on_chart": 1,
                     },
                 }
 

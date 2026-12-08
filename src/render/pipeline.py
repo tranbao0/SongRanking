@@ -355,7 +355,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     "cpu", or a name from encoding.RENDER_BACKENDS; `encode_workers` None
     sizes the encode pool from the chosen backend and CPU cores. `debut`
     renders a first episode: the saved CSV's comparison fields are ignored, so
-    the chart has no movement, view gains, or badges, and each peak is its rank.
+    the chart has no movement, view gains, or badges, each peak is its rank, and
+    each song has 1 month on charts.
     """
     if clean_titles:
         clean_csv_titles(DATA_FILE)
@@ -970,7 +971,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 rank=song["rank"], title=song["title"], artist=song["artist"],
                 peak=peak, entry_type=entry_type,
                 views=meta["views"], release_date=meta["release_date"],
-                months_on_chart=meta["months_on_chart"],
+                months_on_chart=song.get("_months_on_chart", ""),
                 views_gained=song["_views_gained"],
                 rank_change=song["_rank_change"],
                 codec=codec, head_trim=head_trim, tail_trim=tail_trim,

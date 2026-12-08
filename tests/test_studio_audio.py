@@ -334,7 +334,6 @@ class ComputeChartStudioAudioSiblingTest(unittest.TestCase):
                 "release_year": 2018,
                 "release_date": "2018.10.19",
                 "years_on_chart": 9,
-                "months_on_chart": 96,
                 "url": "https://www.youtube.com/watch?v=arenatour01",
                 "audio_url": "https://www.youtube.com/watch?v=AX3Bsiq-13k",
             },
@@ -346,7 +345,6 @@ class ComputeChartStudioAudioSiblingTest(unittest.TestCase):
                 "release_year": 2022,
                 "release_date": "2022.08.19",
                 "years_on_chart": 5,
-                "months_on_chart": 50,
                 "url": "https://www.youtube.com/watch?v=pinkvenom01",
             },
         ]

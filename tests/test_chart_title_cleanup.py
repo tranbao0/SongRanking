@@ -29,7 +29,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2024,
                 "release_date": "2024.01.01",
                 "years_on_chart": 2,
-                "months_on_chart": 24,
             }
             for name in ("First", "Second")
         ]
@@ -231,7 +230,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2016,
                 "release_date": "2016.10.09",
                 "years_on_chart": 11,
-                "months_on_chart": 120,
             },
             {
                 "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
@@ -241,7 +239,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2025,
                 "release_date": "2025.06.23",
                 "years_on_chart": 2,
-                "months_on_chart": 18,
             },
             {
                 "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
@@ -251,7 +248,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2025,
                 "release_date": "2025.06.23",
                 "years_on_chart": 2,
-                "months_on_chart": 18,
             },
         ]
         self.compute.return_value = fresh_results
@@ -329,7 +325,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2016,
                 "release_date": "2016.10.09",
                 "years_on_chart": 11,
-                "months_on_chart": 120,
             },
             {
                 "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
@@ -339,7 +334,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2025,
                 "release_date": "2025.06.23",
                 "years_on_chart": 2,
-                "months_on_chart": 18,
             },
         ]
         self.compute.return_value = fresh_results
@@ -403,7 +397,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2014,
                 "release_date": "2014.05.22",
                 "years_on_chart": 13,
-                "months_on_chart": 150,
             },
             {
                 "url": "https://www.youtube.com/watch?v=yebNIHKAC4A",
@@ -413,7 +406,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2025,
                 "release_date": "2025.06.23",
                 "years_on_chart": 2,
-                "months_on_chart": 18,
             },
             {
                 "url": "https://www.youtube.com/watch?v=983bBbJx0Mk",
@@ -423,7 +415,6 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 "release_year": 2025,
                 "release_date": "2025.06.23",
                 "years_on_chart": 2,
-                "months_on_chart": 18,
             },
         ]
         self.compute.return_value = fresh_results
