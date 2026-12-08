@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 from registry import catalog, discovery, song_grouping
@@ -165,6 +165,14 @@ def credited_acts(
     if mode == COLLAB_ATTRIBUTION_CO_BILLED:
         return primary
     return primary[:1] if primary else list(classification.acts[:1])
+
+
+def chart_acts(classification: SongClassification, category: str | None = None) -> list[CreditedAct]:
+    """Co-billed acts a song credits toward a category's act tally; acts with no act_type get none."""
+    return [
+        act for act in credited_acts(classification)
+        if (cats := categories_for_acts([act])) and (category is None or category in cats)
+    ]
 
 
 def _unwrap_whole_title_quotes(title: str) -> str:
@@ -1077,6 +1085,51 @@ def _song_view_totals(conn: sqlite3.Connection, genre: str) -> dict[int, int]:
     return {row["song_id"]: int(row["total_views"] or 0) for row in rows}
 
 
+def _classified_song_rows(
+    conn: sqlite3.Connection, genre: str, song_ids: Collection[int] | None = None,
+) -> Iterator[tuple[sqlite3.Row, SongClassification]]:
+    """Classify each song of a genre (or only `song_ids`) from its anchor channel and upload titles."""
+    wanted = None if song_ids is None else set(song_ids)
+    classifier = ActClassifier.from_connection(conn, genre=genre)
+    song_rows = conn.execute(
+        "SELECT s.song_id, s.channel_id, s.canonical_title, c.display_name AS channel_display_name, "
+        f"{_channels_act_type_expr(conn, 'c.')} AS channel_act_type, c.is_shared AS channel_is_shared "
+        "FROM songs s JOIN channels c ON c.channel_id = s.channel_id WHERE c.genre = ? ORDER BY s.song_id",
+        (genre,),
+    ).fetchall()
+
+    videos_by_song: dict[int, list[tuple[str, str]]] = {}
+    for vrow in conn.execute(
+        "SELECT v.song_id, v.video_id, v.title "
+        "FROM videos v JOIN songs s ON s.song_id = v.song_id JOIN channels c ON c.channel_id = s.channel_id "
+        "WHERE c.genre = ? AND v.song_id IS NOT NULL ORDER BY v.song_id, v.published_at ASC, v.video_id ASC",
+        (genre,),
+    ):
+        if wanted is None or vrow["song_id"] in wanted:
+            videos_by_song.setdefault(vrow["song_id"], []).append((vrow["video_id"], vrow["title"]))
+
+    for row in song_rows:
+        if wanted is not None and row["song_id"] not in wanted:
+            continue
+        vids = videos_by_song.get(row["song_id"], ())
+        yield row, classifier.classify_song(
+            canonical_title=row["canonical_title"] or "",
+            video_titles=[t for _, t in vids],
+            video_ids=[vid for vid, _ in vids],
+            channel_id=row["channel_id"],
+            channel_display_name=row["channel_display_name"],
+            channel_act_type=row["channel_act_type"],
+            channel_is_shared=bool(row["channel_is_shared"]),
+        )
+
+
+def classify_songs(
+    conn: sqlite3.Connection, genre: str, song_ids: Collection[int] | None = None,
+) -> dict[int, SongClassification]:
+    """Return {song_id: SongClassification} for a genre's songs, or only for `song_ids`."""
+    return {row["song_id"]: result for row, result in _classified_song_rows(conn, genre, song_ids)}
+
+
 def audit_acts(
     conn: sqlite3.Connection,
     *,
@@ -1126,41 +1179,16 @@ def audit_acts(
             }
             continue
 
-        classifier = ActClassifier.from_connection(conn, genre=genre)
         views_by_song = _song_view_totals(conn, genre)
-        song_rows = conn.execute(
-            "SELECT s.song_id, s.channel_id, s.canonical_title, c.display_name AS channel_display_name, "
-            "c.act_type AS channel_act_type, c.is_shared AS channel_is_shared "
-            "FROM songs s JOIN channels c ON c.channel_id = s.channel_id WHERE c.genre = ? ORDER BY s.song_id",
-            (genre,),
-        ).fetchall()
-
-        videos_by_song: dict[int, list[tuple[str, str]]] = {}
-        for vrow in conn.execute(
-            "SELECT v.song_id, v.video_id, v.title "
-            "FROM videos v JOIN songs s ON s.song_id = v.song_id JOIN channels c ON c.channel_id = s.channel_id "
-            "WHERE c.genre = ? AND v.song_id IS NOT NULL ORDER BY v.song_id, v.published_at ASC, v.video_id ASC",
-            (genre,),
-        ):
-            videos_by_song.setdefault(vrow["song_id"], []).append((vrow["video_id"], vrow["title"]))
-
+        song_count = 0
         category_counts = {cat: 0 for cat in CATEGORY_ORDER}
         source_counts = {"credited": 0, "manual_video": 0, "channel_fallback": 0, "partial": 0, "unresolved": 0}
         classified_songs, unresolved_non_shared, unresolved_partner_songs = 0, 0, 0
         unresolved_shared: list[dict] = []
 
-        for row in song_rows:
+        for row, result in _classified_song_rows(conn, genre):
             sid = row["song_id"]
-            vids = videos_by_song.get(sid, ())
-            result = classifier.classify_song(
-                canonical_title=row["canonical_title"] or "",
-                video_titles=[t for _, t in vids],
-                video_ids=[vid for vid, _ in vids],
-                channel_id=row["channel_id"],
-                channel_display_name=row["channel_display_name"],
-                channel_act_type=row["channel_act_type"],
-                channel_is_shared=bool(row["channel_is_shared"]),
-            )
+            song_count += 1
             source_counts[result.source] = source_counts.get(result.source, 0) + 1
             if result.categories:
                 classified_songs += 1
@@ -1182,7 +1210,7 @@ def audit_acts(
             "status": "ok",
             "typed_channels": typed_channels,
             "non_shared_channels": non_shared_channels,
-            "total_songs": len(song_rows),
+            "total_songs": song_count,
             "classified_songs": classified_songs,
             "category_counts": category_counts,
             "source_counts": source_counts,
