@@ -199,6 +199,15 @@ class ManualChannelFlagsTest(unittest.TestCase):
             "UC5BMQOsAB8hKUyHu9KI6yig": "KBS WORLD TV",
             "UCesY-UN9tgibpFJ-lw3y_1A": "Music Universe K-909",
             "UCZECMCJJJE47ei170XCXgdA": "FNCEnt",
+            "UCEIi7zFR_wE23jFncVtd6-A": "STUDIO CHOOM [스튜디오 춤]",
+            "UCqq-ovGE01ErlXakPihhKDA": "1theK Originals",
+            "UCtCiO5t2voB14CmZKTkIzPQ": "dingo music",
+            "UCB9e3pof1o83aa0kkaoeJGA": "it's Live",
+            "UCbD8EppRX3ZwJSou-TVo90A": "Mnet K-POP",
+            "UCS_hnpJLQTvBkqALgapi_4g": "SBS KPOP",
+            "UCe52oeb7Xv_KaJsEzcKXJJg": "MBCkpop",
+            "UCeLPm9yH_a_QH8n6445G-Ow": "KBS Kpop",
+            "UCTQVIXvcHrR9jYoJ6qaBAow": "M2",
         }
         for cid, name in gated_curated.items():
             self.assertEqual(rows.get(cid), (name, 1, 1, 0), cid)
@@ -252,8 +261,9 @@ class ManualChannelFlagsTest(unittest.TestCase):
         self.assertNotIn("UCkN6oIPrS-ovf5AU9BD7KCg", rows)
 
         excluded = discovery._excluded_channel_ids("kpop")
-        for cid in ("UCpoVBgMggBOwAe9SDo4S_Og", "UCTv63hdYuhVyORy6r4HdEEw", "UCqq-ovGE01ErlXakPihhKDA"):
+        for cid in ("UCpoVBgMggBOwAe9SDo4S_Og", "UCTv63hdYuhVyORy6r4HdEEw"):
             self.assertIn(cid, excluded)
+        self.assertNotIn("UCqq-ovGE01ErlXakPihhKDA", excluded)
 
     def test_kpop_manual_videos_yaml_syncs_channel_display_names_and_bruno_mars_pin(self):
         with mock.patch.object(db, "get_connection", return_value=self.conn), \

@@ -39,13 +39,18 @@ import json
 import re
 from datetime import date, datetime
 
+import requests
+
 from registry import db, discovery, song_grouping
 from shared import api_budget, metadata, shutdown, youtube_api
 from shared.mv_filter import (
+    MAX_DURATION,
+    MIN_DURATION,
     is_attach_only_stage,
     is_blocked_title,
     is_valid_mv,
     matches_base_allowed_types,
+    video_kind,
 )
 from shared.text_norm import normalize_text
 from shared.youtube_api import batch_fetch_metadata, chunked_ids, get_client
@@ -63,6 +68,25 @@ _PAGE_LOG_INTERVAL = 10
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_INNERTUBE_BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
+_INNERTUBE_CLIENT_CONTEXT = {
+    "clientName": "WEB",
+    "clientVersion": "2.20261201.00.00",
+    "hl": "en",
+    "gl": "US",
+}
+_INNERTUBE_HEADERS = {
+    "Content-Type": "application/json",
+    "Origin": "https://www.youtube.com",
+    "User-Agent": "Mozilla/5.0",
+}
+_INNERTUBE_TIMEOUT = 20
+_INNERTUBE_UPLOAD_THRESHOLD = 1000
+_INNERTUBE_PLAYLIST_CONTAINERS = (
+    ("playlistVideoListRenderer", "contents"),
+    ("appendContinuationItemsAction", "continuationItems"),
+)
+_DURATION_BADGE_RE = re.compile(r"^(\d+):(\d{2})(?::(\d{2}))?$")
 
 
 def _validate_published_after(published_after: str | None) -> str | None:
@@ -140,6 +164,10 @@ def _prefetch_channel_statuses(youtube, channel_ids: list[str]) -> dict[str, tup
     return statuses
 
 
+class _InnerTubeListingError(RuntimeError):
+    """Raised when quota-free InnerTube listing fails so sync skips without Data API fallback."""
+
+
 def _list_new_uploads(
     youtube,
     playlist_id: str,
@@ -147,13 +175,19 @@ def _list_new_uploads(
     *,
     published_after: str | None = None,
     stop_on_known: bool = True,
+    innertube_channel_id: str | None = None,
 ) -> list[dict]:
     """
-    Paginate playlistItems.list, returning [{video_id, title, published_at}]
-    for videos not already in `known_video_ids`. Stops when an upload predates
-    `published_after` or, when `stop_on_known` is true, on the first known video.
+    List uploads not already in `known_video_ids`. When `innertube_channel_id`
+    is passed, uses quota-free InnerTube playlist paging; otherwise paginates
+    `playlistItems.list`.
     """
     published_after = _validate_published_after(published_after)
+    if innertube_channel_id:
+        return _list_uploads_innertube(
+            innertube_channel_id, known_video_ids, stop_on_known=stop_on_known,
+        )
+
     videos, page_token, page_num = [], None, 0
     while True:
         response = youtube.playlistItems().list(
@@ -189,32 +223,195 @@ def _list_new_uploads(
     return videos
 
 
+def _parse_duration_badge(text: str | None) -> int | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if raw.upper() == "SHORTS":
+        return 0
+    match = _DURATION_BADGE_RE.match(raw)
+    if not match:
+        return None
+    first, second, third = match.groups()
+    if third is not None:
+        return int(first) * 3600 + int(second) * 60 + int(third)
+    return int(first) * 60 + int(second)
+
+
+def _extract_innertube_playlist_page(data: dict) -> tuple[list[dict], str | None, bool]:
+    from registry.art_tracks import _walk_renderers
+
+    items: list[dict] = []
+    saw_video_node = False
+    for lockup in _walk_renderers(data, "lockupViewModel"):
+        saw_video_node = True
+        vid = lockup.get("contentId")
+        title = (
+            ((lockup.get("metadata") or {}).get("lockupMetadataViewModel") or {})
+            .get("title", {})
+            .get("content", "")
+        )
+        if not vid or not title:
+            continue
+        duration = None
+        for badge in _walk_renderers(lockup.get("contentImage"), "thumbnailBadgeViewModel"):
+            parsed = _parse_duration_badge(badge.get("text"))
+            if parsed is not None:
+                duration = parsed
+                break
+        entry = {"video_id": vid, "title": title, "published_at": ""}
+        if duration is not None:
+            entry["duration"] = duration
+        items.append(entry)
+
+    if not items:
+        for renderer in _walk_renderers(data, "playlistVideoRenderer"):
+            saw_video_node = True
+            vid = renderer.get("videoId")
+            title_node = renderer.get("title") or {}
+            title = title_node.get("simpleText") or "".join(
+                run.get("text", "") for run in title_node.get("runs", []) if isinstance(run, dict)
+            )
+            if not vid or not title:
+                continue
+            entry = {"video_id": vid, "title": title, "published_at": ""}
+            raw_len = renderer.get("lengthSeconds")
+            if raw_len is not None and str(raw_len).isdigit():
+                entry["duration"] = int(raw_len)
+            items.append(entry)
+
+    tokens = [
+        cmd.get("token")
+        for cmd in _walk_renderers(data, "continuationCommand")
+        if cmd.get("token")
+    ]
+    next_token = tokens[-1] if tokens else None
+    if items:
+        recognized = True
+    elif next_token or saw_video_node:
+        recognized = False
+    else:
+        # Only a genuinely empty playlist container is valid with zero parsed videos.
+        found_container = False
+        empty_containers = True
+        for key, entries_key in _INNERTUBE_PLAYLIST_CONTAINERS:
+            for container in _walk_renderers(data, key):
+                found_container = True
+                entries = container.get(entries_key)
+                if entries is not None and (not isinstance(entries, list) or len(entries) > 0):
+                    empty_containers = False
+                    break
+            if not empty_containers:
+                break
+        recognized = found_container and empty_containers
+    return items, next_token, recognized
+
+
+def _list_uploads_innertube(
+    channel_id: str,
+    known_video_ids: set[str],
+    *,
+    stop_on_known: bool = True,
+) -> list[dict]:
+    """
+    Page a channel's long-form uploads playlist (VLUULF, fallback VLUU) via
+    YouTube InnerTube at zero YouTube Data API quota cost. Raises
+    _InnerTubeListingError on any failed, unrecognised, or interrupted walk.
+    """
+    if not channel_id.startswith("UC") or len(channel_id) < 3:
+        raise _InnerTubeListingError("unsupported channel ID")
+    suffix = channel_id[2:]
+    browse_ids = (f"VLUULF{suffix}", f"VLUU{suffix}")
+
+    def _post(session, payload: dict) -> dict:
+        try:
+            response = session.post(
+                _INNERTUBE_BROWSE_URL,
+                json=payload,
+                headers=_INNERTUBE_HEADERS,
+                timeout=_INNERTUBE_TIMEOUT,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError, TypeError) as err:
+            raise _InnerTubeListingError(f"browse request failed: {err}") from err
+        if not isinstance(data, dict):
+            raise _InnerTubeListingError("browse response is not a JSON object")
+        return data
+
+    videos: list[dict] = []
+    with requests.Session() as session:
+        page_items: list[dict] = []
+        next_token: str | None = None
+        recognized = False
+        for browse_id in browse_ids:
+            data = _post(session, {"context": {"client": _INNERTUBE_CLIENT_CONTEXT}, "browseId": browse_id})
+            page_items, next_token, recognized = _extract_innertube_playlist_page(data)
+            if page_items or next_token:
+                break
+        if not recognized:
+            raise _InnerTubeListingError("unrecognized playlist response")
+
+        page_num = 1
+        while True:
+            stop = False
+            for item in page_items:
+                vid = item["video_id"]
+                if vid in known_video_ids:
+                    if stop_on_known:
+                        stop = True
+                        break
+                    continue
+                videos.append(item)
+
+            if page_num % _PAGE_LOG_INTERVAL == 0:
+                print(f"    ...InnerTube page {page_num} ({len(videos)} new video(s) so far)")
+
+            if stop or not next_token:
+                break
+            if shutdown.requested():
+                raise _InnerTubeListingError("interrupted by shutdown")
+
+            data = _post(session, {"context": {"client": _INNERTUBE_CLIENT_CONTEXT}, "continuation": next_token})
+            page_num += 1
+            page_items, next_token, page_recognized = _extract_innertube_playlist_page(data)
+            if not page_recognized:
+                raise _InnerTubeListingError(f"unrecognized continuation response on page {page_num}")
+
+    return videos
+
+
 def _fetch_video_details(youtube, video_ids: list[str]) -> dict[str, dict]:
     """
     {video_id: {"duration": seconds, "tags": [...], "contains_synthetic_media": bool,
-    "description": str}} via youtube_api.batch_fetch_metadata - the same chunked,
-    concurrently-fetched call snapshot.py uses for view counts. Sharing it means a
-    chunk turned away by the quota guard falls back to yt-dlp (bot-
-    detection-paced - see metadata.py's _throttle) instead of this step
+    "description": str, "published_at": str}} via youtube_api.batch_fetch_metadata -
+    the same chunked, concurrently-fetched call snapshot.py uses for view counts.
+    Sharing it means a chunk turned away by the quota guard falls back to yt-dlp
+    (bot-detection-paced - see metadata.py's _throttle) instead of this step
     ending the whole channel loop the moment quota runs out. `youtube` is
     unused because batch_fetch_metadata builds its own per-thread client.
-    Duration, tags, description, and synthetic-media status ride along on the
-    same metadata fetch at no extra quota cost.
+    Duration, tags, description, published_at, and synthetic-media status ride
+    along on the same metadata fetch at no extra quota cost.
     """
     if not video_ids:
         return {}
     url_by_id = {vid: f"https://www.youtube.com/watch?v={vid}" for vid in video_ids}
     fetched = batch_fetch_metadata(list(url_by_id.values()))
-    return {
-        vid: {
-            "duration": fetched[url]["duration"],
-            "tags": fetched[url].get("tags", []),
-            "contains_synthetic_media": bool(fetched[url].get("contains_synthetic_media")),
-            "description": fetched[url].get("description") or "",
+    result: dict[str, dict] = {}
+    for vid, url in url_by_id.items():
+        if url not in fetched:
+            continue
+        item = fetched[url]
+        entry = {
+            "duration": item["duration"],
+            "tags": item.get("tags", []),
+            "contains_synthetic_media": bool(item.get("contains_synthetic_media")),
+            "description": item.get("description") or "",
         }
-        for vid, url in url_by_id.items()
-        if url in fetched
-    }
+        if item.get("published_at"):
+            entry["published_at"] = item["published_at"]
+        result[vid] = entry
+    return result
 
 
 # A song is recorded against its artist's own channel when one is known,
@@ -309,6 +506,23 @@ def _rejected_video_ids(conn, channel_id: str) -> set[str]:
         r["video_id"]
         for r in conn.execute("SELECT video_id FROM rejected_videos WHERE channel_id = ?", (channel_id,))
     }
+
+
+def _existing_db_video_ids(conn, video_ids: list[str]) -> set[str]:
+    """Return video IDs already present in `videos` under any channel."""
+    if not video_ids:
+        return set()
+    found: set[str] = set()
+    for i in range(0, len(video_ids), 500):
+        chunk = video_ids[i:i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        found.update(
+            r["video_id"]
+            for r in conn.execute(
+                f"SELECT video_id FROM videos WHERE video_id IN ({placeholders})", chunk,
+            )
+        )
+    return found
 
 
 def _confirmed_artists(conn):
@@ -538,13 +752,19 @@ def _grouping_context(conn, row, videos, artist_index, artist_channels, own_vide
 
 
 def _prefilter_uploads(
-    row, uploads: list[dict], shared_index, excluded_index, *, log_unconfirmed: bool = False,
+    row,
+    uploads: list[dict],
+    shared_index,
+    excluded_index,
+    *,
+    log_unconfirmed: bool = False,
+    attach_only: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     channel_name = row["display_name"]
     blocked = []
     candidates = []
     for upload in uploads:
-        if is_blocked_title(upload["title"], channel_name=channel_name):
+        if is_blocked_title(upload["title"], channel_name=channel_name, attach_only=attach_only):
             blocked.append({**upload, "reason": "title"})
         else:
             candidates.append(upload)
@@ -846,13 +1066,14 @@ def _sync_manual_video_channel(
     if not own_pinned_ids:
         return 0
     if rescue_rejected:
-        known_ids = {
-            r["video_id"]
-            for r in conn.execute("SELECT video_id FROM videos WHERE channel_id = ?", (channel_id,))
-        }
+        known_ids = _existing_db_video_ids(conn, own_pinned_ids)
     else:
         existing = _existing_videos(conn, channel_id)
-        known_ids = {r["video_id"] for r in existing} | _rejected_video_ids(conn, channel_id)
+        known_ids = (
+            {r["video_id"] for r in existing}
+            | _rejected_video_ids(conn, channel_id)
+            | _existing_db_video_ids(conn, own_pinned_ids)
+        )
     new_ids = [vid for vid in own_pinned_ids if vid not in known_ids]
 
     upserted = 0
@@ -1041,13 +1262,39 @@ def _sync_channel(
         artist_channels = channels_by_genre.get(row["genre"], {})
 
         stop_on_known = not (backfill_shared or backfill_confirmed_artists)
-        if published_after is not None or not stop_on_known:
+        if (
+            published_after is None
+            and video_count is not None
+            and video_count >= _INNERTUBE_UPLOAD_THRESHOLD
+        ):
+            try:
+                new_uploads = _list_new_uploads(
+                    youtube, playlist_id, known_ids,
+                    stop_on_known=stop_on_known,
+                    innertube_channel_id=channel_id,
+                )
+            except _InnerTubeListingError as err:
+                display_name = row["display_name"]
+                label = f"{display_name} ({channel_id})" if display_name and display_name != channel_id else channel_id
+                print(f"  [catalog] InnerTube listing skipped for {label}: {err}")
+                return None
+        elif published_after is not None or not stop_on_known:
             new_uploads = _list_new_uploads(
                 youtube, playlist_id, known_ids,
                 published_after=published_after, stop_on_known=stop_on_known,
             )
         else:
             new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
+        if new_uploads:
+            already_in_db = _existing_db_video_ids(conn, [u["video_id"] for u in new_uploads])
+            deduped = []
+            for upload in new_uploads:
+                vid = upload["video_id"]
+                if vid in already_in_db:
+                    continue
+                already_in_db.add(vid)
+                deduped.append(upload)
+            new_uploads = deduped
         for upload in new_uploads:
             upload["title"] = normalize_text(upload["title"])
         if new_uploads:
@@ -1061,8 +1308,10 @@ def _sync_channel(
             if own_pinned_ids:
                 # Defer pinned uploads to _sync_overrides() so they use manual-video grouping context.
                 new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]
+        attach_only_channel = channel_id in discovery.attach_only_channel_ids(row["genre"])
         new_mvs = []
         rejected = []
+        details: dict[str, dict] = {}
         details_complete = True
         if new_uploads:
             # Every rejection that needs only the title runs before
@@ -1082,8 +1331,22 @@ def _sync_channel(
                 if row["is_shared"] else no_artist_index
             )
             candidates, blocked = _prefilter_uploads(
-                row, new_uploads, shared_index, excluded_index, log_unconfirmed=True,
+                row,
+                new_uploads,
+                shared_index,
+                excluded_index,
+                log_unconfirmed=True,
+                attach_only=attach_only_channel,
             )
+            if candidates:
+                in_bounds = []
+                for cand in candidates:
+                    hint_duration = cand.get("duration")
+                    if hint_duration is not None and (hint_duration < MIN_DURATION or hint_duration > MAX_DURATION):
+                        blocked.append({**cand, "reason": "metadata"})
+                    else:
+                        in_bounds.append(cand)
+                candidates = in_bounds
 
             metadata.clear_last_lookup_errors()
             details = _fetch_video_details(youtube, [v["video_id"] for v in candidates])
@@ -1102,6 +1365,7 @@ def _sync_channel(
                     channel_name=channel_name,
                     tags=details.get(v["video_id"], {}).get("tags"),
                     description=details.get(v["video_id"], {}).get("description"),
+                    attach_only=attach_only_channel,
                 )
             ]
             new_mv_ids = {v["video_id"] for v in new_mvs}
@@ -1123,17 +1387,26 @@ def _sync_channel(
                 new_mvs = [v for v in new_mvs if v["video_id"] not in held_back_ids]
                 rejected = [v for v in rejected if v["video_id"] not in held_back_ids]
 
-        new_video_dicts = [
-            {
+        today = date.today().isoformat()
+        new_video_dicts = []
+        for v in new_mvs:
+            entry = {
                 "video_id":      v["video_id"],
                 "title":         v["title"],
                 "url":           f"https://www.youtube.com/watch?v={v['video_id']}",
-                "published_at":  v["published_at"],
-                "discovered_at": date.today().isoformat(),
+                "published_at":  (
+                    v.get("published_at")
+                    or details.get(v["video_id"], {}).get("published_at")
+                    or f"{today}T00:00:00Z"
+                ),
+                "discovered_at": today,
                 "tags":          json.dumps(details.get(v["video_id"], {}).get("tags", [])),
             }
-            for v in new_mvs
-        ]
+            if attach_only_channel:
+                kind = video_kind(v["title"], attach_only=True)
+                if kind not in ("audio", "other"):
+                    entry["video_kind"] = kind
+            new_video_dicts.append(entry)
 
         batches, related_count, primary = _grouping_context(
             conn, row, new_video_dicts, artist_index_by_genre.get(row["genre"], no_artist_index),
@@ -1149,6 +1422,7 @@ def _sync_channel(
                 conn, channel_id, existing, batch,
                 artist_patterns=shared_index, artist_home_channels=artist_channels,
                 rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+                attach_only=attach_only_channel,
             ))
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
@@ -1393,11 +1667,13 @@ def recheck_rejected_videos(
         no_artist_index = song_grouping.build_artist_index([])
         artist_channels = channels_by_genre.get(genre, {})
 
+        attach_only_channels = discovery.attach_only_channel_ids(genre)
         for row in rows:
             if shutdown.requested():
                 break
             channel_id = row["channel_id"]
             channel_name = row["display_name"]
+            channel_attach_only = channel_id in attach_only_channels
             summary["channels_checked"] += 1
 
             rejected_rows = conn.execute(
@@ -1417,12 +1693,14 @@ def recheck_rejected_videos(
                 title = normalize_text(r["title"])
                 if r["reason"] is None and matches_base_allowed_types(title):
                     continue
-                if r["reason"] == "grouping" and not is_attach_only_stage(title):
+                if r["reason"] == "grouping" and not (channel_attach_only or is_attach_only_stage(title)):
                     continue
                 eligible.append({"video_id": r["video_id"], "title": title})
 
             shared_index = genre_artist_index if row["is_shared"] else no_artist_index
-            candidates, _ = _prefilter_uploads(row, eligible, shared_index, excluded_index)
+            candidates, _ = _prefilter_uploads(
+                row, eligible, shared_index, excluded_index, attach_only=channel_attach_only,
+            )
             if not candidates:
                 continue
             summary["candidates"] += len(candidates)
@@ -1447,13 +1725,15 @@ def recheck_rejected_videos(
                     channel_name=channel_name,
                     tags=meta.get("tags"),
                     description=meta.get("description"),
+                    attach_only=channel_attach_only,
                 ):
                     survivors.append((cand, url, meta))
                 else:
                     metadata_rejected.append({**cand, "reason": "metadata"})
 
-            new_video_dicts = [
-                {
+            new_video_dicts = []
+            for cand, url, meta in survivors:
+                entry = {
                     "video_id": cand["video_id"],
                     "title": cand["title"],
                     "url": url,
@@ -1461,8 +1741,11 @@ def recheck_rejected_videos(
                     "discovered_at": today,
                     "tags": json.dumps(meta.get("tags", [])),
                 }
-                for cand, url, meta in survivors
-            ]
+                if channel_attach_only:
+                    kind = video_kind(cand["title"], attach_only=True)
+                    if kind not in ("audio", "other"):
+                        entry["video_kind"] = kind
+                new_video_dicts.append(entry)
             meta_by_id = {cand["video_id"]: meta for cand, _, meta in survivors}
 
             ai_rejected: set[str] = set()
@@ -1477,6 +1760,7 @@ def recheck_rejected_videos(
                         conn, channel_id, existing, batch,
                         artist_patterns=shared_index, artist_home_channels=artist_channels,
                         rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+                        attach_only=channel_attach_only,
                     ))
 
             upserted, _, _ = _upsert_grouped_uploads(
