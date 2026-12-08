@@ -28,7 +28,7 @@ from pathlib import Path
 
 import yaml
 
-from registry import catalog, db, discovery, snapshot, song_grouping
+from registry import act_classifier, catalog, db, discovery, snapshot, song_grouping
 from shared import config, metadata, mv_filter, shutdown, youtube_api
 from shared.dates import months_since, to_kst_date, today_kst
 
@@ -134,8 +134,75 @@ def _validate_min_unconfirmed_distributor_views(
     return value
 
 
-def load_definition(name: str, *, allow_unknown: bool = False) -> dict:
-    """Return the named chart entry from data/charts.yaml."""
+ENTITIES = ("song", "act")
+_DEFAULT_ACT_LIMIT = 10
+_DEFAULT_CATEGORY_SONG_LIMIT = 50
+_DEFAULT_YEAR_SONG_LIMIT = 100
+
+
+def _validate_release_year(value, *, chart_name: str | None = None) -> int | None:
+    """Return a release year as an int; "current" is the KST calendar year."""
+    if value is None:
+        return None
+    if value == "current":
+        return today_kst().year
+    if isinstance(value, bool) or not isinstance(value, int) or not 1900 <= value <= 9999:
+        label = f"Chart {chart_name!r} " if chart_name else ""
+        raise ValueError(f"{label}release_year must be 'current' or a four-digit year: {value!r}")
+    return value
+
+
+def _apply_release_year(definition: dict, release_year: int | None = None) -> dict:
+    """Resolve the definition's release_year, replaced by `release_year` when given."""
+    name = definition.get("name")
+    if definition.get("release_year") is None:
+        if release_year is not None:
+            raise ValueError(f"Chart {name!r} has no release_year, so it takes no year")
+        return definition
+    value = definition["release_year"] if release_year is None else release_year
+    return {**definition, "release_year": _validate_release_year(value, chart_name=name)}
+
+
+def _validate_chart_kind(out: dict) -> None:
+    """Validate act_category and entity, and default limit by chart kind."""
+    name = out["name"]
+    category = out.get("act_category")
+    if category is not None and category not in act_classifier.CATEGORY_ORDER:
+        allowed = ", ".join(act_classifier.CATEGORY_ORDER)
+        raise ValueError(f"Chart {name!r} act_category must be one of {allowed}: {category!r}")
+    entity = "song" if out.get("entity") is None else out["entity"]
+    if entity not in ENTITIES:
+        raise ValueError(f"Chart {name!r} entity must be 'song' or 'act': {entity!r}")
+    if entity == "act" and out.get("metric") != "cumulative":
+        raise ValueError(f"Chart {name!r} entity 'act' needs metric 'cumulative': {out.get('metric')!r}")
+    out["entity"] = entity
+    if out.get("limit") is None:
+        if entity == "act":
+            out["limit"] = _DEFAULT_ACT_LIMIT
+        elif category is not None:
+            out["limit"] = _DEFAULT_CATEGORY_SONG_LIMIT
+        elif out.get("release_year") is not None:
+            out["limit"] = _DEFAULT_YEAR_SONG_LIMIT
+        else:
+            raise ValueError(f"Chart {name!r} needs a limit")
+
+
+def chart_csv_path(name: str, definition: dict) -> Path:
+    """State CSV for a chart; a release-year chart keeps one CSV per year."""
+    year = definition.get("release_year")
+    return config.CHARTS_DIR / (f"{name}-{year}.csv" if year is not None else f"{name}.csv")
+
+
+def chart_name_for_csv_stem(stem: str) -> tuple[str, int | None]:
+    """Split a state CSV stem into its chart name and release year, if any."""
+    name, sep, year = stem.rpartition("-")
+    if sep and len(year) == 4 and year.isdigit():
+        return name, int(year)
+    return stem, None
+
+
+def load_definition(name: str, *, allow_unknown: bool = False, release_year: int | None = None) -> dict:
+    """Return the named chart entry from data/charts.yaml, with release_year resolved."""
     definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8"))
     for entry in definitions:
         if entry["name"] == name:
@@ -172,6 +239,8 @@ def load_definition(name: str, *, allow_unknown: bool = False) -> dict:
                 raise ValueError(
                     f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
+            out = _apply_release_year(out, release_year)
+            _validate_chart_kind(out)
             return out
     if allow_unknown:
         return {"name": name}
@@ -337,6 +406,7 @@ def _eligible_groups(
     target_date: date | None = None,
     enforce_upper_bound: bool = False,
     completed_days_only: bool = False,
+    release_year: int | None = None,
 ) -> dict[int, list]:
     if completed_days_only:
         end_iso = target_date.isoformat()
@@ -350,6 +420,13 @@ def _eligible_groups(
         ),
         required_video_kinds,
     )
+    if release_year is not None:
+        year_prefix = f"{release_year}-"
+        groups = {
+            sid: members
+            for sid, members in groups.items()
+            if _release_day(_group_published_at(members)).startswith(year_prefix)
+        }
     if target_date_iso is not None:
         groups = {
             sid: members
@@ -364,6 +441,57 @@ def _eligible_groups(
         latest = max(release_dates.values())
         groups = {sid: members for sid, members in groups.items() if release_dates[sid] == latest}
     return groups
+
+
+def _classified_groups(
+    conn, genre: str, groups: dict[int, list], act_category: str | None, entity: str,
+) -> tuple[dict[int, list], dict]:
+    """Keep song groups in act_category and return the classifications act charts credit from."""
+    if act_category is None and entity != "act":
+        return groups, {}
+    classified = act_classifier.classify_songs(conn, genre, groups.keys())
+    if act_category is not None:
+        groups = {
+            sid: members
+            for sid, members in groups.items()
+            if sid in classified and act_category in classified[sid].categories
+        }
+    return groups, classified
+
+
+def _aggregate_act_entries(entries: list[dict], classified: dict, act_category: str | None) -> list[dict]:
+    """
+    Fold song entries into one entry per credited act: its song count, summed
+    views, and its highest-viewed song as the featured song.
+    """
+    by_act: dict[str, dict] = {}
+    for entry in sorted(entries, key=lambda e: e["cumulative"], reverse=True):
+        classification = classified.get(entry["representative"]["song_id"])
+        if classification is None:
+            continue
+        for act in act_classifier.chart_acts(classification, act_category):
+            key = song_grouping._compact_key(act.name) or act.name.casefold()
+            if key not in by_act:
+                by_act[key] = {
+                    "act": act.name,
+                    "act_type": act.act_type,
+                    "songs": [],
+                    "members": [],
+                    "representative": entry["representative"],
+                    "published_at": entry["published_at"],
+                    "cumulative": 0,
+                    "gained": None,
+                }
+            act_entry = by_act[key]
+            act_entry["songs"].append(entry)
+            act_entry["members"].extend(entry["members"])
+            act_entry["cumulative"] += entry["cumulative"]
+    return list(by_act.values())
+
+
+def _entry_key(entry: dict):
+    """Chart identity of an entry: the act on act charts, the song otherwise."""
+    return entry["act"] if "act" in entry else entry["representative"]["song_id"]
 
 
 _STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
@@ -625,6 +753,9 @@ def _candidate_video_ids(
     *,
     enforce_upper_bound: bool = False,
     completed_days_only: bool = False,
+    release_year: int | None = None,
+    act_category: str | None = None,
+    entity: str = "song",
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -643,7 +774,8 @@ def _candidate_video_ids(
       - a member of one of the current top (limit * _CANDIDATE_BUFFER)
         qualifying songs by last-known cumulative views (whatever the most
         recent snapshot on file says, even if stale) - the only songs
-        actually close enough to the cutoff to matter.
+        actually close enough to the cutoff to matter. An act chart sums
+        every qualifying song, so all of them qualify.
 
     Every member of a qualifying song is included, not just the one that
     triggered it, so the group's cumulative total is refreshed
@@ -660,12 +792,14 @@ def _candidate_video_ids(
         target_date=target_date,
         enforce_upper_bound=enforce_upper_bound,
         completed_days_only=completed_days_only,
+        release_year=release_year,
     )
     groups = {
         sid: members
         for sid, members in groups.items()
         if not _is_excluded_song_group(members, excluded_index)
     }
+    groups, _ = _classified_groups(conn, genre, groups, act_category, entity)
     if latest_release_date_only and groups:
         release_dates = {
             sid: _release_day(_group_published_at(members))
@@ -705,7 +839,7 @@ def _candidate_video_ids(
         key=lambda members: sum(r["last_views"] or 0 for r in members),
         reverse=True,
     )
-    for members in ranked_groups[:limit * _CANDIDATE_BUFFER]:
+    for members in (ranked_groups if entity == "act" else ranked_groups[:limit * _CANDIDATE_BUFFER]):
         candidates.update(r["video_id"] for r in members)
 
     return list(candidates)
@@ -875,6 +1009,31 @@ def _verify_live_entries(
     return verified
 
 
+def _select_act_entries(
+    entries: list[dict],
+    limit: int,
+    views_by_id: dict,
+    required_video_kinds: list[str] | set[str] | frozenset[str] | None,
+    verify_live: bool,
+) -> list[dict]:
+    """
+    Take the top `limit` acts, each featuring its highest-viewed song; with
+    `verify_live`, its highest-viewed live song, and acts with none are skipped.
+    """
+    selected = []
+    for entry in entries:
+        if len(selected) >= limit:
+            break
+        songs = (
+            _verify_live_entries(entry["songs"], 1, views_by_id, required_video_kinds)
+            if verify_live
+            else entry["songs"][:1]
+        )
+        if songs:
+            selected.append({**entry, "representative": songs[0]["representative"], "top_song": songs[0]})
+    return selected
+
+
 def _sort_chart_entries(entries: list[dict], metric: str) -> list[dict]:
     if metric == "newest":
         return sorted(entries, key=lambda e: e["published_at"], reverse=True)
@@ -898,7 +1057,7 @@ def _rank_chart_entries(
     completed_days_only: bool = False,
     views_by_id: dict[str, dict] | None = None,
 ) -> tuple[list[dict], dict[str, dict]]:
-    """Build and filter eligible song group entries, from latest views unless `views_by_id` is given."""
+    """Build and filter eligible song (or act) entries, from latest views unless `views_by_id` is given."""
     chart_name = definition.get("name")
     genre = definition["genre"]
     metric = definition["metric"]
@@ -911,6 +1070,9 @@ def _rank_chart_entries(
         definition.get("min_unconfirmed_distributor_views"), chart_name=chart_name
     )
 
+    act_category = definition.get("act_category")
+    entity = definition.get("entity") or "song"
+
     rows = _video_rows(conn, genre) if video_rows is None else video_rows
     groups = _eligible_groups(
         rows,
@@ -921,7 +1083,9 @@ def _rank_chart_entries(
         target_date=target_day,
         enforce_upper_bound=enforce_upper_bound,
         completed_days_only=completed_days_only,
+        release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
     )
+    groups, classified = _classified_groups(conn, genre, groups, act_category, entity)
 
     if views_by_id is None:
         views_by_id = _latest_and_baseline_views(
@@ -955,6 +1119,8 @@ def _rank_chart_entries(
         ]
     if metric == "gained":
         entries = [e for e in entries if e["gained"] is not None]
+    if entity == "act":
+        entries = _aggregate_act_entries(entries, classified, act_category)
 
     return entries, views_by_id
 
@@ -1047,8 +1213,9 @@ def snapshot_baseline_history(
 ) -> dict[str, dict]:
     """
     Derive prior-date chart history from view_snapshots for a ranked chart
-    that has no CSV baseline yet. Returns {} when the chart is unranked or
-    when no earlier comparison snapshot date exists.
+    that has no CSV baseline yet, keyed by video url (by act on act charts).
+    Returns {} when the chart is unranked or when no earlier comparison
+    snapshot date exists.
     """
     chart_def = definition if definition is not None else _load_definition(name)
     if not chart_def or not chart_def.get("ranked", True):
@@ -1132,14 +1299,14 @@ def snapshot_baseline_history(
         current_groups = _group_videos(current_rows)
 
         splits = {
-            e["representative"]["song_id"]: _tracked_split(
+            _entry_key(e): _tracked_split(
                 e["members"], latest_views, prior_views, untracked_ids,
             )
             for e in entries
         }
         ordered = _sort_chart_entries(entries, metric)
         prior_ranks = {
-            e["representative"]["song_id"]: rank for rank, e in enumerate(ordered, start=1)
+            _entry_key(e): rank for rank, e in enumerate(ordered, start=1)
         }
 
         # A second ranking takes the other end of each unmeasured value, and a
@@ -1152,7 +1319,7 @@ def snapshot_baseline_history(
             growth = [
                 total / old
                 for share, old, total in (
-                    splits[e["representative"]["song_id"]] for e in ordered[:int(limit)]
+                    splits[_entry_key(e)] for e in ordered[:int(limit)]
                 )
                 if share >= _MIN_SEED_TRACKED_SHARE and old > 0
             ]
@@ -1164,7 +1331,7 @@ def snapshot_baseline_history(
                 )
                 stretch = (snap_dates[-1] - prior_date) / (snap_dates[-1] - snap_dates[-2])
             for e in entries:
-                share, old, total = splits[e["representative"]["song_id"]]
+                share, old, total = splits[_entry_key(e)]
                 if not share:
                     recent_share, recent_old, _ = _tracked_split(
                         e["members"], latest_views, recent_views, set(),
@@ -1176,28 +1343,32 @@ def snapshot_baseline_history(
                 alt_entries.append({**e, "cumulative": old})
         alt_ordered = _sort_chart_entries(alt_entries, metric) if alt_entries else ordered
         alt_ranks = {
-            e["representative"]["song_id"]: rank for rank, e in enumerate(alt_ordered, start=1)
+            _entry_key(e): rank for rank, e in enumerate(alt_ordered, start=1)
         }
 
         history: dict[str, dict] = {}
         for entry in ordered + [
-            e for e in alt_ordered if e["representative"]["song_id"] not in prior_ranks
+            e for e in alt_ordered if _entry_key(e) not in prior_ranks
         ]:
-            sid = entry["representative"]["song_id"]
-            prior_rank = prior_ranks.get(sid)
-            current_reps = _ordered_representatives(
-                current_groups.get(sid, entry["members"]), latest_views, required,
-            )
-            if not current_reps:
-                continue
+            key = _entry_key(entry)
+            prior_rank = prior_ranks.get(key)
+            if "act" in entry:
+                history_key = key
+            else:
+                current_reps = _ordered_representatives(
+                    current_groups.get(key, entry["members"]), latest_views, required,
+                )
+                if not current_reps:
+                    continue
+                history_key = current_reps[0]["url"]
             if (
                 prior_rank is None
-                or (metric != "gained" and splits[sid][0] < _MIN_SEED_TRACKED_SHARE)
-                or alt_ranks.get(sid) != prior_rank
+                or (metric != "gained" and splits[key][0] < _MIN_SEED_TRACKED_SHARE)
+                or alt_ranks.get(key) != prior_rank
             ):
-                history[current_reps[0]["url"]] = {"_untracked_prior": True}
+                history[history_key] = {"_untracked_prior": True}
             elif prior_rank <= int(limit):
-                history[current_reps[0]["url"]] = {
+                history[history_key] = {
                     "last_views": str(entry["cumulative"]),
                     "last_rank": str(prior_rank),
                 }
@@ -1214,6 +1385,7 @@ def compute_chart(
     *,
     allow_incomplete_date: bool = False,
     today: date | None = None,
+    release_year: int | None = None,
 ) -> list[dict]:
     """
     `limit`, when given, overrides the chart definition's own limit (e.g.
@@ -1222,9 +1394,11 @@ def compute_chart(
     `verify_live` is True, selected representatives are checked live via
     `youtube_api.batch_fetch_metadata` with sibling failover and backfill.
     When the chart sets `target_date_only`, eligible songs are restricted
-    strictly to the resolved target date.
+    strictly to the resolved target date. `release_year` replaces the chart's
+    own release_year. An act chart returns one entry per act, featuring its
+    highest-viewed live song.
     """
-    definition = _load_definition(name)
+    definition = _apply_release_year(_load_definition(name), release_year)
     genre                 = definition["genre"]
     metric                = definition["metric"]
     limit                 = limit if limit is not None else definition["limit"]
@@ -1244,6 +1418,8 @@ def compute_chart(
     min_unconfirmed_distributor_views = _validate_min_unconfirmed_distributor_views(
         definition.get("min_unconfirmed_distributor_views"), chart_name=name
     )
+    act_category = definition.get("act_category")
+    entity = definition.get("entity") or "song"
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -1272,6 +1448,9 @@ def compute_chart(
             target_date=target_day,
             enforce_upper_bound=enforce_upper_bound,
             completed_days_only=completed_days_only,
+            release_year=definition.get("release_year"),
+            act_category=act_category,
+            entity=entity,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
@@ -1295,7 +1474,11 @@ def compute_chart(
             completed_days_only=completed_days_only,
         )
 
-        if latest_release_date_only and verify_live:
+        if entity == "act":
+            selected = _select_act_entries(
+                _sort_chart_entries(entries, metric), limit, views_by_id, required_video_kinds, verify_live,
+            )
+        elif latest_release_date_only and verify_live:
             selected = []
             if limit > 0 and entries:
                 by_date: dict[str, list[dict]] = {}
@@ -1336,12 +1519,15 @@ def compute_chart(
         }
         results = []
         for entry in selected:
-            rep = entry["representative"]
-            release_date = to_kst_date(entry["published_at"])
+            song = entry.get("top_song", entry)
+            rep = song["representative"]
+            release_date = to_kst_date(song["published_at"])
             item = {
                 "id":              rep["video_id"],
                 "title":           rep["title"] or rep["canonical_title"],
-                "uploader":        _display_uploader(entry["members"], rep, artist_index, artist_channels),
+                "uploader":        entry.get("act") or _display_uploader(
+                    entry["members"], rep, artist_index, artist_channels,
+                ),
                 "views":           entry["cumulative"],
                 "upload_date":     release_date.strftime("%Y%m%d"),
                 "duration":        0,
@@ -1356,7 +1542,7 @@ def compute_chart(
                 item["view_sources"] = view_sources
             audio_url = _select_studio_audio_sibling(
                 rep,
-                entry["members"],
+                song["members"],
                 views_by_id,
                 manual_audio_by_id=manual_audio_by_id,
                 attach_only_channel_ids=attach_only_channels,
@@ -1364,10 +1550,12 @@ def compute_chart(
             )
             if audio_url:
                 item["audio_url"] = audio_url
-            act = _song_act(entry["members"], artist_index, attach_only_channels) if billing_aliases else None
+            act = _song_act(song["members"], artist_index, attach_only_channels) if billing_aliases else None
             if act and act.casefold() in billing_aliases:
                 item["credit_act"], aliases = billing_aliases[act.casefold()]
                 item["credit_aliases"] = list(aliases)
+            if "act" in entry:
+                item.update(act=entry["act"], act_type=entry["act_type"], releases=len(entry["songs"]))
             results.append(item)
         return results
     finally:

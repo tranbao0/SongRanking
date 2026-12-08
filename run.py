@@ -17,6 +17,7 @@ Usage:
   python run.py audit-acts                # audit song act-type classification coverage (read-only)
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
+  python run.py chart --name kpop_songs_of_year --year 2025  # render a release-year chart for another year
 
   python run.py decouple                  # clear song groupings so they can be redone
   python run.py decouple --genre kpop     # one genre only
@@ -340,17 +341,21 @@ def main():
     for dated_command in (chart, thumb, upload):
         dated_command.add_argument("--allow-incomplete-date", action="store_true",
                                    help="Allow a completed-day chart to use today or a future date")
+    for yearly_command in (chart, thumb):
+        yearly_command.add_argument("--year", type=int, metavar="YYYY",
+                                    help="Release year for a release-year chart (default: the chart's own)")
 
     args = parser.parse_args()
 
     if args.command == "thumbnail":
-        from charts import load_definition, resolve_chart_target_date
+        from charts import chart_csv_path, load_definition, resolve_chart_target_date
         from render import thumbnail as thumbnail_mod
 
-        csv_path = Path(args.csv) if args.csv else (config.CHARTS_DIR / f"{args.chart}.csv")
-        output_path = Path(args.output) if args.output else (config.CLIPS_DIR / args.chart / "thumbnail.jpg")
         try:
-            definition = load_definition(args.chart.strip().lower(), allow_unknown=True)
+            definition = load_definition(args.chart.strip().lower(), allow_unknown=True, release_year=args.year)
+            chart_csv = chart_csv_path(args.chart, definition)
+            csv_path = Path(args.csv) if args.csv else chart_csv
+            output_path = Path(args.output) if args.output else (config.CLIPS_DIR / chart_csv.stem / "thumbnail.jpg")
             reference_date = resolve_chart_target_date(
                 definition, args.date, allow_incomplete_date=args.allow_incomplete_date,
             )
@@ -709,7 +714,7 @@ def main():
             chart.error("chart mode requires --name (see data/charts.yaml)")
         try:
             target_date = resolve_chart_target_date(
-                load_definition(args.name), args.date,
+                load_definition(args.name, release_year=args.year), args.date,
                 allow_incomplete_date=args.allow_incomplete_date,
             )
             ensure_yt_dlp_up_to_date(offline=offline)
@@ -720,6 +725,7 @@ def main():
                 encode_workers=encode_workers,
                 target_date=target_date,
                 allow_incomplete_date=args.allow_incomplete_date,
+                release_year=args.year,
                 **render_overrides,
             )
         except ValueError as e:

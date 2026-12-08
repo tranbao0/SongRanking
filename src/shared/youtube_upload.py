@@ -253,6 +253,12 @@ def default_chart_description_intro(
     genre_label = _GENRE_LABELS.get(genre_key)
     if not genre_label:
         return ""
+    if (
+        definition.get("release_year") is not None
+        or definition.get("act_category") is not None
+        or definition.get("entity") == "act"
+    ):
+        return ""
 
     ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
     if not ranked:
@@ -649,6 +655,9 @@ def _resolve_chart_entry(
         charts_map = _load_charts_map(resolved_charts_file)
         if csv_p.stem in charts_map:
             return csv_p.stem, charts_map[csv_p.stem]
+        name, year = charts.chart_name_for_csv_stem(csv_p.stem)
+        if year is not None and (charts_map.get(name) or {}).get("release_year") is not None:
+            return name, charts_map[name]
     return None, None
 
 
