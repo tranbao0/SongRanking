@@ -18,7 +18,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 import charts
 from render import encoding
-from render.overlay import _draw_at_origin, _resolve_font_path, _text_bbox
+from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
 
@@ -98,15 +98,10 @@ def slab_right_x(y: float) -> float:
     return SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (clamped_y / float(THUMB_HEIGHT))
 
 
-def max_text_width_at(
-    y_bottom: float,
-    *,
-    left_x: int = TEXT_LEFT_X,
-    clearance: int = TEXT_RIGHT_CLEARANCE,
-) -> int:
+def max_text_width_at(y_bottom: float) -> int:
     """Return the widest text ink span allowed at y_bottom without touching the cyan edge."""
     inner_cyan_x = slab_right_x(y_bottom) - (CYAN_EDGE_WIDTH / 2.0)
-    return max(40, int(math.floor(inner_cyan_x - clearance - left_x)))
+    return max(40, int(math.floor(inner_cyan_x - TEXT_RIGHT_CLEARANCE - TEXT_LEFT_X)))
 
 
 def _load_font(size: int, font_path: str = DEFAULT_FONT_PATH) -> ImageFont.FreeTypeFont:
@@ -154,20 +149,6 @@ def _fit_text(
     return font, (trimmed + "...") if trimmed else "...", floor
 
 
-def _parse_date(value) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if not value:
-        return None
-    raw = str(value).strip()[:10].replace(".", "-")
-    try:
-        return date.fromisoformat(raw)
-    except ValueError:
-        return None
-
-
 def _parse_int(value) -> int:
     if value is None or isinstance(value, bool):
         return 0
@@ -203,10 +184,10 @@ def _row_rank(row: Mapping, fallback_index: int) -> int:
 def _row_release_date(row: Mapping) -> date | None:
     meta = row.get("_meta")
     if isinstance(meta, Mapping) and meta.get("release_date"):
-        parsed = _parse_date(meta.get("release_date"))
+        parsed = _parse_release_date(meta.get("release_date"))
         if parsed is not None:
             return parsed
-    return _parse_date(row.get("release_date"))
+    return _parse_release_date(row.get("release_date"))
 
 
 def _active_rows(rows: Sequence[Mapping]) -> list[Mapping]:
@@ -1162,14 +1143,12 @@ def cover_crop_panel(
     target_h: int,
     *,
     subject_dst_x: float | None = None,
-    focus_x: float | None = None,
     focus_y: float = 0.35,
 ) -> Image.Image:
     """
     Trim cinema black bars and cover-crop `img` to `(target_w, target_h)`.
 
-    When `focus_x` is None, detects the sharpest subject/face band via
-    `_detect_subject_focus_x`. When `subject_dst_x` is provided, places that
+    Detects the sharpest subject/face band via `_resolve_hero_focus_x`. When `subject_dst_x` is provided, places that
     focal center at `subject_dst_x` inside the panel so subjects stay centered
     in the visible right area clear of the angled cobalt slab edge.
     """
@@ -1180,11 +1159,7 @@ def cover_crop_panel(
     scaled_h = max(target_h, int(round(src_h * scale)))
     resized = cleaned.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
 
-    resolved_focus_x = (
-        max(0.0, min(1.0, float(focus_x)))
-        if focus_x is not None
-        else _resolve_hero_focus_x(cleaned)
-    )
+    resolved_focus_x = _resolve_hero_focus_x(cleaned)
 
     dst_cx = (target_w / 2.0) if subject_dst_x is None else float(subject_dst_x)
     crop_x = int(round((scaled_w * resolved_focus_x) - dst_cx))

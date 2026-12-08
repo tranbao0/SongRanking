@@ -1271,6 +1271,51 @@ def render_badge_frame(style, entry_type, t_local, duration, *, beat=0.0,
     return _apply_shadow_in_box(down, offset=(0, 3), blur=5, alpha_scale=0.32)
 
 
+def pipe_frames(cmd, frames):
+    """
+    Run ffmpeg `cmd` reading raw frames from stdin and return
+    (exit code, stderr text). A closed pipe ends the feed so the caller reports
+    ffmpeg's own error.
+    """
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        for frame in frames:
+            data = frame.tobytes()
+            try:
+                proc.stdin.write(data)
+            except (BrokenPipeError, OSError):
+                break
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        stderr_text = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.stderr.close()
+        return proc.wait(), stderr_text
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stderr and not proc.stderr.closed:
+            proc.stderr.close()
+        raise
+
+
+def _encode_qtrle(frames, width, height, fps, out_path):
+    """Encode RGBA frames as lossless QuickTime Animation (qtrle) at `out_path`."""
+    return pipe_frames(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{width}x{height}", "-pix_fmt", "rgba", "-r", str(fps),
+            "-i", "-",
+            "-c:v", "qtrle",
+            str(out_path),
+        ],
+        frames,
+    )
+
+
 def render_badge_animation(style, entry_type, duration, fps, out_path, beat_envelope=None):
     """
     Encode the detached animated badge as a compact lossless RGBA QuickTime
@@ -1283,41 +1328,16 @@ def render_badge_animation(style, entry_type, duration, fps, out_path, beat_enve
 
     cached_core = _build_badge_core_cache(style, entry_type, scale=4)
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-s", f"{box}x{box}", "-pix_fmt", "rgba", "-r", str(fps),
-            "-i", "-",
-            "-c:v", "qtrle",
-            out_path,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+    frames = (
+        render_badge_frame(
+            style, entry_type, fi / fps, duration,
+            beat=env[fi] if fi < len(env) else 0.0, cached_core=cached_core, scale=2,
+        )
+        for fi in range(n_frames)
     )
-    try:
-        for fi in range(n_frames):
-            t_local = fi / fps
-            beat = env[fi] if fi < len(env) else 0.0
-            frame = render_badge_frame(
-                style, entry_type, t_local, duration,
-                beat=beat, cached_core=cached_core, scale=2,
-            )
-            proc.stdin.write(frame.tobytes())
-        proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace")
-        proc.stderr.close()
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(f"Badge animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        if proc.stderr:
-            proc.stderr.close()
-        raise
+    rc, stderr = _encode_qtrle(frames, box, box, fps, out_path)
+    if rc != 0:
+        raise RuntimeError(f"Badge animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
     return out_path
 
 
@@ -1360,6 +1380,41 @@ def _draw_divider_on(layer_rgba, div_x, y_top, y_bot, d_cfg):
         tick_rgba = _rgba(d_cfg["color"], tick_alpha)
         draw.rectangle([x - 3, top, x + w + 2, top + 1], fill=tick_rgba)
         draw.rectangle([x - 3, bot - 1, x + w + 2, bot], fill=tick_rgba)
+
+
+def _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha):
+    """Bar band with a vertical fade above and below the solid body, all fading left to right."""
+    backdrop = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if top_fade_h > 0:
+        fade_img = Image.new("RGBA", (cw, top_fade_h), (*bar_color, 0))
+        fade_img.putalpha(ImageChops.multiply(
+            _valpha_ramp(cw, top_fade_h, 255), _halpha_ramp(cw, top_fade_h, bar_alpha, min_alpha),
+        ))
+        backdrop.paste(fade_img, (0, 0), fade_img)
+
+    solid_img = Image.new("RGBA", (cw, solid_h), (*bar_color, 0))
+    solid_img.putalpha(_halpha_ramp(cw, solid_h, bar_alpha, min_alpha))
+    backdrop.paste(solid_img, (0, top_fade_h), solid_img)
+
+    if bottom_fade_h > 0:
+        fade_img = Image.new("RGBA", (cw, bottom_fade_h), (*bar_color, 0))
+        fade_img.putalpha(ImageChops.multiply(
+            _valpha_ramp(cw, bottom_fade_h, 255).transpose(Image.FLIP_TOP_BOTTOM),
+            _halpha_ramp(cw, bottom_fade_h, bar_alpha, min_alpha),
+        ))
+        backdrop.paste(fade_img, (0, top_fade_h + solid_h), fade_img)
+    return backdrop
+
+
+def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha):
+    """Composite 2 px white rails at `top_y` and `bottom_y` that fade out to the right."""
+    if width <= 0:
+        return
+    for alpha, y in ((top_alpha, top_y), (bottom_alpha, bottom_y)):
+        if alpha > 0:
+            rail = Image.new("RGBA", (width, 2), (255, 255, 255, 0))
+            rail.putalpha(_halpha_ramp(width, 2, alpha, 0))
+            layer.alpha_composite(rail, (x, y))
 
 
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
@@ -1416,18 +1471,10 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
         strip.alpha_composite(bg, (0, 0))
 
         rail_x = spine_x + spine_w
-        rail_w = cw - rail_x
-        if rail_w > 0:
-            rail_top_a = int(header.get("rail_top_alpha", 160))
-            rail_bot_a = int(header.get("rail_bottom_alpha", 160))
-            if rail_top_a > 0:
-                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
-                strip.alpha_composite(top_rail, (rail_x, 0))
-            if rail_bot_a > 0:
-                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
-                strip.alpha_composite(bot_rail, (rail_x, max(0, hh - 2)))
+        _draw_fading_rails(
+            strip, rail_x, 0, max(0, hh - 2), cw - rail_x,
+            int(header.get("rail_top_alpha", 160)), int(header.get("rail_bottom_alpha", 160)),
+        )
 
         if spine_w > 0 and spine_alpha > 0 and spine_x < cw:
             actual_spine_w = min(spine_w, cw - spine_x)
@@ -1565,39 +1612,14 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     spine_w = int(bar.get("spine_width", 7))
     spine_rgb = _accent_rgb(style, bar)
 
-    backdrop = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    if top_fade_h > 0:
-        h_fade_top = _halpha_ramp(cw, top_fade_h, bar_alpha, min_alpha)
-        v_fade_top = _valpha_ramp(cw, top_fade_h, 255)
-        fade_img = Image.new("RGBA", (cw, top_fade_h), (*bar_color, 0))
-        fade_img.putalpha(ImageChops.multiply(v_fade_top, h_fade_top))
-        backdrop.paste(fade_img, (0, 0), fade_img)
-
-    solid_img = Image.new("RGBA", (cw, solid_h), (*bar_color, 0))
-    solid_img.putalpha(_halpha_ramp(cw, solid_h, bar_alpha, min_alpha))
-    backdrop.paste(solid_img, (0, bar_top_l), solid_img)
-
-    if bottom_fade_h > 0:
-        h_fade_bottom = _halpha_ramp(cw, bottom_fade_h, bar_alpha, min_alpha)
-        v_fade_bottom = _valpha_ramp(cw, bottom_fade_h, 255).transpose(Image.FLIP_TOP_BOTTOM)
-        bottom_fade_img = Image.new("RGBA", (cw, bottom_fade_h), (*bar_color, 0))
-        bottom_fade_img.putalpha(ImageChops.multiply(v_fade_bottom, h_fade_bottom))
-        backdrop.paste(bottom_fade_img, (0, bar_bottom_l), bottom_fade_img)
+    backdrop = _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha)
 
     if bar["opacity"] > 0:
         rail_x = spine_x + spine_w
-        rail_w = cw - rail_x
-        rail_top_a = int(bar.get("rail_top_alpha", 0))
-        rail_bot_a = int(bar.get("rail_bottom_alpha", 0))
-        if rail_w > 0:
-            if rail_top_a > 0:
-                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
-                backdrop.alpha_composite(top_rail, (rail_x, bar_top_l))
-            if rail_bot_a > 0:
-                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
-                backdrop.alpha_composite(bot_rail, (rail_x, bar_bottom_l - 2))
+        _draw_fading_rails(
+            backdrop, rail_x, bar_top_l, bar_bottom_l - 2, cw - rail_x,
+            int(bar.get("rail_top_alpha", 0)), int(bar.get("rail_bottom_alpha", 0)),
+        )
 
     spine_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     if spine_w > 0 and bar["opacity"] > 0 and spine_x < cw:
@@ -1789,24 +1811,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
 
     # ── Backdrop layer (bar gradient fades + subtle rank panel + fading rails) ──
-    backdrop = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    if fade_h > 0:
-        h_fade_top = _halpha_ramp(cw, fade_h, bar_alpha, min_alpha)
-        v_fade_top = _valpha_ramp(cw, fade_h, 255)
-        fade_img = Image.new("RGBA", (cw, fade_h), (*bar_color, 0))
-        fade_img.putalpha(ImageChops.multiply(v_fade_top, h_fade_top))
-        backdrop.paste(fade_img, (0, 0), fade_img)
-
-    solid_img = Image.new("RGBA", (cw, solid_h), (*bar_color, 0))
-    solid_img.putalpha(_halpha_ramp(cw, solid_h, bar_alpha, min_alpha))
-    backdrop.paste(solid_img, (0, bar_top_l), solid_img)
-
-    if bottom_fade_h > 0:
-        h_fade_bottom = _halpha_ramp(cw, bottom_fade_h, bar_alpha, min_alpha)
-        v_fade_bottom = _valpha_ramp(cw, bottom_fade_h, 255).transpose(Image.FLIP_TOP_BOTTOM)
-        bottom_fade_img = Image.new("RGBA", (cw, bottom_fade_h), (*bar_color, 0))
-        bottom_fade_img.putalpha(ImageChops.multiply(v_fade_bottom, h_fade_bottom))
-        backdrop.paste(bottom_fade_img, (0, bar_bottom_l), bottom_fade_img)
+    backdrop = _bar_backdrop(cw, band_h, fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha)
 
     left_x = bar["margin_left"]
     right_x = cw - bar["margin_right"]
@@ -1930,18 +1935,10 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         if ranked and panel_alpha > 0:
             panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
             ad.rectangle([spine_w, bar_top_l, int(div2_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
-        rail_w = cw - spine_w
-        rail_top_a = bar.get("rail_top_alpha", 0)
-        rail_bot_a = bar.get("rail_bottom_alpha", 0)
-        if rail_w > 0:
-            if rail_top_a > 0:
-                top_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                top_rail.putalpha(_halpha_ramp(rail_w, 2, rail_top_a, 0))
-                acc.alpha_composite(top_rail, (spine_w, bar_top_l))
-            if rail_bot_a > 0:
-                bot_rail = Image.new("RGBA", (rail_w, 2), (255, 255, 255, 0))
-                bot_rail.putalpha(_halpha_ramp(rail_w, 2, rail_bot_a, 0))
-                acc.alpha_composite(bot_rail, (spine_w, bar_bottom_l - 2))
+        _draw_fading_rails(
+            acc, spine_w, bar_top_l, bar_bottom_l - 2, cw - spine_w,
+            bar.get("rail_top_alpha", 0), bar.get("rail_bottom_alpha", 0),
+        )
         backdrop.alpha_composite(acc, (0, 0))
 
     # ── Spine layer (gold left edge anchor) ─────────────────────────────────
@@ -2267,37 +2264,13 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-s", f"{cw}x{band_h}", "-pix_fmt", "rgba", "-r", str(fps),
-            "-i", "-",
-            "-c:v", "qtrle",
-            out_path,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+    frames = (
+        _render_bar_transition_frame(layers, fi / max(n_frames - 1, 1) if n_frames > 1 else 1.0, mode=mode)
+        for fi in range(n_frames)
     )
-    try:
-        for fi in range(n_frames):
-            t_norm = fi / max(n_frames - 1, 1) if n_frames > 1 else 1.0
-            frame = _render_bar_transition_frame(layers, t_norm, mode=mode)
-            proc.stdin.write(frame.tobytes())
-        proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace")
-        proc.stderr.close()
-        rc = proc.wait()
-        if rc != 0:
-            raise RuntimeError(f"Bar {mode} animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        if proc.stderr:
-            proc.stderr.close()
-        raise
+    rc, stderr = _encode_qtrle(frames, cw, band_h, fps, out_path)
+    if rc != 0:
+        raise RuntimeError(f"Bar {mode} animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
     return out_path, layers["band_top"]
 
 

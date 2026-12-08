@@ -196,7 +196,7 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
         else:
             meta = fetched.get(song["url"])
             if meta is None:
-                print(f"    WARNING: metadata fetch failed, skipping.")
+                print("    WARNING: metadata fetch failed, skipping.")
                 continue
             print(f"    Views: {meta['views']:,}  |  Year: {meta['release_year']}")
 

@@ -373,37 +373,25 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 start_day = resolved_target_date - timedelta(days=published_within_days - 1)
                 window_label = f"within {start_day.isoformat()}..{resolved_target_date.isoformat()}"
 
-        if offline:
-            apply_date_filter = (target_date_only and not csv_only_rebuild) or filter_published_window
-            songs = _load_offline(
-                csv_path,
-                None if apply_date_filter else limit,
-                "songs",
-                active_only=True,
-            )
-            if target_date_only and not csv_only_rebuild:
+        def _load_cached_songs(by_target_date):
+            date_filtered = by_target_date or filter_published_window
+            songs = _load_offline(csv_path, None if date_filtered else limit, "songs", active_only=True)
+            if by_target_date:
                 songs = _filter_songs_for_target_date(songs, resolved_target_date)
-                if not songs:
-                    print(
-                        f"Cached {csv_path} has no songs matching "
-                        f"{resolved_target_date.isoformat()}. Exiting."
-                    )
-                    return
-                if limit:
-                    songs = songs[:limit]
+                empty_msg = f"Cached {csv_path} has no songs matching {resolved_target_date.isoformat()}. Exiting."
             elif filter_published_window:
-                songs = _filter_songs_for_published_window(
-                    songs, resolved_target_date, published_within_days
-                )
-                if not songs:
-                    print(
-                        f"Cached {csv_path} has no songs {window_label}. Exiting."
-                    )
-                    return
-                if limit:
-                    songs = songs[:limit]
-            elif not songs:
-                print(f"No active songs in {csv_path}. Exiting.")
+                songs = _filter_songs_for_published_window(songs, resolved_target_date, published_within_days)
+                empty_msg = f"Cached {csv_path} has no songs {window_label}. Exiting."
+            else:
+                empty_msg = f"No active songs in {csv_path}. Exiting."
+            if not songs:
+                print(empty_msg)
+                return None
+            return songs[:limit] if date_filtered and limit else songs
+
+        if offline:
+            songs = _load_cached_songs(target_date_only and not csv_only_rebuild)
+            if songs is None:
                 return
         else:
             print(f'Computing chart "{chart_name}"...\n')
@@ -429,36 +417,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     return
                 print(f"Chart computation failed ({e})")
                 print(f"  Falling back to the last-saved {csv_path} instead of aborting.\n")
-                apply_date_filter = target_date_only or filter_published_window
-                songs = _load_offline(
-                    csv_path,
-                    None if apply_date_filter else limit,
-                    "songs",
-                    active_only=True,
-                )
-                if target_date_only:
-                    songs = _filter_songs_for_target_date(songs, resolved_target_date)
-                    if not songs:
-                        print(
-                            f"Cached {csv_path} has no songs matching "
-                            f"{resolved_target_date.isoformat()}. Exiting."
-                        )
-                        return
-                    if limit:
-                        songs = songs[:limit]
-                elif filter_published_window:
-                    songs = _filter_songs_for_published_window(
-                        songs, resolved_target_date, published_within_days
-                    )
-                    if not songs:
-                        print(
-                            f"Cached {csv_path} has no songs {window_label}. Exiting."
-                        )
-                        return
-                    if limit:
-                        songs = songs[:limit]
-                elif not songs:
-                    print(f"No active songs in {csv_path}. Exiting.")
+                songs = _load_cached_songs(target_date_only)
+                if songs is None:
                     return
             else:
                 if not results:
