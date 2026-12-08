@@ -803,6 +803,27 @@ class EncodeSongSinglePassTest(unittest.TestCase):
             ],
         )
 
+    def test_video_fade_in_and_out_chain_on_vout_and_clamp_on_short_clips(self):
+        with mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
+            self._encode(video_fade_in_duration=0.35, video_fade_out_duration=0.50)
+
+        cmd = encoding._build_song_video_cmd(None, *run_ffmpeg.call_args.args[2])
+        fg = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[vout]fade=t=in:st=0:d=0.350,fade=t=out:st=19.466:d=0.500[vfade]", fg)
+        self.assertEqual(cmd[cmd.index("-map") + 1], "[vfade]")
+
+        short_style = {
+            **self.style,
+            "transition": {"overlay_duration": 0.4, "overlay_exit_duration": 0.4, "duration": 0.2},
+        }
+        with mock.patch.object(encoding, "_cached_duration", return_value=2.0), \
+             mock.patch.object(encoding, "_run_ffmpeg") as run_ffmpeg:
+            self._encode(style=short_style, video_fade_in_duration=2.0, video_fade_out_duration=2.0)
+
+        cmd_short = encoding._build_song_video_cmd(None, *run_ffmpeg.call_args.args[2])
+        fg_short = cmd_short[cmd_short.index("-filter_complex") + 1]
+        self.assertIn("fade=t=in:st=0:d=0.885,fade=t=out:st=1.081:d=0.885[vfade]", fg_short)
+
 
 class TransitionAndAssemblyCmdTest(unittest.TestCase):
     """Guards video-only transitions and continuous-audio assembly graph construction."""
@@ -956,6 +977,42 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
                     self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", concat_script)
                     self.assertNotIn("acrossfade", concat_script)
                 self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
+    def test_concatenate_clips_applies_audio_fade_out_for_single_and_multi_song(self):
+        for song_count in (1, 3):
+            with self.subTest(song_count=song_count), tempfile.TemporaryDirectory() as tmpdir:
+                out = f"{tmpdir}/final.mp4"
+                songs = [
+                    encoding.SongPiece(
+                        f"{tmpdir}/seg{i}.mp4", f"{tmpdir}/raw{i}.mp4",
+                        0.0 if i == 0 else 0.5,
+                        0.0 if i == song_count - 1 else 0.5,
+                        transition_after=f"{tmpdir}/trans{i}.mp4" if i < song_count - 1 else None,
+                    )
+                    for i in range(song_count)
+                ]
+                recorded = []
+
+                def run_ffmpeg(build_cmd, codec, args, label):
+                    cmd = build_cmd(codec, *args)
+                    script_path = cmd[cmd.index("-filter_complex_script") + 1]
+                    recorded.append(Path(script_path).read_text(encoding="utf-8"))
+                    if cmd[-1].endswith(".wav"):
+                        Path(cmd[-1]).touch()
+
+                with mock.patch.object(encoding, "_probe_frame_count", return_value=90), \
+                     mock.patch.object(encoding, "_run_ffmpeg", side_effect=run_ffmpeg):
+                    encoding.concatenate_clips(
+                        songs, output_path=out, cw=320, ch=180, fps=30,
+                        fade_in_duration=0.5, fade_out_duration=0.75,
+                    )
+
+                audio_script = recorded[0]
+                self.assertEqual(audio_script.count("afade=t=in:"), 1)
+                self.assertEqual(audio_script.count("afade=t=out:"), 1)
+                self.assertIn("afade=t=in:st=0:d=0.500:curve=qsin", audio_script)
+                self.assertIn("afade=t=out:st=", audio_script)
+                self.assertIn(":d=0.750:curve=qsin", audio_script)
 
     def test_concatenate_clips_cleans_up_filter_script_on_failure(self):
         songs = [encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.0)]

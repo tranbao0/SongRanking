@@ -30,6 +30,11 @@ from shared.title_cleaner import (
 _DEFAULT_START = "00:01:00"
 _DEFAULT_END   = "00:01:15"
 
+DEFAULT_VIDEO_FADE_IN = 0.35
+DEFAULT_VIDEO_FADE_OUT = 0.50
+DEFAULT_AUDIO_FADE_IN = 0.50
+DEFAULT_AUDIO_FADE_OUT = 0.75
+
 CLIPS_DIR = str(config.CLIPS_DIR)
 STYLE_FILE = str(config.STYLE_FILE)
 
@@ -734,6 +739,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     transition_duration  = transition_cfg.get("duration", 1.0)
     outro_transition_duration = float(bookends_cfg["outro_transition_duration"]) if bookends_enabled else 0.0
     final_tail_trim = outro_transition_duration if bookends_enabled else 0.0
+    edge_video_fade_in = float(bookends_cfg["video_fade_in"]) if bookends_enabled else DEFAULT_VIDEO_FADE_IN
+    edge_video_fade_out = 0.0 if bookends_enabled else DEFAULT_VIDEO_FADE_OUT
+    edge_audio_fade_in = float(bookends_cfg["audio_fade_in"]) if bookends_enabled else DEFAULT_AUDIO_FADE_IN
+    edge_audio_fade_out = 0.0 if bookends_enabled else DEFAULT_AUDIO_FADE_OUT
     cw  = style.get("canvas", {}).get("width", 1920)
     ch  = style.get("canvas", {}).get("height", 1080)
     fps = style.get("canvas", {}).get("fps", 30)
@@ -1027,7 +1036,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     def _encode(
         song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None,
-        max_duration=None, intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
+        max_duration=None, intro_mov=None, intro_frames=0,
+        video_fade_in_duration=0.0, video_fade_out_duration=0.0,
     ):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
@@ -1044,12 +1054,15 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "header_date": header_date,
             }
         else:
-            if intro_mov or video_fade_in_duration:
+            if intro_mov:
                 extra_encode_kwargs["intro_mov"] = intro_mov
                 extra_encode_kwargs["intro_frames"] = intro_frames
-                extra_encode_kwargs["video_fade_in_duration"] = video_fade_in_duration
             if ranked and song.get("view_sources"):
                 extra_encode_kwargs["view_sources"] = song["view_sources"]
+        if video_fade_in_duration:
+            extra_encode_kwargs["video_fade_in_duration"] = video_fade_in_duration
+        if video_fade_out_duration:
+            extra_encode_kwargs["video_fade_out_duration"] = video_fade_out_duration
         try:
             result = encode_song(
                 style, raw_clip,
@@ -1079,7 +1092,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # trims use each song's position in `countdown` so encoding starts
     # immediately; any boundary clip whose neighbor fails is repaired after
     # encoding completes.
-    completed_by_rank, raw_by_rank, trims_by_rank, counter_by_rank, failed = {}, {}, {}, {}, []
+    completed_by_rank, raw_by_rank, trims_by_rank, fades_by_rank, counter_by_rank, failed = {}, {}, {}, {}, {}, []
     original_raw_by_rank, song_max_duration_by_rank, intro_state_by_rank = {}, {}, {}
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
@@ -1110,7 +1123,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             song_max_dur = effective_clip_duration
             intro_mov = None
             intro_frames = 0
-            video_fade_in = 0.0
+            video_fade_in = edge_video_fade_in if idx == 0 else 0.0
+            video_fade_out = edge_video_fade_out if idx == n - 1 else 0.0
             if bookends_enabled and idx == 0:
                 try:
                     (
@@ -1118,7 +1132,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                         pre_roll_s, song_max_dur, chapter_extra_s,
                     ) = _prepare_first_song_intro(song, orig_raw, tail_trim, fallback_raw=raw_clip)
                     if intro_mov and intro_frames > 0:
-                        video_fade_in = float(bookends_cfg["video_fade_in"])
                         intro_state_by_rank[song["rank"]] = (intro_frames, pre_roll_s, chapter_extra_s)
                 except RuntimeError as e:
                     _log(f"  WARNING: Rank {song['rank']} intro setup failed ({e}); continuing without intro.")
@@ -1126,17 +1139,17 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     song_max_dur = effective_clip_duration
                     intro_mov = None
                     intro_frames = 0
-                    video_fade_in = 0.0
             raw_by_rank[song["rank"]] = active_raw
             song_max_duration_by_rank[song["rank"]] = song_max_dur
             trims_by_rank[song["rank"]] = (head_trim, tail_trim)
+            fades_by_rank[song["rank"]] = (video_fade_in, video_fade_out)
             item_index = idx + 1
             counter_by_rank[song["rank"]] = (item_index, n)
             if enc_stage_start is None:
                 enc_stage_start = time.monotonic()
             encode_future = enc_pool.submit(
                 _encode, song, active_raw, head_trim, tail_trim, item_index, n,
-                song_max_dur, intro_mov, intro_frames, video_fade_in,
+                song_max_dur, intro_mov, intro_frames, video_fade_in, video_fade_out,
             )
             encode_futures[encode_future] = song
         dl_stage_end = time.monotonic()
@@ -1188,16 +1201,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         for song, expected_trims, expected_counter in repair_targets:
             rank = song["rank"]
             trims_ok = trims_by_rank[rank] == expected_trims
+            expected_fades = (
+                edge_video_fade_in if song is surviving[0] else 0.0,
+                edge_video_fade_out if song is surviving[-1] else 0.0,
+            )
+            fades_ok = fades_by_rank.get(rank) == expected_fades
             counter_ok = (not vertical_stack) or (counter_by_rank.get(rank) == expected_counter)
             needs_intro = bool(bookends_enabled and song is surviving[0] and rank not in intro_state_by_rank)
-            if trims_ok and counter_ok and not needs_intro:
+            if trims_ok and fades_ok and counter_ok and not needs_intro:
                 continue
             head_trim, tail_trim = expected_trims
             active_raw = raw_by_rank[rank]
             song_max_dur = song_max_duration_by_rank.get(rank, effective_clip_duration)
             intro_mov = None
             intro_frames = 0
-            video_fade_in = 0.0
+            video_fade_in, video_fade_out = expected_fades
             if bookends_enabled and song is surviving[0]:
                 try:
                     (
@@ -1209,7 +1227,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     raw_by_rank[rank] = active_raw
                     song_max_duration_by_rank[rank] = song_max_dur
                     if intro_mov and intro_frames > 0:
-                        video_fade_in = float(bookends_cfg["video_fade_in"])
                         intro_state_by_rank[rank] = (intro_frames, pre_roll_s, chapter_extra_s)
                     else:
                         intro_state_by_rank[rank] = (0, 0.0, 0.0)
@@ -1223,8 +1240,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     max_duration=song_max_dur,
                     intro_mov=intro_mov, intro_frames=intro_frames,
                     video_fade_in_duration=video_fade_in,
+                    video_fade_out_duration=video_fade_out,
                 )
                 trims_by_rank[rank] = expected_trims
+                fades_by_rank[rank] = expected_fades
                 counter_by_rank[rank] = expected_counter
                 _log(f"  [rank {rank}] Re-encoded boundary clip ({head_trim:.1f}s/{tail_trim:.1f}s)")
             except RuntimeError as e:
@@ -1398,10 +1417,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
         t0 = time.monotonic()
         compilation_path = f"{clips_dir}/final_compilation.mp4"
-        concat_kwargs = (
-            {"fade_in_duration": float(bookends_cfg["audio_fade_in"])}
-            if bookends_enabled else {}
-        )
+        concat_kwargs = {}
+        if edge_audio_fade_in > 0.0:
+            concat_kwargs["fade_in_duration"] = edge_audio_fade_in
+        if edge_audio_fade_out > 0.0:
+            concat_kwargs["fade_out_duration"] = edge_audio_fade_out
         try:
             concatenate_clips(
                 assembly_songs,

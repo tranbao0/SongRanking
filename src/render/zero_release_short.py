@@ -39,6 +39,8 @@ DEFAULT_AUDIO_URL = "https://www.youtube.com/watch?v=Ri8WF0yGjp8"
 DEFAULT_AUDIO_START = 0.0
 DEFAULT_AUDIO_FADE_IN = 0.35
 DEFAULT_AUDIO_FADE_OUT = 1.0
+DEFAULT_VIDEO_FADE_IN = 0.35
+DEFAULT_VIDEO_FADE_OUT = 0.50
 _AUDIO_SAMPLE_RATE = 48000
 _AUDIO_DOWNLOAD_WINDOW_S = 15.0
 _AUDIO_DOWNLOAD_TIMEOUT_S = 60
@@ -726,9 +728,9 @@ def _prepare_cached_audio_wav(
         "loudnorm=I=-16:TP=-1.5:LRA=11",
     ]
     if fi > 0.0:
-        filters.append(f"afade=t=in:st=0:d={fi:.3f}")
+        filters.append(f"afade=t=in:st=0:d={fi:.3f}:curve=qsin")
     if fo > 0.0:
-        filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={fo:.3f}")
+        filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={fo:.3f}:curve=qsin")
 
     try:
         res = subprocess.run(
@@ -859,6 +861,19 @@ def render_zero_release_short(
         if not prepared_cached:
             synthesize_chime_wav(wav_path, duration=effective_duration, sample_rate=_AUDIO_SAMPLE_RATE)
 
+        # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
+        last_ts = max(0.0, (n_frames - 1) / float(fps))
+        max_vfade = last_ts * 0.45
+        vfade_in = min(max(0.0, float(empty_cfg.get("video_fade_in", DEFAULT_VIDEO_FADE_IN))), max_vfade)
+        vfade_out = min(max(0.0, float(empty_cfg.get("video_fade_out", DEFAULT_VIDEO_FADE_OUT))), max_vfade)
+        vf_filters: list[str] = []
+        if vfade_in >= 0.001:
+            vf_filters.append(f"fade=t=in:st=0:d={vfade_in:.3f}")
+        if vfade_out >= 0.001:
+            vfade_out_start = math.floor(max(0.0, last_ts - vfade_out) * 1000.0) / 1000.0
+            vf_filters.append(f"fade=t=out:st={vfade_out_start:.3f}:d={vfade_out:.3f}")
+        vf_args = ["-vf", ",".join(vf_filters)] if vf_filters else []
+
         # Stage through a sibling temp file so failed encodes never overwrite or leave a 0-byte final MP4.
         staged_out = out.parent / f".{out.name}.{os.getpid()}.tmp.mp4"
         video_args = encoding._HW_ENCODE_ARGS.get(codec, encoding._CPU_ENCODE_ARGS)
@@ -872,6 +887,7 @@ def render_zero_release_short(
                 "-i", "-",
                 "-i", str(wav_path),
                 "-map", "0:v:0", "-map", "1:a:0",
+                *vf_args,
                 *enc_args,
                 "-pix_fmt", "yuv420p",
                 "-r", str(fps), "-fps_mode", "cfr",
