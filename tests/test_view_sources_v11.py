@@ -225,6 +225,40 @@ class FilmSoundtrackStudioAudioTest(unittest.TestCase):
         )
         self.assertEqual(chosen_alone, "https://www.youtube.com/watch?v=at_love_shot")
 
+    def test_select_studio_audio_sibling_prefers_official_audio_over_higher_view_lyric_video(self):
+        rep = {
+            "video_id": "choreo_golden",
+            "title": "“Golden” Official Choreography | KPop Demon Hunters | Netflix",
+            "canonical_title": "Golden",
+            "url": "https://www.youtube.com/watch?v=choreo_golden",
+            "video_kind": "dance_practice",
+        }
+        lyric = {
+            "video_id": "lyric_golden",
+            "title": "“Golden” Official Lyric Video | KPop Demon Hunters | Sony Animation",
+            "canonical_title": "Golden",
+            "url": "https://www.youtube.com/watch?v=lyric_golden",
+            "video_kind": None,
+        }
+        official_audio = {
+            "video_id": "audio_golden",
+            "title": "“Golden” KPop Demon Hunters (Soundtrack from the Netflix Film) | HUNTR/X",
+            "canonical_title": "Golden",
+            "url": "https://www.youtube.com/watch?v=audio_golden",
+            "video_kind": "audio",
+        }
+        views_by_id = {
+            "choreo_golden": {"latest": 50_000_000},
+            "lyric_golden": {"latest": 900_000_000},
+            "audio_golden": {"latest": 20_000_000},
+        }
+
+        chosen = charts._select_studio_audio_sibling(rep, [rep, lyric, official_audio], views_by_id)
+        self.assertEqual(chosen, "https://www.youtube.com/watch?v=audio_golden")
+
+        chosen_without_audio = charts._select_studio_audio_sibling(rep, [rep, lyric], views_by_id)
+        self.assertEqual(chosen_without_audio, "https://www.youtube.com/watch?v=lyric_golden")
+
 
 class ViewSourcesStateTest(unittest.TestCase):
     def test_csv_round_trip_persists_optional_view_sources(self):

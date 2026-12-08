@@ -14,6 +14,8 @@ from unittest import mock
 from .context import make_db, add_channel, add_video, add_snapshot
 
 import charts
+from render import chart_state
+from shared.title_cleaner import normalize_chart_artists
 from registry import db
 from shared.dates import today_kst
 
@@ -1200,6 +1202,50 @@ class ComputeChartTest(unittest.TestCase):
             [(r["id"], r["title"], r["uploader"]) for r in results],
             [("solo_mv", 'NAYEON "POP!" M/V', "NAYEON")],
         )
+
+    def test_performance_clip_cast_credit_displays_as_the_songs_own_act(self):
+        add_channel(self.conn, "UC_huntrx", "kpop", "HUNTR/X", "wikidata")
+        add_channel(self.conn, "UC_ejae", "kpop", "Ejae", "wikidata")
+        add_channel(self.conn, "UC_studio", "kpop", "Studio Animation", "manual_video")
+        add_channel(self.conn, "UC_talk_show", "kpop", "Late Night Show", "performance_source")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (301, 'UC_studio', '“Golden” Official Lyric Video | KPop Demon Hunters', '2026-01-01')"
+        )
+        add_video(self.conn, "golden_lyric", "UC_studio",
+                  title="“Golden” Official Lyric Video | KPop Demon Hunters", song_id=301)
+        add_video(self.conn, "golden_audio", "UC_studio",
+                  title="“Golden” KPop Demon Hunters (Soundtrack from the Netflix Film) | HUNTR/X", song_id=301)
+        add_video(self.conn, "golden_tv", "UC_talk_show",
+                  title="EJAE, Audrey Nuna and Rei Ami from KPop Demon Hunters: Golden | Late Night Show",
+                  song_id=301)
+        self.conn.execute("UPDATE videos SET video_kind = 'audio' WHERE video_id = 'golden_audio'")
+        self.conn.execute("UPDATE videos SET video_kind = 'stage' WHERE video_id = 'golden_tv'")
+        self._snapshot("golden_lyric", 0, 100)
+        self._snapshot("golden_audio", 0, 20)
+        self._snapshot("golden_tv", 0, 900)
+        self.conn.commit()
+
+        with self._define(metric="cumulative", limit=10):
+            results = charts.compute_chart("t")
+
+        self.assertEqual([r["id"] for r in results], ["golden_tv"])
+        songs = chart_state.songs_from_search(results, {})
+        cached_credits = {
+            "EJAE, Audrey Nuna and Rei Ami": "HUNTR/X",
+            "EJAE, Audrey Nuna & REI AMI": "HUNTR/X",
+            "HUNTR/X feat. TWICE": "HUNTR/X feat. TWICE",
+            "Ejae": "HUNTR/X",
+        }
+        for cached, expected in cached_credits.items():
+            with self.subTest(cached=cached):
+                song = dict(songs[0], artist=cached, title="Golden", title_cleaned="true")
+                normalize_chart_artists([song], only_cleaned=True)
+                self.assertEqual(song["artist"], expected)
+
+        unrelated = {"title": "Queencard", "artist": "(G)I-DLE", "title_cleaned": "true"}
+        normalize_chart_artists([unrelated], only_cleaned=True)
+        self.assertEqual(unrelated["artist"], "(G)I-DLE")
 
     def test_display_uploader_with_real_kpop_aliases_resolves_bts_soloists_and_dreamers(self):
         bts_cid = "UCLkAepWjdylmXSltofFvsYQ"

@@ -1199,6 +1199,16 @@ def _transform_artist_cores(artist: str, transform) -> str:
     return ", ".join(out_segments)
 
 
+_BILLING_CREDIT_SPLIT_RE = re.compile(r"\s*(?:,|&|\band\b)\s*", re.IGNORECASE)
+
+
+def _is_billing_credit(artist: str, act: str, aliases) -> bool:
+    """Return whether every name in `artist` is `act` or one of its billing aliases (its singing cast)."""
+    names = {normalize_text(name).strip().casefold() for name in (act, *aliases)}
+    parts = [part for part in _BILLING_CREDIT_SPLIT_RE.split(artist) if part.strip()]
+    return bool(parts) and all(normalize_text(part).strip().casefold() in names for part in parts)
+
+
 def normalize_chart_artists(songs: list[dict], *, only_cleaned: bool = False) -> list[dict]:
     """
     Normalize artist display names deterministically across a chart and unify
@@ -1214,6 +1224,9 @@ def normalize_chart_artists(songs: list[dict], *, only_cleaned: bool = False) ->
         if has_uncleaned_metadata(song.get("title", ""), artist):
             continue
         song["artist"] = format_bilingual_name(artist, is_title=False)
+        act = song.get("_credit_act")
+        if act and _is_billing_credit(song["artist"], act, song.get("_credit_aliases") or ()):
+            song["artist"] = act
         eligible.append((idx, song))
 
     # Track per-act spelling statistics so conflicting variants unify deterministically.

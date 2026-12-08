@@ -273,6 +273,20 @@ def _display_uploader(members: list, rep, artist_index, artist_channels: dict) -
     return uploader
 
 
+def _song_act(members: list, artist_index, attach_only_channel_ids) -> str | None:
+    """The one tracked act the song's own uploads name; attach-only clips bill performers their own way."""
+    if not artist_index:
+        return None
+    acts = {
+        artist_index.match_performer(m["title"], strict=True)
+        for m in members
+        if m["title"] and not discovery.is_attach_only_channel(
+            None, m["channel_id"], m["channel_source"], attach_only_ids=attach_only_channel_ids,
+        )
+    } - {None}
+    return acts.pop() if len(acts) == 1 else None
+
+
 def _group_videos(videos: list) -> dict[int, list]:
     """Group video rows by song_id."""
     groups: dict[int, list] = {}
@@ -354,7 +368,8 @@ def _eligible_groups(
 
 _STATIC_VIDEO_KINDS = frozenset({"audio", "lyric", "visualizer"})
 _STUDIO_SIBLING_KINDS = frozenset({"mv", "performance", "audio", "lyric", "visualizer"})
-_PREFERRED_STUDIO_AUDIO_KINDS = frozenset({"audio", "lyric"})
+# Official audio carries the studio master; lyric videos can be mixed quieter, so views only rank inside a tier.
+_STUDIO_AUDIO_TIERS = {"audio": 0, "lyric": 1}
 
 
 def _select_studio_audio_sibling(
@@ -400,7 +415,7 @@ def _select_studio_audio_sibling(
             continue
         data = views_by_id.get(member["video_id"])
         latest = data["latest"] if (data is not None and data["latest"] is not None) else -1
-        tier = 0 if kind in _PREFERRED_STUDIO_AUDIO_KINDS else 1
+        tier = _STUDIO_AUDIO_TIERS.get(kind, 2)
         candidates.append((tier, -latest, idx, member["url"]))
 
     if not candidates:
@@ -1315,6 +1330,10 @@ def compute_chart(
         }
         attach_only_channels = discovery.attach_only_channel_ids(genre)
         studio_live_channels = discovery.studio_live_channel_ids(genre)
+        billing_aliases = {
+            act.casefold(): (act, aliases)
+            for act, aliases in discovery.performance_artist_aliases(genre).items()
+        }
         results = []
         for entry in selected:
             rep = entry["representative"]
@@ -1345,6 +1364,10 @@ def compute_chart(
             )
             if audio_url:
                 item["audio_url"] = audio_url
+            act = _song_act(entry["members"], artist_index, attach_only_channels) if billing_aliases else None
+            if act and act.casefold() in billing_aliases:
+                item["credit_act"], aliases = billing_aliases[act.casefold()]
+                item["credit_aliases"] = list(aliases)
             results.append(item)
         return results
     finally:
