@@ -2382,7 +2382,7 @@ def build_song_filter_complex(
     in_start_frame, in_end_frame, out_start_frame, out_end_frame,
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, has_frame_overlay=False,
-    has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0,
+    has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0, video_scale=None,
 ):
     """
     One-pass video graph for a full song segment.
@@ -2396,6 +2396,9 @@ def build_song_filter_complex(
       input 4 = optional badge clip  [badge_start_frame, badge_end_frame)
       next    = optional static frame overlay PNG (vertical_stack header + borders)
       next    = optional cold-open intro RGBA clip [0, intro_frames)
+
+    `video_scale` replaces the landscape CPU scale and letterbox of `[0:v]`
+    with a chain that outputs CPU frames of exactly cw x ch (a GPU scale).
     """
     next_idx = 4
     badge_idx = None
@@ -2422,10 +2425,13 @@ def build_song_filter_complex(
             else ""
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
+        scale = video_scale or (
+            f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
+            f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black"
+        )
         parts = [
             (
-                f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-                f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,"
+                f"[0:v]{scale},"
                 f"fps={fps},trim=end_frame={total_frames},"
                 f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1{fade_step}[{base_tag}]"
             ),

@@ -871,7 +871,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                     stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
                     stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
                     stack.enter_context(mock.patch.object(pipeline, "load_style", return_value=style_dict))
-                    stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+                    stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
                     stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
                     stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
                     stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="fake_raw.mp4"))
@@ -1004,7 +1004,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                         "canvas": {"width": 1920, "height": 1080, "fps": 30},
                         "transition": {"duration": 1.0},
                     }))
-                    stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+                    stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
                     stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
                     stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
                     stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))

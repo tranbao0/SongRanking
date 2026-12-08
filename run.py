@@ -9,6 +9,7 @@ Usage:
   python run.py search --q "blackpink songs"
   python run.py search --q "blackpink songs" --limit 10
   python run.py clean
+  python run.py render-backend            # show which GPU and CPU render backends work on this machine
 
   python run.py sync                      # refresh channels/videos/view snapshots for active genres
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
@@ -71,6 +72,9 @@ from importlib import metadata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from render.encoding import (
+    RENDER_BACKENDS, describe_render_backend, detect_render_backend, resolve_encode_workers,
+)
 from render.pipeline import run_pipeline
 from shared import config, shutdown
 
@@ -152,6 +156,7 @@ def main():
     search.add_argument("--no-filter", action="store_true", help="Skip music video duration and title filters")
 
     commands.add_parser("clean")
+    commands.add_parser("render-backend")
 
     sync = commands.add_parser("sync")
     sync.add_argument("--genre", action="append", metavar="GENRE",
@@ -203,7 +208,11 @@ def main():
                             help="Header title for vertical layouts")
         render.add_argument("--download-workers", type=int,
                             help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
-        render.add_argument("--encode-workers", type=int, help="Concurrent ffmpeg overlay encodes (default: 3)")
+        render.add_argument("--encode-workers", type=int,
+                            help="Concurrent ffmpeg overlay encodes (default: sized from the render backend and CPU cores)")
+        render.add_argument("--render-backend", default="auto", metavar="NAME",
+                            choices=("auto", "cpu", *RENDER_BACKENDS),
+                            help=f"auto, cpu, or one of: {', '.join(RENDER_BACKENDS)} (default: auto)")
         render.add_argument("--no-bookends", action="store_true",
                             help="Disable long-form cold-open intro and YouTube end-screen outro")
         render.add_argument("--no-segment-cache", action="store_true",
@@ -346,6 +355,13 @@ def main():
                                     help="Release year for a release-year chart (default: the chart's own)")
 
     args = parser.parse_args()
+
+    if args.command == "render-backend":
+        for name in RENDER_BACKENDS:
+            print(f"{name:20} {'works' if detect_render_backend(name) == name else 'unavailable'}")
+        codec = detect_render_backend()
+        print(f"\n{describe_render_backend(codec)}, {resolve_encode_workers(None, codec)} encode workers")
+        return
 
     if args.command == "thumbnail":
         from charts import chart_csv_path, load_definition, resolve_chart_target_date
@@ -673,7 +689,7 @@ def main():
         if args.download_workers is not None
         else config.DEFAULT_DOWNLOAD_WORKERS
     )
-    encode_workers = args.encode_workers if args.encode_workers is not None else 3
+    encode_workers = args.encode_workers
 
     render_overrides = {}
     if args.style is not None:
@@ -686,6 +702,8 @@ def main():
         render_overrides["bookends"] = False
     if getattr(args, "no_segment_cache", False):
         render_overrides["segment_cache"] = False
+    if getattr(args, "render_backend", "auto") != "auto":
+        render_overrides["render_backend"] = args.render_backend
 
     if args.command == "csv":
         run_pipeline(

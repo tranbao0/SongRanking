@@ -185,7 +185,7 @@ class ReleasedTodayPipelineAndUploaderTest(unittest.TestCase):
             with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
                  mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
                  mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-                 mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
+                 mock.patch.object(pipeline, "detect_render_backend", return_value=None), \
                  mock.patch.object(charts.db, "get_connection", return_value=conn), \
                  mock.patch.object(charts.snapshot, "take_snapshot"), \
                  mock.patch.object(run_cli, "ensure_yt_dlp_up_to_date"), \
@@ -221,7 +221,7 @@ class ReleasedTodayPipelineAndUploaderTest(unittest.TestCase):
             with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
                  mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
                  mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-                 mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
+                 mock.patch.object(pipeline, "detect_render_backend", return_value=None), \
                  mock.patch("charts.compute_chart", return_value=[]) as compute_mock, \
                  mock.patch("shared.title_cleaner.clean_titles", side_effect=AssertionError("must not call Gemini")):
                 with contextlib.redirect_stdout(stdout_buf):
@@ -322,7 +322,7 @@ class ReleasedTodayEdgeCasesTest(unittest.TestCase):
         with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
              mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
              mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-             mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
+             mock.patch.object(pipeline, "detect_render_backend", return_value=None), \
              mock.patch("charts.compute_chart", return_value=[]):
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(chart_name="kpop_released_today", target_date="2026-12-06")
@@ -458,7 +458,7 @@ class ReleasedTodayEdgeCasesTest(unittest.TestCase):
                 with mock.patch.object(config, "CHARTS_DIR", charts_dir), \
                      mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)), \
                      mock.patch.object(pipeline, "_select_backend", return_value=(lambda u: {}, lambda *a, **k: [])), \
-                     mock.patch.object(pipeline, "detect_hw_encoder", return_value=None), \
+                     mock.patch.object(pipeline, "detect_render_backend", return_value=None), \
                      mock.patch.object(pipeline, "pre_fetch_all", side_effect=AssertionError("must not pre-fetch empty chart")):
                     with contextlib.redirect_stdout(io.StringIO()):
                         pipeline.run_pipeline(**call_kwargs)

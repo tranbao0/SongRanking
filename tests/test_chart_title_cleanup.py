@@ -40,7 +40,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
         unexpected_fetch = mock.Mock(side_effect=AssertionError("Unexpected metadata fetch"))
         self.enterContext(mock.patch.object(pipeline, "_select_backend", return_value=(unexpected_fetch, None)))
         self.enterContext(mock.patch.object(pipeline, "load_style", return_value={"transition": {"duration": 0}}))
-        self.enterContext(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+        self.enterContext(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
         self.enterContext(mock.patch.object(pipeline, "cached_clip", return_value=None))
         self.enterContext(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
         self.enterContext(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))

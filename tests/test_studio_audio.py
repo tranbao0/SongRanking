@@ -899,7 +899,7 @@ class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
@@ -997,7 +997,7 @@ class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": 1.0},
             }))
-            stack.enter_context(mock.patch.object(pipeline, "detect_hw_encoder", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))

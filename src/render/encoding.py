@@ -87,58 +87,216 @@ def safe_filename(text, max_len=50):
     return s[:max_len]
 
 
-_HW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf")
-
 _HW_ENCODE_ARGS = {
     "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "22", "-b:v", "0", "-bf", "0"],
     "h264_qsv":   ["-c:v", "h264_qsv", "-preset", "fast", "-global_quality", "22", "-bf", "0"],
     "h264_amf":   ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22", "-bf", "0"],
+    "h264_videotoolbox": ["-c:v", "h264_videotoolbox", "-q:v", "65", "-bf", "0"],
 }
 _CPU_ENCODE_ARGS = ["-c:v", "libx264", "-preset", "fast", "-crf", "22", "-bf", "0"]
 
 
-def detect_hw_encoder():
+@dataclass(frozen=True)
+class GpuFilters:
     """
-    Probe the local ffmpeg build for a usable hardware H.264 encoder
-    (NVENC > QSV > AMF). Returns the codec name, or None if only software
-    encoding is available. Availability in the ffmpeg build doesn't
-    guarantee the hardware actually works at runtime - encode_song()
-    falls back to libx264 per-clip if the hardware encode fails.
+    FFmpeg arguments that decode and scale a song clip on one GPU and hand
+    CPU frames to the song filter graph, which composites every overlay on
+    the CPU. GPU overlay filters blend chroma with point-sampled alpha, so
+    text edges would change color.
     """
-    try:
-        result = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-encoders"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    encoder: str
+    device: tuple   # global args: create the device as "gpu"
+    decode: tuple   # input args: decode the clip into device frames
+    scale: str      # filter chain template with {w} and {h}: scale on the device, then download
+
+
+_GPU_BACKENDS = {
+    "cuda": GpuFilters(
+        "h264_nvenc", ("-init_hw_device", "cuda=gpu"),
+        ("-hwaccel", "cuda", "-hwaccel_device", "gpu", "-hwaccel_output_format", "cuda"),
+        "scale_cuda=w={w}:h={h}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p",
+    ),
+    "qsv": GpuFilters(
+        "h264_qsv", ("-init_hw_device", "qsv=gpu"),
+        ("-hwaccel", "qsv", "-hwaccel_device", "gpu", "-hwaccel_output_format", "qsv"),
+        "scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12",
+    ),
+}
+# Preference order for "auto": GPU filter backends, then hardware encoders behind CPU filters.
+RENDER_BACKENDS = (*_GPU_BACKENDS, *_HW_ENCODE_ARGS)
+
+# A GPU filter backend must reproduce the CPU filter graph within this PSNR
+# (dB, worst frame) on the probe clip, both sides lossy. A faithful bicubic
+# GPU scale measures about 40; nearest-neighbour scaling drops to 33.
+_PROBE_MIN_PSNR = 36.0
+_PROBE_TIMEOUT = 60
+_probe_results = {}
+_probe_lock = threading.Lock()
+
+# Concurrent hardware encode sessions: consumer drivers cap them (some at 3),
+# and one hardware encoder saturates before that.
+_HW_MAX_WORKERS = 3
+_CPU_MAX_WORKERS = 3
+# One libx264 encode at 2560x1440 peaks near 1.3 GB RSS before the overlay
+# graph and the yuv444p transition pieces; 4 GB leaves room for those.
+_CPU_WORKER_MEMORY = 4 * 1024 ** 3
+
+
+def _encode_args(codec):
+    gpu = _GPU_BACKENDS.get(codec)
+    return _HW_ENCODE_ARGS.get(gpu.encoder if gpu else codec, _CPU_ENCODE_ARGS)
+
+
+def detect_render_backend(choice="auto", runner=None):
+    """
+    Return the render backend for this machine: a GPU filter backend
+    ("cuda", "qsv"), a hardware encoder behind CPU filters ("h264_nvenc", ...),
+    or None for CPU (libx264 and CPU filters).
+
+    "auto" runs a tiny real encode for each backend in RENDER_BACKENDS order
+    and keeps the first that works; a GPU filter backend must also decode on
+    the GPU and match the CPU filter graph's pixels. A named choice is probed
+    alone and falls back to CPU when it fails. "cpu" probes nothing. Results
+    are kept for the process unless `runner` replaces subprocess.run.
+    """
+    if choice == "cpu":
         return None
-    for codec in _HW_ENCODERS:
-        if codec in result.stdout:
-            return codec
+    if choice != "auto" and choice not in RENDER_BACKENDS:
+        raise ValueError(f"Unknown render backend {choice!r}: use auto, cpu, or {', '.join(RENDER_BACKENDS)}")
+    for name in RENDER_BACKENDS if choice == "auto" else (choice,):
+        if runner is not None:
+            works = _probe_backend(name, runner)
+        else:
+            with _probe_lock:
+                if name not in _probe_results:
+                    _probe_results[name] = _probe_backend(name, subprocess.run)
+                works = _probe_results[name]
+        if works:
+            return name
     return None
+
+
+def _probe_backend(name, run):
+    def run_ok(cmd):
+        try:
+            result = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=_PROBE_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result if result.returncode == 0 else None
+
+    gpu = _GPU_BACKENDS.get(name)
+    if gpu is None:
+        return run_ok(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi",
+                       "-i", "testsrc2=s=320x180:r=30:d=0.2", *_encode_args(name), "-f", "null", "-"]) is not None
+
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory(prefix="render_probe_") as work:
+        src, hold, bar = (os.path.join(work, n) for n in ("src.mp4", "hold.png", "bar.png"))
+        layer = Image.new("RGBA", (640, 360), (40, 120, 220, 128))
+        layer.paste((250, 250, 250, 255), (64, 40, 320, 120))
+        layer.save(hold)
+        Image.new("RGBA", (640, 80), (255, 200, 0, 200)).save(bar)
+        if not run_ok(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1",
+                       *_CPU_ENCODE_ARGS, "-pix_fmt", "yuv420p", "-y", src]):
+            return False
+        layout = dict(raw_clip=src, overlay_png=hold, bar_in_mov=bar, bar_out_mov=bar, cw=640, ch=360, fps=30,
+                      trim_start=0.0, trim_duration=1.0, total_frames=30, bar_y=280, in_start_frame=2,
+                      in_end_frame=8, out_start_frame=20, out_end_frame=26, badge_mov=bar, badge_pos=(0, 0),
+                      badge_start_frame=4)
+        outs = {}
+        for key, codec in (("gpu", name), ("cpu", None)):
+            outs[key] = os.path.join(work, f"{key}.mp4")
+            if not run_ok(_build_song_video_cmd(codec, **{**layout, "out_path": outs[key]})):
+                return False
+        compared = run_ok(["ffmpeg", "-hide_banner", "-i", outs["gpu"], "-i", outs["cpu"],
+                           "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"])
+    match = compared and re.search(r"PSNR .*?min:(inf|[\d.]+)", compared.stderr)
+    return bool(match) and float(match.group(1)) >= _PROBE_MIN_PSNR
+
+
+def describe_render_backend(codec):
+    if codec in _GPU_BACKENDS:
+        return (f"GPU render: {codec} decode and scaling, CPU overlays, {_GPU_BACKENDS[codec].encoder}"
+                " (per clip falls back to CPU filters, then CPU)")
+    if codec:
+        return f"Hardware encoder: {codec} with CPU filters (per clip falls back to CPU)"
+    return "CPU render: libx264 and CPU filters"
+
+
+def _available_memory():
+    """Bytes of memory free for new processes, or None when the platform does not report it."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def resolve_encode_workers(requested, codec, cpu_count=None, available_memory=None):
+    """
+    Concurrent segment encodes: `requested` when given, else sized from the
+    backend and CPU cores. libx264 already spreads each encode over every
+    core, so CPU workers mostly overlap filter graphs and overlay builds (one
+    per 4 cores) and each holds its own frame buffers, so they also stay
+    within the available memory (`available_memory` in bytes, read from the
+    system when omitted). Hardware backends leave the cores to that work (one
+    per 2 cores) and stay under the hardware session limit.
+    """
+    if requested is not None:
+        return max(1, int(requested))
+    cores = cpu_count or os.cpu_count() or 1
+    if codec is None:
+        workers = min(_CPU_MAX_WORKERS, cores // 4)
+        memory = available_memory if available_memory is not None else _available_memory()
+        if memory is not None:
+            workers = min(workers, memory // _CPU_WORKER_MEMORY)
+        return max(1, workers)
+    return max(1, min(_HW_MAX_WORKERS, cores // 2))
+
+
+def _fallbacks(codec):
+    chain = [codec]
+    if codec in _GPU_BACKENDS:
+        chain.append(_GPU_BACKENDS[codec].encoder)
+    if codec:
+        chain.append(None)
+    return chain
 
 
 def _run_ffmpeg(build_cmd, codec, args, error_label):
     """
-    Runs an ffmpeg command built by `build_cmd(codec, *args)`, retrying once
-    on software encoding if a GPU encode was requested and failed. Shared by
-    every encode_* function below so the GPU->CPU fallback logic lives in
-    one place. Returns the codec that produced the output (None for CPU).
+    Runs an ffmpeg command built by `build_cmd(codec, *args)`. When a
+    hardware backend fails on this clip, retries with CPU filters on the same
+    hardware encoder, then fully on CPU; an attempt whose command equals the
+    previous one is skipped. Shared by every encode_* function
+    below so the fallback logic lives in one place. Returns the backend that
+    produced the output (None for CPU).
     """
-    result = subprocess.run(build_cmd(codec, *args), capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode != 0 and codec:
-        codec = None
-        result = subprocess.run(build_cmd(None, *args), capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode != 0:
-        raise RuntimeError(f"{error_label} failed (ffmpeg exit {result.returncode}): {result.stderr[-500:]}")
-    return codec
+    previous = None
+    for attempt in _fallbacks(codec):
+        cmd = build_cmd(attempt, *args)
+        if cmd == previous:
+            continue
+        previous = cmd
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode == 0:
+            return attempt
+    raise RuntimeError(f"{error_label} failed (ffmpeg exit {result.returncode}): {result.stderr[-500:]}")
 
 
 def _piece_key(kind, inputs, codec, files):
     """Segment cache key for one encode call's `inputs` (its arguments) under `codec`."""
     params = {k: v for k, v in inputs.items() if k not in ("style", "clips_dir", "out_path", "use_cache", *files)}
     params["codec"] = codec
-    params["encode_args"] = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    params["encode_args"] = _encode_args(codec)
     return segment_cache.piece_key(kind, params, {role: inputs[role] for role in files}, inputs["style"])
 
 
@@ -165,7 +323,10 @@ def _build_song_video_cmd(
     intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
     video_fade_out_duration=0.0,
 ):
-    video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    gpu = _GPU_BACKENDS.get(codec)
+    if gpu and (is_vertical_stack(style) or not _fits_canvas(raw_clip, cw, ch)):
+        gpu = None
+    video_args = _encode_args(codec)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
     if badge_mov:
         extra_inputs += ["-i", badge_mov]
@@ -182,6 +343,7 @@ def _build_song_video_cmd(
         has_intro_overlay=bool(intro_mov),
         intro_frames=intro_frames,
         video_fade_in_duration=video_fade_in_duration if intro_mov else 0.0,
+        video_scale=gpu.scale.format(w=cw, h=ch) if gpu else None,
     )
     # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
     last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
@@ -202,6 +364,7 @@ def _build_song_video_cmd(
         vout_pad = "[vfade]"
     return [
         "ffmpeg",
+        *((*gpu.device, *gpu.decode) if gpu else ()),
         *_trim_input_args(raw_clip, trim_start, trim_duration),
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
         *extra_inputs,
@@ -211,6 +374,22 @@ def _build_song_video_cmd(
         "-r", str(fps), "-fps_mode", "cfr",
         "-y", out_path,
     ]
+
+
+def _fits_canvas(path, cw, ch):
+    """True when the clip scales to exactly cw x ch upright, so it needs no letterbox or rotation."""
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=width,height:stream_side_data=rotation", "-of", "json", path],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    try:
+        stream = json.loads(result.stdout)["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return False
+    rotated = any(side.get("rotation") for side in stream.get("side_data_list", []))
+    return width * ch == height * cw and not rotated
 
 
 # Player-client fallbacks live in shared.ytdlp_throttle (web_embedded after
@@ -1290,7 +1469,7 @@ def _build_transition_cmd(
     codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration=None,
     style=None, frame_overlay_png=None, frame_overlay_b_png=None,
 ):
-    video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    video_args = _encode_args(codec)
     dur_a = _effective_clip_duration(clip_a, max_duration=max_duration)
     if dur_a is None:
         raise RuntimeError(f"TRANSITION failed: {clip_a} has no readable duration.")
@@ -1558,7 +1737,7 @@ def _reduce_audio_batches_to_wav(songs, seg_frames, trans_frames, fps, output_pa
 
 
 def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_script, fps, output_path):
-    video_args = _HW_ENCODE_ARGS.get(codec, _CPU_ENCODE_ARGS)
+    video_args = _encode_args(codec)
     return [
         "ffmpeg", "-f", "concat", "-safe", "0", "-i", vconcat_list_path,
         "-i", audio_input_path,
