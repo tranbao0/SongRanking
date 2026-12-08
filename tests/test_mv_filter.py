@@ -782,5 +782,156 @@ class BlockedTitleTest(unittest.TestCase):
                 self.assertTrue(is_valid_mv(title, 200, tags=tags))
 
 
+def _verdicts(title, channel_name=None):
+    return {
+        flag: (
+            mv_filter.is_valid_mv(title, 220, channel_name=channel_name, attach_only=flag),
+            mv_filter.is_attach_only_stage(title, attach_only=flag),
+            mv_filter.video_kind(title, attach_only=flag),
+        )
+        for flag in (False, True)
+    }
+
+
+class SingleSongEventStageTest(unittest.TestCase):
+    """Official single-song stages at events, award shows, and live-session series."""
+
+    ADMITTED = (
+        "화사 (HWASA) - ‘Good Goodbye’ at 싸이흠뻑쇼 SUMMERSWAG 2026",
+        "화사 (HWASA) - ‘Good Goodbye’ at Rock in Rio 2026",
+        "HWASA 'Good Goodbye' at 연세대학교 | 2026 연세여 사랑한다",
+        "HWASA 'Good Goodbye' at 연세대학교🦅 | 2026 연세여 사랑한다  #화사 #HWASA #GoodGoodbye #PNATION #피네이션",
+        "HWASA (화사) - Good Goodbye [The 46th Blue Dragon Film Awards] | KBS WORLD TV 251219",
+        "화사 (HWASA) ‘Good Goodbye’ | Record Delivery | Self Recording @HWASA's Home",
+        "화사 (HWASA) ‘Good Goodbye’ | Record Delivery | Self Recording",
+        "Artist 'Song' | 레코드 딜리버리 | 셀프 레코딩",
+        "Girls' Generation 少女時代 'LOVE&GIRLS' at UNIVERSAL STUDIOS JAPAN®",
+        "Big Ocean ‘Glow’ at the 2025 Seoul Senior Fashion Show #BigOcean #빅오션",
+        "HyunA ‘Attitude’ AT AREA",
+        "“Radio” at 12/25 Fan Meet 📻",
+        "Kim Jang Hoon 'Shiny Day' at Toronto (with 유희열)",
+        "BTS (방탄소년단) 'Butter' @ 2021 American Music Awards",
+        "LIM KIM - ULT [The 45th Blue Dragon Film Awards] | KBS WORLD TV 241214",
+        "ZICO - SPOT! (feat. JENNIE) [The 45th Blue Dragon Film Awards] | KBS WORLD TV 241214",
+        "Kang Seungyoon - She Woke Me Up [2025 KBS Drama Awards] | KBS WORLD TV 260225",
+        "[5th GAONCHART K-POP AWARDS] So Chan Whee(소찬휘) - Tears",
+        "[2024 시상식 축하공연] Artist - Song",
+    )
+
+    def test_single_song_event_award_and_session_stages_attach_as_live(self):
+        for title in self.ADMITTED:
+            with self.subTest(title=title):
+                for flag, (valid, attach_stage, kind) in _verdicts(title).items():
+                    self.assertTrue(valid, f"attach_only={flag}")
+                    self.assertTrue(attach_stage, f"attach_only={flag}")
+                    self.assertIn(kind, ("stage", "live_clip"), f"attach_only={flag}")
+                    self.assertEqual(mv_filter.view_source_bucket(title, video_kind=kind), "LIVE")
+                self.assertEqual(mv_filter.view_source_bucket(title), "LIVE")
+
+    def test_live_session_series_classify_as_live_clip(self):
+        for title in (
+            "화사 (HWASA) ‘Good Goodbye’ | Record Delivery | Self Recording",
+            "Artist 'Song' | 레코드 딜리버리 | 셀프 레코딩",
+        ):
+            for flag in (False, True):
+                with self.subTest(title=title, attach_only=flag):
+                    self.assertEqual(mv_filter.video_kind(title, attach_only=flag), "live_clip")
+
+    def test_prose_non_song_and_derived_event_titles_stay_out(self):
+        blocked = (
+            # Prose around a quoted phrase, or a lowercase place after "at".
+            "JISOO honored with the ‘Rising Star Award’ at Canneseries 2026#JISOO #Canneseries",
+            "[HAPPY CAM] ~🐚TAEYEON being 'HAPPY' at the Aquarium🐬~",
+            "\"What I eat\" at my new home 🍎🥦🍳🥐🥑🥩",
+            "Starin' at the stars💫",
+            "Sang 'Lalala means I love you' at a longtime fan's Wedding🎶",
+            "[HIT Village] What if ENHYPEN sang BTS's 'I NEED U' at karaoke in the OOO version?🎤 (ENG SUB)",
+            "ZB1 at 2025 MAMA AWARDS🏆",
+            # Award-show content without one performed song.
+            "Grand Award [2023 KBS Drama Awards] | KBS WORLD TV 231231",
+            "Entertainer of the Year Award PT. 2 [2025 KBS Entertainment Awards] | KBS WORLD TV 260102",
+            "[2015 MelOn Music Awards] Part.1 (1부)",
+            "[MMA 2021] TOP 10 수상소감 -  릴보이 (lIIBOI) | MELON MUSIC AWARDS 2021",
+            "[SPEECH] BTS (방탄소년단) Acceptance Speech (수상소감) @ the 9th Shorty Awards",
+            "LE SSERAFIM (르세라핌) The 39th GOLDEN DISC AWARDS Dress Rehearsal",
+            "Artist - Red Carpet [The 38th Golden Disc Awards]",
+            "Artist - Song Backstage [2025 Seoul Music Awards]",
+            "Artist 'Song' at Rock in Rio 2026 Backstage",
+            "[제 30회 골든디스크 어워즈] 디지털 음원부분 - 풀영상_3",
+            "'Gas On It' Special Clip (Feat. 킥킥어워즈)",
+            "나하은 (Na Haeun) - 2018 멜론 뮤직 어워드 베스트 댄스 후보소개 댄스 (2018 Melon Music Awards Best Dance Nominees Dance)",
+            # Medleys and covers at award shows.
+            "Sajja Boys 사짜 보이즈 - Your Idol + Soda Pop [2025 KBS Entertainment Awards] | KBS WORLD TV 260102",
+            "Forestella 포레스텔라 - DESPACITO (Luis Fonsi) [2025 KBS Entertainment Awards] | KBS WORLD TV 260102",
+            "화사 (HWASA) - ‘So Cute + Good Goodbye’ at 2025 MAMA AWARDS",
+            "BIGBANG - ‘뱅뱅뱅(BANG BANG BANG)’ + ‘맨정신(SOBER)’ + ‘FANTASTIC BABY’ 1107 MELON MUSIC AWARDS",
+            # Derived clips of an event stage.
+            "HWASA ‘Good Goodbye’ Rehearsal Behind at 싸이흠뻑쇼 SUMMERSWAG 2026 💦 #화사 #HWASA",
+            "HWASA 'Good Goodbye' at Rock in Rio 2026 (HWASA FanCam)",
+            "HWASA 'Good Goodbye' 직캠 at Rock in Rio 2026",
+            "HWASA 'Good Goodbye' at Rock in Rio 2026 Reaction",
+            "HWASA 'Good Goodbye' at Rock in Rio 2026 #Shorts",
+            "화사 (HWASA) ‘Good Goodbye’ | Record Delivery | Self Recording Behind",
+            "화사 (HWASA) ‘Good Goodbye’ | Record Delivery | Teaser",
+        )
+        for title in blocked:
+            with self.subTest(title=title):
+                for flag in (False, True):
+                    self.assertFalse(mv_filter.is_valid_mv(title, 220, attach_only=flag), f"attach_only={flag}")
+
+    def test_good_goodbye_rejections_keep_their_verdict(self):
+        blocked = (
+            ("화사 (HWASA) - 'Good Goodbye' MV Behind The Scenes", "Hwasa"),
+            ("화사 (HWASA) - ‘Good Goodbye’ Music Show Behind The Scenes 👋", "Hwasa"),
+            ("화사 (HWASA) - 'Good Goodbye' MV Reaction", "Hwasa"),
+            ("화사 (HWASA) - ‘Good Goodbye' 응원법 (Cheering Guide)", "Hwasa"),
+            ("'Good Goodbye' 화사 (HWASA) Covered by ZEROBASEONE (제로베이스원) TAE RAE", "Zerobaseone"),
+            ("화사 - 'Good Goodbye(굿굿바이)' 이지혜 COVER", "Lee Ji-hye"),
+            ("[#2026MAMA] 화사 (HWASA) - So Cute + Good Goodbye | Mnet 261121 방송", "Mnet K-POP"),
+            ("[#2026MAMA] REACTION CAM ♬ 화사 (HWASA) - So Cute + Good Goodbye", "Mnet K-POP"),
+            ("[MPD직캠] 화사 직캠 4K 'Good Goodbye' (HWASA FanCam) | @MCOUNTDOWN_2025.10.23", "M2"),
+            ("[얼빡직캠 4K] 화사 'Good Goodbye' (HWASA Facecam) @뮤직뱅크(Music Bank) 251017", "KBS Kpop"),
+            ("[#음중풀캠] HWASA (화사) – Good Goodbye FullCam | 쇼! 음악중심 | MBC251018", "MBCkpop"),
+        )
+        for title, channel_name in blocked:
+            with self.subTest(title=title):
+                self.assertFalse(mv_filter.is_valid_mv(title, 220, channel_name=channel_name, attach_only=True))
+        broadcast_stage = "[2025 MCD SUMMER AWARDS] G-DRAGON - TOO BAD (feat. Anderson .Paak) #엠카운트다운 EP.899 | Mnet 250731 방송"
+        self.assertTrue(mv_filter.is_valid_mv(broadcast_stage, 220, attach_only=True))
+        self.assertTrue(mv_filter.is_attach_only_stage(broadcast_stage, attach_only=True))
+
+    def test_alternate_camera_angles_are_blocked_on_every_channel(self):
+        cams = (
+            ("[HomeTheaterFullCam4K] Billlie 'ZAP' @SBSKPOPCON Billlie COMEBACK SHOWCASE 260506", None),
+            ("[In-Room 1st Row FullCam 4K] &TEAM 'Love Jang' @UNVEIL &TEAM COMEBACK SHOWCASE 260908", None),
+            ("[Front Row at Home Full Cam 4K] EPEX 'ECHO' @SBSKPOPCON EPEX COMEBACK SHOWCASE 260609", None),
+            ("[#음중풀캠8K] NAYEON (나연) – ABCD 풀캠 | 쇼! 음악중심 | MBC240615방송", None),
+            ("[초고화질 8K] 아일릿 'Magnetic' (ILLIT FullCam)│@SBS Inkigayo 240331", None),
+            ("[Full Cam] TXT(투모로우바이투게더) - Good Boy Gone Bad (4K) | @TXT COMEBACKSHOW : Thursday's Child", None),
+            ("[SkyCam4K] ITZY 'TUNNEL VISION' (ITZY Sky Cam) @SBS Inkigayo 251116", None),
+            ("[4K Sky Cam] CORTIS 'What You Want' @SBS Inkigayo 250824", None),
+            ("[Air Cam4K] Kiiikiii '404(New Era)' (KiiiKiii Sky Cam) @SBS Inkigayo 260201", None),
+            ("[AirCam4K] NEXZ 'Beat-Boxer' (NEXZ Sky Cam) @SBS Inkigayo 251102", None),
+            ("[항공캠4K] 정국 'Seven (feat. Latto)' (Jung Kook Sky Cam) @SBS Inkigayo 230730", None),
+            ("Stray Kids \"Get Cool\" Dance Practice (Full Cam Ver.)", "Stray Kids"),
+            ("AIMERS 또 한번의 겨울 Special Live Clip (Full Cam Fix ver.)", "Aimers"),
+        )
+        for title, channel_name in cams:
+            for attach_only in (False, True):
+                with self.subTest(title=title, attach_only=attach_only):
+                    self.assertTrue(mv_filter.is_explicitly_blocked_title(
+                        title, channel_name=channel_name, attach_only=attach_only
+                    ))
+                    self.assertFalse(mv_filter.is_valid_mv(
+                        title, 220, channel_name=channel_name, attach_only=attach_only
+                    ))
+        for title in ("Artist 'Full Camera Roll' Official MV", "Artist 'Fair Camp' Official MV"):
+            for attach_only in (False, True):
+                with self.subTest(title=title, attach_only=attach_only):
+                    self.assertTrue(mv_filter.is_valid_mv(
+                        title, 220, channel_name="Artist", attach_only=attach_only
+                    ))
+
+
 if __name__ == "__main__":
     unittest.main()

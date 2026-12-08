@@ -93,6 +93,8 @@ _NON_SONG_PROMO_RE = re.compile(
     r"\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
     r"|(?=\s*(?:$|[|/),!?.#:~\-+]|[^\x00-\x7f])))"
     r"|\bfan\s*cam\b|\bfollow\s*cam\b|직캠|셀캠"
+    # Single-camera angle cuts; "HomeTheaterFullCam4K" has no word boundaries.
+    r"|full\s*cam(?![a-z])|(?<![a-z])(?:sky|air)\s*cam(?![a-z])|풀\s*캠|항공\s*캠|스카이\s*캠|에어\s*캠"
     r"|\b(?:\d+(?:st|nd|rd|th)\s+(?:win|place|award)|win\s*&|won\s+(?:the\s+1st|on|at)|place\s+pledge)\b"
     r"|\bwon\s+@"
     r"|\bday[\s-]*log\b|\bshooting\s+(?:day|log|diary|vlog|clip|film|video)\b"
@@ -402,17 +404,26 @@ _ATTACH_ONLY_EXTRA_COMBINED_PATTERN = (
 _ATTACH_ONLY_BROADCAST_STAGE_PATTERN = (
     rf"(?:{_BROADCAST_STAGE_PATTERN}|{_ATTACH_ONLY_EXTRA_BROADCAST_STAGE_PATTERN})"
 )
+_AWARD_SHOW_WORD = r"(?:\bawards?\b|어워즈|어워드|시상식|축하\s*공연)"
+_AWARD_SHOW_BRACKET_PATTERN = (
+    rf"[\(\[](?![^\)\]]*\bver(?:sion)?\b)(?!\s*(?:feat|ft|with|prod)\b)[^\)\]]*{_AWARD_SHOW_WORD}[^\)\]]*[\)\]]"
+)
+# "'Song' at <Event>": one quoted title, then "at" and a named place or event.
+# A lowercase word other than "the" after "at" reads as prose ("at my new home").
+_AT_EVENT_PATTERN = r"(?:(?<=['’\"”])|^)\s+at\s+(?=(?-i:the\s|[^\sa-z|#]))"
 _CONCERT_TOUR_STAGE_PATTERN = (
     r"\b(?:japan\s+dome\s+tour|world\s+tour\s+in|(?:dome|arena)\s+tour\s+\d{4}|live\s+concert)\b"
     r"|(?:^|\s)@\s*(?:[^|()\[\]#]{0,60}?[\s-])?(?:"
     r"tokyo\s+dome|seoul\s+plaza|lollapalooza|coachella"
     r"|muster|proof|gntm|0xfesta|comeback\s+showcase"
     r"|university|festival|weverse\s+con|waterbomb|summer\s+sonic"
-    r"|mama(?:\s+awards)?|mma|gda"
+    r"|(?:mama\s+)?awards?|mma|gda|mama"
     r"|(?:(?:sbs|kbs|mbc)\s+)?gayo(?:\s+dae\w+)?"
     r"|arena|dome|stadium"
     r")\b"
-    r"|(?:^|\s)@\s*[^|()\[\]#]{0,40}?(?:대학교|페스티벌|워터밤|가요대(?:전|축제|제전))"
+    r"|(?:^|\s)@\s*[^|()\[\]#]{0,40}?(?:대학교|페스티벌|워터밤|가요대(?:전|축제|제전)|시상식|어워즈|어워드)"
+    rf"|{_AWARD_SHOW_BRACKET_PATTERN}"
+    rf"|{_AT_EVENT_PATTERN}"
 )
 _BASELINE_BROADCAST_STAGE_RE = re.compile(_BASELINE_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _EXTRA_BROADCAST_STAGE_RE = re.compile(_EXTRA_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
@@ -420,7 +431,26 @@ _BROADCAST_STAGE_RE = re.compile(_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _ATTACH_ONLY_EXTRA_BROADCAST_STAGE_RE = re.compile(_ATTACH_ONLY_EXTRA_COMBINED_PATTERN, re.IGNORECASE)
 _ATTACH_ONLY_BROADCAST_STAGE_RE = re.compile(_ATTACH_ONLY_BROADCAST_STAGE_PATTERN, re.IGNORECASE)
 _CONCERT_TOUR_STAGE_RE = re.compile(_CONCERT_TOUR_STAGE_PATTERN, re.IGNORECASE)
-_VENUE_REHEARSAL_RE = re.compile(r"(?:\brehearsal\b|리허설)", re.IGNORECASE)
+_VENUE_NON_STAGE_RE = re.compile(
+    r"(?:\brehearsal\b|리허설|\bred\s*carpet\b|레드\s*카펫|\bbackstage\b|백스테이지"
+    r"|\bacceptance\s+speech\b|수상\s*소감"
+    r"|풀\s*영상|\bfull\s+(?:show|broadcast)\b|\bpart\.?\s*\d+\b|\d부)",
+    re.IGNORECASE,
+)
+_AT_EVENT_RE = re.compile(_AT_EVENT_PATTERN, re.IGNORECASE)
+_AWARD_SHOW_WORD_RE = re.compile(_AWARD_SHOW_WORD, re.IGNORECASE)
+_AWARD_SHOW_BRACKET_RE = re.compile(_AWARD_SHOW_BRACKET_PATTERN, re.IGNORECASE)
+# English sentence words before the quote mark prose ("JISOO honored with the 'Award' at ..."),
+# not an artist billing. Lowercase artist names ("aespa", "wave to earth") carry none of them.
+_PROSE_BEFORE_QUOTE_RE = re.compile(
+    r"(?-i:\b(?:the|a|an|my|your|his|her|our|their|is|are|was|were|be|been|for|if|what|when|how|who)\b"
+    r"|\b[a-z]{2,}(?:ing|ed)\b)",
+    re.IGNORECASE,
+)
+_LIVE_SESSION_SERIES_RE = re.compile(
+    r"\brecord\s+delivery\b|레코드\s*딜리버리|\bself[\s-]*recording\b|셀프\s*레코딩",
+    re.IGNORECASE,
+)
 _SPECIAL_STAGE_TAG_RE = re.compile(
     r"^\s*\[\s*special(?:\s+stage)?(?:\s*[^\w\s\[\]]+)?\s*\]",
     re.IGNORECASE,
@@ -500,7 +530,7 @@ def _space_underscores(text: str) -> str:
 
 
 def _is_special_stage_cover_attribution(spaced: str, song_text: str) -> bool:
-    if not _SPECIAL_STAGE_TAG_RE.match(spaced):
+    if not (_SPECIAL_STAGE_TAG_RE.match(spaced) or _AWARD_SHOW_BRACKET_RE.search(spaced)):
         return False
     match = _STAGE_COVER_PAREN_RE.search(song_text)
     if not match:
@@ -525,10 +555,13 @@ def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool
     show_match = show_or_tour_re.search(spaced)
     if show_match is None:
         return False
-    if _CONCERT_TOUR_STAGE_RE.search(show_match.group(0)) and _VENUE_REHEARSAL_RE.search(
-        _QUOTED_TITLE.sub(" ", spaced)
-    ):
+    venue_match = bool(
+        _CONCERT_TOUR_STAGE_RE.search(show_match.group(0))
+        or _CONCERT_TOUR_STAGE_RE.match(spaced, show_match.start())
+    )
+    if venue_match and _VENUE_NON_STAGE_RE.search(_QUOTED_TITLE.sub(" ", spaced)):
         return False
+    at_event = bool(_AT_EVENT_RE.match(spaced, show_match.start()))
     if _BROADCAST_DATE_SHOW_RE.search(spaced) or _TRACK_NUM_RE.search(norm):
         return True
     if re.search(r"k-?909", show_match.group(0), re.IGNORECASE) and _K909_ENG_TALK_RE.match(spaced):
@@ -549,13 +582,15 @@ def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool
             continue
         if re.search(r"[!?]", before_quote) or _PROSE_AFTER_QUOTE_RE.search(after_quote):
             continue
+        if at_event and (after_quote or _PROSE_BEFORE_QUOTE_RE.search(before_quote)):
+            continue
         if show_or_tour_re.search(quoted.group(0)[1:-1].replace("_", " ")):
             continue
         if _is_special_stage_cover_attribution(spaced, quoted.group(0)[1:-1].strip()):
             continue
         return True
     dash = _SPACED_DASH_RE.search(song_region)
-    if dash is not None:
+    if dash is not None and not at_event:
         before = song_region[:dash.start()].strip()
         between = song_region[dash.end():].strip(" ()[]|@'\"‘’“”")
         between_raw = song_region[dash.end():].strip(" |@'\"‘’“”")
@@ -565,6 +600,7 @@ def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool
             and between
             and between.lower() != before.lower()
             and not _NO_SONG_BETWEEN_RE.fullmatch(between)
+            and not _AWARD_SHOW_WORD_RE.search(between)
             and not _DATE_RANGE_END_RE.search(before)
             and not _DATE_RANGE_START_RE.search(between)
             and not show_or_tour_re.search(before)
@@ -618,6 +654,8 @@ def _is_third_party_series(norm: str) -> bool:
 
 
 def _has_allowed_type(norm: str, *, attach_only: bool = False) -> bool:
+    if _LIVE_SESSION_SERIES_RE.search(_space_underscores(norm)):
+        return True
     if not attach_only:
         return bool(ALLOWED_TYPES.search(_space_underscores(norm)) or _matches_show_or_tour_stage(norm))
     piped = _ATTACH_ONLY_PIPE_SEPARATOR_RE.sub(" | ", norm)
@@ -636,6 +674,8 @@ def matches_base_allowed_types(title: str) -> bool:
 def is_attach_only_stage(title: str, *, attach_only: bool = False) -> bool:
     """Return True when a title is admitted only through extended broadcast, performance-series, or venue patterns."""
     norm, format_text = _prepare_title(title, attach_only=attach_only)
+    if _LIVE_SESSION_SERIES_RE.search(_space_underscores(norm)):
+        return _classify_kind(norm, format_text, attach_only=attach_only) != "mv"
     if not attach_only:
         if ALLOWED_TYPES.search(_space_underscores(norm)):
             kind = _classify_kind(norm, format_text)
@@ -730,7 +770,7 @@ def _prepare_title(title: str, *, attach_only: bool = False) -> tuple[str, str]:
     def mask_song_title(match):
         tail = norm[match.end():]
         inner_spaced = match.group(0)[1:-1].replace("_", " ")
-        if ALLOWED_TYPES.search(tail.replace("_", " ")) or (
+        if ALLOWED_TYPES.search(tail.replace("_", " ")) or _LIVE_SESSION_SERIES_RE.search(tail) or (
             (
                 show_or_tour_re.search(hashtag_re.sub(" ", tail).replace("_", " "))
                 or (has_leading_broadcast and match.start() >= lead_match.end())
@@ -882,7 +922,7 @@ def _classify_kind(
         return "visualizer"
     if _EXPLICIT_LYRIC_RE.search(text):
         return "lyric"
-    if _LIVE_CLIP_RE.search(text):
+    if _LIVE_CLIP_RE.search(text) or _LIVE_SESSION_SERIES_RE.search(text):
         return "stage" if _CONCERT_LIVE_RE.search(text) else "live_clip"
     if _EXPLICIT_STAGE_RE.search(text):
         return "stage"
