@@ -99,8 +99,9 @@ def _build_ranked_description_intro(
             f"This chart ranks {scope} by total YouTube views across all official uploads "
             "for each track. Each song's total combines its official music video, performance "
             "video, dance practice, live clip, lyric video, and official audio from artist, "
-            "label, and official broadcast performance channels. Official collaborations with "
-            f"international artists count when a {genre_label} artist is credited on the track."
+            "label, TV, live-session, and official broadcast performance channels. Official "
+            f"collaborations with international artists count when a {genre_label} artist is "
+            "credited on the track."
         )
     if (
         metric == "gained"
@@ -113,9 +114,9 @@ def _build_ranked_description_intro(
             f"This chart ranks {scope} by YouTube views gained over the last {window_days} "
             f"{day_word} across all official uploads for each track. Each song's count combines "
             "its official music video, performance video, dance practice, live clip, lyric "
-            "video, and official audio from artist, label, and official broadcast performance "
-            "channels. Official collaborations with international artists count when a "
-            f"{genre_label} artist is credited on the track."
+            "video, and official audio from artist, label, TV, live-session, and official "
+            "broadcast performance channels. Official collaborations with international artists "
+            f"count when a {genre_label} artist is credited on the track."
         )
     return ""
 

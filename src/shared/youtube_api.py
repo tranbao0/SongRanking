@@ -132,6 +132,7 @@ def _meta_from_item(item: dict) -> dict:
     snippet = item.get("snippet", {})
     return {
         "title":                    snippet.get("title", ""),
+        "channel_id":               snippet.get("channelId") or "",
         "views":                    int(item["statistics"].get("viewCount", 0)),
         "duration":                 parse_iso_duration(item.get("contentDetails", {}).get("duration", "")),
         "release_year":             release_date.year,

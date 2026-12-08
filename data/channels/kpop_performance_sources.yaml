@@ -1,0 +1,188 @@
+# Verified official US/global TV, award, radio, live-session, festival, and
+# soundtrack channels used by `discover-performances`.
+#
+# Channels listed here are never walked in full by `sync` (which would ingest
+# thousands of monologues, trailers, and non-music clips). Instead,
+# `discover-performances` runs quota-free channel-scoped search for tracked
+# songs, verifies candidates via batched videos.list, and attaches only
+# confirmed single-song performances to existing songs.
+
+channels:
+  - channel_id: UCa6vGFO9ty8v5KZJXQxdhaw
+    display_name: Jimmy Kimmel Live
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC8-Th83bH_thdKZDJCrn88g
+    display_name: The Tonight Show Starring Jimmy Fallon
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCMtFAi84ehTSYSE9XoHefig
+    display_name: The Late Show with Stephen Colbert
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCH1oRy1dINbMVp3UFWrKP0w
+    display_name: Good Morning America
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCmSQ47G2NHhcjRAm9Px6R3g
+    display_name: The Kelly Clarkson Show
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCqFzWxSCi39LnW1JKFR3efg
+    display_name: Saturday Night Live
+    category: tv
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC4eYXhJI4-7wSWc8UNRwD4A
+    display_name: NPR Music
+    category: session
+    default_kind: stage
+    studio_live: true
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC9zY_E8mcAo_Oq772LEZq8Q
+    display_name: THE FIRST TAKE
+    category: session
+    default_kind: stage
+    studio_live: true
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC-FQUIVQ-bZiefzBiQAa8Fw
+    display_name: BBC Radio 1
+    category: radio
+    default_kind: stage
+    studio_live: true
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCxAICW_LdkfFYwTqTHHE0vg
+    display_name: MTV
+    category: award
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCq4isO8ZYOZfmvGJ-_1UdIA
+    display_name: Recording Academy / GRAMMYs
+    category: award
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCb-vZWBeWA5Q2818JmmJiqQ
+    display_name: Oscars
+    category: award
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UCWOA1ZGywLbqmigxE4Qlvuw
+    display_name: Netflix
+    category: soundtrack
+    default_kind: performance
+    studio_live: false
+    require_format_marker: true
+    soundtrack: true
+
+  - channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
+    display_name: Sony Pictures Animation
+    category: soundtrack
+    default_kind: performance
+    studio_live: false
+    require_format_marker: true
+    soundtrack: true
+
+  - channel_id: UCE4pdOAge35Ylr-DJgvllbQ
+    display_name: Republic Records
+    category: soundtrack
+    default_kind: audio
+    studio_live: false
+    require_format_marker: true
+    soundtrack: true
+
+  - channel_id: UCe4LM_eKc9ywRmVuBm5pjQg
+    display_name: Atlantic Records
+    category: soundtrack
+    default_kind: audio
+    studio_live: false
+    require_format_marker: true
+    soundtrack: true
+
+  - channel_id: UCHF66aWLOxBW4l6VkSrS3cQ
+    display_name: Coachella
+    category: festival
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC-QVOEJcRTmqXTEwUFbPRLA
+    display_name: Lollapalooza
+    category: festival
+    default_kind: stage
+    studio_live: false
+    require_format_marker: false
+    soundtrack: false
+
+  - channel_id: UC2pmfLm7iq6Ov1UwYrWYkZA
+    display_name: Vevo
+    category: session
+    default_kind: stage
+    studio_live: false
+    require_format_marker: true
+    soundtrack: false
+
+  - channel_id: UC2Qw1dzXDBAZPwS7zm37g8g
+    display_name: COLORS
+    category: studio_perf
+    default_kind: performance
+    studio_live: true
+    require_format_marker: false
+    soundtrack: false
+
+# Real-world vocalist / billing aliases for soundtrack and virtual acts whose
+# TV performances credit the singing cast instead of the in-universe group name.
+artist_aliases:
+  HUNTR/X:
+    - HUNTRX
+    - EJAE
+    - Audrey Nuna
+    - Rei Ami
+  Saja Boys:
+    - Andrew Choi
+    - Neckwav
+    - Danny Chung
+    - Kevin Woo
+    - samUIL Lee
+  K/DA:
+    - (G)I-DLE
+    - Soyeon
+    - Miyeon

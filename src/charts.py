@@ -187,6 +187,7 @@ def _video_rows(conn, genre: str) -> list:
         """
         SELECT v.video_id, v.channel_id, v.title, v.url, v.published_at, v.song_id, v.tags, v.video_kind,
                s.channel_id AS anchor_channel_id,
+               c.source AS channel_source,
                c.is_shared AS channel_is_shared,
                c.open_distributor AS channel_open_distributor,
                sc.is_shared AS anchor_is_shared,
@@ -358,6 +359,7 @@ def _select_studio_audio_sibling(
     manual_audio_by_id: dict[str, str] | None = None,
     *,
     attach_only_channel_ids: set[str] | frozenset[str] | None = None,
+    studio_live_channel_ids: set[str] | frozenset[str] | None = None,
 ) -> str | None:
     """Return an explicit manual or studio-audio sibling URL when the clip needs studio audio."""
     if manual_audio_by_id:
@@ -367,13 +369,19 @@ def _select_studio_audio_sibling(
 
     rep_title = rep["title"] or rep["canonical_title"] or ""
     rep_channel_id = rep["channel_id"] if "channel_id" in rep.keys() else None
+    rep_channel_source = rep["channel_source"] if "channel_source" in rep.keys() else None
     rep_attach_only = bool(attach_only_channel_ids and rep_channel_id in attach_only_channel_ids)
+    rep_studio_live = discovery.is_studio_live_channel(
+        None, rep_channel_id, rep_channel_source, studio_live_ids=studio_live_channel_ids,
+    )
     rep_kind = (
         rep["video_kind"]
         if "video_kind" in rep.keys() and rep["video_kind"]
         else mv_filter.video_kind(rep_title, attach_only=rep_attach_only)
     )
-    if not mv_filter.needs_studio_audio(rep_title, video_kind=rep_kind, attach_only=rep_attach_only):
+    if not mv_filter.needs_studio_audio(
+        rep_title, video_kind=rep_kind, attach_only=rep_attach_only, studio_live=rep_studio_live,
+    ):
         return None
 
     candidates: list[tuple[int, int, int, str]] = []
@@ -1297,6 +1305,7 @@ def compute_chart(
             if entry.get("audio_url")
         }
         attach_only_channels = discovery.attach_only_channel_ids(genre)
+        studio_live_channels = discovery.studio_live_channel_ids(genre)
         results = []
         for entry in selected:
             rep = entry["representative"]
@@ -1323,6 +1332,7 @@ def compute_chart(
                 views_by_id,
                 manual_audio_by_id=manual_audio_by_id,
                 attach_only_channel_ids=attach_only_channels,
+                studio_live_channel_ids=studio_live_channels,
             )
             if audio_url:
                 item["audio_url"] = audio_url

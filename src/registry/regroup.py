@@ -129,7 +129,10 @@ def regroup_all(genre: str | None = None, use_ai: bool = False) -> bool:
                 )
             extra = f" (cross-checking {related_count} artist channel(s))" if related_count else ""
             print(f"  {progress} {channel_id}: grouping {len(new_video_dicts)} video(s)...{extra}")
-            attach_only_channel = channel_id in discovery.attach_only_channel_ids(row_genre)
+            attach_only_channel = (
+                channel_id in discovery.attach_only_channel_ids(row_genre)
+                or discovery.is_performance_source_channel(row["source"])
+            )
             ai_rejected: set[str] = set()
             song_map: dict[str, int] = {}
             for batch, existing in batches:

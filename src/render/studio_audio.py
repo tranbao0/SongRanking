@@ -128,16 +128,16 @@ def _write_studio_map(visual_video_id: str, audio_url: str, cache_dir: Path) -> 
 def _lookup_registry_video(
     video_id: str,
     db_path: str | Path | None = None,
-) -> tuple[str | None, str | None, str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, str | None, str | None]:
     path = Path(db.LOCAL_WORKING_DB_PATH) if db_path is None else Path(db_path)
     if not path.is_file():
-        return None, None, None, None
+        return None, None, None, None, None
     conn = None
     try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         row = conn.execute(
             """
-            SELECT v.title, v.video_kind, v.channel_id, c.genre
+            SELECT v.title, v.video_kind, v.channel_id, c.genre, c.source
             FROM videos v
             LEFT JOIN channels c ON c.channel_id = v.channel_id
             WHERE v.video_id = ?
@@ -149,13 +149,14 @@ def _lookup_registry_video(
             kind = row[1].strip() if isinstance(row[1], str) and row[1].strip() else None
             channel_id = row[2].strip() if isinstance(row[2], str) and row[2].strip() else None
             genre = row[3].strip() if isinstance(row[3], str) and row[3].strip() else None
-            return title, kind, channel_id, genre
+            source = row[4].strip() if isinstance(row[4], str) and row[4].strip() else None
+            return title, kind, channel_id, genre, source
     except sqlite3.Error:
-        return None, None, None, None
+        return None, None, None, None, None
     finally:
         if conn is not None:
             conn.close()
-    return None, None, None, None
+    return None, None, None, None, None
 
 
 def should_pair_studio_audio(
@@ -176,16 +177,21 @@ def should_pair_studio_audio(
             visual_id = None
     if visual_id and _read_studio_map(visual_id, _resolve_cache_dir(cache_dir)):
         return True
-    reg_title = reg_kind = channel_id = genre = None
+    reg_title = reg_kind = channel_id = genre = channel_source = None
     if visual_id:
-        reg_title, reg_kind, channel_id, genre = _lookup_registry_video(visual_id, db_path=db_path)
+        reg_title, reg_kind, channel_id, genre, channel_source = _lookup_registry_video(
+            visual_id, db_path=db_path,
+        )
     raw_title = (song.get("_raw_title") or song.get("raw_title") or "").strip() or (reg_title or "")
     if not raw_title:
         raw_title = (song.get("title") or "").strip()
     attach_only = bool(
         channel_id and genre and channel_id in discovery.attach_only_channel_ids(genre)
     )
-    return mv_filter.needs_studio_audio(raw_title, video_kind=reg_kind, attach_only=attach_only)
+    studio_live = discovery.is_studio_live_channel(genre, channel_id, channel_source)
+    return mv_filter.needs_studio_audio(
+        raw_title, video_kind=reg_kind, attach_only=attach_only, studio_live=studio_live,
+    )
 
 
 def _clean_search_title(title: str) -> str:

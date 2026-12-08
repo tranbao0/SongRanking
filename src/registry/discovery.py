@@ -129,6 +129,82 @@ def attach_only_channel_ids(genre: str) -> set[str]:
     }
 
 
+PERFORMANCE_SOURCE = "performance_source"
+
+
+def is_performance_source_channel(channel_source: str | None) -> bool:
+    """Return True when a channel row is managed by performance discovery."""
+    return channel_source == PERFORMANCE_SOURCE
+
+
+def performance_sources(genre: str) -> list[dict]:
+    """Load verified third-party performance channels from `<genre>_performance_sources.yaml`."""
+    doc = _load_yaml_dict(CHANNELS_DIR / f"{genre}_performance_sources.yaml")
+    entries = doc.get("channels") or []
+    sources: list[dict] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("channel_id"):
+            continue
+        cid = str(entry["channel_id"]).strip()
+        if not cid:
+            continue
+        default_kind = str(entry.get("default_kind") or "stage").strip().lower()
+        sources.append({
+            "channel_id": cid,
+            "display_name": str(entry.get("display_name") or cid).strip(),
+            "category": str(entry.get("category") or "tv").strip().lower(),
+            "default_kind": default_kind,
+            "studio_live": bool(entry.get("studio_live")),
+            "require_format_marker": bool(entry.get("require_format_marker")),
+            "soundtrack": bool(entry.get("soundtrack")),
+        })
+    return sources
+
+
+def studio_live_channel_ids(genre: str) -> set[str]:
+    """Return performance-source channel IDs whose live sessions keep studio-quality mic audio."""
+    return {
+        entry["channel_id"]
+        for entry in performance_sources(genre)
+        if entry.get("studio_live")
+    }
+
+
+def is_studio_live_channel(
+    genre: str | None,
+    channel_id: str | None,
+    channel_source: str | None,
+    *,
+    studio_live_ids: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True when a performance_source channel keeps its own live studio audio."""
+    if not is_performance_source_channel(channel_source) or not channel_id:
+        return False
+    ids = (
+        studio_live_ids
+        if studio_live_ids is not None
+        else (studio_live_channel_ids(genre) if genre else ())
+    )
+    return channel_id in ids
+
+
+def performance_artist_aliases(genre: str) -> dict[str, tuple[str, ...]]:
+    """Load optional performance-billing aliases (e.g. cast vocalists) from `<genre>_performance_sources.yaml`."""
+    doc = _load_yaml_dict(CHANNELS_DIR / f"{genre}_performance_sources.yaml")
+    raw_aliases = doc.get("artist_aliases") or {}
+    if not isinstance(raw_aliases, dict):
+        raise ValueError(f"Expected mapping for 'artist_aliases' in {genre}_performance_sources.yaml")
+    aliases: dict[str, tuple[str, ...]] = {}
+    for artist, names in raw_aliases.items():
+        clean_artist = str(artist).strip()
+        if not clean_artist or not isinstance(names, list):
+            continue
+        terms = tuple(str(n).strip() for n in names if str(n).strip())
+        if terms:
+            aliases[clean_artist] = terms
+    return aliases
+
+
 def excluded_artists(genre: str) -> list[tuple[str, tuple[str, ...]]]:
     """Return (artist_name, match_terms) tuples from `<genre>_exclude_artists.yaml`."""
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_exclude_artists.yaml")
