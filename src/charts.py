@@ -504,7 +504,8 @@ def _classified_groups(
             groups = {
                 sid: members
                 for sid, members in groups.items()
-                if sid in classified and act_classifier.chart_acts(classified[sid], act_category, generation)
+                if sid in classified
+                and act_classifier.chart_acts(classified[sid], act_category, generation, fold_units=True)
             }
         else:
             groups = {
@@ -522,15 +523,16 @@ def _aggregate_act_entries(
     generation: str | None = None,
 ) -> list[dict]:
     """
-    Fold song entries into one entry per credited act: its song count, summed
-    views, and its highest-viewed song as the featured song.
+    Fold song entries into one entry per credited act, with sub-units under their
+    parent group: its song count, summed views, and its highest-viewed song as
+    the featured song.
     """
     by_act: dict[str, dict] = {}
     for entry in sorted(entries, key=lambda e: e["cumulative"], reverse=True):
         classification = classified.get(entry["representative"]["song_id"])
         if classification is None:
             continue
-        for act in act_classifier.chart_acts(classification, act_category, generation):
+        for act in act_classifier.chart_acts(classification, act_category, generation, fold_units=True):
             key = song_grouping._compact_key(act.name) or act.name.casefold()
             if key not in by_act:
                 by_act[key] = {

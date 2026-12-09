@@ -118,6 +118,7 @@ class CreditedAct:
     role: str = "primary"
     tracked: bool = False
     debut_year: int | None = None
+    parent: CreditedAct | None = None
 
     @property
     def generation(self) -> str | None:
@@ -219,10 +220,22 @@ def chart_acts(
     classification: SongClassification,
     category: str | None = None,
     generation: str | None = None,
+    *,
+    fold_units: bool = False,
 ) -> list[CreditedAct]:
-    """Co-billed acts a song credits toward a category/generation act tally; untyped acts get none."""
+    """
+    Co-billed acts a song credits toward a category/generation act tally; untyped acts get none.
+    With fold_units, a sub-unit counts as its parent group, once per song.
+    """
+    acts = credited_acts(classification)
+    if fold_units:
+        by_key: dict[str, CreditedAct] = {}
+        for act in acts:
+            folded = act.parent or act
+            by_key.setdefault(song_grouping._compact_key(folded.name) or folded.name.casefold(), folded)
+        acts = list(by_key.values())
     return [
-        act for act in credited_acts(classification)
+        act for act in acts
         if (cats := categories_for_acts([act]))
         and (category is None or category in cats)
         and (generation is None or act.generation == generation)
@@ -502,6 +515,7 @@ class ActClassifier:
         classifier_aliases: Sequence[tuple] = (),
         manual_videos: Sequence[dict] = (),
         debut_year_overrides: dict[str, int] | None = None,
+        parent_acts: dict[str, str] | None = None,
     ):
         self._channel_by_id: dict[str, tuple[str, str | None, bool, bool]] = {}
         self._canonical_rename: dict[str, str] = {}
@@ -657,6 +671,12 @@ class ActClassifier:
             self._debut_year_by_name[canon.lower()] = year
             self._debut_year_by_name[raw_clean.lower()] = year
 
+        self._parent_by_name: dict[str, tuple[str, _ResolvedAct | None]] = {}
+        for raw_unit, raw_parent in (parent_acts or {}).items():
+            if unit := self._resolve_exact(normalize_text(raw_unit).strip()):
+                parent = self._resolve_exact(normalize_text(raw_parent).strip())
+                self._parent_by_name[unit[0].lower()] = (raw_parent, parent)
+
     def canonical_name(self, name: str) -> str:
         """Return the classifier's canonical spelling of an act or channel name."""
         clean = normalize_text(name).strip()
@@ -688,6 +708,7 @@ class ActClassifier:
             classifier_aliases=discovery.act_classifier_aliases(genre),
             manual_videos=discovery.manual_videos(genre),
             debut_year_overrides=discovery.act_debut_year_overrides(genre),
+            parent_acts=discovery.act_parent_overrides(genre),
         )
 
     def _resolve_exact(
@@ -1137,6 +1158,7 @@ class ActClassifier:
                 act.role,
                 tracked=act.tracked,
                 debut_year=self.debut_year_for(act.name),
+                parent=self._parent_act(act),
             )
             for act in combined
         )
@@ -1147,6 +1169,17 @@ class ActClassifier:
         if not categories:
             return SongClassification(combined, frozenset(), "unresolved", unresolved)
         return SongClassification(combined, categories, source, unresolved)
+
+    def _parent_act(self, act: CreditedAct) -> CreditedAct | None:
+        entry = self._parent_by_name.get(act.name.lower())
+        if entry is None:
+            return None
+        raw_parent, parent = entry
+        # Checked per credited unit: a registry can know a unit from the YAML alone and hold no songs of it.
+        if parent is None:
+            raise ValueError(f"parent_act {raw_parent!r} for {act.name!r} is not a known act")
+        name, act_type, tracked = parent
+        return CreditedAct(name, act_type, act.role, tracked=tracked, debut_year=self.debut_year_for(name))
 
     def credited_acts(
         self, *, collab_attribution: str = COLLAB_ATTRIBUTION_CO_BILLED, **kwargs,
