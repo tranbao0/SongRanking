@@ -693,5 +693,158 @@ class ResolveFontPathTest(unittest.TestCase):
             self.assertEqual(overlay._resolve_font_path(configured), configured)
 
 
+class GenActsBarOverlayTest(unittest.TestCase):
+    """Verify the generation act bar layout, 0-px Row 2 stability, and Row 1 truncation."""
+
+    STYLE_PATH = context._SRC.parent / "assets" / "templates" / "style_gen_acts.json"
+    YEARLY_STYLE_PATH = context._SRC.parent / "assets" / "templates" / "style_acts.json"
+    NEUTRAL_TONE = [220, 223, 235]
+
+    def _capture_fg_draws(self, fn):
+        from PIL import ImageDraw
+
+        calls = []
+        real_text = ImageDraw.ImageDraw.text
+
+        def record_text(draw_self, xy, text, *args, **kwargs):
+            fill = kwargs.get("fill")
+            if fill and fill[3] == 255:
+                calls.append((text, xy[0], fill))
+            return real_text(draw_self, xy, text, *args, **kwargs)
+
+        with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+            result = fn()
+        return result, calls
+
+    def test_style_gen_acts_template_matches_locked_bar_and_keeps_style_acts_absent(self):
+        self.assertTrue(self.STYLE_PATH.is_file())
+        self.assertFalse(self.YEARLY_STYLE_PATH.exists())
+        base = overlay.load_style()
+        style = overlay.load_style(self.STYLE_PATH)
+        self.assertNotIn("font_regular", style)
+        for section in ("canvas", "bar", "rank", "rank_change", "divider", "view_sources", "badge"):
+            self.assertEqual(style[section], base[section])
+        self.assertEqual(
+            [(it["key"], it["label"]) for it in style["stats"]["items"]],
+            [("debut", "DEBUT:"), ("songs", "SONGS:"), ("peak", "PEAK:"),
+             ("months", "MONTHS ON CHARTS:"), ("views", "VIEWS:")],
+        )
+
+    def test_act_row1_and_row2_keys_respect_style_items(self):
+        style = overlay.load_style(self.STYLE_PATH)
+        act = {"name": "aespa", "featured_title": "Supernova", "debut_year": 2020, "songs": 42}
+        _, calls = self._capture_fg_draws(lambda: overlay.build_overlay_image(
+            style, rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=1, views=5_420_183_912,
+            entry_type="", views_gained=None, rank_change="", act=act,
+        ))
+        fills = {text: fill for text, _, fill in calls}
+        neutral = (*self.NEUTRAL_TONE, 255)
+        self.assertEqual(fills["aespa"], (255, 255, 255, 255))
+        for tok in ("  FEATURING ", '"Supernova"', "DEBUT:", "2020", "SONGS:", "42"):
+            self.assertEqual(fills[tok], neutral)
+        self.assertNotIn(style["title"]["separator"], fills)
+
+        # Missing debut_year draws "-", empty featured_title omits FEATURING,
+        # and standard song style omits debut/songs keys.
+        _, no_feat = self._capture_fg_draws(lambda: overlay.build_overlay_image(
+            style, rank=20, title="", artist="IVE", peak=20, release_date="",
+            months_on_chart=1, views=900_000_000, entry_type="", views_gained=None,
+            rank_change="", act={"name": "IVE", "featured_title": "", "debut_year": None, "songs": 18},
+        ))
+        no_feat_texts = {text for text, _, _ in no_feat}
+        self.assertIn("-", no_feat_texts)
+        self.assertNotIn("  FEATURING ", no_feat_texts)
+
+        _, song_calls = self._capture_fg_draws(lambda: overlay.build_overlay_image(
+            overlay.load_style(), rank=1, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=1, views=5_420_183_912,
+            entry_type="", views_gained=None, rank_change="", act=act,
+        ))
+        song_texts = {text for text, _, _ in song_calls}
+        self.assertIn("RELEASED:", song_texts)
+        self.assertNotIn("DEBUT:", song_texts)
+        self.assertNotIn("SONGS:", song_texts)
+
+    def test_row2_stat_x_positions_have_zero_shift_across_ranks_and_act_names(self):
+        style = overlay.load_style(self.STYLE_PATH)
+        _, badge_x, _ = overlay.badge_geometry(style)
+        safe_x = badge_x - int(style["view_sources"]["badge_clearance"])
+        names = [
+            "IVE", "aespa", "NewJeans", "LE SSERAFIM", "ITZY",
+            "(G)I-DLE", "TOMORROW X TOGETHER", "Stray Kids", "STAYC", "NMIXX",
+            "EVERGLOW", "Kep1er", "IZ*ONE", "fromis_9", "LOONA",
+            "VIVIZ", "Billlie", "PURPLE KISS", "LIGHTSUM", "CLASS:y",
+        ]
+        labels = ("DEBUT:", "SONGS:", "PEAK:", "MONTHS ON CHARTS:", "VIEWS:")
+        ref_lbl_xs = ref_val_xs = ref_base = None
+        for rank, name in enumerate(names, start=1):
+            debut = None if rank == 20 else 2018 + (rank % 5)
+            songs_n = 7 if rank == 20 else (148 if rank == 7 else rank * 4)
+            views = 28_500_000_000 if rank == 7 else 120_000_000 * (21 - rank)
+            act = {"name": name, "featured_title": f"Song {rank}", "debut_year": debut, "songs": songs_n}
+            layers, calls = self._capture_fg_draws(lambda r=rank, n=name, v=views, a=act: overlay._build_bar_layers(
+                style, rank=r, title=a["featured_title"], artist=n, peak=r,
+                release_date="", months_on_chart=1, views=v, views_gained=None,
+                rank_change="", ranked=True, act=a,
+            ))
+            lbl_xs = {t: x for t, x, _ in calls if t in labels}
+            val_xs = {calls[i][0]: calls[i + 1][1] for i in range(len(calls) - 1) if calls[i][0] in labels}
+            self.assertEqual(set(lbl_xs.keys()), set(labels))
+            if ref_lbl_xs is None:
+                ref_lbl_xs, ref_val_xs, ref_base = lbl_xs, val_xs, layers["base_plane"].tobytes()
+            else:
+                self.assertEqual(lbl_xs, ref_lbl_xs, f"label x shifted at rank {rank} ({name})")
+                self.assertEqual(val_xs, ref_val_xs, f"value x shifted at rank {rank} ({name})")
+                self.assertEqual(layers["base_plane"].tobytes(), ref_base)
+            self.assertIsNone(layers["content_plane"].crop((safe_x, 0, layers["cw"], layers["band_h"])).getbbox())
+
+    def test_featured_title_truncates_with_ellipsis_strictly_inside_safe_boundary(self):
+        style = overlay.load_style(self.STYLE_PATH)
+        _, badge_x, _ = overlay.badge_geometry(style)
+        safe_x = badge_x - int(style["view_sources"]["badge_clearance"])
+        cases = [
+            ("IVE", "I AM (Special Extended Concert Broadcast Remix Edition With Very Long Subtitle For Truncation)"),
+            ("TOMORROW X TOGETHER", "0X1=LOVESONG (I Know I Love You) feat. Seori (Official Extended Version)"),
+            ("TOMORROW X TOGETHER", "어느날 머리에서 뿔이 자랐다 (CROWN) - Special Extended Performance Edition"),
+            ("LE SSERAFIM", "Déjà Vu Étoile " + "A" * 160),
+        ]
+        for name, long_song in cases:
+            with self.subTest(name=name, long_song=long_song[:28]):
+                act = {"name": name, "featured_title": long_song, "debut_year": 2019, "songs": 64}
+                layers, calls = self._capture_fg_draws(lambda n=name, s=long_song, a=act: overlay._build_bar_layers(
+                    style, rank=1, title=s, artist=n, peak=1, release_date="",
+                    months_on_chart=1, views=12_345_678_901, views_gained=98_765_432,
+                    rank_change="", ranked=True, act=a,
+                ))
+                texts = [t for t, _, _ in calls]
+                feat = "".join(texts[texts.index("  FEATURING ") + 1:texts.index("DEBUT:")])
+                self.assertTrue(feat.startswith('"') and feat.endswith('…"') and not feat.endswith('.…"'), feat)
+                self.assertIsNone(layers["content_plane"].crop((safe_x, 0, layers["cw"], layers["band_h"])).getbbox())
+
+    def test_act_bar_debut_view_sources_animation_and_static_parity(self):
+        style = overlay.load_style(self.STYLE_PATH)
+        act = {"name": "aespa", "featured_title": "Supernova", "debut_year": 2020, "songs": 46}
+        kwargs = dict(
+            rank=1, title="Supernova", artist="aespa", peak=1, release_date="2024.05.13",
+            months_on_chart=1, views=4_812_345_678, views_gained=None, rank_change="",
+            view_sources=[("MV", 52), ("AUDIO", 47), ("LIVE", "<1")], act=act,
+        )
+        layers = overlay._build_bar_layers(style, **kwargs)
+        f_end = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
+        static_img = overlay.build_overlay_image(style, entry_type="", include_badge=False, **kwargs)
+        self.assertEqual(
+            f_end.tobytes(),
+            static_img.crop((0, layers["band_top"], layers["cw"], layers["band_top"] + layers["band_h"])).tobytes(),
+        )
+        lane_x0, lane_x1 = layers["movement_lane"]
+        self.assertIsNotNone(layers["content_plane"].crop((lane_x0, 0, lane_x1, layers["band_h"])).getbbox())
+        with mock.patch("render.overlay._encode_qtrle", return_value=(0, "")) as enc_mock:
+            out_path, band_top = overlay.render_bar_animation(
+                style, mode="enter", duration=0.1, fps=10, out_path="/tmp/test_act.mov", **kwargs,
+            )
+            self.assertEqual((out_path, band_top, enc_mock.call_count), ("/tmp/test_act.mov", layers["band_top"], 1))
+
+
 if __name__ == "__main__":
     unittest.main()

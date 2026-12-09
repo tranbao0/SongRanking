@@ -451,17 +451,43 @@ def _fixed_stat_value_width(draw, font, key):
     """Return fixed tabular value column width for bounded Row 2 stats so labels never jump."""
     if key == "released":
         return max(_text_w(draw, font, f"{d * 4}.{d * 2}.{d * 2}") for d in "0123456789")
+    if key == "debut":
+        return max(draw.textlength(f"{d * 4}", font=font) for d in "0123456789")
+    if key == "songs":
+        return max(draw.textlength(f"{d * 3}", font=font) for d in "0123456789")
     if key in ("peak", "months"):
         return max(_text_w(draw, font, f"{d * 3}") for d in "0123456789")
     return 0
 
 
+def _baseline_advance(draw, font, text):
+    """Return horizontal advance of `text` drawn with `_draw_baseline`."""
+    text = normalize_text(text)
+    if not text:
+        return 0.0
+    runs = _split_font_runs(text, font)
+    if len(runs) == 1 and runs[0][1] is font:
+        return float(draw.textlength(text, font=font))
+    return float(sum(draw.textlength(run_text, font=run_font) for run_text, run_font in runs))
+
+
 def _baseline_right_extent(draw, font, text):
     """Return rightmost horizontal extent of `text` drawn with `anchor="ls"`."""
     text = normalize_text(text)
-    adv = draw.textlength(text, font=font)
-    ink_r = draw.textbbox((0, 0), text, font=font, anchor="ls")[2]
-    return max(adv, float(ink_r))
+    if not text:
+        return 0.0
+    runs = _split_font_runs(text, font)
+    if len(runs) == 1 and runs[0][1] is font:
+        adv = draw.textlength(text, font=font)
+        ink_r = draw.textbbox((0, 0), text, font=font, anchor="ls")[2]
+        return max(float(adv), float(ink_r))
+    cursor_x = 0.0
+    max_r = 0.0
+    for run_text, run_font in runs:
+        ink_r = draw.textbbox((cursor_x, 0), run_text, font=run_font, anchor="ls")[2]
+        cursor_x += draw.textlength(run_text, font=run_font)
+        max_r = max(max_r, cursor_x, float(ink_r))
+    return max_r
 
 
 def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ranked=True):
@@ -2107,7 +2133,7 @@ def _allocate_bar_segment_widths(
 
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change="", ranked=True,
-                      item_index=None, total_items=None, view_sources=None):
+                      item_index=None, total_items=None, view_sources=None, act=None):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -2213,17 +2239,48 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
-    artist_text = normalize_text(artist).upper()
-    fixed_w = _text_w(tmp_draw, artist_font, t["separator"]) + _text_w(tmp_draw, artist_font, artist_text)
+    if act is not None:
+        row1_primary = normalize_text(act.get("name") or "")
+        row1_sep = t.get("featured_prefix", "  FEATURING ")
+        raw_featured = normalize_text(act.get("featured_title") or "")
+        if raw_featured:
+            sep_adv = _baseline_advance(tmp_draw, artist_font, row1_sep)
+            min_feat_w = _baseline_right_extent(tmp_draw, artist_font, '"…"')
+            primary_limit = max(1.0, max_title_w - sep_adv - min_feat_w)
+            if _baseline_advance(tmp_draw, title_font, row1_primary) > primary_limit:
+                trimmed_name = row1_primary
+                while trimmed_name and _baseline_advance(tmp_draw, title_font, trimmed_name + "…") > primary_limit:
+                    trimmed_name = trimmed_name[:-1].rstrip(" .")
+                row1_primary = (trimmed_name + "…") if trimmed_name else "…"
+            primary_adv = _baseline_advance(tmp_draw, title_font, row1_primary)
+            feat_budget = max(0.0, max_title_w - primary_adv - sep_adv)
+            row1_secondary = f'"{raw_featured}"'
+            if _baseline_right_extent(tmp_draw, artist_font, row1_secondary) > feat_budget:
+                trimmed_feat = raw_featured
+                while trimmed_feat and _baseline_right_extent(tmp_draw, artist_font, f'"{trimmed_feat}…"') > feat_budget:
+                    trimmed_feat = trimmed_feat[:-1].rstrip(" .")
+                row1_secondary = f'"{trimmed_feat}…"' if trimmed_feat else '"…"'
+        else:
+            row1_sep = ""
+            row1_secondary = ""
+            if _baseline_right_extent(tmp_draw, title_font, row1_primary) > max_title_w:
+                trimmed_name = row1_primary
+                while trimmed_name and _baseline_right_extent(tmp_draw, title_font, trimmed_name + "…") > max_title_w:
+                    trimmed_name = trimmed_name[:-1].rstrip(" .")
+                row1_primary = (trimmed_name + "…") if trimmed_name else "…"
+    else:
+        row1_sep = t["separator"]
+        row1_secondary = normalize_text(artist).upper()
+        fixed_w = _text_w(tmp_draw, artist_font, row1_sep) + _text_w(tmp_draw, artist_font, row1_secondary)
 
-    normalized_title = normalize_text(title)
-    display_title = normalized_title
-    full_w = _text_w(tmp_draw, title_font, display_title) + fixed_w
-    while full_w > max_title_w and len(display_title) > 3:
-        display_title = display_title[:-1]
-        full_w = _text_w(tmp_draw, title_font, display_title + "…") + fixed_w
-    if display_title != normalized_title:
-        display_title += "…"
+        normalized_title = normalize_text(title)
+        row1_primary = normalized_title
+        full_w = _text_w(tmp_draw, title_font, row1_primary) + fixed_w
+        while full_w > max_title_w and len(row1_primary) > 3:
+            row1_primary = row1_primary[:-1]
+            full_w = _text_w(tmp_draw, title_font, row1_primary + "…") + fixed_w
+        if row1_primary != normalized_title:
+            row1_primary += "…"
 
     st = style["stats"]
     parsed_sources = mv_filter.parse_view_sources(view_sources) if ranked else []
@@ -2234,6 +2291,11 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "months":   months_on_chart,
         "views":    f"{int(views):,}",
     }
+    if act is not None:
+        debut_year = act.get("debut_year")
+        values["debut"] = str(debut_year) if debut_year is not None and str(debut_year).strip() else "-"
+        songs_count = act.get("songs")
+        values["songs"] = f"{int(songs_count):,}" if songs_count is not None else "-"
     stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
     avail_row_w = max(1.0, max_right_x - text_x)
     stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
@@ -2315,20 +2377,22 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         rc_y = int(round(rank_center_y - rc_img.height / 2.0))
         rank_layer.alpha_composite(rc_img, (rc_x, rc_y))
 
-    # ── Row 1 layer: title + "by" + artist ──────────────────────────────────
+    # ── Row 1 layer: title + "by" + artist (or act name + FEATURING) ────────
     row1_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     r1_sh = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     r1_sh_draw = ImageDraw.Draw(r1_sh)
-    tw_sh = _draw_baseline(r1_sh_draw, text_x + shadow_off[0], row1_baseline + shadow_off[1], display_title, title_font, text_shadow_rgba)
-    sw_sh = _draw_baseline(r1_sh_draw, text_x + tw_sh + shadow_off[0], row1_baseline + shadow_off[1], t["separator"], artist_font, text_shadow_rgba)
-    _draw_baseline(r1_sh_draw, text_x + tw_sh + sw_sh + shadow_off[0], row1_baseline + shadow_off[1], artist_text, artist_font, text_shadow_rgba)
+    tw_sh = _draw_baseline(r1_sh_draw, text_x + shadow_off[0], row1_baseline + shadow_off[1], row1_primary, title_font, text_shadow_rgba)
+    sw_sh = _draw_baseline(r1_sh_draw, text_x + tw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_sep, artist_font, text_shadow_rgba) if row1_sep else 0.0
+    if row1_secondary:
+        _draw_baseline(r1_sh_draw, text_x + tw_sh + sw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_secondary, artist_font, text_shadow_rgba)
     row1_layer.alpha_composite(r1_sh, (0, 0))
 
     r1_draw = ImageDraw.Draw(row1_layer)
-    tw = _draw_baseline(r1_draw, text_x, row1_baseline, display_title, title_font, _rgba(t["color"]))
+    tw = _draw_baseline(r1_draw, text_x, row1_baseline, row1_primary, title_font, _rgba(t["color"]))
     sep_x = text_x + tw
-    sw = _draw_baseline(r1_draw, sep_x, row1_baseline, t["separator"], artist_font, _rgba(t["separator_color"]))
-    _draw_baseline(r1_draw, sep_x + sw, row1_baseline, artist_text, artist_font, _rgba(t["artist_color"]))
+    sw = _draw_baseline(r1_draw, sep_x, row1_baseline, row1_sep, artist_font, _rgba(t["separator_color"])) if row1_sep else 0.0
+    if row1_secondary:
+        _draw_baseline(r1_draw, sep_x + sw, row1_baseline, row1_secondary, artist_font, _rgba(t["artist_color"]))
 
     # ── Row 2 layer: stats ──────────────────────────────────────────────────
     row2_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
@@ -2588,7 +2652,7 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
-                         item_index=None, total_items=None, view_sources=None):
+                         item_index=None, total_items=None, view_sources=None, act=None):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -2599,7 +2663,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources,
+        view_sources=view_sources, act=act,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -2619,7 +2683,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
                          header_title=None, header_date=None, header_subtitle=None,
-                         include_frame=True, view_sources=None):
+                         include_frame=True, view_sources=None, act=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
     canvas. Uses the shared bar layer builder so the static hold matches the
@@ -2630,7 +2694,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources,
+        view_sources=view_sources, act=act,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]
