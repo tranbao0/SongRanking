@@ -29,7 +29,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 import charts
 from render import encoding
 from render.cinema_bars import bar_crop_box
-from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox
+from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox, ellipsize_to_fit
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
 
@@ -149,10 +149,7 @@ def _fit_text(
     if _ink_width(draw, font, cleaned) <= max_width:
         return font, cleaned, floor
 
-    trimmed = cleaned
-    while len(trimmed) > 1 and _ink_width(draw, font, trimmed + "...") > max_width:
-        trimmed = trimmed[:-1].rstrip()
-    return font, (trimmed + "...") if trimmed else "...", floor
+    return font, ellipsize_to_fit(cleaned, lambda s: _ink_width(draw, font, s) <= max_width, "..."), floor
 
 
 def _parse_int(value) -> int:
