@@ -1461,7 +1461,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     h_alpha = header.get("opacity", 0.90) * 255
     h_min_alpha = h_alpha * header.get("opacity_right", 0.40)
     spine_x = max(0, int(header.get("spine_x", 0)))
-    spine_w = int(header.get("spine_width", 7))
+    spine_w = max(0, int(header.get("spine_width", 0)))
     spine_alpha = int(header.get("spine_alpha", 245))
     spine_rgb = _accent_rgb(style, header)
 
@@ -1482,7 +1482,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             spine = Image.new("RGBA", (actual_spine_w, hh), (*spine_rgb, spine_alpha))
             strip.alpha_composite(spine, (spine_x, 0))
 
-    margin_left = int(header.get("margin_left", 36))
+    margin_left = int(header.get("margin_left", 84))
     margin_right = int(header.get("margin_right", margin_left))
     shadow_off, text_shadow_rgba = _shadow_cfg(style)
     right_x = cw - margin_right - max(0, shadow_off[0])
@@ -1610,7 +1610,7 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     bar_alpha = bar["opacity"] * 255
     min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
     spine_x = max(0, int(bar.get("spine_x", 0)))
-    spine_w = int(bar.get("spine_width", 7))
+    spine_w = max(0, int(bar.get("spine_width", 0)))
     spine_rgb = _accent_rgb(style, bar)
 
     backdrop = _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha)
@@ -1630,8 +1630,8 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
         spine_layer.alpha_composite(spine_patch, (spine_x, bar_top_l))
 
     shadow_off, text_shadow_rgba = _shadow_cfg(style)
-    left_x = int(bar.get("margin_left", 36))
-    right_safe_pad = int(bar.get("right_safe_pad", bar.get("margin_right", 215)))
+    left_x = int(bar.get("margin_left", 84))
+    right_safe_pad = int(bar.get("right_safe_pad", bar.get("margin_right", 225)))
     right_x = cw - right_safe_pad - max(0, shadow_off[0])
     max_w = max(1, right_x - left_x)
 
