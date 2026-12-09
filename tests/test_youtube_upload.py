@@ -1109,6 +1109,46 @@ class TracklistAndInferenceTest(unittest.TestCase):
             "Notice: left out video links for 120 song(s) to stay within 5000 UTF-8 bytes.",
         ])
 
+    def test_act_chart_chapters_and_description_uppercase_act_names_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            act_csv = root / "kpop_4th_gen_girl_group_acts_top20.csv"
+            act_csv.write_text(
+                "rank,title,artist,url,start,end,act,releases,debut_year\n"
+                "1,Supernova,aespa,https://youtu.be/actvid00001,60,75,aespa,42,2020\n"
+                "2,Wannabe,Itzy,https://youtu.be/actvid00002,60,75,Itzy,38,2019\n"
+                "3,Antifragile,Le Sserafim,https://youtu.be/actvid00003,60,75,Le Sserafim,28,2022\n"
+                "4,La Vie en Rose,Iz*One,https://youtu.be/actvid00004,60,75,Iz*One,24,2018\n"
+                "5,,Ateez <Live>,https://youtu.be/actvid00005,60,75,Ateez <Live>,20,2018\n",
+                encoding="utf-8",
+            )
+            expected_chapters = [
+                "0:00 5. ATEEZ (LIVE)",
+                "0:14 4. IZ*ONE - La Vie en Rose",
+                "0:28 3. LE SSERAFIM - Antifragile",
+                "0:43 2. ITZY - Wannabe",
+                "0:57 1. AESPA - Supernova",
+            ]
+            self.assertEqual(
+                youtube_upload.build_tracklist_lines(act_csv, charts_dir=root),
+                [(line, None) for line in expected_chapters],
+            )
+            body, info = youtube_upload.build_video_body(
+                title="Top 20 4th Gen Girl Groups",
+                description="All-time 4th gen girl groups.",
+                tracklist_csv=act_csv,
+                chart_name="kpop_4th_gen_girl_group_acts_top20",
+            )
+            self.assertEqual(info["chapter_count"], 5)
+            self.assertEqual(
+                body["snippet"]["description"].splitlines(),
+                [
+                    "All-time 4th gen girl groups.",
+                    "",
+                    *expected_chapters,
+                ],
+            )
+
 
 class ResumableUploadAndRetryTest(unittest.TestCase):
     def setUp(self):

@@ -740,7 +740,8 @@ class GenActsBarOverlayTest(unittest.TestCase):
         ))
         fills = {text: fill for text, _, fill in calls}
         neutral = (*self.NEUTRAL_TONE, 255)
-        self.assertEqual(fills["aespa"], (255, 255, 255, 255))
+        self.assertEqual(fills["AESPA"], (255, 255, 255, 255))
+        self.assertNotIn("aespa", fills)
         for tok in ("  FEATURING ", '"Supernova"', "DEBUT:", "2020", "SONGS:", "42"):
             self.assertEqual(fills[tok], neutral)
         self.assertNotIn(style["title"]["separator"], fills)
@@ -844,6 +845,36 @@ class GenActsBarOverlayTest(unittest.TestCase):
                 style, mode="enter", duration=0.1, fps=10, out_path="/tmp/test_act.mov", **kwargs,
             )
             self.assertEqual((out_path, band_top, enc_mock.call_count), ("/tmp/test_act.mov", layers["band_top"], 1))
+
+    def test_act_row1_displays_all_caps_names_and_keeps_featured_song_casing(self):
+        style = overlay.load_style(self.STYLE_PATH)
+        _, badge_x, _ = overlay.badge_geometry(style)
+        safe_x = badge_x - int(style["view_sources"]["badge_clearance"])
+        cases = (
+            ("aespa", "AESPA", "Supernova"),
+            ("Itzy", "ITZY", "Wannabe"),
+            ("Le Sserafim", "LE SSERAFIM", "Antifragile"),
+            ("Stray Kids", "STRAY KIDS", "God's Menu"),
+            ("Tomorrow X Together", "TOMORROW X TOGETHER", "Sugar Rush Ride"),
+            ("Iz*One", "IZ*ONE", "La Vie en Rose"),
+        )
+        for raw_name, expected_name, song_title in cases:
+            with self.subTest(act=raw_name):
+                act = {"name": raw_name, "featured_title": song_title, "debut_year": 2019, "songs": 42}
+                layers, calls = self._capture_fg_draws(
+                    lambda n=raw_name, s=song_title, a=act: overlay._build_bar_layers(
+                        style, rank=1, title=s, artist=n, peak=1, release_date="",
+                        months_on_chart=1, views=5_420_183_912, views_gained=None,
+                        rank_change="", ranked=True, act=a,
+                    )
+                )
+                drawn = [text for text, _, _ in calls]
+                self.assertIn(expected_name, drawn)
+                self.assertIn(f'"{song_title}"', drawn)
+                self.assertNotIn(raw_name, drawn)
+                self.assertIsNone(
+                    layers["content_plane"].crop((safe_x, 0, layers["cw"], layers["band_h"])).getbbox()
+                )
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ import yaml
 
 import charts
 from shared import config, shutdown
+from shared.text_norm import format_act_display_name
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 CHUNK_SIZE = 16 * 1024 * 1024
@@ -966,7 +967,11 @@ def build_tracklist_lines(
             clip_len += effective_intro_duration
 
         ts = format_chapter_timestamp(cursor)
-        artist = _sanitize_tracklist_field(row.get("artist"))
+        raw_act = (row.get("act") or "").strip()
+        if raw_act:
+            artist = _sanitize_tracklist_field(format_act_display_name(raw_act))
+        else:
+            artist = _sanitize_tracklist_field(row.get("artist"))
         song_title = _sanitize_tracklist_field(row.get("title"))
         if artist and song_title:
             label = f"{artist} - {song_title}"
