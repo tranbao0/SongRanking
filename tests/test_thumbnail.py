@@ -127,6 +127,37 @@ class ThumbnailPresetsAndSelectionTest(unittest.TestCase):
         self.assertEqual(c_other.date_label, "DECEMBER 2026")
         self.assertEqual(c_other.subtitle, "3 FEATURED SONGS")
 
+    def test_generation_act_chart_copy_and_song_chart_isolation(self):
+        ref = date(2026, 12, 8)
+        rows_20 = [{"rank": str(i + 1), "url": f"https://youtu.be/act{i:08d}"} for i in range(20)]
+        for gen_slug, gen_label in (("3rd_gen", "3RD GEN"), ("4th_gen", "4TH GEN"), ("5th_gen", "5TH GEN")):
+            for cat_slug, cat_word in (("girl_group", "GIRL"), ("boy_group", "BOY")):
+                chart_name = f"kpop_{gen_slug}_{cat_slug}_acts_top20"
+                with self.subTest(chart=chart_name):
+                    got = thumbnail.resolve_chart_copy(chart_name, rows_20, reference_date=ref)
+                    self.assertEqual(got.kicker, "ALL-TIME TOP 20")
+                    self.assertEqual(got.title_lines, (gen_label, cat_word, "GROUPS"))
+                    self.assertEqual(got.date_label, "DECEMBER 2026")
+                    self.assertEqual(got.subtitle, "20 GROUPS")
+
+        short = thumbnail.resolve_chart_copy("kpop_5th_gen_boy_group_acts_top20", rows_20[:14], reference_date=ref)
+        self.assertEqual((short.kicker, short.subtitle), ("ALL-TIME TOP 14", "14 GROUPS"))
+        single = thumbnail.resolve_chart_copy("kpop_3rd_gen_girl_group_acts_top20", rows_20[:1], reference_date=ref)
+        self.assertEqual((single.kicker, single.subtitle), ("ALL-TIME TOP 1", "1 GROUP"))
+        empty = thumbnail.resolve_chart_copy("kpop_4th_gen_girl_group_acts_top20", [], reference_date=ref)
+        self.assertEqual((empty.kicker, empty.subtitle), ("ALL-TIME TOP 20", "GROUPS"))
+
+        act_def = {"name": "custom_act_chart", "entity": "act", "generation": "4th_gen", "act_category": "boy_group", "limit": 20}
+        with mock.patch.object(thumbnail.charts, "load_definition", return_value=act_def):
+            from_def = thumbnail.resolve_chart_copy("custom_act_chart", rows_20, reference_date=ref)
+        self.assertEqual(from_def, thumbnail.ThumbnailCopy("ALL-TIME TOP 20", ("4TH GEN", "BOY", "GROUPS"), "DECEMBER 2026", "20 GROUPS"))
+
+        song_gen = thumbnail.resolve_chart_copy("kpop_4th_gen_girl_group_top10", rows_20[:10], reference_date=ref)
+        self.assertEqual(song_gen.subtitle, "10 FEATURED SONGS")
+        song_all = thumbnail.resolve_chart_copy("kpop_alltime", rows_20, reference_date=ref)
+        self.assertEqual(song_all.title_lines, ("TOP 20", "K-POP", "SONGS"))
+        self.assertEqual(song_all.subtitle, "MOST VIEWED ALL-TIME")
+
     def test_select_hero_song_picks_highest_profile_and_deduplicates_video_id(self):
         rows = [
             {"rank": "1", "url": "https://www.youtube.com/watch?v=id111111111", "last_views": "15000"},

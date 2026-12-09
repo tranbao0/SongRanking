@@ -64,6 +64,11 @@ MICRO_DOT_RGBA = (255, 255, 255, 42)
 DEFAULT_FONT_PATH = "C:/Windows/Fonts/malgunbd.ttf"
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_GEN_ACT_NAME_RE = re.compile(
+    r"(?:^|_)(?P<gen>[1-9](?:st|nd|rd|th)_gen)_(?P<cat>girl_group|boy_group)_acts(?:_top(?P<top>\d+))?(?:_|$)"
+)
+_GEN_TOKEN_RE = re.compile(r"^([1-9](?:st|nd|rd|th))_gen$")
+_GROUP_CATEGORY_WORDS = {"girl_group": "GIRL", "boy_group": "BOY"}
 _YOUTUBE_THUMB_VARIANTS = ("maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg")
 
 _MONTH_ABBR = (
@@ -230,6 +235,29 @@ def _format_month_year(ref_date: date) -> str:
     return f"{_MONTH_FULL[ref_date.month - 1]} {ref_date.year}"
 
 
+def _parse_generation_act_chart(name: str, definition: Mapping) -> tuple[str, str, int | None] | None:
+    entity = str(definition.get("entity") or "").strip().lower()
+    if entity == "song" or definition.get("release_year") or definition.get("published_within_days"):
+        return None
+    match = _GEN_ACT_NAME_RE.search(name)
+    if entity != "act" and match is None:
+        return None
+    raw_gen = str(definition.get("generation") or (match.group("gen") if match else "")).strip().lower()
+    raw_cat = str(definition.get("act_category") or (match.group("cat") if match else "")).strip().lower()
+    gen_match = _GEN_TOKEN_RE.match(raw_gen)
+    cat_word = _GROUP_CATEGORY_WORDS.get(raw_cat)
+    if not gen_match or not cat_word:
+        return None
+    raw_limit = definition.get("limit")
+    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0:
+        limit = raw_limit
+    elif match and match.group("top"):
+        limit = int(match.group("top")) or None
+    else:
+        limit = None
+    return f"{gen_match.group(1).upper()} GEN", cat_word, limit
+
+
 def resolve_chart_copy(
     chart_name: str | None,
     rows: Sequence[Mapping],
@@ -290,6 +318,14 @@ def resolve_chart_copy(
             default_date = _format_month_year(ref_day)
         noun = "OFFICIAL RELEASE" if count == 1 else "OFFICIAL RELEASES"
         default_subtitle = f"{count} {noun}" if count > 0 else "OFFICIAL RELEASES"
+    elif (gen_act := _parse_generation_act_chart(name, definition)) is not None:
+        gen_label, cat_word, limit = gen_act
+        top_n = (count if 0 < count < limit else limit) if limit else count
+        default_kicker = f"ALL-TIME TOP {top_n}" if top_n > 0 else "ALL-TIME CHART"
+        default_lines = (gen_label, cat_word, "GROUPS")
+        default_date = _format_month_year(ref_day)
+        noun = "GROUP" if count == 1 else "GROUPS"
+        default_subtitle = f"{count} {noun}" if count > 0 else "GROUPS"
     else:
         tokens = [
             t.upper().replace("KPOP", "K-POP").replace("JPOP", "J-POP")
