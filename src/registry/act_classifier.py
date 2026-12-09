@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from registry import catalog, discovery, song_grouping
@@ -657,6 +657,11 @@ class ActClassifier:
             self._debut_year_by_name[canon.lower()] = year
             self._debut_year_by_name[raw_clean.lower()] = year
 
+    def canonical_name(self, name: str) -> str:
+        """Return the classifier's canonical spelling of an act or channel name."""
+        clean = normalize_text(name).strip()
+        return self._canonical_rename.get(clean.lower(), clean)
+
     def debut_year_for(self, name: str) -> int | None:
         """Return the resolved debut year for an act name, or None if unknown."""
         clean = normalize_text(name).strip()
@@ -1169,11 +1174,14 @@ def _song_view_totals(conn: sqlite3.Connection, genre: str) -> dict[int, int]:
 
 
 def _classified_song_rows(
-    conn: sqlite3.Connection, genre: str, song_ids: Collection[int] | None = None,
+    conn: sqlite3.Connection,
+    genre: str,
+    song_ids: Collection[int] | None = None,
+    classifier: ActClassifier | None = None,
 ) -> Iterator[tuple[sqlite3.Row, SongClassification]]:
     """Classify each song of a genre (or only `song_ids`) from its anchor channel and upload titles."""
     wanted = None if song_ids is None else set(song_ids)
-    classifier = ActClassifier.from_connection(conn, genre=genre)
+    classifier = classifier or ActClassifier.from_connection(conn, genre=genre)
     song_rows = conn.execute(
         "SELECT s.song_id, s.channel_id, s.canonical_title, c.display_name AS channel_display_name, "
         f"{_channels_act_type_expr(conn, 'c.')} AS channel_act_type, c.is_shared AS channel_is_shared "
@@ -1213,13 +1221,23 @@ def classify_songs(
     return {row["song_id"]: result for row, result in _classified_song_rows(conn, genre, song_ids)}
 
 
+def _qid_key(name: str) -> str:
+    """Space- and case-insensitive name key; keeps symbols so "MAMAMOO+" never matches "MAMAMOO"."""
+    return "".join(normalize_text(name).casefold().split())
+
+
 def audit_acts(
     conn: sqlite3.Connection,
     *,
     genres: Sequence[str] | None = None,
     sample_limit: int = 20,
+    wikidata_years: Callable[[Iterable[str]], dict[str, int]] | None = None,
 ) -> dict[str, dict]:
-    """Audit act-type classification coverage across the registry DB (read-only)."""
+    """
+    Audit act-type classification and group debut-year coverage across the
+    registry DB (read-only). With `wikidata_years`, also propose years for
+    undated groups and list debut_years entries that disagree with Wikidata.
+    """
     target_genres = (
         [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels ORDER BY genre")]
         if genres is None else list(genres)
@@ -1268,8 +1286,10 @@ def audit_acts(
         source_counts = {"credited": 0, "manual_video": 0, "channel_fallback": 0, "partial": 0, "unresolved": 0}
         classified_songs, unresolved_non_shared, unresolved_partner_songs = 0, 0, 0
         unresolved_shared: list[dict] = []
+        group_acts: dict[str, dict] = {}
+        classifier = ActClassifier.from_connection(conn, genre=genre)
 
-        for row, result in _classified_song_rows(conn, genre):
+        for row, result in _classified_song_rows(conn, genre, classifier=classifier):
             sid = row["song_id"]
             song_count += 1
             source_counts[result.source] = source_counts.get(result.source, 0) + 1
@@ -1287,10 +1307,52 @@ def audit_acts(
                     unresolved_non_shared += 1
             elif result.unresolved_acts:
                 unresolved_partner_songs += 1
+            for category in ("girl_group", "boy_group"):
+                if category not in result.categories:
+                    continue
+                for act in chart_acts(result, category):
+                    key = song_grouping._compact_key(act.name) or act.name.casefold()
+                    tally = group_acts.setdefault(key, {
+                        "name": act.name, "act_type": act.act_type, "debut_year": act.debut_year,
+                        "songs": 0, "views": 0,
+                    })
+                    tally["songs"] += 1
+                    tally["views"] += views_by_song.get(sid, 0)
 
         unresolved_shared.sort(key=lambda item: (-item["views"], item["song_id"]))
+        qid_by_key = {
+            _qid_key(classifier.canonical_name(r["display_name"])): r["source_ref"]
+            for r in conn.execute(
+                "SELECT display_name, source_ref FROM channels "
+                "WHERE genre = ? AND is_shared = 0 AND source = 'wikidata' AND source_ref IS NOT NULL",
+                (genre,),
+            )
+        }
+        undated = sorted(
+            (t for t in group_acts.values() if t["debut_year"] is None),
+            key=lambda t: (-t["views"], t["name"].casefold()),
+        )
+        dated_entries = [
+            (name, year, qid_by_key.get(_qid_key(classifier.canonical_name(name))))
+            for name, year in discovery.act_debut_year_overrides(genre).items()
+        ]
+        undated_qids = [qid_by_key.get(_qid_key(t["name"])) for t in undated]
+        years = (
+            wikidata_years([q for q in (*undated_qids, *(e[2] for e in dated_entries)) if q])
+            if wikidata_years else {}
+        )
         report[genre] = {
-            "status": "ok",
+            "status": "undated_group_acts" if undated else "ok",
+            "undated_group_acts": [
+                {"name": t["name"], "act_type": t["act_type"], "songs": t["songs"], "views": t["views"],
+                 "qid": qid, "wikidata_year": years.get(qid)}
+                for t, qid in zip(undated, undated_qids)
+            ],
+            "debut_year_conflicts": [
+                {"name": name, "year": year, "qid": qid, "wikidata_year": years[qid]}
+                for name, year, qid in dated_entries
+                if qid in years and years[qid] != year
+            ],
             "typed_channels": typed_channels,
             "non_shared_channels": non_shared_channels,
             "total_songs": song_count,
@@ -1312,8 +1374,8 @@ def format_audit_report(results: dict[str, dict]) -> str:
         return "No genres found in registry."
     lines: list[str] = []
     for genre, stats in results.items():
-        if stats.get("status") != "ok":
-            lines.append(f"[{genre}] ERROR: {stats.get('error', 'act_type metadata unavailable')}")
+        if "error" in stats:
+            lines.append(f"[{genre}] ERROR: {stats['error']}")
             continue
         total, classified = stats["total_songs"], stats["classified_songs"]
         pct = (100.0 * classified / total) if total else 0.0
@@ -1334,5 +1396,19 @@ def format_audit_report(results: dict[str, dict]) -> str:
             lines.append(f"  unresolved shared-channel sample (top {len(sample)}):")
             lines.extend(
                 f"    [{i['song_id']}] ({i['channel']}) {i['title']} (views={i['views']:,})" for i in sample
+            )
+        undated = stats["undated_group_acts"]
+        lines.append(f"  group acts with no debut year: {len(undated)}")
+        lines.extend(
+            f"    {a['name']} ({a['act_type']}) songs={a['songs']} views={a['views']:,}"
+            + (f" Wikidata {a['wikidata_year']} ({a['qid']})" if a["wikidata_year"] else "")
+            for a in undated
+        )
+        conflicts = stats["debut_year_conflicts"]
+        if conflicts:
+            lines.append(f"  debut_years entries that disagree with Wikidata: {len(conflicts)}")
+            lines.extend(
+                f"    {c['name']}: debut_years {c['year']}, Wikidata {c['wikidata_year']} ({c['qid']})"
+                for c in conflicts
             )
     return "\n".join(lines)
