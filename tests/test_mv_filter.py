@@ -374,6 +374,25 @@ class BlockedTitleTest(unittest.TestCase):
                 self.assertTrue(is_blocked_title(title))
                 self.assertNotEqual(mv_filter.video_kind(title), "mv")
 
+    def test_making_and_ng_cuts_of_an_mv_are_blocked(self):
+        making_or_ng = (
+            "[MV] Seo Dahyun(서다현) (tripleS(트리플에스)) _ More Than Yesterday(오늘도 너야) (Making Ver.)",
+            "[MV] SEUNGKWAN(승관)(SEVENTEEN) _ Still You (Making Ver.)",
+            "2YOON - '24/7' (M/V NG Film)",
+            "[MV] Artist _ Song (Making Version)",
+            "Artist - 'Song' MV NG Cut",
+            "Artist 'Song' M/V Bloopers",
+            "Artist 'Song' Music Video Outtakes",
+            "Artist 'Song' MV B-Cut",
+        )
+        for title in making_or_ng:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_explicitly_blocked_title(title))
+                self.assertTrue(is_blocked_title(title))
+        song = "Artist - 'Making Love' (Official MV)"
+        self.assertFalse(is_blocked_title(song))
+        self.assertEqual(mv_filter.video_kind(song), "mv")
+
     def test_original_song_by_the_uploading_channel_is_not_a_cover(self):
         own = "KandiSilkWayStar | Live Performance | EP01 'Playground' (Original song by Kandis)"
         other = "KandiSilkWayStar | Live Performance | EP06 'Golden' (Original song by HUNTR/X)"
