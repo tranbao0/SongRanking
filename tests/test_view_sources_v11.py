@@ -376,6 +376,27 @@ class ViewSourcesStateTest(unittest.TestCase):
             )
 
 
+class ViewSourcesBarWidthTest(unittest.TestCase):
+    def test_segments_and_gaps_fill_the_track_exactly(self):
+        sub = mv_filter.VIEW_SOURCE_SUB_ONE
+        mixes = [
+            [99, 1, sub], [99, 1], [98, 2, sub], [96, 4, sub, sub], [99, sub, sub, sub],
+            [97, 1, 1, 1], [50, 50], [34, 33, 33], [1, 99, sub], [100], [sub, 100],
+            [52, 48, sub, sub, sub, sub], [94, 1, 1, 1, 1, 1, 1, sub],
+        ]
+        for total_width in (180, 400, 642, 643, 700):
+            for gap, min_width in ((2, 4), (2, 6)):
+                for pcts in mixes:
+                    with self.subTest(width=total_width, gap=gap, min_width=min_width, pcts=pcts):
+                        widths = overlay._allocate_bar_segment_widths(pcts, total_width, gap, min_width)
+                        self.assertEqual(sum(widths) + gap * (len(pcts) - 1), total_width)
+                        self.assertGreaterEqual(min(widths), min_width)
+
+    def test_sub_one_percent_buckets_keep_the_floor_width(self):
+        sub = mv_filter.VIEW_SOURCE_SUB_ONE
+        self.assertEqual(overlay._allocate_bar_segment_widths([99, 1, sub], 642, 2, 6), [626, 6, 6])
+
+
 class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
     def setUp(self):
         self.style = overlay.load_style(config.TEMPLATES_DIR / "style.json")

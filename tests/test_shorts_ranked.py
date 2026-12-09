@@ -180,6 +180,24 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
         self.assertEqual(full.size, (1080, 1920))
         self.assertIsNone(full.crop((0, 1620, 1080, 1920)).getbbox())
 
+    def test_view_sources_bar_ends_at_its_track_end_when_a_one_percent_bucket_meets_its_floor(self):
+        gold = tuple(self.style["view_sources"]["colors"]["PERF"])
+        for vs in ("PERF:99,AUDIO:1,DANCE:<1", "PERF:99,AUDIO:1", "PERF:96,AUDIO:4,DANCE:<1,LIVE:<1"):
+            with self.subTest(view_sources=vs):
+                layers = overlay._build_bar_layers(
+                    self.style,
+                    rank=8, title="Your Idol", artist="SAJA BOYS", peak=8,
+                    release_date="2025.06.20", months_on_chart=1, views=487_490_566,
+                    ranked=True, view_sources=vs,
+                )
+                x0, y0, x1, _ = layers["view_sources_bar_bbox"]
+                content = layers["content_plane"]
+                row = [content.getpixel((x, y0 + 2)) for x in range(content.width)]
+                drawn = [x for x, px in enumerate(row) if px[3] == 255]
+                self.assertEqual(row[x0][:3], gold)
+                self.assertEqual((min(drawn), max(drawn) + 1), (x0, x1))
+                self.assertLessEqual(content.getbbox()[2], 855)
+
     def test_ranked_bar_swipe_end_matches_static_hold_pixel_identically(self):
         kwargs = dict(
             rank=10, title="Super Shy", artist="NewJeans", peak=10,
