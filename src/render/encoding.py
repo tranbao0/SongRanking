@@ -30,7 +30,7 @@ try:
 except ImportError:
     msvcrt = None
 
-from render import segment_cache, song_section
+from render import cinema_bars, segment_cache, song_section
 from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
     build_song_filter_complex, build_transition_filter_complex,
@@ -324,7 +324,8 @@ def _build_song_video_cmd(
     video_fade_out_duration=0.0,
 ):
     gpu = _GPU_BACKENDS.get(codec)
-    if gpu and (is_vertical_stack(style) or not _fits_canvas(raw_clip, cw, ch)):
+    source_crop = cinema_bars.clip_picture_box(raw_clip)
+    if gpu and (is_vertical_stack(style) or source_crop is not None or not _fits_canvas(raw_clip, cw, ch)):
         gpu = None
     video_args = _encode_args(codec)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
@@ -344,6 +345,7 @@ def _build_song_video_cmd(
         intro_frames=intro_frames,
         video_fade_in_duration=video_fade_in_duration if intro_mov else 0.0,
         video_scale=gpu.scale.format(w=cw, h=ch) if gpu else None,
+        source_crop=source_crop,
     )
     # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
     last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
@@ -1497,6 +1499,7 @@ def _build_transition_cmd(
             style=style,
             has_frame_overlay=bool(frame_overlay_png),
             has_dual_frame_overlay=bool(frame_overlay_png and frame_overlay_b_png),
+            source_crops=(cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)),
         ),
         "-map", "[vout]", "-an",
         *video_args,
