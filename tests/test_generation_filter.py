@@ -1,0 +1,183 @@
+"""
+Offline unit tests for act generation classification, curated debut_years
+overrides, and generation chart filtering.
+"""
+
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from .context import add_channel, add_snapshot, add_video
+
+import charts
+from registry import act_classifier, db, discovery
+from shared import youtube_upload
+from shared.dates import today_kst
+
+
+class DebutYearTest(unittest.TestCase):
+    def test_generation_boundary_years_and_unknown_debut(self):
+        self.assertEqual(act_classifier.generation_for_debut_year(1997), "1st_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2002), "1st_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2003), "2nd_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2011), "2nd_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2012), "3rd_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2017), "3rd_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2018), "4th_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2022), "4th_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2023), "5th_gen")
+        self.assertEqual(act_classifier.generation_for_debut_year(2026), "5th_gen")
+        self.assertIsNone(act_classifier.generation_for_debut_year(None))
+        self.assertIsNone(act_classifier.generation_for_debut_year(True))
+
+    def test_kpop_act_types_yaml_debut_years_cover_4th_gen_and_exclude_5th_gen(self):
+        overrides = discovery.act_debut_year_overrides("kpop")
+        self.assertTrue(overrides)
+        for act in (
+            "Itzy", "I-dle", "NewJeans", "Ive", "Aespa", "Le Sserafim",
+            "Iz*One", "STAYC", "Fifty Fifty", "Nmixx", "Everglow",
+            "Kep1er", "Loona", "Fromis 9",
+        ):
+            with self.subTest(fourth_gen=act):
+                year = overrides.get(act)
+                self.assertIsNotNone(year, f"Missing curated debut_year for {act}")
+                self.assertEqual(act_classifier.generation_for_debut_year(year), "4th_gen")
+
+        for act in ("Babymonster", "Illit", "Kiss of Life", "TripleS", "KATSEYE", "MEOVV"):
+            with self.subTest(fifth_gen=act):
+                year = overrides.get(act)
+                self.assertIsNotNone(year, f"Missing curated debut_year for {act}")
+                self.assertEqual(act_classifier.generation_for_debut_year(year), "5th_gen")
+
+
+    def test_debut_years_loader_rejects_invalid_years(self):
+        tmpdir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(discovery, "CHANNELS_DIR", tmpdir))
+        path = tmpdir / "kpop_act_types.yaml"
+        path.write_text("debut_years:\n  Itzy: 2019\n", encoding="utf-8")
+        self.assertEqual(discovery.act_debut_year_overrides("kpop"), {"Itzy": 2019})
+        for bad in ("true", "'2018'", "1899", "2101", "null"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                path.write_text(f"debut_years:\n  Itzy: {bad}\n", encoding="utf-8")
+                discovery.act_debut_year_overrides("kpop")
+
+class GenerationChartFilterTest(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(db, "LOCAL_WORKING_DB_PATH", tmp / ".registry_working.db"))
+        self.conn = db.get_connection()
+        self.addCleanup(self.conn.close)
+        self.enterContext(mock.patch.object(charts.snapshot, "take_snapshot"))
+        self.today = today_kst()
+
+        channels = [
+            ("UC_twice", "Twice", "wikidata", 0, "girl_group", 2015),
+            ("UC_dc", "Dreamcatcher", "wikidata", 0, "girl_group", 2017),
+            ("UC_idle", "I-dle", "wikidata", 0, "girl_group", 2018),
+            ("UC_itzy", "Itzy", "wikidata", 0, "girl_group", 2019),
+            ("UC_nj", "NewJeans", "wikidata", 0, "girl_group", 2022),
+            ("UC_bm", "Babymonster", "wikidata", 0, "girl_group", 2023),
+            ("UC_skz", "Stray Kids", "wikidata", 0, "boy_group", 2018),
+            ("UC_unk", "Mystery Girls", "wikidata", 0, "girl_group", None),
+            ("UC_jyp", "JYP Entertainment", "manual", 1, None, None),
+        ]
+        debut_years = {}
+        for cid, name, source, is_shared, act_type, debut_year in channels:
+            add_channel(self.conn, cid, "kpop", name, source)
+            self.conn.execute(
+                "UPDATE channels SET is_shared = ?, act_type = ? WHERE channel_id = ?",
+                (is_shared, act_type, cid),
+            )
+            if debut_year is not None:
+                debut_years[name] = debut_year
+        self.enterContext(mock.patch.object(discovery, "act_debut_year_overrides", return_value=debut_years))
+
+        self._song(1, "UC_dc", "Dreamcatcher 'Chase Me' MV", [("dc_mv", 9000)])
+        self._song(2, "UC_idle", "(G)I-DLE 'LATATA' Official MV", [("idle_mv", 8000)])
+        self._song(3, "UC_itzy", "ITZY 'WANNABE' M/V", [("itzy_mv", 12000)])
+        self._song(4, "UC_nj", "NewJeans 'Hype Boy' Official MV", [("nj_mv", 10000)])
+        self._song(5, "UC_bm", "BABYMONSTER 'DRIP' M/V", [("bm_mv", 15000)])
+        self._song(6, "UC_skz", "Stray Kids 'God's Menu' M/V", [("skz_mv", 14000)])
+        self._song(7, "UC_unk", "Mystery Girls 'Debut' MV", [("unk_mv", 20000)])
+        self._song(8, "UC_jyp", "NewJeans x BABYMONSTER 'CrossGen' MV", [("cross_mv", 11000)])
+        self._song(9, "UC_jyp", "ITZY x NewJeans 'SameGen' MV", [("same_mv", 7000)])
+        self._song(10, "UC_idle", "(G)I-DLE 'Track' (feat. Bruno Mars) MV", [("feat_mv", 6000)])
+        self.conn.commit()
+
+    def _song(self, song_id, channel_id, title, videos, published="2024-05-01T00:00:00Z"):
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) VALUES (?, ?, ?, '2026-01-01')",
+            (song_id, channel_id, title),
+        )
+        for video_id, views in videos:
+            add_video(self.conn, video_id, channel_id, title=title, published_at=published, song_id=song_id)
+            add_snapshot(self.conn, video_id, self.today.isoformat(), views)
+
+    def _compute(self, **overrides):
+        definition = {
+            "name": "gen_test",
+            "genre": "kpop",
+            "metric": "cumulative",
+            "window_days": None,
+            "limit": 20,
+            **overrides,
+        }
+        with mock.patch.object(charts, "_load_definition", return_value=definition):
+            return charts.compute_chart("gen_test")
+
+    def test_generation_and_act_category_filter_boundary_years_unknowns_and_collabs(self):
+        rows = self._compute(act_category="girl_group", generation="4th_gen")
+        ids = [r["id"] for r in rows]
+        self.assertEqual(ids, ["itzy_mv", "nj_mv", "idle_mv", "same_mv"])
+        # Boundary 2017 (Dreamcatcher), 2023 (BABYMONSTER), unknown debut (Mystery Girls),
+        # boy_group (Stray Kids), cross-gen collab (NewJeans x BABYMONSTER), and cross-gender feat excluded.
+        for excluded in ("dc_mv", "bm_mv", "unk_mv", "skz_mv", "cross_mv", "feat_mv"):
+            self.assertNotIn(excluded, ids)
+
+    def test_generation_only_includes_all_act_types_in_that_generation(self):
+        rows = self._compute(generation="4th_gen")
+        ids = {r["id"] for r in rows}
+        self.assertEqual(ids, {"itzy_mv", "nj_mv", "idle_mv", "skz_mv", "same_mv", "feat_mv"})
+
+    def test_generation_on_act_entity_chart_filters_credited_acts(self):
+        rows = self._compute(act_category="girl_group", generation="4th_gen", entity="act")
+        acts = [r["act"] for r in rows]
+        self.assertEqual(acts, ["NewJeans", "Itzy", "I-dle"])
+
+    def test_charts_yaml_definition_validation_and_repository_entry(self):
+        defn = charts.load_definition("kpop_4th_gen_girl_group_top10")
+        self.assertEqual(defn["genre"], "kpop")
+        self.assertEqual(defn["metric"], "cumulative")
+        self.assertEqual(defn["act_category"], "girl_group")
+        self.assertEqual(defn["generation"], "4th_gen")
+        self.assertIs(defn["ranked"], True)
+        self.assertEqual(defn["limit"], 10)
+        self.assertEqual(defn["style"], "style_shorts_ranked.json")
+        self.assertEqual(defn["clip_duration"], 6.0)
+        self.assertEqual(defn["header_title"], "4TH GEN GIRL GROUPS")
+        self.assertEqual(defn["header_subtitle"], "TOP 10")
+        self.assertEqual(defn["playback_order"], "reverse")
+        self.assertEqual(youtube_upload.default_chart_description_intro("kpop_4th_gen_girl_group_top10"), "")
+
+        bad_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "charts.yaml"
+        bad_path.write_text(
+            textwrap.dedent(
+                """
+                - name: bad_gen
+                  genre: kpop
+                  metric: cumulative
+                  generation: 9th_gen
+                  limit: 10
+                """
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(charts, "CHARTS_FILE", bad_path):
+            with self.assertRaisesRegex(ValueError, "generation"):
+                charts.load_definition("bad_gen")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,6 +25,7 @@
 #   defaults to style.json.
 # clip_duration: optional per-song clip length in seconds; defaults to 15.0.
 # header_title: optional static broadcast header label for layouts that display one.
+# header_subtitle: optional gold header accent label (e.g. "TOP 10") next to header_title.
 # playback_order: optional; reverse (default, countdown N -> 1) | forward (1 -> N).
 # description_links: optional; true adds song video links to the upload description.
 # release_year: optional; current (this KST year) or a four-digit year. Keeps only songs
@@ -33,6 +34,8 @@
 # act_category: optional; keeps only songs credited to an act of this category
 #   (girl_group, boy_group, female, male, female_solo, male_solo). Collaborations
 #   across genders count only for female and male.
+# generation: optional; keeps only songs credited to acts in one debut generation
+#   (1st_gen, 2nd_gen, 3rd_gen, 4th_gen, 5th_gen; 4th_gen = 2018-2022 debuts).
 # entity: optional; song (default) | act. An act chart ranks credited acts by the summed
 #   views of their qualifying songs and features each act's highest-viewed song. It needs
 #   metric cumulative, ranks by act, and saves its ranking without a video until its
@@ -119,6 +122,20 @@
   entity: act
   views_delta_days: 30
   style: style_acts.json
+
+- name: kpop_4th_gen_girl_group_top10
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  generation: 4th_gen
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 6.0
+  header_title: "4TH GEN GIRL GROUPS"
+  header_subtitle: "TOP 10"
+  playback_order: reverse
 
 - name: jpop_alltime
   genre: jpop

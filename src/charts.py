@@ -164,12 +164,18 @@ def _apply_release_year(definition: dict, release_year: int | None = None) -> di
 
 
 def _validate_chart_kind(out: dict) -> None:
-    """Validate act_category and entity, and default limit by chart kind."""
+    """Validate act_category, generation, and entity, and default limit by chart kind."""
     name = out["name"]
     category = out.get("act_category")
     if category is not None and category not in act_classifier.CATEGORY_ORDER:
         allowed = ", ".join(act_classifier.CATEGORY_ORDER)
         raise ValueError(f"Chart {name!r} act_category must be one of {allowed}: {category!r}")
+    generation = out.get("generation")
+    if generation is not None:
+        try:
+            act_classifier.validate_generation(generation)
+        except ValueError as err:
+            raise ValueError(f"Chart {name!r} {err}") from err
     entity = "song" if out.get("entity") is None else out["entity"]
     if entity not in ENTITIES:
         raise ValueError(f"Chart {name!r} entity must be 'song' or 'act': {entity!r}")
@@ -179,7 +185,7 @@ def _validate_chart_kind(out: dict) -> None:
     if out.get("limit") is None:
         if entity == "act":
             out["limit"] = _DEFAULT_ACT_LIMIT
-        elif category is not None:
+        elif category is not None or generation is not None:
             out["limit"] = _DEFAULT_CATEGORY_SONG_LIMIT
         elif out.get("release_year") is not None:
             out["limit"] = _DEFAULT_YEAR_SONG_LIMIT
@@ -444,10 +450,15 @@ def _eligible_groups(
 
 
 def _classified_groups(
-    conn, genre: str, groups: dict[int, list], act_category: str | None, entity: str,
+    conn,
+    genre: str,
+    groups: dict[int, list],
+    act_category: str | None,
+    entity: str,
+    generation: str | None = None,
 ) -> tuple[dict[int, list], dict]:
-    """Keep song groups in act_category and return the classifications act charts credit from."""
-    if act_category is None and entity != "act":
+    """Keep song groups matching act_category and generation, returning classifications for act charts."""
+    if act_category is None and generation is None and entity != "act":
         return groups, {}
     classified = act_classifier.classify_songs(conn, genre, groups.keys())
     if act_category is not None:
@@ -456,10 +467,28 @@ def _classified_groups(
             for sid, members in groups.items()
             if sid in classified and act_category in classified[sid].categories
         }
+    if generation is not None:
+        if entity == "act":
+            groups = {
+                sid: members
+                for sid, members in groups.items()
+                if sid in classified and act_classifier.chart_acts(classified[sid], act_category, generation)
+            }
+        else:
+            groups = {
+                sid: members
+                for sid, members in groups.items()
+                if sid in classified and generation in classified[sid].generations
+            }
     return groups, classified
 
 
-def _aggregate_act_entries(entries: list[dict], classified: dict, act_category: str | None) -> list[dict]:
+def _aggregate_act_entries(
+    entries: list[dict],
+    classified: dict,
+    act_category: str | None,
+    generation: str | None = None,
+) -> list[dict]:
     """
     Fold song entries into one entry per credited act: its song count, summed
     views, and its highest-viewed song as the featured song.
@@ -469,7 +498,7 @@ def _aggregate_act_entries(entries: list[dict], classified: dict, act_category: 
         classification = classified.get(entry["representative"]["song_id"])
         if classification is None:
             continue
-        for act in act_classifier.chart_acts(classification, act_category):
+        for act in act_classifier.chart_acts(classification, act_category, generation):
             key = song_grouping._compact_key(act.name) or act.name.casefold()
             if key not in by_act:
                 by_act[key] = {
@@ -755,6 +784,7 @@ def _candidate_video_ids(
     completed_days_only: bool = False,
     release_year: int | None = None,
     act_category: str | None = None,
+    generation: str | None = None,
     entity: str = "song",
 ) -> list[str]:
     """
@@ -799,7 +829,7 @@ def _candidate_video_ids(
         for sid, members in groups.items()
         if not _is_excluded_song_group(members, excluded_index)
     }
-    groups, _ = _classified_groups(conn, genre, groups, act_category, entity)
+    groups, _ = _classified_groups(conn, genre, groups, act_category, entity, generation)
     if latest_release_date_only and groups:
         release_dates = {
             sid: _release_day(_group_published_at(members))
@@ -1071,6 +1101,7 @@ def _rank_chart_entries(
     )
 
     act_category = definition.get("act_category")
+    generation = act_classifier.validate_generation(definition.get("generation"))
     entity = definition.get("entity") or "song"
 
     rows = _video_rows(conn, genre) if video_rows is None else video_rows
@@ -1085,7 +1116,7 @@ def _rank_chart_entries(
         completed_days_only=completed_days_only,
         release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
     )
-    groups, classified = _classified_groups(conn, genre, groups, act_category, entity)
+    groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation)
 
     if views_by_id is None:
         views_by_id = _latest_and_baseline_views(
@@ -1120,7 +1151,7 @@ def _rank_chart_entries(
     if metric == "gained":
         entries = [e for e in entries if e["gained"] is not None]
     if entity == "act":
-        entries = _aggregate_act_entries(entries, classified, act_category)
+        entries = _aggregate_act_entries(entries, classified, act_category, generation)
 
     return entries, views_by_id
 
@@ -1419,6 +1450,7 @@ def compute_chart(
         definition.get("min_unconfirmed_distributor_views"), chart_name=name
     )
     act_category = definition.get("act_category")
+    generation = act_classifier.validate_generation(definition.get("generation"))
     entity = definition.get("entity") or "song"
 
     # Reads the local working copy, like every registry command - the data
@@ -1450,6 +1482,7 @@ def compute_chart(
             completed_days_only=completed_days_only,
             release_year=definition.get("release_year"),
             act_category=act_category,
+            generation=generation,
             entity=entity,
         )
         print(f"  Refreshing view data for genre {genre!r} "

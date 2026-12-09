@@ -263,6 +263,7 @@ def default_chart_description_intro(
     if (
         definition.get("release_year") is not None
         or definition.get("act_category") is not None
+        or definition.get("generation") is not None
         or definition.get("entity") == "act"
     ):
         return ""
