@@ -28,6 +28,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 import charts
 from render import encoding
+from render.cinema_bars import bar_crop_box
 from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
@@ -522,91 +523,13 @@ def resolve_hero(
     return None
 
 
-def _row_is_black_bar(row_values: Sequence[int]) -> bool:
-    if not row_values:
-        return False
-    mean_val = sum(row_values) / len(row_values)
-    if mean_val > 14.0:
-        return False
-    sorted_vals = sorted(row_values)
-    p95 = sorted_vals[int(0.95 * (len(sorted_vals) - 1))]
-    return p95 <= 24
-
-
-def _cinema_bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
-    """Return the `(x0, y0, x1, y1)` box inside `img` excluding solid black letterbox/pillarbox bars."""
-    w, h = img.size
-    if w < 16 or h < 16:
-        return (0, 0, w, h)
-
-    sample_w = min(w, 320)
-    gray_rows = img.convert("L").resize((sample_w, h), Image.Resampling.BILINEAR)
-    raw_rows = gray_rows.tobytes()
-
-    top = 0
-    while top < h:
-        offset = top * sample_w
-        if not _row_is_black_bar(raw_rows[offset : offset + sample_w]):
-            break
-        top += 1
-
-    bottom = h - 1
-    while bottom > top:
-        offset = bottom * sample_w
-        if not _row_is_black_bar(raw_rows[offset : offset + sample_w]):
-            break
-        bottom -= 1
-
-    bar_top = top if top >= 4 else 0
-    bar_bottom = (h - 1 - bottom) if (h - 1 - bottom) >= 4 else 0
-    y0 = bar_top + (2 if bar_top > 0 else 0)
-    y1 = h - bar_bottom - (2 if bar_bottom > 0 else 0)
-    if y1 - y0 < int(h * 0.45):
-        y0, y1 = 0, h
-
-    cropped_v = img.crop((0, y0, w, y1)) if (y0 > 0 or y1 < h) else img
-    cw, ch = cropped_v.size
-
-    sample_h = min(ch, 180)
-    # Transpose lets us scan columns with the exact same contiguous row check.
-    gray_cols = (
-        cropped_v.convert("L")
-        .resize((cw, sample_h), Image.Resampling.BILINEAR)
-        .transpose(Image.Transpose.TRANSPOSE)
-    )
-    raw_cols = gray_cols.tobytes()
-
-    left = 0
-    while left < cw:
-        offset = left * sample_h
-        if not _row_is_black_bar(raw_cols[offset : offset + sample_h]):
-            break
-        left += 1
-
-    right = cw - 1
-    while right > left:
-        offset = right * sample_h
-        if not _row_is_black_bar(raw_cols[offset : offset + sample_h]):
-            break
-        right -= 1
-
-    bar_left = left if left >= 4 else 0
-    bar_right = (cw - 1 - right) if (cw - 1 - right) >= 4 else 0
-    x0 = bar_left + (2 if bar_left > 0 else 0)
-    x1 = cw - bar_right - (2 if bar_right > 0 else 0)
-    if x1 - x0 < int(cw * 0.50):
-        x0, x1 = 0, cw
-
-    return (x0, y0, x1, y1)
-
-
 def trim_cinema_bars(img: Image.Image) -> Image.Image:
     """
     Detect and trim solid black letterbox (top/bottom) and pillarbox
     (left/right) bars while keeping dark non-letterbox scenes intact.
     """
     w, h = img.size
-    x0, y0, x1, y1 = _cinema_bar_crop_box(img)
+    x0, y0, x1, y1 = bar_crop_box(img)
     if x0 > 0 or y0 > 0 or x1 < w or y1 < h:
         return img.crop((x0, y0, x1, y1))
     return img
@@ -875,7 +798,7 @@ def score_frame(img: Image.Image, *, neighbor_img: Image.Image | None = None) ->
     dark fades, blown-out flashes, motion blur, camera whips, scene cuts,
     and edge-pinned subjects that clamp off-center in the hero panel.
     """
-    crop_box = _cinema_bar_crop_box(img)
+    crop_box = bar_crop_box(img)
     x0, y0, x1, y1 = crop_box
     trimmed = (
         img.crop(crop_box).convert("RGB")

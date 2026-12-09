@@ -2754,11 +2754,32 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
     return img
 
 
-def _vertical_stack_base_parts(in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v"):
+def _crop_prefix(source_crop):
+    if source_crop is None:
+        return ""
+    x, y, w, h = source_crop
+    return f"crop={w}:{h}:{x}:{y},"
+
+
+def _fit_chain(w, h, pad_color, source_crop=None):
+    """
+    Scale a clip into a w x h window. A clip whose picture box `source_crop`
+    is at least as wide as the window covers it and loses its sides; any
+    other clip fits inside it and is padded with `pad_color`.
+    """
+    if source_crop is not None and source_crop[2] * h >= source_crop[3] * w:
+        return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={pad_color}"
+
+
+def _vertical_stack_base_parts(
+    in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v", source_crop=None,
+):
     """
     Build the FFmpeg filter steps that compose one input clip into a 9:16
     vertical stack: center-cropped blurred darkened ambient backdrop with the
-    uncropped 16:9 video centered inside `video_frame`.
+    16:9 video inside `video_frame`. `source_crop` trims the clip's baked-in
+    black bars before both the backdrop and the video.
     """
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
@@ -2768,7 +2789,7 @@ def _vertical_stack_base_parts(in_idx, out_tag, style, cw, ch, fps, total_frames
     tint_alpha = float(vf.get("backdrop_tint_alpha", 0.67))
     tint_hex = f"0x{tint_rgb[0]:02x}{tint_rgb[1]:02x}{tint_rgb[2]:02x}"
 
-    src_filters = [f"fps={fps}"]
+    src_filters = [f"{_crop_prefix(source_crop)}fps={fps}"]
     if total_frames is not None:
         src_filters.extend([
             f"trim=end_frame={total_frames}",
@@ -2801,10 +2822,7 @@ def _vertical_stack_base_parts(in_idx, out_tag, style, cw, ch, fps, total_frames
     return [
         f"[{in_idx}:v]{','.join(src_filters)},split=2[{bg_src}][{fg_src}]",
         f"[{bg_src}]{bg_chain}[{bg_tag}]",
-        (
-            f"[{fg_src}]scale={cw}:{vf_h}:force_original_aspect_ratio=decrease,"
-            f"pad={cw}:{vf_h}:(ow-iw)/2:(oh-ih)/2:color={tint_hex},setsar=1[{fg_tag}]"
-        ),
+        f"[{fg_src}]{_fit_chain(cw, vf_h, tint_hex, source_crop)},setsar=1[{fg_tag}]",
         f"[{bg_tag}][{fg_tag}]overlay=x=0:y={vf_y}:format=auto,format=yuv420p[{out_tag}]",
     ]
 
@@ -2815,6 +2833,7 @@ def build_song_filter_complex(
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, has_frame_overlay=False,
     has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0, video_scale=None,
+    source_crop=None,
 ):
     """
     One-pass video graph for a full song segment.
@@ -2831,6 +2850,7 @@ def build_song_filter_complex(
 
     `video_scale` replaces the landscape CPU scale and letterbox of `[0:v]`
     with a chain that outputs CPU frames of exactly cw x ch (a GPU scale).
+    `source_crop` `(x, y, w, h)` trims baked-in black bars from `[0:v]`.
     """
     next_idx = 4
     badge_idx = None
@@ -2847,6 +2867,7 @@ def build_song_filter_complex(
         base_tag = "vbase" if frame_idx is not None else "v0"
         parts = _vertical_stack_base_parts(
             0, base_tag, style, cw, ch, fps, total_frames=total_frames, prefix="s",
+            source_crop=source_crop,
         )
         if frame_idx is not None:
             parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[v0]")
@@ -2857,10 +2878,7 @@ def build_song_filter_complex(
             else ""
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
-        scale = video_scale or (
-            f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-            f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black"
-        )
+        scale = video_scale or f"{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black', source_crop)}"
         parts = [
             (
                 f"[0:v]{scale},"
@@ -2910,7 +2928,7 @@ def build_song_filter_complex(
 
 def build_transition_filter_complex(
     cw, ch, video_transition, duration, fps=30,
-    style=None, has_frame_overlay=False, has_dual_frame_overlay=False,
+    style=None, has_frame_overlay=False, has_dual_frame_overlay=False, source_crops=(None, None),
 ):
     """
     Video-only clip-to-clip crossfade between two adjacent clips' bare footage.
@@ -2924,11 +2942,13 @@ def build_transition_filter_complex(
     Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s),
             2 = optional static frame overlay PNG (or clip A frame overlay),
             3 = optional clip B frame overlay PNG when `has_dual_frame_overlay` is True.
+    `source_crops` holds each clip's baked-in black bar crop (see build_song_filter_complex).
     """
+    crop_a, crop_b = source_crops
     if is_vertical_stack(style):
         parts = [
-            *_vertical_stack_base_parts(0, "bgA", style, cw, ch, fps, prefix="a"),
-            *_vertical_stack_base_parts(1, "bgB", style, cw, ch, fps, prefix="b"),
+            *_vertical_stack_base_parts(0, "bgA", style, cw, ch, fps, prefix="a", source_crop=crop_a),
+            *_vertical_stack_base_parts(1, "bgB", style, cw, ch, fps, prefix="b", source_crop=crop_b),
         ]
         if has_dual_frame_overlay:
             n_frames = max(1, round(duration * fps))
@@ -2962,17 +2982,14 @@ def build_transition_filter_complex(
             parts.append("[xf][2:v]overlay=x=0:y=0:eof_action=repeat:format=auto[vout]")
         return ";\n".join(parts)
 
-    def _bg(idx, tag):
+    def _bg(idx, tag, source_crop):
         # Match frame rate before xfade so clips with different source frame
         # rates blend evenly.
-        return (
-            f"[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-            f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps}[{tag}]"
-        )
+        return f"[{idx}:v]{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black', source_crop)},fps={fps}[{tag}]"
 
     return (
-        f"{_bg(0, 'bgA')};"
-        f"{_bg(1, 'bgB')};"
+        f"{_bg(0, 'bgA', crop_a)};"
+        f"{_bg(1, 'bgB', crop_b)};"
         # xfade (offset=0) keeps emitting clip B's remaining frames past
         # `duration`; trim caps the transition piece to the target length.
         f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
