@@ -337,9 +337,24 @@ def _update_views_baseline(row: dict, song: dict, current_views: int,
     row["views_baseline_at"] = today_str
 
 
+def load_thumbnail_hero(csv_path):
+    """
+    Return `(url, episode date)` of the song the saved CSV records as its
+    thumbnail hero, or None when it records none.
+    """
+    if not os.path.exists(csv_path):
+        return None
+    for row in load_songs(csv_path):
+        episode = (row.get("thumbnail_hero") or "").strip()
+        if episode:
+            return row.get("url", ""), episode
+    return None
+
+
 def save_run_state(songs, csv_path, views_delta_days: int | None = None,
                    today: date | None = None, ranked: bool = True,
-                   *, track_title_cleanup: bool = True, debut: bool = False):
+                   *, track_title_cleanup: bool = True, debut: bool = False,
+                   thumbnail_hero: tuple[str, str] | None = None):
     """
     Persist current chart state to CSV:
     - Current chart songs: update rank (list position), last_views, clip
@@ -357,6 +372,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     - Act charts key rows by act and record its act and releases.
     - With `debut`, the saved CSV is a draft: its comparison fields and its
       off-chart rows are dropped, so the next episode compares against this one.
+    - `thumbnail_hero` is `(url, episode date)` of this episode's thumbnail
+      hero. The hero row stores the date in thumbnail_hero and every other row
+      stores a blank. Without it, the stored hero stays.
     """
     today = today or date.today()
     current_keys = {_state_key(s) for s in songs}
@@ -445,6 +463,13 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             row["rank"] = ""
             row["last_rank"] = ""
             offchart_rows.append(row)
+
+    if thumbnail_hero is not None:
+        if "thumbnail_hero" not in fieldnames:
+            fieldnames.append("thumbnail_hero")
+        hero_url, episode = thumbnail_hero
+        for row in chart_rows + offchart_rows:
+            row["thumbnail_hero"] = episode if row.get("url") == hero_url else ""
 
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")

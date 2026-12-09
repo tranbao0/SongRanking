@@ -325,6 +325,11 @@ def resolve_chart_copy(
     )
 
 
+def _row_video_id(row: Mapping) -> str:
+    url = str(row.get("url") or "").strip()
+    return (extract_video_id(url) if url else str(row.get("video_id") or "").strip()) or ""
+
+
 def select_hero_songs(rows: Sequence[Mapping], limit: int = 0) -> list[dict]:
     """
     Order active rows by highest profile (views descending, then chart rank
@@ -337,8 +342,7 @@ def select_hero_songs(rows: Sequence[Mapping], limit: int = 0) -> list[dict]:
     selected: list[dict] = []
     seen_ids: set[str] = set()
     for _, row in indexed:
-        url = str(row.get("url") or "").strip()
-        video_id = extract_video_id(url) if url else str(row.get("video_id") or "").strip()
+        video_id = _row_video_id(row)
         if not video_id or video_id in seen_ids:
             continue
         seen_ids.add(video_id)
@@ -354,6 +358,132 @@ def select_hero_song(rows: Sequence[Mapping]) -> dict | None:
     """Return the chart's #1 highest-profile song, or None if no valid video exists."""
     candidates = select_hero_songs(rows, limit=1)
     return candidates[0] if candidates else None
+
+
+TOP_HERO_REASON = "#1"
+NEW_TOP_HERO_REASON = "new #1"
+RECORDED_HERO_REASON = "recorded hero"
+FRESH_HERO_REASON = "newest in Top 25"
+FRESH_HERO_RANKS = 25
+MOVER_HERO_REASONS = (("highest_increase", "highest increase"), ("highest_jump", "highest jump"))
+ENTRY_HERO_REASONS = {"new_entry": "new entry", "re_entry": "re-entry"}
+
+
+@dataclass(frozen=True)
+class HeroChoice:
+    song: dict
+    reason: str
+    image: Image.Image
+
+
+def dynamic_hero_candidates(
+    rows: Sequence[Mapping],
+    *,
+    prior_hero: str = "",
+    current_hero: str = "",
+) -> list[tuple[dict, str]]:
+    """
+    Order thumbnail hero candidates, with reasons, for a chart whose #1 rarely changes.
+
+    The song recorded as this episode's hero (`current_hero`) comes first, then
+    a new #1, the highest increase, the highest jump, new entries and
+    re-entries by rank, the rest of the Top 25 from newest release, and #1.
+    The previous episode's hero (`prior_hero`) moves to the end unless it is a
+    new #1. Both heroes are video IDs.
+    """
+    indexed = sorted(enumerate(_active_rows(rows)), key=lambda item: _row_rank(item[1], item[0]))
+    ranked: list[dict] = []
+    seen: set[str] = set()
+    for _, row in indexed:
+        video_id = _row_video_id(row)
+        if video_id and video_id not in seen:
+            seen.add(video_id)
+            ranked.append({**row, "_video_id": video_id})
+    if not ranked:
+        return []
+
+    top = ranked[0]
+    candidates = [(row, RECORDED_HERO_REASON) for row in ranked if current_hero and row["_video_id"] == current_hero]
+    has_prior_chart = any(str(row.get("last_rank") or "").strip() for row in ranked)
+    if has_prior_chart and str(top.get("last_rank") or "").strip() != "1":
+        candidates.append((top, NEW_TOP_HERO_REASON))
+    for entry_type, reason in MOVER_HERO_REASONS:
+        candidates += [(row, reason) for row in ranked if row.get("_entry_type") == entry_type]
+    candidates += [
+        (row, ENTRY_HERO_REASONS[row["_entry_type"]])
+        for row in ranked if row.get("_entry_type") in ENTRY_HERO_REASONS
+    ]
+    fresh = sorted(
+        (row for row in ranked[1:] if _row_rank(row, 0) <= FRESH_HERO_RANKS),
+        key=lambda row: -(_row_release_date(row) or date.min).toordinal(),
+    )
+    candidates += [(row, FRESH_HERO_REASON) for row in fresh]
+    candidates.append((top, TOP_HERO_REASON))
+
+    unique: list[tuple[dict, str]] = []
+    chosen: set[str] = set()
+    for row, reason in candidates:
+        if row["_video_id"] not in chosen:
+            chosen.add(row["_video_id"])
+            unique.append((row, reason))
+    repeats = [c for c in unique if c[0]["_video_id"] == prior_hero and c[1] != NEW_TOP_HERO_REASON]
+    return [c for c in unique if c not in repeats] + repeats
+
+
+def _hero_image(
+    song: Mapping,
+    *,
+    clip_paths: Mapping[str, str] | None,
+    allow_remote: bool,
+) -> Image.Image | None:
+    """
+    Resolve one song's hero MV image: a sharp, centered-subject frame from its
+    cached local chorus clip first, else the official YouTube thumbnail when
+    `allow_remote` is True.
+    """
+    url = str(song.get("url") or "").strip()
+    video_id = song["_video_id"]
+    try:
+        local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
+        if local_clip:
+            frame = extract_best_frame(local_clip)
+            if frame is not None:
+                return frame
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    if allow_remote:
+        return fetch_youtube_thumbnail(video_id)
+    return None
+
+
+def resolve_hero(
+    rows: Sequence[Mapping],
+    *,
+    dynamic: bool = False,
+    prior_hero: str = "",
+    current_hero: str = "",
+    clip_paths: Mapping[str, str] | None = None,
+    allow_remote: bool = True,
+) -> HeroChoice | None:
+    """
+    Pick the thumbnail hero song and its MV image, and log the choice.
+
+    Without `dynamic`, only the chart's #1 highest-profile song qualifies. With
+    `dynamic`, the hero is the first song in dynamic_hero_candidates order
+    that has an image. Returns None when no candidate has an image.
+    """
+    if dynamic:
+        candidates = dynamic_hero_candidates(rows, prior_hero=prior_hero, current_hero=current_hero)
+    else:
+        top = select_hero_song(rows)
+        candidates = [(top, TOP_HERO_REASON)] if top else []
+    for song, reason in candidates:
+        image = _hero_image(song, clip_paths=clip_paths, allow_remote=allow_remote)
+        if image is not None:
+            print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({reason})")
+            return HeroChoice(song, reason, image)
+    return None
 
 
 def _row_is_black_bar(row_values: Sequence[int]) -> bool:
@@ -1102,27 +1232,8 @@ def collect_hero_image(
     is True and no local clip frame is available. Returns None when the #1 song
     has neither source available.
     """
-    song = select_hero_song(rows)
-    if song is None:
-        return None
-    url = str(song.get("url") or "").strip()
-    video_id = song["_video_id"]
-
-    try:
-        local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
-        if local_clip:
-            frame = extract_best_frame(local_clip)
-            if frame is not None:
-                return frame
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if allow_remote:
-        remote_img = fetch_youtube_thumbnail(video_id)
-        if remote_img is not None:
-            return remote_img
-
-    return None
+    hero = resolve_hero(rows, clip_paths=clip_paths, allow_remote=allow_remote)
+    return hero.image if hero else None
 
 
 def _detect_subject_focus_x(img: Image.Image, target_w_frac: float = 0.64) -> float:
@@ -1549,13 +1660,25 @@ def generate_chart_thumbnail_from_csv(
     allow_incomplete_date: bool = False,
     font_path: str = DEFAULT_FONT_PATH,
     quality: int = DEFAULT_JPEG_QUALITY,
+    thumbnail_hero: str = "top",
 ) -> Path:
-    """Load rows from `csv_path` and generate a 1280 x 720 JPEG thumbnail."""
+    """
+    Load rows from `csv_path` and generate a 1280 x 720 JPEG thumbnail. With
+    `thumbnail_hero` dynamic, the hero is the song the CSV records as its
+    episode's thumbnail hero when it has one.
+    """
     rows = load_chart_rows(csv_path)
+    recorded = next(
+        (_row_video_id(row) for row in rows if str(row.get("thumbnail_hero") or "").strip()), "",
+    )
+    hero = resolve_hero(
+        rows, dynamic=True, current_hero=recorded, allow_remote=allow_remote,
+    ) if thumbnail_hero == "dynamic" else None
     return generate_chart_thumbnail(
         rows,
         output_path,
         chart_name=chart_name,
+        hero_image=hero.image if hero else None,
         allow_remote=allow_remote,
         kicker=kicker,
         title_lines=title_lines,

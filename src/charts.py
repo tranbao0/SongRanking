@@ -135,6 +135,7 @@ def _validate_min_unconfirmed_distributor_views(
 
 
 ENTITIES = ("song", "act")
+THUMBNAIL_HERO_MODES = ("dynamic", "top")
 _DEFAULT_ACT_LIMIT = 10
 _DEFAULT_CATEGORY_SONG_LIMIT = 50
 _DEFAULT_YEAR_SONG_LIMIT = 100
@@ -161,6 +162,24 @@ def _apply_release_year(definition: dict, release_year: int | None = None) -> di
         return definition
     value = definition["release_year"] if release_year is None else release_year
     return {**definition, "release_year": _validate_release_year(value, chart_name=name)}
+
+
+def _thumbnail_hero(definition: dict) -> str:
+    """Resolve thumbnail_hero: dynamic on ranked all-time cumulative charts, top otherwise."""
+    value = definition.get("thumbnail_hero")
+    if value is None:
+        all_time = (
+            definition.get("metric") == "cumulative"
+            and definition.get("ranked", True)
+            and definition.get("release_year") is None
+            and definition.get("published_within_days") is None
+        )
+        return "dynamic" if all_time else "top"
+    if value not in THUMBNAIL_HERO_MODES:
+        raise ValueError(
+            f"Chart {definition['name']!r} thumbnail_hero must be 'dynamic' or 'top': {value!r}"
+        )
+    return value
 
 
 def _validate_chart_kind(out: dict) -> None:
@@ -247,6 +266,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                 )
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)
+            out["thumbnail_hero"] = _thumbnail_hero(out)
             return out
     if allow_unknown:
         return {"name": name}

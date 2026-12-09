@@ -1807,7 +1807,7 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
-            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            self.save_run_state = stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
             stack.enter_context(mock.patch("render.thumbnail.generate_chart_thumbnail", side_effect=fake_thumb))
             if pipeline_kwargs.pop("fail_compute", False):
                 stack.enter_context(mock.patch("charts.compute_chart", side_effect=RuntimeError("quota")))
@@ -1848,6 +1848,49 @@ class PipelinePublishedWindowFilterTest(unittest.TestCase):
         )
         self.assertEqual(set(encoded), {"After Song", "End Song", "Start Song", "Before Song"})
         self.assertEqual(thumb_kwargs.get("reference_date").isoformat(), "2026-12-06")
+
+
+class PipelineThumbnailHeroStateTest(unittest.TestCase):
+    setUp = PipelinePublishedWindowFilterTest.setUp
+    _run_window_case = PipelinePublishedWindowFilterTest._run_window_case
+
+    def _run_with_stored_hero(self, stored_date, **pipeline_kwargs):
+        with self.csv_path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = [*reader.fieldnames, "thumbnail_hero"]
+            rows = [{**row, "thumbnail_hero": stored_date if row["rank"] == "3" else ""} for row in reader]
+        with (self.charts_dir / "kpop_alltime.csv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+
+        hero_kwargs = {}
+
+        def fake_resolve_hero(rows, **kwargs):
+            hero_kwargs.update(kwargs)
+            return mock.Mock(song={"url": "https://www.youtube.com/watch?v=end00000002"}, image=None)
+
+        with mock.patch("render.thumbnail.resolve_hero", side_effect=fake_resolve_hero):
+            self._run_window_case(
+                chart_name="kpop_alltime", target_date="2026-12-07", fail_compute=True, **pipeline_kwargs,
+            )
+        saved = self.save_run_state.call_args.kwargs["thumbnail_hero"]
+        return hero_kwargs["dynamic"], hero_kwargs["prior_hero"], hero_kwargs["current_hero"], saved
+
+    def test_stored_hero_of_an_earlier_episode_is_the_prior_hero(self):
+        result = self._run_with_stored_hero("2026-11-07")
+        self.assertEqual(result, (
+            True, "start000003", "", ("https://www.youtube.com/watch?v=end00000002", "2026-12-07"),
+        ))
+
+    def test_stored_hero_of_the_same_episode_is_kept(self):
+        _, prior, current, _ = self._run_with_stored_hero("2026-12-07")
+        self.assertEqual((prior, current), ("", "start000003"))
+
+    def test_debut_ignores_the_stored_hero(self):
+        _, prior, current, saved = self._run_with_stored_hero("2026-11-07", debut=True)
+        self.assertEqual((prior, current), ("", ""))
+        self.assertEqual(saved, ("https://www.youtube.com/watch?v=end00000002", "2026-12-07"))
 
 
 class PipelineMovementAndBadgeIntegrityTest(unittest.TestCase):
