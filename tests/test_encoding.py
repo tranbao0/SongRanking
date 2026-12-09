@@ -824,6 +824,23 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         fg_short = cmd_short[cmd_short.index("-filter_complex") + 1]
         self.assertIn("fade=t=in:st=0:d=0.885,fade=t=out:st=1.081:d=0.885[vfade]", fg_short)
 
+    def test_act_reaches_the_overlay_image_and_both_bar_animations(self):
+        act = {"name": "ITZY", "featured_title": "WANNABE", "debut_year": 2019, "songs": 12}
+        with mock.patch.object(encoding, "_run_ffmpeg"):
+            self._encode(act=act)
+        self.assertEqual(self.overlay_mock.call_args.kwargs["act"], act)
+        self.assertEqual([c.kwargs["act"] for c in self.bar_anim_mock.call_args_list], [act, act])
+
+    def test_segment_cache_key_follows_the_act_debut_year_and_songs(self):
+        keys = []
+        base = {"name": "ITZY", "featured_title": "WANNABE", "debut_year": 2019, "songs": 12}
+        with mock.patch.object(encoding.segment_cache, "piece_key", side_effect=lambda k, p, f, s: repr(p)), \
+             mock.patch.object(encoding.segment_cache, "fetch", side_effect=lambda key, out: keys.append(key) or True):
+            for act in (base, base, {**base, "debut_year": None}, {**base, "songs": 13}, None):
+                self._encode(act=act, use_cache=True)
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(len(set(keys)), 4)
+
 
 class TransitionAndAssemblyCmdTest(unittest.TestCase):
     """Guards video-only transitions and continuous-audio assembly graph construction."""

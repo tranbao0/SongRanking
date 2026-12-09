@@ -971,6 +971,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 extra_encode_kwargs["intro_frames"] = intro_frames
         if ranked and song.get("view_sources"):
             extra_encode_kwargs["view_sources"] = song["view_sources"]
+        act = None
+        if song.get("act"):
+            act = {
+                "name": song["act"],
+                "featured_title": song["title"],
+                "debut_year": int(song["debut_year"]) if song.get("debut_year") else None,
+                "songs": int(song["releases"]),
+            }
         if video_fade_in_duration:
             extra_encode_kwargs["video_fade_in_duration"] = video_fade_in_duration
         if video_fade_out_duration:
@@ -985,7 +993,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 views_gained=song["_views_gained"],
                 rank_change=song["_rank_change"],
                 codec=codec, head_trim=head_trim, tail_trim=tail_trim,
-                clips_dir=clips_dir, ranked=ranked, use_cache=segment_cache,
+                clips_dir=clips_dir, ranked=ranked, act=act, use_cache=segment_cache,
                 max_duration=effective_clip_duration if max_duration is None else max_duration,
                 **extra_encode_kwargs,
             )
