@@ -99,13 +99,36 @@ class ViewSourcesCalculationTest(unittest.TestCase):
         self.assertEqual(sum(p for _, p in eq), 100)
         self.assertEqual(eq, [("MV", 34), ("DANCE", 33), ("PERF", 33)])
 
-        # Tiny 0.1% slice rounds to 0% and is omitted.
+        # Non-zero slices strictly under 1% stay visible as "<1" while >=1% buckets sum to 100.
         tiny = mv_filter.compute_view_source_percentages({"MV": 999, "DANCE": 1})
-        self.assertEqual(tiny, [("MV", 100)])
+        self.assertEqual(tiny, [("MV", 100), ("DANCE", "<1")])
 
-        # 0.6% slice wins the remainder and renders as 1%.
         small = mv_filter.compute_view_source_percentages({"MV": 994, "DANCE": 6})
-        self.assertEqual(small, [("MV", 99), ("DANCE", 1)])
+        self.assertEqual(small, [("MV", 100), ("DANCE", "<1")])
+
+        # Exact 1.0% threshold stays a whole integer percentage.
+        exact_one = mv_filter.compute_view_source_percentages({"MV": 990, "DANCE": 10})
+        self.assertEqual(exact_one, [("MV", 99), ("DANCE", 1)])
+
+        # Zero-view buckets stay omitted even alongside <1% buckets.
+        spot = mv_filter.compute_view_source_percentages({
+            "MV": 161_000_000,
+            "AUDIO": 148_679_588,
+            "LIVE": 445_802,
+            "DANCE": 0,
+        })
+        self.assertEqual(spot, [("MV", 52), ("AUDIO", 48), ("LIVE", "<1")])
+        self.assertEqual(sum(p for _, p in spot if isinstance(p, int)), 100)
+
+        # Multiple <1% buckets sort after whole percentages in canonical bucket order.
+        multi_sub = mv_filter.compute_view_source_percentages({
+            "MV": 500, "DANCE": 200, "PERF": 150, "LIVE": 140, "AUDIO": 4, "LYRIC": 6,
+        })
+        self.assertEqual(
+            multi_sub,
+            [("MV", 51), ("DANCE", 20), ("PERF", 15), ("LIVE", 14), ("LYRIC", "<1"), ("AUDIO", "<1")],
+        )
+        self.assertEqual(sum(p for _, p in multi_sub if isinstance(p, int)), 100)
 
         # Descending sort regardless of input order.
         ordered = mv_filter.compute_view_source_percentages({
@@ -121,6 +144,14 @@ class ViewSourcesCalculationTest(unittest.TestCase):
         self.assertEqual(
             mv_filter.parse_view_sources([("PERF", 33), ("MV", 33), ("DANCE", 34), ("LIVE", 0)]),
             [("DANCE", 34), ("MV", 33), ("PERF", 33)],
+        )
+        self.assertEqual(
+            mv_filter.parse_view_sources(" live: <1%, audio: 48, mv: 52, dance: 0 "),
+            [("MV", 52), ("AUDIO", 48), ("LIVE", "<1")],
+        )
+        self.assertEqual(
+            mv_filter.parse_view_sources([("AUDIO", "<1"), ("MV", 52), ("LIVE", "<1%"), ("PERF", 48), ("DANCE", 0)]),
+            [("MV", 52), ("PERF", 48), ("LIVE", "<1"), ("AUDIO", "<1")],
         )
         self.assertEqual(mv_filter.parse_view_sources({"MV": 100}), [])
         self.assertEqual(mv_filter.parse_view_sources(""), [])
@@ -297,6 +328,34 @@ class ViewSourcesStateTest(unittest.TestCase):
             self.assertEqual(reloaded[0]["view_sources"], "MV:100")
             self.assertEqual(reloaded[1]["view_sources"], "PERF:60,LIVE:40")
 
+    def test_csv_round_trip_persists_sub_one_percent_view_sources_and_drops_zeros(self):
+        songs = chart_state.songs_from_search(
+            [
+                {
+                    "title": "SPOT!",
+                    "uploader": "ZICO",
+                    "url": "https://www.youtube.com/watch?v=spot0000001",
+                    "views": 310_125_390,
+                    "release_year": 2024,
+                    "release_date": "2024.04.26",
+                    "years_on_chart": 2,
+                    "view_sources": [("MV", 52), ("AUDIO", 48), ("LIVE", "<1"), ("DANCE", 0)],
+                },
+            ],
+            history={},
+        )
+        songs[0]["rank"] = "1"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "chart.csv"
+            chart_state.save_run_state(songs, str(csv_path))
+            reloaded = chart_state.songs_from_csv(str(csv_path))
+            self.assertEqual(reloaded[0]["view_sources"], "MV:52,AUDIO:48,LIVE:<1")
+            self.assertEqual(
+                mv_filter.parse_view_sources(reloaded[0]["view_sources"]),
+                [("MV", 52), ("AUDIO", 48), ("LIVE", "<1")],
+            )
+
 
 class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
     def setUp(self):
@@ -392,6 +451,99 @@ class ViewSourcesV11OverlayPixelTest(unittest.TestCase):
         # No text, bar, or legend pixel may intrude past the badge clearance line.
         intrusion = content_alpha[:, badge_x - clearance + 4:]
         self.assertEqual(int(intrusion.max()), 0, f"Content intruded into badge clearance zone at x>={badge_x - clearance + 4}")
+
+    def test_overlay_renders_live_sub1pct_label_and_sliver_within_badge_clearance_on_5_and_6_source_rows(self):
+        _, badge_x, _ = overlay.badge_geometry(self.style)
+        vs_cfg = self.style["view_sources"]
+        clearance = int(vs_cfg["badge_clearance"])
+        min_slice_w = int(vs_cfg["min_slice_width"])
+        live_rgb = tuple(vs_cfg["colors"]["LIVE"])
+
+        cases = [
+            (
+                "5-source",
+                "MV:50,DANCE:25,PERF:15,AUDIO:10,LIVE:<1",
+            ),
+            (
+                "6-source-one-sub1",
+                "MV:40,DANCE:25,PERF:15,LYRIC:10,AUDIO:10,LIVE:<1",
+            ),
+            (
+                "6-source-multi-sub1",
+                "MV:52,AUDIO:48,DANCE:<1,PERF:<1,LIVE:<1,LYRIC:<1",
+            ),
+        ]
+
+        for label, vs_raw in cases:
+            with self.subTest(case=label):
+                drawn = []
+                real_text = ImageDraw.ImageDraw.text
+
+                def record_text(draw_self, xy, text, *args, **kwargs):
+                    drawn.append(text)
+                    return real_text(draw_self, xy, text, *args, **kwargs)
+
+                with mock.patch.object(ImageDraw.ImageDraw, "text", record_text):
+                    layers = overlay._build_bar_layers(
+                        self.style,
+                        rank=42,
+                        title="SPOT! (feat. JENNIE)",
+                        artist="ZICO",
+                        peak=42,
+                        release_date="2024.04.26",
+                        months_on_chart=1,
+                        views=310_125_390,
+                        views_gained=12_345_678,
+                        rank_change="↑12",
+                        ranked=True,
+                        view_sources=vs_raw,
+                    )
+
+                self.assertIn("LIVE", drawn)
+                self.assertIn("<1%", drawn)
+
+                rgba = np.array(layers["content_plane"])
+                alpha = rgba[:, :, 3]
+                # Measure real rendered pixels against the exact badge_x - 36 right safe boundary.
+                intrusion = alpha[:, badge_x - clearance:]
+                self.assertEqual(
+                    int(intrusion.max()),
+                    0,
+                    f"{label}: content intruded at x>={badge_x - clearance}",
+                )
+
+                # Measure the rendered proportion bar sliver pixels at Row 3 center y.
+                row3_cy = layers["bar_top_l"] + 198
+                bar_row = rgba[row3_cy, :, :]
+                # Restrict to the proportion bar left of the legend swatches (bar starts right of outer divider).
+                is_live_pixel = (
+                    (bar_row[:, 0] == live_rgb[0])
+                    & (bar_row[:, 1] == live_rgb[1])
+                    & (bar_row[:, 2] == live_rgb[2])
+                    & (bar_row[:, 3] == 255)
+                )
+                # Find contiguous horizontal runs of opaque LIVE color on Row 3's centerline:
+                # first run is the bar sliver; later run is the legend swatch + text.
+                runs = []
+                in_run = False
+                start = 0
+                for x, hit in enumerate(is_live_pixel):
+                    if hit and not in_run:
+                        start = x
+                        in_run = True
+                    elif not hit and in_run:
+                        runs.append((start, x - start))
+                        in_run = False
+                if in_run:
+                    runs.append((start, len(is_live_pixel) - start))
+
+                self.assertGreaterEqual(len(runs), 2, f"{label}: expected bar sliver and legend swatch runs for LIVE")
+                sliver_x, sliver_w = runs[0]
+                self.assertEqual(
+                    sliver_w,
+                    min_slice_w,
+                    f"{label}: expected {min_slice_w}px LIVE sliver at x={sliver_x}, got {sliver_w}px",
+                )
 
 
 if __name__ == "__main__":

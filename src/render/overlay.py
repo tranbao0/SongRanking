@@ -1745,18 +1745,22 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     }
 
 
-def _allocate_bar_segment_widths(percentages: list[int], total_width: int, gap: int, min_width: int) -> list[int]:
+def _allocate_bar_segment_widths(
+    percentages: list[int | str], total_width: int, gap: int, min_width: int,
+) -> list[int]:
     """Allocate integer pixel widths for non-zero View Sources bar segments."""
     n = len(percentages)
     if n == 0 or total_width <= 0:
         return []
     usable = max(n, total_width - gap * (n - 1))
     floor_w = min(min_width, max(1, usable // n))
-    raw = [max(floor_w, int(round(usable * (pct / 100.0)))) for pct in percentages]
+    numeric = [0 if pct == mv_filter.VIEW_SOURCE_SUB_ONE else int(pct) for pct in percentages]
+    raw = [floor_w if pct <= 0 else max(floor_w, int(round(usable * (pct / 100.0)))) for pct in numeric]
     diff = usable - sum(raw)
     if diff != 0:
-        # Adjust widest segments first so total pixel width matches usable exactly.
-        order = sorted(range(n), key=lambda i: (-raw[i], i))
+        # Adjust widest >= 1% segments first so <1% buckets keep their subtle sliver width.
+        adjustable = [i for i, pct in enumerate(numeric) if pct > 0] or list(range(n))
+        order = sorted(adjustable, key=lambda i: (-raw[i], i))
         step = 1 if diff > 0 else -1
         rem = abs(diff)
         idx = 0

@@ -552,8 +552,8 @@ def _select_studio_audio_sibling(
     return candidates[0][3]
 
 
-def _group_view_sources(members: list, views_by_id: dict) -> list[tuple[str, int]]:
-    """Compute largest-remainder View Sources percentages across a song group's members."""
+def _group_view_sources(members: list, views_by_id: dict) -> list[tuple[str, int | str]]:
+    """Compute View Sources percentages across a song group's members, keeping <1% buckets."""
     bucket_views: dict[str, int] = {}
     for member in members:
         data = views_by_id.get(member["video_id"])
