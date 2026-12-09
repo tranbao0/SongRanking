@@ -163,6 +163,35 @@
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
 
+- name: kpop_4th_gen_boy_group_top10
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  generation: 4th_gen
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 6.0
+  header_title: "4TH GEN BOY GROUPS"
+  header_subtitle: "TOP 10"
+  playback_order: reverse
+
+- name: kpop_4th_gen_boy_group_top_song_each
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  generation: 4th_gen
+  max_per_act: 1
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 6.0
+  header_title: "4TH GEN BOY GROUPS"
+  header_subtitle: "TOP SONG EACH"
+  playback_order: reverse
+
 - name: jpop_alltime
   genre: jpop
   metric: cumulative

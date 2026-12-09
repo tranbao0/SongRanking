@@ -52,6 +52,25 @@ class DebutYearTest(unittest.TestCase):
                 self.assertEqual(act_classifier.generation_for_debut_year(year), "5th_gen")
 
 
+    def test_kpop_act_types_yaml_debut_years_cover_4th_gen_boy_groups(self):
+        overrides = discovery.act_debut_year_overrides("kpop")
+        expected = {
+            "3rd_gen": ("BTS", "Seventeen", "NCT", "The Boyz"),
+            "4th_gen": (
+                "Stray Kids", "Ateez", "Tomorrow X Together", "ENHYPEN", "Treasure", "WayV", "&TEAM",
+                "Oneus", "P1Harmony", "SuperM", "Epex", "CIX", "Cravity", "Verivery", "WEi",
+                "The New Six", "ATBO", "TO1", "Ghost9", "DRIPPIN", "Tempest", "Trendz", "LUMINOUS",
+                "X1", "AB6IX", "TAN", "Blank2y", "BOY STORY", "BAE173", "Xdinary Heroes",
+            ),
+            "5th_gen": ("Zerobaseone", "Riize", "BoyNextDoor", "TWS", "Cortis", "Plave", "Xikers"),
+        }
+        for generation, acts in expected.items():
+            for act in acts:
+                with self.subTest(generation=generation, act=act):
+                    year = overrides.get(act)
+                    self.assertIsNotNone(year, f"Missing curated debut_year for {act}")
+                    self.assertEqual(act_classifier.generation_for_debut_year(year), generation)
+
     def test_debut_years_loader_rejects_invalid_years(self):
         tmpdir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(discovery, "CHANNELS_DIR", tmpdir))
@@ -83,7 +102,7 @@ class GenerationChartFilterTest(unittest.TestCase):
             ("UC_unk", "Mystery Girls", "wikidata", 0, "girl_group", None),
             ("UC_jyp", "JYP Entertainment", "manual", 1, None, None),
         ]
-        debut_years = {}
+        self.debut_years = debut_years = {}
         for cid, name, source, is_shared, act_type, debut_year in channels:
             add_channel(self.conn, cid, "kpop", name, source)
             self.conn.execute(
@@ -192,6 +211,37 @@ class GenerationChartFilterTest(unittest.TestCase):
             "clip_duration", "header_title", "playback_order",
         ):
             self.assertEqual(defn[key], top10[key], key)
+
+    def test_boy_group_repository_entries_mirror_girl_group_entries(self):
+        for suffix in ("top10", "top_song_each"):
+            boy = charts.load_definition(f"kpop_4th_gen_boy_group_{suffix}")
+            girl = charts.load_definition(f"kpop_4th_gen_girl_group_{suffix}")
+            self.assertEqual(boy["act_category"], "boy_group")
+            self.assertEqual(boy["header_title"], "4TH GEN BOY GROUPS")
+            for key in set(boy) | set(girl):
+                if key not in ("name", "act_category", "header_title"):
+                    self.assertEqual(boy.get(key), girl.get(key), f"{suffix}: {key}")
+
+    def test_boy_group_charts_on_fixture_data(self):
+        for cid, name, year in (
+            ("UC_bts", "BTS", 2013), ("UC_ateez", "Ateez", 2018), ("UC_zb1", "Zerobaseone", 2023),
+            ("UC_unkb", "Mystery Boys", None),
+        ):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+            self.conn.execute("UPDATE channels SET act_type = 'boy_group' WHERE channel_id = ?", (cid,))
+            if year is not None:
+                self.debut_years[name] = year
+        self._song(11, "UC_bts", "BTS 'Dynamite' Official MV", [("bts_mv", 30000)])
+        self._song(12, "UC_ateez", "ATEEZ 'BOUNCY' Official MV", [("ateez_a", 13000)])
+        self._song(13, "UC_ateez", "ATEEZ 'WONDERLAND' Official MV", [("ateez_b", 12500)])
+        self._song(14, "UC_zb1", "ZEROBASEONE 'In Bloom' MV", [("zb1_mv", 16000)])
+        self._song(15, "UC_unkb", "Mystery Boys 'Debut' MV", [("unkb_mv", 50000)])
+        self._song(16, "UC_skz", "Stray Kids 'MIROH' M/V", [("skz_b", 11000)])
+        self.conn.commit()
+        top10 = charts.compute_chart("kpop_4th_gen_boy_group_top10")
+        self.assertEqual([r["id"] for r in top10], ["skz_mv", "ateez_a", "ateez_b", "skz_b"])
+        top_each = charts.compute_chart("kpop_4th_gen_boy_group_top_song_each")
+        self.assertEqual([r["id"] for r in top_each], ["skz_mv", "ateez_a"])
 
     def test_charts_yaml_definition_validation_and_repository_entry(self):
         defn = charts.load_definition("kpop_4th_gen_girl_group_top10")
