@@ -1503,13 +1503,15 @@ def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha
 
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
                               item_index=None, total_items=None,
-                              header_subtitle=None):
+                              header_subtitle=None, source_crop=None):
     """
     Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
     hairline borders plus the full-width top broadcast header strip (title,
     divider, gold accent or date, and optional right-aligned counter or date).
-    Composited over every frame of both song segments and transitions so the
-    header and frame borders stay steady across song boundaries.
+    The borders hug the rows of the clip picture box `source_crop` (see
+    vertical_picture_span). Composited over every frame of both song segments
+    and transitions so the header and frame borders stay steady across song
+    boundaries.
     """
     cw = style.get("canvas", {}).get("width", 1080)
     ch = style.get("canvas", {}).get("height", 1920)
@@ -1517,8 +1519,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
     vf = style.get("video_frame", {})
-    vf_y = vf.get("y", 530)
-    vf_h = vf.get("height", 608)
+    vf_y, vf_h = vertical_picture_span(style, source_crop)
     bw = int(vf.get("border_width", 2))
     border_alpha = int(vf.get("border_alpha", 145))
     if bw > 0 and border_alpha > 0:
@@ -2783,15 +2784,46 @@ def _crop_prefix(source_crop):
     return f"crop={w}:{h}:{x}:{y},"
 
 
-def _fit_chain(w, h, pad_color, source_crop=None):
-    """
-    Scale a clip into a w x h window. A clip whose picture box `source_crop`
-    is at least as wide as the window covers it and loses its sides; any
-    other clip fits inside it and is padded with `pad_color`.
-    """
-    if source_crop is not None and source_crop[2] * h >= source_crop[3] * w:
-        return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+def _fit_chain(w, h, pad_color):
     return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={pad_color}"
+
+
+def picture_rect(source_crop, w, h):
+    """
+    `(x, y, pw, ph)` of the picture box `source_crop` fitted whole inside a
+    w x h window and centred, with even sizes and offsets. The picture keeps
+    its aspect and every column; the window shows around it.
+    """
+    _, _, bw, bh = source_crop
+    if bw * h >= bh * w:
+        pw, ph = w, min(h, max(2, round(w * bh / bw / 2) * 2))
+    else:
+        pw, ph = min(w, max(2, round(h * bw / bh / 2) * 2)), h
+    return ((w - pw) // 4 * 2, (h - ph) // 4 * 2, pw, ph)
+
+
+def landscape_source_crop(source_crop, cw, ch):
+    """
+    The part of `source_crop` the black-padded landscape window uses. A box
+    that spans the whole source width and is at least as wide as the window
+    fits at the same scale and place as the whole frame, so it needs no crop.
+    """
+    if source_crop is None:
+        return None
+    x, _, w, h = source_crop
+    return None if x == 0 and w * ch >= h * cw else source_crop
+
+
+def vertical_picture_span(style, source_crop=None):
+    """`(top, height)` of the picture rows on the vertical stack canvas."""
+    vf = style.get("video_frame", {})
+    vf_y = int(vf.get("y", 530))
+    vf_h = int(vf.get("height", 608))
+    if source_crop is None:
+        return vf_y, vf_h
+    cw = int(style.get("canvas", {}).get("width", 1080))
+    _, y, _, ph = picture_rect(source_crop, cw, vf_h)
+    return vf_y + y, ph
 
 
 def _vertical_stack_base_parts(
@@ -2801,7 +2833,8 @@ def _vertical_stack_base_parts(
     Build the FFmpeg filter steps that compose one input clip into a 9:16
     vertical stack: center-cropped blurred darkened ambient backdrop with the
     16:9 video inside `video_frame`. `source_crop` trims the clip's baked-in
-    black bars before both the backdrop and the video.
+    black bars before both the backdrop and the video, and the trimmed picture
+    sits whole at `picture_rect` inside `video_frame` with the backdrop around it.
     """
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
@@ -2841,11 +2874,17 @@ def _vertical_stack_base_parts(
         bg_chain += f",drawbox=x=0:y=0:w=iw:h=ih:color={tint_hex}@{tint_alpha:.3g}:t=fill"
     bg_chain += ",setsar=1"
 
+    if source_crop is None:
+        fg_chain, fg_x, fg_y = _fit_chain(cw, vf_h, tint_hex), 0, vf_y
+    else:
+        px, py, pw, ph = picture_rect(source_crop, cw, vf_h)
+        fg_chain, fg_x, fg_y = f"scale={pw}:{ph}", px, vf_y + py
+
     return [
         f"[{in_idx}:v]{','.join(src_filters)},split=2[{bg_src}][{fg_src}]",
         f"[{bg_src}]{bg_chain}[{bg_tag}]",
-        f"[{fg_src}]{_fit_chain(cw, vf_h, tint_hex, source_crop)},setsar=1[{fg_tag}]",
-        f"[{bg_tag}][{fg_tag}]overlay=x=0:y={vf_y}:format=auto,format=yuv420p[{out_tag}]",
+        f"[{fg_src}]{fg_chain},setsar=1[{fg_tag}]",
+        f"[{bg_tag}][{fg_tag}]overlay=x={fg_x}:y={fg_y}:format=auto,format=yuv420p[{out_tag}]",
     ]
 
 
@@ -2900,7 +2939,8 @@ def build_song_filter_complex(
             else ""
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
-        scale = video_scale or f"{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black', source_crop)}"
+        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
+        scale = video_scale or f"{crop}{_fit_chain(cw, ch, 'black')}"
         parts = [
             (
                 f"[0:v]{scale},"
@@ -3007,7 +3047,8 @@ def build_transition_filter_complex(
     def _bg(idx, tag, source_crop):
         # Match frame rate before xfade so clips with different source frame
         # rates blend evenly.
-        return f"[{idx}:v]{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black', source_crop)},fps={fps}[{tag}]"
+        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
+        return f"[{idx}:v]{crop}{_fit_chain(cw, ch, 'black')},fps={fps}[{tag}]"
 
     return (
         f"{_bg(0, 'bgA', crop_a)};"

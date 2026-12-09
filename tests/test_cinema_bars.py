@@ -1,7 +1,8 @@
 """
 Guards baked-in letterbox and pillarbox trimming on encoded clips: picture
-box detection across a whole raw clip, the crop and fill steps in the song
-and transition filter graphs, and the CPU scale path for cropped clips.
+box detection across a whole raw clip, the crop and fit steps in the song
+and transition filter graphs (every picture column kept), the Shorts frame
+borders that hug the picture, and the CPU scale path for cropped clips.
 """
 
 import subprocess
@@ -12,7 +13,7 @@ from unittest import mock
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
-from render import cinema_bars, encoding
+from render import cinema_bars, encoding, overlay
 from render.overlay import build_song_filter_complex, build_transition_filter_complex
 from .test_audio_seams import _HAS_FFMPEG
 
@@ -85,68 +86,201 @@ class ClipBarCropTest(unittest.TestCase):
         source = "testsrc2=s=320x176:r=10:d=3,pad=320:180:0:4:color=black"
         self.assertIsNone(self._crop("top_strip.mp4", source))
 
-    def test_source_wider_than_16_9_covers_the_window_with_its_whole_frame(self):
+    def test_source_wider_than_16_9_gets_its_whole_frame_as_the_box(self):
         self.assertEqual(self._crop("wide.mp4", "testsrc2=s=320x136:r=10:d=3"), (0, 0, 320, 136))
 
     def test_missing_clip_is_not_cropped(self):
         self.assertIsNone(cinema_bars.clip_picture_box(str(self.dir / "missing.mp4")))
 
-    def test_letterboxed_transition_fills_the_canvas(self):
+    def test_letterboxed_transition_keeps_the_landscape_frame_intact(self):
         clip_a = _make_clip(self.dir / "a.mp4", LETTERBOX)
         clip_b = _make_clip(self.dir / "b.mp4", LETTERBOX)
         out = self.dir / "trans.mp4"
         cmd = encoding._build_transition_cmd(None, clip_a, clip_b, 320, 180, 10, "fade", 0.5, str(out))
         subprocess.run(cmd, capture_output=True, check=True)
         rows = _first_frame_rows(out, 320, 180)
-        self.assertGreater(min(rows[:4] + rows[-4:]), 40)
+        self.assertLess(max(rows[:20] + rows[-20:]), 12)
+        self.assertGreater(min(rows[24:156]), 40)
+
+
+# A 2.75:1 picture letterboxed in a 16:9 file, with bright marker columns on its
+# left and right edges and a mid-gray body.
+MARKED_WIDE = (
+    "color=c=0x808080:s=640x232:r=10:d=3,"
+    "drawbox=x=0:y=0:w=8:h=ih:color=white:t=fill,"
+    "drawbox=x=iw-8:y=0:w=8:h=ih:color=white:t=fill,"
+    "pad=640:360:0:64:color=black"
+)
+SHORTS = {
+    "layout": "vertical_stack",
+    "canvas": {"width": 1080, "height": 1920},
+    "video_frame": {"y": 530, "height": 608},
+    "font_bold": "",
+}
+
+
+def _first_frame_gray(path, width, height):
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+         "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    return [raw[y * width:(y + 1) * width] for y in range(height)]
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg not available")
+class UltraWideNoSideCropTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.clip = _make_clip(self.dir / "wide.mp4", MARKED_WIDE)
+        self.box = cinema_bars.clip_picture_box(self.clip)
+
+    def test_shorts_keeps_every_column_with_hugging_hairlines_and_no_black_rows(self):
+        frame_png = str(self.dir / "frame.png")
+        overlay.build_frame_overlay_image(SHORTS, source_crop=self.box).save(frame_png)
+        out = self.dir / "shorts.mp4"
+        cmd = encoding._build_transition_cmd(
+            None, self.clip, self.clip, 1080, 1920, 10, "fade", 0.5, str(out),
+            style=SHORTS, frame_overlay_png=frame_png,
+        )
+        subprocess.run(cmd, capture_output=True, check=True)
+        rows = _first_frame_gray(out, 1080, 1920)
+        top, height = overlay.vertical_picture_span(SHORTS, self.box)
+        self.assertGreater(top, 530)
+        self.assertLess(top + height, 530 + 608)
+
+        for y in range(top + 4, top + height - 4, 8):
+            row = rows[y]
+            self.assertGreater(min(row[:8]), 200, f"left marker lost on row {y}")
+            self.assertGreater(min(row[-8:]), 200, f"right marker lost on row {y}")
+            self.assertLess(abs(row[540] - 128), 16, f"picture body missing on row {y}")
+
+        for y in (top - 2, top - 1, top + height, top + height + 1):
+            self.assertGreater(sum(rows[y]) / 1080, 140, f"hairline missing on row {y}")
+        for y in (top - 6, top + height + 5):
+            self.assertLess(sum(rows[y]) / 1080, 100, f"backdrop expected on row {y}")
+
+        means = [sum(r) / 1080 for r in rows[530:530 + 608]]
+        self.assertGreater(min(means), 12)
+
+    def test_landscape_keeps_the_original_frame(self):
+        out = self.dir / "landscape.mp4"
+        cmd = encoding._build_transition_cmd(None, self.clip, self.clip, 640, 360, 10, "fade", 0.5, str(out))
+        subprocess.run(cmd, capture_output=True, check=True)
+        rows = _first_frame_gray(out, 640, 360)
+        for y in range(70, 290, 10):
+            self.assertGreater(min(rows[y][:6]), 200)
+            self.assertGreater(min(rows[y][-6:]), 200)
+        self.assertLess(max(sum(rows[y]) / 640 for y in range(0, 60)), 12)
+        self.assertLess(max(sum(rows[y]) / 640 for y in range(300, 360)), 12)
 
 
 CROP_816 = (0, 132, 1920, 816)
-COVER_1080 = "crop=1920:816:0:132,scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"
+PILLAR = (240, 0, 1440, 1080)
 FIT_1080 = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black"
 SONG_FRAMES = dict(
     cw=1920, ch=1080, fps=30, total_frames=180, bar_y=900,
     in_start_frame=0, in_end_frame=21, out_start_frame=150, out_end_frame=171,
 )
 VERTICAL = {"layout": "vertical_stack", "video_frame": {"y": 530, "height": 608}}
+VERTICAL_FRAMES = {**SONG_FRAMES, "cw": 1080, "ch": 1920}
+FULL_FRAME_FG = (
+    "[s_fgsrc]scale=1080:608:force_original_aspect_ratio=decrease,"
+    "pad=1080:608:(ow-iw)/2:(oh-ih)/2:color=0x080912,setsar=1[s_fg];\n"
+    "[s_bg][s_fg]overlay=x=0:y=530:format=auto,format=yuv420p"
+)
+
+
+class PictureRectTest(unittest.TestCase):
+    def test_wide_picture_keeps_the_full_window_width(self):
+        self.assertEqual(overlay.picture_rect((0, 0, 2750, 1000), 1080, 608), (0, 108, 1080, 392))
+
+    def test_narrow_picture_keeps_the_full_window_height(self):
+        self.assertEqual(overlay.picture_rect(PILLAR, 1080, 608), (134, 0, 810, 608))
+
+    def test_16_9_picture_fills_the_window(self):
+        self.assertEqual(overlay.picture_rect((0, 0, 1920, 1080), 1080, 608), (0, 0, 1080, 608))
+
+    def test_landscape_needs_no_crop_for_a_full_width_wide_box(self):
+        self.assertIsNone(overlay.landscape_source_crop(CROP_816, 1920, 1080))
+        self.assertIsNone(overlay.landscape_source_crop((0, 0, 3840, 1608), 1920, 1080))
+        self.assertEqual(overlay.landscape_source_crop(PILLAR, 1920, 1080), PILLAR)
+        windowbox = (160, 204, 1600, 672)
+        self.assertEqual(overlay.landscape_source_crop(windowbox, 1920, 1080), windowbox)
 
 
 class CropGraphTest(unittest.TestCase):
-    def test_letterbox_crop_covers_the_landscape_canvas(self):
-        graph = build_song_filter_complex(**SONG_FRAMES, source_crop=CROP_816)
-        self.assertTrue(graph.startswith(f"[0:v]{COVER_1080},fps=30,"))
+    def test_letterbox_and_native_wide_landscape_graphs_match_the_full_frame_graph(self):
+        plain = build_song_filter_complex(**SONG_FRAMES)
+        self.assertTrue(plain.startswith(f"[0:v]{FIT_1080},fps=30,"))
+        self.assertEqual(plain, build_song_filter_complex(**SONG_FRAMES, source_crop=CROP_816))
+        self.assertEqual(plain, build_song_filter_complex(**SONG_FRAMES, source_crop=(0, 0, 3840, 1608)))
+
+    def test_no_graph_cover_crops_the_picture(self):
+        graphs = [
+            build_song_filter_complex(**SONG_FRAMES, source_crop=crop) for crop in (CROP_816, PILLAR)
+        ] + [
+            build_song_filter_complex(**VERTICAL_FRAMES, style=VERTICAL, source_crop=crop)
+            for crop in (CROP_816, PILLAR)
+        ] + [
+            build_transition_filter_complex(1920, 1080, "fade", 0.5, 30, source_crops=(CROP_816, PILLAR)),
+            build_transition_filter_complex(
+                1080, 1920, "fade", 0.5, 30, style=VERTICAL, source_crops=(CROP_816, PILLAR),
+            ),
+        ]
+        for graph in graphs:
+            covers = [part.strip() for part in graph.split(";") if "increase" in part]
+            self.assertTrue(all(part.split("]")[0].endswith("_bgsrc") for part in covers), covers)
 
     def test_pillarbox_crop_fits_the_landscape_canvas(self):
-        graph = build_song_filter_complex(**SONG_FRAMES, source_crop=(240, 0, 1440, 1080))
+        graph = build_song_filter_complex(**SONG_FRAMES, source_crop=PILLAR)
         self.assertTrue(graph.startswith(f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30,"))
 
-    def test_uncropped_landscape_graph_keeps_the_fit_chain(self):
-        graph = build_song_filter_complex(**SONG_FRAMES)
-        self.assertTrue(graph.startswith(f"[0:v]{FIT_1080},fps=30,"))
-        self.assertEqual(graph, build_song_filter_complex(**SONG_FRAMES, source_crop=None))
+    def test_full_frame_vertical_graph_is_unchanged(self):
+        graph = build_song_filter_complex(**VERTICAL_FRAMES, style=VERTICAL)
+        self.assertIn(FULL_FRAME_FG, graph)
+        self.assertEqual(graph, build_song_filter_complex(**VERTICAL_FRAMES, style=VERTICAL, source_crop=None))
 
-    def test_vertical_stack_crops_before_the_backdrop_split_and_covers_the_window(self):
-        frames = {**SONG_FRAMES, "cw": 1080, "ch": 1920}
-        graph = build_song_filter_complex(**frames, style=VERTICAL, source_crop=CROP_816)
+    def test_vertical_stack_keeps_the_full_width_of_a_wide_picture(self):
+        graph = build_song_filter_complex(**VERTICAL_FRAMES, style=VERTICAL, source_crop=CROP_816)
         self.assertIn("[0:v]crop=1920:816:0:132,fps=30,", graph)
-        self.assertIn(
-            "[s_fgsrc]scale=1080:608:force_original_aspect_ratio=increase,crop=1080:608,setsar=1[s_fg]", graph,
-        )
-        plain = build_song_filter_complex(**frames, style=VERTICAL)
-        self.assertNotIn("crop=1920", plain)
-        self.assertIn("[s_fgsrc]scale=1080:608:force_original_aspect_ratio=decrease,pad=1080:608", plain)
+        self.assertIn("[s_fgsrc]scale=1080:460,setsar=1[s_fg]", graph)
+        self.assertIn("[s_bg][s_fg]overlay=x=0:y=604:format=auto", graph)
+
+    def test_vertical_stack_shows_the_backdrop_beside_a_narrow_picture(self):
+        graph = build_song_filter_complex(**VERTICAL_FRAMES, style=VERTICAL, source_crop=PILLAR)
+        self.assertIn("[s_fgsrc]scale=810:608,setsar=1[s_fg]", graph)
+        self.assertIn("[s_bg][s_fg]overlay=x=134:y=530:format=auto", graph)
 
     def test_transition_crops_each_side_with_its_own_box(self):
         graph = build_transition_filter_complex(
-            1920, 1080, "fade", 0.5, 30, source_crops=(CROP_816, None),
+            1920, 1080, "fade", 0.5, 30, source_crops=(PILLAR, CROP_816),
         )
-        self.assertIn(f"[0:v]{COVER_1080},fps=30[bgA]", graph)
+        self.assertIn(f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30[bgA]", graph)
         self.assertIn(f"[1:v]{FIT_1080},fps=30[bgB]", graph)
         vertical = build_transition_filter_complex(
             1080, 1920, "fade", 0.5, 30, style=VERTICAL, source_crops=(None, CROP_816),
         )
         self.assertIn("[1:v]crop=1920:816:0:132,fps=30,", vertical)
+        self.assertIn("[b_bg][b_fg]overlay=x=0:y=604:", vertical)
         self.assertNotIn("[0:v]crop", vertical)
+
+
+class FrameBorderTest(unittest.TestCase):
+    def _alpha_rows(self, crop):
+        img = overlay.build_frame_overlay_image(SHORTS, source_crop=crop)
+        alpha = img.getchannel("A")
+        return [y for y in range(img.height) if alpha.getpixel((540, y)) > 0]
+
+    def test_full_frame_borders_frame_the_video_window(self):
+        self.assertEqual(self._alpha_rows(None), [528, 529, 1138, 1139])
+
+    def test_borders_hug_a_wide_picture(self):
+        top, height = overlay.vertical_picture_span(SHORTS, CROP_816)
+        self.assertEqual((top, height), (604, 460))
+        self.assertEqual(self._alpha_rows(CROP_816), [602, 603, 1064, 1065])
 
 
 class CroppedClipCmdTest(unittest.TestCase):
@@ -161,22 +295,51 @@ class CroppedClipCmdTest(unittest.TestCase):
                 mock.patch.object(cinema_bars, "clip_picture_box", return_value=crop):
             return encoding._build_song_video_cmd("cuda", **self.ARGS)
 
-    def test_cropped_clip_scales_on_the_cpu(self):
-        cmd = self._cmd(CROP_816)
+    def test_pillarbox_cropped_clip_scales_on_the_cpu(self):
+        cmd = self._cmd(PILLAR)
         self.assertNotIn("-hwaccel", cmd)
-        self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith(f"[0:v]{COVER_1080},"))
+        self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith("[0:v]crop=1440:1080:240:0,"))
 
-    def test_full_frame_clip_keeps_the_gpu_scale(self):
+    def test_full_frame_and_letterbox_clips_keep_the_gpu_scale(self):
         self.assertIn("-hwaccel", self._cmd(None))
+        self.assertEqual(self._cmd(CROP_816), self._cmd(None))
 
     def test_transition_cmd_passes_each_clip_crop(self):
-        crops = {"a.mp4": CROP_816, "b.mp4": None}
+        crops = {"a.mp4": PILLAR, "b.mp4": None}
         with mock.patch.object(encoding, "_cached_duration", return_value=15.0), \
                 mock.patch.object(cinema_bars, "clip_picture_box", side_effect=crops.get):
             cmd = encoding._build_transition_cmd(None, "a.mp4", "b.mp4", 1920, 1080, 30, "fade", 0.5, "t.mp4")
         graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn(f"[0:v]{COVER_1080},fps=30[bgA]", graph)
+        self.assertIn(f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30[bgA]", graph)
         self.assertIn(f"[1:v]{FIT_1080},fps=30[bgB]", graph)
+
+
+class TransitionFrameOverlayTest(unittest.TestCase):
+    def _frames(self, crops, index_a=3, index_b=3):
+        made = []
+
+        def _fake_frame(style, **kwargs):
+            made.append(kwargs)
+            return mock.Mock()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(encoding, "build_frame_overlay_image", side_effect=_fake_frame), \
+                mock.patch.object(cinema_bars, "clip_picture_box", side_effect=crops.get), \
+                mock.patch.object(encoding, "_run_ffmpeg", return_value=None):
+            encoding.encode_transition(
+                "a.mp4", "b.mp4", 1080, 1920, 30, f"{tmp}/t.mp4", style=SHORTS,
+                item_index_a=index_a, item_index_b=index_b, total_items=5,
+            )
+        return made
+
+    def test_clips_with_different_picture_rows_crossfade_their_borders(self):
+        made = self._frames({"a.mp4": CROP_816, "b.mp4": None})
+        self.assertEqual([m["source_crop"] for m in made], [CROP_816, None])
+        self.assertEqual([m["item_index"] for m in made], [3, 3])
+
+    def test_clips_with_the_same_picture_rows_share_one_frame_overlay(self):
+        made = self._frames({"a.mp4": None, "b.mp4": PILLAR})
+        self.assertEqual(len(made), 1)
 
 
 if __name__ == "__main__":

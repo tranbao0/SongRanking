@@ -35,7 +35,8 @@ from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
     build_song_filter_complex, build_transition_filter_complex,
     extract_beat_envelope, format_header_date, format_header_month_year,
-    is_vertical_stack, render_badge_animation, render_bar_animation,
+    is_vertical_stack, landscape_source_crop, render_badge_animation, render_bar_animation,
+    vertical_picture_span,
 )
 from shared import config, shutdown, ytdlp_throttle
 from shared.youtube_api import extract_video_id
@@ -325,7 +326,11 @@ def _build_song_video_cmd(
 ):
     gpu = _GPU_BACKENDS.get(codec)
     source_crop = cinema_bars.clip_picture_box(raw_clip)
-    if gpu and (is_vertical_stack(style) or source_crop is not None or not _fits_canvas(raw_clip, cw, ch)):
+    if gpu and (
+        is_vertical_stack(style)
+        or landscape_source_crop(source_crop, cw, ch) is not None
+        or not _fits_canvas(raw_clip, cw, ch)
+    ):
         gpu = None
     video_args = _encode_args(codec)
     extra_inputs = ["-i", bar_in_mov, "-i", bar_out_mov]
@@ -1374,7 +1379,9 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             }
             if header_subtitle is not None:
                 frame_kwargs["header_subtitle"] = header_subtitle
-            build_frame_overlay_image(style, **frame_kwargs).save(frame_overlay_png)
+            build_frame_overlay_image(
+                style, source_crop=cinema_bars.clip_picture_box(raw_clip), **frame_kwargs,
+            ).save(frame_overlay_png)
 
         full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
         if full_dur is None:
@@ -1549,23 +1556,25 @@ def encode_transition(
                 and int(item_index_a) != int(item_index_b)
             )
             subtitle_kw = {"header_subtitle": header_subtitle} if header_subtitle is not None else {}
-            if has_distinct_counters:
+            crop_a, crop_b = cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)
+            single_index = item_index_a if item_index_a is not None else item_index_b
+            if has_distinct_counters or vertical_picture_span(style, crop_a) != vertical_picture_span(style, crop_b):
+                index_a, index_b = (item_index_a, item_index_b) if has_distinct_counters else (single_index,) * 2
                 frame_overlay_png = f"{out_path}.frame_a.png"
                 frame_overlay_b_png = f"{out_path}.frame_b.png"
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=item_index_a, total_items=total_items, **subtitle_kw,
+                    item_index=index_a, total_items=total_items, source_crop=crop_a, **subtitle_kw,
                 ).save(frame_overlay_png)
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=item_index_b, total_items=total_items, **subtitle_kw,
+                    item_index=index_b, total_items=total_items, source_crop=crop_b, **subtitle_kw,
                 ).save(frame_overlay_b_png)
             else:
                 frame_overlay_png = f"{out_path}.frame.png"
-                single_index = item_index_a if item_index_a is not None else item_index_b
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=single_index, total_items=total_items, **subtitle_kw,
+                    item_index=single_index, total_items=total_items, source_crop=crop_a, **subtitle_kw,
                 ).save(frame_overlay_png)
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:
