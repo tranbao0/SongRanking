@@ -1751,6 +1751,23 @@ class KpopCatalogFoldTest(unittest.TestCase):
         ("UC_p1h", "P1Harmony", "wikidata", 0, "boy_group"),
         ("UC_bts", "BTS", "wikidata", 0, "boy_group"),
         ("UC_ab6ix", "AB6IX", "wikidata", 0, "boy_group"),
+        ("UC_shinhwa", "Shinhwa", "wikidata", 0, "boy_group"),
+        ("UC_monday_kiz", "Monday Kiz", "wikidata", 0, "boy_group"),
+        ("UC_snsd", "Girls' Generation", "wikidata", 0, "girl_group"),
+        ("UC_jaurim", "Jaurim", "manual", 0, "coed_group"),
+        ("UC_4l", "4L", "wikidata", 0, "girl_group"),
+        ("UC_dholic", "D.Holic", "wikidata", 0, "girl_group"),
+        ("UC_broccoli", "Broccoli you too", "manual", 0, "coed_group"),
+        ("UC_beg", "Brown Eyed Girls", "wikidata", 0, "girl_group"),
+        ("UC_obroject", "Obroject", "wikidata", 0, "boy_group"),
+        ("UC_seeya", "SeeYa", "wikidata", 0, "girl_group"),
+        ("UC_sweet_sorrow", "SWEET SORROW", "manual", 0, "boy_group"),
+        ("UC_tst", "TST", "wikidata", 0, "boy_group"),
+        ("UC_gyeongree", "Gyeongree", "wikidata", 0, "female_solo"),
+        ("UC_choi_nakta", "Choi Nakta", "manual", 0, "male_solo"),
+        ("UC_jeong_jin_woon", "Jeong Jin Woon", "manual", 0, "male_solo"),
+        ("UC_b1a4", "B1A4", "wikidata", 0, "boy_group"),
+        ("UC_ciipher", "Ciipher", "wikidata", 0, "boy_group"),
     ]
     # (real title, channel, credited act, act chart act)
     SONGS = [
@@ -1834,6 +1851,75 @@ class KpopCatalogFoldTest(unittest.TestCase):
                 )
                 self.assertEqual([a.name for a in act_classifier.chart_acts(song)], [credited])
                 self.assertEqual([a.name for a in act_classifier.chart_acts(song, fold_units=True)], [act_chart_act])
+
+    def test_own_channel_native_and_branded_spellings_credit_the_group(self):
+        for title, cid, credited in (
+            ("GROUP SHINHWA - '僕らの心には太陽がある' Official Music Video", "UC_shinhwa", ["Shinhwa"]),
+            ("그룹 신화 (SHINHWA) - 표적 (Sniper) _Official Music Video", "UC_shinhwa", ["Shinhwa"]),
+            ("[LIVE CLIP] 먼데이키즈 - 되돌리다 Monday Kiz - Return", "UC_monday_kiz", ["Monday Kiz"]),
+            ("[Official Audio] 먼데이 키즈 X DK - 만년설", "UC_monday_kiz", ["Monday Kiz"]),
+            ("[MV] 먼데이 키즈 X #안녕 - 이 세상 끝까지", "UC_monday_kiz", ["Monday Kiz"]),
+            ("나인뮤지스[9MUSES] - 러브시티 (LOVECITY) MV", "UC_nine_muses", ["Nine Muses"]),
+            ("베리굿 - 풋사과 안무영상 (Berry Good - Green Apple Dance practice)", "UC_berry_good", ["Berry Good"]),
+            ("자우림 - '스타스 STARS' Music Video", "UC_jaurim", ["Jaurim"]),
+            ("포엘(four ladies 4L) - Move(무브) Music Video 풀버전(Full Version)", "UC_4l", ["4L"]),
+            ("디홀릭 - 몰라요 M/V", "UC_dholic", ["D.Holic"]),
+            ("[M/V]브로콜리너마저 - 바른생활", "UC_broccoli", ["Broccoli you too"]),
+            ("[Lyric Video] 오브로젝트 - 졸업", "UC_obroject", ["Obroject"]),
+            ("[MV] 이현우 & 오브로젝트  ' Feel So Good'", "UC_obroject", ["Obroject"]),
+            ("스윗소로우, PATEKO - 헤어지지 말자 그럴걸 Live Clip [싱온다담][ENG SUB]", "UC_sweet_sorrow", ["SWEET SORROW"]),
+            ("일급비밀(TopSecret) 'She' M/V (Special Thanks)", "UC_tst", ["TST"]),
+            ("[MV] Peppertones(페퍼톤스) _ SOLAR SYSTEM SUPER STARS", "UC_1thek", ["페퍼톤스"]),
+            ("페퍼톤스 Peppertones - '행운을 빌어요 Good Luck' (Official Audio)", "UC_antenna", ["페퍼톤스"]),
+        ):
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song)], credited)
+        song = self.classifier.classify_song(
+            canonical_title="Lyrics Video | 씨야, 다비치, 티아라 (SeeYa, Davichi, T-ARA) - 원더우먼 (Wonder Woman)",
+            channel_id="UC_seeya", channel_display_name="SeeYa",
+        )
+        self.assertIn("SeeYa", [a.name for a in act_classifier.chart_acts(song)])
+
+    def test_member_solo_and_duet_titles_on_a_group_channel_credit_the_members(self):
+        for title, cid, credited in (
+            ("나인뮤지스[9MUSES] _ 경리 솔로 어젯밤(BLUE MOON) M/V", "UC_nine_muses", ["Gyeongree"]),
+            ('나인뮤지스[9MUSES] - 경리 X 최낙타 "봄봄" MV', "UC_nine_muses", ["Gyeongree", "Choi Nakta"]),
+            ("나인뮤지스[9MUSES] - 둘만의 크리스마스(White Christmas) - 경리 X 정진운  M/V", "UC_nine_muses", ["Gyeongree", "Jeong Jin Woon"]),
+            ("나인뮤지스[9MUSES] - 드라마(DRAMA) Official MV", "UC_nine_muses", ["Nine Muses"]),
+            ("싸이퍼(Ciipher) - '모태솔로(Solo)' Dance Practice Video", "UC_ciipher", ["Ciipher"]),
+            ("[MV] B1A4 _ Solo Day", "UC_b1a4", ["B1A4"]),
+        ):
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song)], credited)
+
+        for title, cid, group in (
+            ("먼데이 키즈(Monday Kiz) 이진성(Lee Jin Sung) - Letter M/V", "UC_monday_kiz", "Monday Kiz"),
+            ("먼데이 키즈(Monday Kiz) 이진성(Lee Jin Sung) - 한 사람 때문에(Because Of One Person) M/V", "UC_monday_kiz", "Monday Kiz"),
+        ):
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertNotIn(group, [a.name for a in song.acts])
+
+    def test_native_and_latin_name_side_by_side_credit_the_act_both_name(self):
+        for title, cid, credited in (
+            ("GIRLS`GENERATION少女時代 - Catch Me If You Can_ Music Video", "UC_snsd", ["Girls' Generation"]),
+            ("[Official Audio] 브라운 아이드 걸스 Brown Eyed Girls - 2019년 겨울 첫눈으로 만든 그댈 2020년 눈으로 다시 ", "UC_beg", ["Brown Eyed Girls"]),
+            ("브로콜리너마저 Broccoli you too? - 유자차 柚子茶 [M/V]", "UC_broccoli", ["Broccoli you too"]),
+            ("페퍼톤스 • Peppertones ‘Chance!’ / Live Performance (PEPPERTONES LIVE 2019 : 써클)", "UC_antenna", ["페퍼톤스"]),
+        ):
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song)], credited)
 
     def test_former_names_share_the_debut_year_of_the_earliest_lineage(self):
         for former, current, year in (

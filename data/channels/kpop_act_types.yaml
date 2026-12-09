@@ -306,7 +306,23 @@ aliases:
   "BOYFRIEND": ["BF", "보이프렌드"]
   "I-dle": ["(G)I-DLE", "(여자)아이들", "아이들"]
   "Fromis 9": ["fromis_9", "프로미스나인"]
-  "Girls' Generation": ["GIRLS GENERATION", "소녀시대"]
+  "Girls' Generation": ["GIRLS GENERATION", "소녀시대", "少女時代"]
+  "Shinhwa": ["GROUP SHINHWA", "그룹 신화", "신화"]
+  "Monday Kiz": ["먼데이 키즈"]
+  "Nine Muses": ["9MUSES", "나인뮤지스"]
+  "Berry Good": ["베리굿"]
+  "Jaurim": ["자우림"]
+  "4L": ["four ladies", "포엘"]
+  "D.Holic": ["디홀릭"]
+  "Broccoli you too": ["브로콜리너마저"]
+  "Brown Eyed Girls": ["브라운 아이드 걸스"]
+  "Obroject": ["오브로젝트"]
+  "SeeYa": ["씨야"]
+  "SWEET SORROW": ["스윗소로우"]
+  "TST": ["일급비밀"]
+  "페퍼톤스": ["Peppertones"]
+  "Choi Nakta": ["최낙타"]
+  "Jeong Jin Woon": ["정진운"]
   "Nowz": ["NOWADAYS", "나우어데이즈"]
   "TO1":
     match: ["TOO"]
@@ -391,6 +407,7 @@ aliases:
   "SUGA": {anchor: "BTS", act_type: male_solo, match: ["SUGA", "슈가"]}
   "Agust D": {anchor: "BTS", act_type: male_solo}
   "V": {anchor: "BTS", act_type: male_solo, performer_only: true, match: ["V", "뷔"]}
+  "Gyeongree": {anchor: "Nine Muses", act_type: female_solo, match: ["Gyeongree", "경리"]}
 
   # Official sub-units releasing on group channels
   "BSS": {anchor: "Seventeen", act_type: boy_group, match: ["BSS", "부석순"]}
