@@ -2,9 +2,11 @@ import array
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
+import unicodedata
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -103,6 +105,37 @@ def _accent_rgb(style, section_cfg=None):
     return (255, 199, 46)
 
 
+# Han and kana runs carry no spaces, so a line may break between any two of their characters.
+_UNSPACED_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]")
+_CUT_TAIL_CATEGORIES = frozenset({"Po", "Pd", "Ps", "Pi", "Pc"})
+
+
+def _strip_cut_tail(text):
+    end = len(text)
+    while end and (text[end - 1].isspace() or unicodedata.category(text[end - 1]) in _CUT_TAIL_CATEGORIES):
+        end -= 1
+    return text[:end]
+
+
+def ellipsize_to_fit(text, fits, ellipsis="…"):
+    """
+    Return the longest head of `text` that `fits` with `ellipsis` appended.
+    The cut lands on a space or inside a Han or kana run, and trailing spaces
+    and punctuation are dropped before the ellipsis. When no such cut fits,
+    the first word is cut by character.
+    """
+    breaks = [
+        i for i in range(len(text) - 1, 0, -1)
+        if text[i].isspace() or _UNSPACED_SCRIPT.match(text[i - 1]) or _UNSPACED_SCRIPT.match(text[i])
+    ]
+    for cuts in (breaks, range(len(text) - 1, 0, -1)):
+        for i in cuts:
+            head = _strip_cut_tail(text[:i])
+            if head and fits(head + ellipsis):
+                return head + ellipsis
+    return ellipsis
+
+
 def _fit_line_text(draw, font_path, text, max_width, start_size, min_size):
     """
     Shrink `text` from `start_size` down to `min_size` so its ink width stays
@@ -122,10 +155,7 @@ def _fit_line_text(draw, font_path, text, max_width, start_size, min_size):
     font = _font(font_path, floor)
     if _text_w(draw, font, normalized) <= max_width:
         return font, normalized
-    display = normalized
-    while len(display) > 1 and _text_w(draw, font, display + "…") > max_width:
-        display = display[:-1].rstrip()
-    return font, (display + "…") if display else "…"
+    return font, ellipsize_to_fit(normalized, lambda s: _text_w(draw, font, s) <= max_width)
 
 
 _FALLBACK_FONTS = (
@@ -1846,11 +1876,7 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
 
     tf = _font(font_path, t_floor)
     af = _font(font_path, a_floor)
-    display_title = norm_title
-    while len(display_title) > 1 and _run_extent(display_title + "…", tf, af) > max_width:
-        display_title = display_title[:-1].rstrip()
-    if display_title != norm_title:
-        display_title = (display_title + "…") if display_title else "…"
+    display_title = ellipsize_to_fit(norm_title, lambda s: _run_extent(s, tf, af) <= max_width)
     return tf, af, display_title, norm_sep, norm_artist
 
 
@@ -2269,39 +2295,30 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
             min_feat_w = _baseline_right_extent(tmp_draw, artist_font, '"…"')
             primary_limit = max(1.0, max_title_w - sep_adv - min_feat_w)
             if _baseline_advance(tmp_draw, title_font, row1_primary) > primary_limit:
-                trimmed_name = row1_primary
-                while trimmed_name and _baseline_advance(tmp_draw, title_font, trimmed_name + "…") > primary_limit:
-                    trimmed_name = trimmed_name[:-1].rstrip(" .")
-                row1_primary = (trimmed_name + "…") if trimmed_name else "…"
+                row1_primary = ellipsize_to_fit(
+                    row1_primary, lambda s: _baseline_advance(tmp_draw, title_font, s) <= primary_limit)
             primary_adv = _baseline_advance(tmp_draw, title_font, row1_primary)
             feat_budget = max(0.0, max_title_w - primary_adv - sep_adv)
             row1_secondary = f'"{raw_featured}"'
             if _baseline_right_extent(tmp_draw, artist_font, row1_secondary) > feat_budget:
-                trimmed_feat = raw_featured
-                while trimmed_feat and _baseline_right_extent(tmp_draw, artist_font, f'"{trimmed_feat}…"') > feat_budget:
-                    trimmed_feat = trimmed_feat[:-1].rstrip(" .")
-                row1_secondary = f'"{trimmed_feat}…"' if trimmed_feat else '"…"'
+                trimmed_feat = ellipsize_to_fit(
+                    raw_featured, lambda s: _baseline_right_extent(tmp_draw, artist_font, f'"{s}"') <= feat_budget)
+                row1_secondary = f'"{trimmed_feat}"'
         else:
             row1_sep = ""
             row1_secondary = ""
             if _baseline_right_extent(tmp_draw, title_font, row1_primary) > max_title_w:
-                trimmed_name = row1_primary
-                while trimmed_name and _baseline_right_extent(tmp_draw, title_font, trimmed_name + "…") > max_title_w:
-                    trimmed_name = trimmed_name[:-1].rstrip(" .")
-                row1_primary = (trimmed_name + "…") if trimmed_name else "…"
+                row1_primary = ellipsize_to_fit(
+                    row1_primary, lambda s: _baseline_right_extent(tmp_draw, title_font, s) <= max_title_w)
     else:
         row1_sep = t["separator"]
         row1_secondary = format_act_display_name(artist)
         fixed_w = _text_w(tmp_draw, artist_font, row1_sep) + _text_w(tmp_draw, artist_font, row1_secondary)
 
-        normalized_title = normalize_text(title)
-        row1_primary = normalized_title
-        full_w = _text_w(tmp_draw, title_font, row1_primary) + fixed_w
-        while full_w > max_title_w and len(row1_primary) > 3:
-            row1_primary = row1_primary[:-1]
-            full_w = _text_w(tmp_draw, title_font, row1_primary + "…") + fixed_w
-        if row1_primary != normalized_title:
-            row1_primary += "…"
+        row1_primary = normalize_text(title)
+        if _text_w(tmp_draw, title_font, row1_primary) + fixed_w > max_title_w:
+            row1_primary = ellipsize_to_fit(
+                row1_primary, lambda s: _text_w(tmp_draw, title_font, s) + fixed_w <= max_title_w)
 
     st = style["stats"]
     parsed_sources = mv_filter.parse_view_sources(view_sources) if ranked else []

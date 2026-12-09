@@ -166,13 +166,11 @@ def _fit_text(
     if (x1 - x0) <= max_width:
         return font, cleaned, floor
 
-    trimmed = cleaned
-    while len(trimmed) > 1:
-        x0, _, x1, _ = _ink_box(draw, font, trimmed + "...")
-        if (x1 - x0) <= max_width:
-            break
-        trimmed = trimmed[:-1].rstrip()
-    return font, (trimmed + "...") if trimmed else "...", floor
+    def fits(candidate):
+        x0, _, x1, _ = _ink_box(draw, font, candidate)
+        return (x1 - x0) <= max_width
+
+    return font, overlay.ellipsize_to_fit(cleaned, fits, "..."), floor
 
 
 def _draw_shadowed_text(
