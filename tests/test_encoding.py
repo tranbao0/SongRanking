@@ -869,10 +869,7 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
             encoding.SongPiece("seg2.mp4", "raw2.mp4", 0.6, 0.0, transition_after=None),
         ]
         # 30 fps -> 1600 samples/frame; 18 trans frames -> 28800 samples.
-        video_pieces, concat_graph = encoding._build_concat_filter_graph(
-            songs, seg_frames=[162, 144, 162], trans_frames=[18, 18, 0],
-            cw=1920, ch=1080, fps=30,
-        )
+        video_pieces, concat_graph = encoding._build_concat_filter_graph(songs, cw=1920, ch=1080, fps=30)
         self.assertEqual(video_pieces, ["seg0.mp4", "t01.mp4", "seg1.mp4", "t12.mp4", "seg2.mp4"])
         self.assertIn(self.VIDEO_FILTER, concat_graph)
         self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", concat_graph)
@@ -908,10 +905,7 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
             encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.6, transition_after=None),
             encoding.SongPiece("seg1.mp4", "raw1.mp4", 0.6, 0.0, transition_after=None),
         ]
-        video_pieces, concat_graph = encoding._build_concat_filter_graph(
-            songs, seg_frames=[100, 100], trans_frames=[0, 0],
-            cw=1920, ch=1080, fps=30,
-        )
+        video_pieces, concat_graph = encoding._build_concat_filter_graph(songs, cw=1920, ch=1080, fps=30)
         self.assertEqual(video_pieces, ["seg0.mp4", "seg1.mp4"])
         self.assertIn(self.VIDEO_FILTER, concat_graph)
         self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", concat_graph)
@@ -932,17 +926,17 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
 
     def test_concat_filter_graph_supports_single_song(self):
         songs = [encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.0, transition_after=None)]
-        video_pieces, graph = encoding._build_concat_filter_graph(
-            songs, seg_frames=[120], trans_frames=[0],
-            cw=1920, ch=1080, fps=30,
-        )
+        video_pieces, graph = encoding._build_concat_filter_graph(songs, cw=1920, ch=1080, fps=30)
         self.assertEqual(video_pieces, ["seg0.mp4"])
         self.assertIn(self.VIDEO_FILTER, graph)
-        self.assertIn("[1:a]aresample", graph)
-        self.assertNotIn("acrossfade", graph)
-        self.assertIn("atrim=start_sample=0:end_sample=192000,asetpts=PTS-STARTPTS[aout]", graph)
+        self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", graph)
 
-    def test_concatenate_clips_premerges_multi_song_and_keeps_single_song_direct(self):
+        plan = encoding._compute_audio_slice_plan(songs, seg_frames=[120], trans_frames=[0], fps=30)
+        audio_graph = ";\n".join(encoding._build_audio_slice_filters(songs, plan, 0, 1, 0, 0.0))
+        self.assertNotIn("acrossfade", audio_graph)
+        self.assertIn("atrim=start_sample=0:end_sample=192000,asetpts=PTS-STARTPTS[aout]", audio_graph)
+
+    def test_concatenate_clips_premixes_audio_for_any_song_count(self):
         for song_count in (1, 2, 3):
             with self.subTest(song_count=song_count), tempfile.TemporaryDirectory() as tmpdir:
                 out = f"{tmpdir}/final.mp4"
@@ -970,29 +964,20 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
                         songs, output_path=out, cw=320, ch=180, fps=30, fade_in_duration=0.4,
                     )
 
-                if song_count == 1:
-                    self.assertEqual(len(recorded), 1)
-                    cmd, script = recorded[0]
-                    self.assertEqual(cmd.count("-i"), 2)
-                    self.assertEqual(cmd[cmd.index("-i", 6) + 1], songs[0].raw_clip)
-                    self.assertIn("[1:a]aresample", script)
-                    self.assertIn("afade=t=in:st=0:d=0.400:curve=qsin", script)
-                    self.assertNotIn("acrossfade", script)
-                else:
-                    self.assertEqual(len(recorded), 2)
-                    wav_cmd, wav_script = recorded[0]
-                    concat_cmd, concat_script = recorded[1]
-                    self.assertTrue(wav_cmd[-1].endswith(".wav"))
-                    self.assertEqual(wav_cmd.count("-i"), song_count)
-                    self.assertIn("pcm_f32le", wav_cmd)
-                    self.assertIn("-rf64", wav_cmd)
-                    self.assertIn("acrossfade", wav_script)
-                    self.assertIn("afade=t=in:st=0:d=0.400:curve=qsin", wav_script)
-                    self.assertEqual(concat_cmd.count("-i"), 2)
-                    self.assertEqual(concat_cmd[1:6], ["-f", "concat", "-safe", "0", "-i"])
-                    self.assertEqual(concat_cmd[7:9], ["-i", wav_cmd[-1]])
-                    self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", concat_script)
-                    self.assertNotIn("acrossfade", concat_script)
+                self.assertEqual(len(recorded), 2)
+                wav_cmd, wav_script = recorded[0]
+                concat_cmd, concat_script = recorded[1]
+                self.assertTrue(wav_cmd[-1].endswith(".wav"))
+                self.assertEqual(wav_cmd.count("-i"), song_count)
+                self.assertIn("pcm_f32le", wav_cmd)
+                self.assertIn("-rf64", wav_cmd)
+                self.assertEqual("acrossfade" in wav_script, song_count > 1)
+                self.assertIn("afade=t=in:st=0:d=0.400:curve=qsin", wav_script)
+                self.assertEqual(concat_cmd.count("-i"), 2)
+                self.assertEqual(concat_cmd[1:6], ["-f", "concat", "-safe", "0", "-i"])
+                self.assertEqual(concat_cmd[7:9], ["-i", wav_cmd[-1]])
+                self.assertIn(f"[1:a]{encoding._CONCAT_AUDIO_FORMAT}[aout]", concat_script)
+                self.assertNotIn("acrossfade", concat_script)
                 self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
     def test_concatenate_clips_applies_audio_fade_out_for_single_and_multi_song(self):

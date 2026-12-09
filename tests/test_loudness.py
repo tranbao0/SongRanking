@@ -2,9 +2,9 @@
 Per-clip loudness leveling in the final audio mix.
 
 Builds synthetic raw clips (a loud tone, a quiet tone, a quiet tone with
-full-scale bursts, and silence), assembles them with concatenate_clips
-through real ffmpeg, and checks each song's window of the finished file
-against the EBU R128 target and the true-peak ceiling.
+full-scale bursts, a hot chord with kicks, and silence), assembles them with
+concatenate_clips through real ffmpeg, and checks each song's window of the
+finished file against the EBU R128 target and the true-peak ceiling.
 """
 
 import os
@@ -76,6 +76,14 @@ class ConcatenateLevelsClipsTest(unittest.TestCase):
         # -14 LUFS would push the bursts about 7 dB over the ceiling.
         _tone_clip(cls.spiky, "0.05*sin(2*PI*440*t)+if(lt(mod(t\\,1)\\,0.001)\\,0.5*sin(2*PI*1000*t)\\,0)")
         _tone_clip(cls.silent, "0")
+        # About -13 LUFS with kicks near 0 dBTP: the limiter holds the mix at
+        # -1 dBTP, and a lossy encode can lift that peak past the ceiling.
+        cls.hot = os.path.join(cls.work, "hot.m4a")
+        _tone_clip(
+            cls.hot,
+            "0.12*(2*gt(sin(2*PI*220*t)\\,0)-1)+0.08*(2*gt(sin(2*PI*331*t)\\,0)-1)"
+            "+if(lt(mod(t\\,0.5)\\,0.08)\\,0.9*sin(2*PI*60*t)*exp(-mod(t\\,0.5)*30)\\,0)",
+        )
         cls.seg_frames = int(_CLIP_S * _FPS)
         cls.seg = os.path.join(cls.work, "seg.mp4")
         _video_piece(cls.seg, cls.seg_frames)
@@ -100,11 +108,14 @@ class ConcatenateLevelsClipsTest(unittest.TestCase):
             start = index * _CLIP_S
             # Skip the 5 ms crossfade at the join.
             integrated, peak = _r128(out, start + 0.1, start + _CLIP_S - 0.1)
-            self.assertAlmostEqual(integrated, loudness.TARGET_LUFS, delta=1.0, msg=f"{label}: {integrated} LUFS")
-            # The final AAC encode can lift a limited peak past the ceiling;
-            # the next test checks the limiter on the mix before encoding.
-            if label != "spiky":
-                self.assertLessEqual(peak, loudness.TRUE_PEAK_DBTP, f"{label}: {peak} dBTP")
+            self._assert_on_target(integrated, peak, label)
+
+    def test_encoded_file_holds_the_ceiling_when_aac_lifts_a_limited_peak(self):
+        out = self._assemble([self.quiet, self.hot, self.loud], "quiet_hot_loud.mp4")
+        _, file_peak = _r128(out)
+        self.assertLessEqual(file_peak, loudness.TRUE_PEAK_DBTP)
+        integrated, _ = _r128(out, _CLIP_S + 0.1, 2 * _CLIP_S - 0.1)
+        self.assertAlmostEqual(integrated, loudness.TARGET_LUFS, delta=0.3, msg=f"hot: {integrated} LUFS")
 
     def test_limiter_holds_the_true_peak_ceiling_in_the_mix(self):
         song = encoding.SongPiece(self.seg, self.spiky, 0.0, 0.0)
@@ -183,6 +194,13 @@ class SliceGraphLevelingTest(unittest.TestCase):
             measured.append(path)
             return loudness.Loudness(integrated=-8.0, true_peak=0.0)
 
+        scripts = self._concatenate(songs, fake_measure, frame_peaks=[None])
+
+        self.assertEqual(measured, ["raw0.mp4"])
+        self.assertEqual(scripts[0].count("volume=-6.00dB"), 1)
+
+    def _concatenate(self, songs, fake_measure, frame_peaks):
+        """Run concatenate_clips with ffmpeg mocked; returns each audio and final filter script."""
         scripts = []
 
         def run_ffmpeg(build_cmd, codec, args, label):
@@ -194,12 +212,41 @@ class SliceGraphLevelingTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir, \
              mock.patch.object(loudness, "measure", side_effect=fake_measure), \
+             mock.patch.object(loudness, "frame_true_peaks", side_effect=frame_peaks), \
              mock.patch.object(encoding, "_probe_frame_count", return_value=90), \
              mock.patch.object(encoding, "_run_ffmpeg", side_effect=run_ffmpeg):
             encoding.concatenate_clips(songs, output_path=f"{tmpdir}/final.mp4", cw=64, ch=36, fps=30)
+        return scripts
 
-        self.assertEqual(measured, ["raw0.mp4"])
-        self.assertEqual(scripts[0].count("volume=-6.00dB"), 1)
+    def test_encoded_overshoot_lowers_that_songs_ceiling_and_mixes_again(self):
+        # With 90-frame pieces, song 0 spans 0-6 s of the mix and the outro 3-9 s.
+        songs = self._songs(outro_level=False)
+
+        def fake_measure(path, decode_chain):
+            return loudness.Loudness(integrated=-8.0, true_peak=4.5)
+
+        scripts = self._concatenate(songs, fake_measure, frame_peaks=[
+            [(0.5, 0.6, -0.45), (7.0, 7.1, -0.3)],
+            [(0.5, 0.6, -2.5)],
+        ])
+
+        first_mix, second_mix, final = scripts
+        self.assertNotIn("alimiter", first_mix)
+        # Mixed peak -1.5 - 0.55 overshoot - 0.25 margin = -2.3 dBTP.
+        self.assertEqual(second_mix.count("alimiter"), 1)
+        self.assertIn(f"volume=-6.00dB,aresample=192000,alimiter=limit={10 ** (-2.3 / 20):.6f}:", second_mix)
+        self.assertEqual(second_mix.split(";\n")[1], first_mix.split(";\n")[1])
+        self.assertNotIn("alimiter", final)
+
+    def test_mix_stops_after_the_pass_limit(self):
+        songs = [encoding.SongPiece("seg0.mp4", "raw0.mp4", 0.0, 0.0)]
+
+        def fake_measure(path, decode_chain):
+            return loudness.Loudness(integrated=-8.0, true_peak=0.0)
+
+        always_over = [[(0.5, 0.6, 0.0)]] * encoding._TRUE_PEAK_PASSES
+        scripts = self._concatenate(songs, fake_measure, frame_peaks=always_over)
+        self.assertEqual(len(scripts), encoding._TRUE_PEAK_PASSES + 1)
 
 
 if __name__ == "__main__":
