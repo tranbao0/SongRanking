@@ -782,6 +782,33 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(required_entry["representative"]["video_id"], "mv_zero")
         self.assertEqual(required_entry["cumulative"], 900)
 
+    def test_pinned_lyric_video_represents_a_song_without_an_mv(self):
+        pub = self._published(1)
+        pinned = {"channel_source": "manual_video", "published_at": pub}
+        lyric = {"video_id": "ly", "title": "Golden Official Lyric Video", **pinned}
+        art_track = {"video_id": "au", "title": "Golden (Official Audio)", **pinned}
+        label_lyric = {"video_id": "lb", "title": "Golden Lyric Video", "channel_source": "manual", "published_at": pub}
+        stage = {"video_id": "st", "title": "Golden (Live Stage)", "channel_source": "manual", "published_at": pub}
+        practice = {"video_id": "dp", "title": "Golden Dance Practice", "published_at": pub}
+        mv = {"video_id": "mv", "title": "Golden (Official MV)", "channel_source": "manual", "published_at": pub}
+
+        def ordered(members, views):
+            return [m["video_id"] for m in charts._ordered_representatives(
+                members, {vid: {"latest": n, "baseline": None} for vid, n in views.items()}, None,
+            )]
+
+        self.assertEqual(ordered([stage, practice, lyric], {"st": 68, "dp": 3, "ly": 1880}), ["ly", "st", "dp"])
+        self.assertEqual(ordered([stage, lyric], {"st": 100, "ly": 50}), ["st", "ly"])
+        self.assertEqual(ordered([stage, label_lyric], {"st": 1, "lb": 60}), ["st", "lb"])
+        self.assertEqual(ordered([mv, lyric], {"mv": 10, "ly": 5000}), ["mv", "ly"])
+        self.assertEqual(ordered([practice, art_track], {"dp": 3, "au": 5000}), ["dp", "au"])
+        self.assertEqual(
+            charts._build_group_entry(
+                [practice, lyric], {"dp": {"latest": 3, "baseline": None}, "ly": {"latest": 900, "baseline": None}},
+            )["representative"]["video_id"],
+            "ly",
+        )
+
     def test_verify_live_defaults_false_and_skips_youtube_batch_fetch(self):
         add_video(self.conn, "v1", "UC_a", title="Song 1 (Official MV)", song_id=1)
         self._snapshot("v1", 0, 500)
@@ -1242,6 +1269,14 @@ class ComputeChartTest(unittest.TestCase):
                 song = dict(songs[0], artist=cached, title="Golden", title_cleaned="true")
                 normalize_chart_artists([song], only_cleaned=True)
                 self.assertEqual(song["artist"], expected)
+
+        # A dominant pinned lyric video takes the slot from the stage clip and keeps the studio audio.
+        self.conn.execute("UPDATE view_snapshots SET views = 9000 WHERE video_id = 'golden_lyric'")
+        self.conn.commit()
+        with self._define(metric="cumulative", limit=10):
+            results = charts.compute_chart("t")
+        self.assertEqual([(r["id"], r.get("audio_url")) for r in results],
+                         [("golden_lyric", "https://www.youtube.com/watch?v=golden_audio")])
 
         unrelated = {"title": "Queencard", "artist": "(G)I-DLE", "title_cleaned": "true"}
         normalize_chart_artists([unrelated], only_cleaned=True)
