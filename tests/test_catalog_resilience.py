@@ -14,7 +14,9 @@ fail identically and stopping is correct.
 No test reaches the network.
 """
 
+import io
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from .context import make_db, add_channel, add_video, fake_gemini_assign_singles
@@ -275,6 +277,117 @@ class PrefetchChannelStatusesTest(unittest.TestCase):
         self.assertEqual(len(calls), 2, "a non-quota failure must not stop later chunks")
         self.assertNotIn("UC_0", result, "the failed chunk's channels are simply absent, not (None, None)")
         self.assertEqual(result["UC_50"], ("PL_50", 1))
+
+
+def _innertube_page(video_ids, next_token=None):
+    """One InnerTube playlist page shaped like the real browse response."""
+    items = [
+        {
+            "lockupViewModel": {
+                "contentId": vid,
+                "contentImage": {"thumbnailViewModel": {"overlays": []}},
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": f"Song {vid}"}}},
+            }
+        }
+        for vid in video_ids
+    ]
+    if next_token:
+        items.append({
+            "continuationItemRenderer": {
+                "continuationEndpoint": {"continuationCommand": {"token": next_token}},
+            }
+        })
+    return {"contents": {"items": items}}
+
+
+class _InnerTubeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        if self._payload == "malformed":
+            raise catalog.requests.exceptions.JSONDecodeError("Expecting value", "{", 1)
+        return self._payload
+
+
+class _InnerTubeSession:
+    """Serves page 1, then replays `continuation_pages` in order for page 2."""
+
+    def __init__(self, continuation_pages):
+        self._continuation_pages = list(continuation_pages)
+        self.continuation_posts = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        if "continuation" not in json:
+            return _InnerTubeResponse(_innertube_page(["v1", "v2"], "tok_2"))
+        self.continuation_posts += 1
+        page = self._continuation_pages[min(self.continuation_posts, len(self._continuation_pages)) - 1]
+        return _InnerTubeResponse(page)
+
+
+class InnerTubePageRetryTest(unittest.TestCase):
+    """One bad InnerTube page retries the same request instead of ending the channel's sync."""
+
+    def _walk(self, continuation_pages, **kwargs):
+        session = _InnerTubeSession(continuation_pages)
+        with mock.patch.object(catalog.requests, "Session", return_value=session):
+            try:
+                return session, catalog._list_uploads_innertube("UC_big", set(), **kwargs)
+            except catalog._InnerTubeListingError as err:
+                return session, err
+
+    def test_a_malformed_page_is_retried_and_the_walk_finishes(self):
+        session, uploads = self._walk(["malformed", _innertube_page(["v3"])])
+        self.assertEqual([u["video_id"] for u in uploads], ["v1", "v2", "v3"])
+        self.assertEqual(session.continuation_posts, 2)
+
+    def test_an_unrecognized_page_is_retried_and_the_walk_finishes(self):
+        session, uploads = self._walk([{}, _innertube_page(["v3"])])
+        self.assertEqual([u["video_id"] for u in uploads], ["v1", "v2", "v3"])
+        self.assertEqual(session.continuation_posts, 2)
+
+    def test_a_page_that_stays_malformed_stops_after_the_cap(self):
+        session, err = self._walk(["malformed"])
+        self.assertIsInstance(err, catalog._InnerTubeListingError)
+        self.assertEqual(session.continuation_posts, catalog._INNERTUBE_PAGE_ATTEMPTS)
+
+    def test_a_page_that_stays_unrecognized_stops_after_the_cap(self):
+        session, err = self._walk([{}])
+        self.assertIsInstance(err, catalog._InnerTubeListingError)
+        self.assertIn("unrecognized continuation response on page 2", str(err))
+        self.assertEqual(session.continuation_posts, catalog._INNERTUBE_PAGE_ATTEMPTS)
+
+
+class InnerTubeListingCapTest(unittest.TestCase):
+    """The playlist listing serves only the newest 20,000 uploads, so a full walk of a larger channel says so."""
+
+    def _walk_output(self, upload_count, known=()):
+        session = _InnerTubeSession([_innertube_page(["v3"])])
+        buf = io.StringIO()
+        with mock.patch.object(catalog.requests, "Session", return_value=session), redirect_stdout(buf):
+            catalog._list_uploads_innertube("UC_big", set(known), upload_count=upload_count)
+        return buf.getvalue()
+
+    def test_a_full_walk_of_a_channel_past_the_cap_reports_the_shortfall(self):
+        self.assertIn(
+            "listed 3 of 39,676 uploads (playlist listing stops at the newest 20,000)",
+            self._walk_output(39_676),
+        )
+
+    def test_a_channel_under_the_cap_reports_nothing(self):
+        self.assertNotIn("listed", self._walk_output(15_000))
+
+    def test_a_walk_that_stops_at_a_known_upload_reports_nothing(self):
+        self.assertNotIn("listed", self._walk_output(39_676, known={"v2"}))
 
 
 if __name__ == "__main__":
