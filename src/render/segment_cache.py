@@ -86,7 +86,7 @@ def _font_files(style) -> list[str]:
     """Every existing font file the renderer can load for this style."""
     candidates = {s for s in _style_strings(style or {}) if s.lower().endswith(_FONT_SUFFIXES)}
     candidates.update(overlay._FALLBACK_FONTS)
-    candidates.update(path for path, _ in overlay._LATIN_FALLBACK_FONTS)
+    candidates.update(path for path, _ in overlay._GLYPH_FALLBACK_FONTS)
     candidates.update(str(p) for p in config.FONTS_DIR.glob("*") if p.suffix.lower() in _FONT_SUFFIXES)
     return sorted(p for p in candidates if os.path.isfile(p))
 
