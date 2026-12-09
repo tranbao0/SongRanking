@@ -66,3 +66,10 @@ def normalize_text(text: str) -> str:
         parts.append(_fold_char(ch, prev_codepoint))
         prev_codepoint = ord(ch)
     return unicodedata.normalize("NFC", "".join(parts))
+
+
+def format_act_display_name(name: str | None) -> str:
+    """Format an act or artist name in ALL CAPS for chart display."""
+    if not name:
+        return ""
+    return normalize_text(name).strip().upper()

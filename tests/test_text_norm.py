@@ -3,6 +3,7 @@ import unittest
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
+from shared import text_norm
 from shared.text_norm import normalize_text
 
 
@@ -75,6 +76,25 @@ class NormalizeTextTest(unittest.TestCase):
         for sample in samples:
             once = normalize_text(sample)
             self.assertEqual(normalize_text(once), once)
+
+    def test_format_act_display_name_uppercases_and_normalizes_for_display(self):
+        cases = (
+            ("aespa", "AESPA"),
+            ("Itzy", "ITZY"),
+            ("Le Sserafim", "LE SSERAFIM"),
+            ("Stray Kids", "STRAY KIDS"),
+            ("Tomorrow X Together", "TOMORROW X TOGETHER"),
+            ("Iz*One", "IZ*ONE"),
+            ("fromis_9", "FROMIS_9"),
+            ("  𝑯𝒚𝒐𝒍𝒚𝒏\u200b  ", "HYOLYN"),
+            ("ROSE\u0301", "ROSÉ"),
+            ("페퍼톤스", "페퍼톤스"),
+            ("", ""),
+            (None, ""),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(text_norm.format_act_display_name(raw), expected)
 
 
 if __name__ == "__main__":

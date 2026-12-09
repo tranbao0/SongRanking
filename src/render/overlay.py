@@ -17,7 +17,7 @@ if __name__ == "__main__" and not __package__:
 
 from shared import config, mv_filter
 from shared.dates import today_kst
-from shared.text_norm import normalize_text
+from shared.text_norm import format_act_display_name, normalize_text
 
 
 def load_style(path=config.STYLE_FILE):
@@ -1710,8 +1710,8 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     title_font, display_title = _fit_line_text(
         tmp_draw, fb, title, max_w, nom_title_size, int(t_cfg.get("min_fontsize", 28)),
     )
-    artist_norm = normalize_text(artist).strip()
-    artist_raw = f"by {artist_norm.upper()}" if artist_norm else ""
+    artist_display = format_act_display_name(artist)
+    artist_raw = f"by {artist_display}" if artist_display else ""
     artist_font, display_artist = _fit_line_text(
         tmp_draw, fb, artist_raw, max_w, nom_artist_size, int(t_cfg.get("artist_min_fontsize", 22)),
     )
@@ -1818,7 +1818,7 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
     together first, truncating `title` with an ellipsis only at the floor size.
     """
     norm_title = normalize_text(title).strip()
-    norm_artist = normalize_text(artist).strip().upper()
+    norm_artist = format_act_display_name(artist)
     norm_sep = normalize_text(sep) if norm_artist else ""
 
     def _run_extent(t_str, t_font, a_font):
@@ -2261,7 +2261,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
     if act is not None:
-        row1_primary = normalize_text(act.get("name") or "")
+        row1_primary = format_act_display_name(act.get("name"))
         row1_sep = t.get("featured_prefix", "  FEATURING ")
         raw_featured = normalize_text(act.get("featured_title") or "")
         if raw_featured:
@@ -2291,7 +2291,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
                 row1_primary = (trimmed_name + "…") if trimmed_name else "…"
     else:
         row1_sep = t["separator"]
-        row1_secondary = normalize_text(artist).upper()
+        row1_secondary = format_act_display_name(artist)
         fixed_w = _text_w(tmp_draw, artist_font, row1_sep) + _text_w(tmp_draw, artist_font, row1_secondary)
 
         normalized_title = normalize_text(title)
