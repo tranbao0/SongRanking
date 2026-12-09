@@ -1614,6 +1614,11 @@ _CONCAT_AUDIO_BATCH_SIZE = 32
 _CONCAT_AUDIO_FORMAT = (
     f"aformat=sample_fmts=fltp:sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo"
 )
+_FINAL_AUDIO_ARGS = ["-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "384k"]
+# Mix passes that lower a song's limiter ceiling when the final AAC encode
+# lifts its true peak over the target.
+_TRUE_PEAK_PASSES = 4
+_TRUE_PEAK_RETRY_MARGIN_DB = 0.25
 
 
 def _write_video_concat_list(list_path, video_pieces):
@@ -1672,16 +1677,42 @@ def _audio_slice_chain(songs, plan, i):
     )
 
 
-def _measure_audio_levels(songs, plan):
-    """Leveling filters for each song's slice; pieces with `level_audio` off get none."""
-    def level(i):
+def _measure_audio_loudness(songs, plan):
+    """Loudness of each song's slice; pieces with `level_audio` off measure as None."""
+    def measure(i):
         if not songs[i].level_audio:
-            return []
-        measured = loudness.measure(songs[i].raw_clip, _audio_slice_chain(songs, plan, i))
-        return loudness.leveling_filters(measured, _AUDIO_SAMPLE_RATE)
+            return None
+        return loudness.measure(songs[i].raw_clip, _audio_slice_chain(songs, plan, i))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(songs))) as pool:
-        return list(pool.map(level, range(len(songs))))
+        return list(pool.map(measure, range(len(songs))))
+
+
+def _mix_slice_spans(plan):
+    """(start, end) seconds of each song's slice in the mixed audio."""
+    seg_samples, head_overlap, tail_overlap, join_samples = plan
+    spans = []
+    start = 0
+    for i, seg in enumerate(seg_samples):
+        end = start + head_overlap[i] + seg + tail_overlap[i]
+        spans.append((start / _AUDIO_SAMPLE_RATE, end / _AUDIO_SAMPLE_RATE))
+        start = end - (join_samples[i] if i < len(join_samples) else 0)
+    return spans
+
+
+def _encoded_peaks_over_ceiling(measured, plan, mix_path, encoded_path):
+    """Leveled songs whose slice peaks over the ceiling after the final AAC encode, with that peak."""
+    frames = loudness.frame_true_peaks(
+        mix_path, ["-af", _CONCAT_AUDIO_FORMAT, *_FINAL_AUDIO_ARGS], encoded_path,
+    ) or []
+    over = {}
+    for i, (start, end) in enumerate(_mix_slice_spans(plan)):
+        if measured[i] is None:
+            continue
+        peak = max((p for f_start, f_end, p in frames if f_start < end and f_end > start), default=None)
+        if peak is not None and peak > loudness.TRUE_PEAK_DBTP:
+            over[i] = peak
+    return over
 
 
 def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_duration,
@@ -1713,38 +1744,27 @@ def _build_audio_slice_filters(songs, plan, lo, hi, input_offset, fade_in_durati
     return parts
 
 
-def _build_concat_filter_graph(songs, seg_frames, trans_frames, cw, ch, fps,
-                               fade_in_duration=0.0, fade_out_duration=0.0, levels=None):
+def _build_concat_filter_graph(songs, cw, ch, fps):
     video_pieces = []
     for i, song in enumerate(songs):
         video_pieces.append(song.video_path)
         if i < len(songs) - 1 and song.transition_after:
             video_pieces.append(song.transition_after)
 
+    # Audio is premixed to a single WAV so -f concat stays single-audio-input,
+    # avoids ffmpeg 8 filtergraph scheduler deadlocks, and the mix can be
+    # checked after encoding before the video encode runs.
     parts = [
         f"[0:v]scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-        f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},setsar=1[vout]"
+        f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},setsar=1[vout]",
+        f"[1:a]{_CONCAT_AUDIO_FORMAT}[aout]",
     ]
-    if len(songs) > 1:
-        # Multi-song audio is premerged to a single WAV so -f concat stays
-        # single-audio-input and avoids ffmpeg 8 filtergraph scheduler deadlocks.
-        parts.append(f"[1:a]{_CONCAT_AUDIO_FORMAT}[aout]")
-    else:
-        plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
-        parts.extend(_build_audio_slice_filters(
-            songs, plan, 0, len(songs), 1, fade_in_duration,
-            fade_out_duration=fade_out_duration, levels=levels,
-        ))
     return video_pieces, ";\n".join(parts)
 
 
-def _write_concat_filter_script(path, songs, seg_frames, trans_frames, cw, ch, fps,
-                                fade_in_duration=0.0, fade_out_duration=0.0, levels=None):
+def _write_concat_filter_script(path, songs, cw, ch, fps):
     """Write the assembly filter graph to `path` and return the ordered video pieces."""
-    video_pieces, graph = _build_concat_filter_graph(
-        songs, seg_frames, trans_frames, cw, ch, fps,
-        fade_in_duration=fade_in_duration, fade_out_duration=fade_out_duration, levels=levels,
-    )
+    video_pieces, graph = _build_concat_filter_graph(songs, cw, ch, fps)
     with open(path, "w", encoding="utf-8") as f:
         f.write(graph)
     return video_pieces
@@ -1809,7 +1829,7 @@ def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_
         "-map", "[vout]", "-map", "[aout]",
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
-        "-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "128k",
+        *_FINAL_AUDIO_ARGS,
         "-y", output_path,
     ]
 
@@ -1819,7 +1839,10 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
                       _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
     """
     Assemble video pieces and crossfade frame-aligned audio slices from the
-    raw clips, each slice leveled to the loudness target first.
+    raw clips, each slice leveled to the loudness target first. When the AAC
+    encode of the mix lifts a song's true peak over the ceiling, that song's
+    limiter ceiling drops below its mixed peak by the overshoot plus a margin
+    and the audio is mixed again, up to _TRUE_PEAK_PASSES mixes.
     """
     seg_frames = []
     trans_frames = []
@@ -1836,24 +1859,37 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
         else:
             trans_frames.append(0)
 
-    levels = _measure_audio_levels(songs, _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps))
+    plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
+    measured = _measure_audio_loudness(songs, plan)
+    ceilings = [loudness.TRUE_PEAK_DBTP] * len(songs)
     filter_script = f"{output_path}.filter.txt"
     vconcat_list = f"{output_path}.vconcat.txt"
-    temp_files = [filter_script, vconcat_list]
+    encoded_probe = f"{output_path}.peak.m4a"
+    temp_files = [filter_script, vconcat_list, encoded_probe]
     try:
-        video_pieces = _write_concat_filter_script(
-            filter_script, songs, seg_frames, trans_frames, cw, ch, fps,
-            fade_in_duration=fade_in_duration, fade_out_duration=fade_out_duration, levels=levels,
-        )
+        video_pieces = _write_concat_filter_script(filter_script, songs, cw, ch, fps)
         _write_video_concat_list(vconcat_list, video_pieces)
-        if len(songs) > 1:
+        for mix_pass in range(1, _TRUE_PEAK_PASSES + 1):
+            levels = [
+                loudness.leveling_filters(m, _AUDIO_SAMPLE_RATE, ceiling)
+                for m, ceiling in zip(measured, ceilings)
+            ]
             audio_input = _reduce_audio_batches_to_wav(
                 songs, seg_frames, trans_frames, fps, output_path,
                 fade_in_duration, _audio_batch_size, temp_files,
                 fade_out_duration=fade_out_duration, levels=levels,
             )
-        else:
-            audio_input = songs[0].raw_clip
+            over = _encoded_peaks_over_ceiling(measured, plan, audio_input, encoded_probe)
+            if not over:
+                break
+            peaks = ", ".join(f"song {i + 1} {peak:.2f} dBTP" for i, peak in over.items())
+            if mix_pass == _TRUE_PEAK_PASSES:
+                _log(f"  WARNING: true peak over {loudness.TRUE_PEAK_DBTP} dBTP after AAC: {peaks}")
+                break
+            _log(f"  AAC lifts true peak over {loudness.TRUE_PEAK_DBTP} dBTP ({peaks}); mixing again")
+            for i, peak in over.items():
+                mix_peak = loudness.leveled_true_peak(measured[i], ceilings[i])
+                ceilings[i] = mix_peak - (peak - loudness.TRUE_PEAK_DBTP) - _TRUE_PEAK_RETRY_MARGIN_DB
         _log(f"  Concatenating {len(video_pieces)} segment(s) -> {output_path}...")
         _run_ffmpeg(
             _build_concat_filter_cmd, codec,
