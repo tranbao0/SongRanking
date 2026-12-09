@@ -554,6 +554,54 @@ class ComputeChartTest(unittest.TestCase):
             [("Itzy", 2019, 2, 8000), ("Dreamcatcher", None, 1, 4000)],
         )
 
+    def _add_parent_and_unit_songs(self):
+        for cid, name in (("UC_nct", "NCT"), ("UC_wayv", "WayV"), ("UC_bts", "BTS")):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+            self.conn.execute("UPDATE channels SET act_type = 'boy_group' WHERE channel_id = ?", (cid,))
+        for sid, cid, vid, title, views in (
+            (301, "UC_nct", "v_nct", "NCT 'Resonance' MV", 3000),
+            (302, "UC_wayv", "v_kick", "WayV 'Kick Back' MV", 7000),
+            (303, "UC_wayv", "v_love", "WayV 'Love Talk' MV", 6000),
+            (304, "UC_bts", "v_bts", "BTS 'Dynamite' MV", 4000),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, vid, cid, title=title, published_at=self._published(10), song_id=sid)
+            self._snapshot(vid, 0, views)
+        self.conn.commit()
+        self.enterContext(mock.patch.object(
+            discovery, "act_debut_year_overrides", return_value={"NCT": 2016, "WayV": 2019, "BTS": 2013},
+        ))
+        self.enterContext(mock.patch.object(discovery, "act_parent_overrides", return_value={"WayV": "NCT"}))
+
+    def test_act_chart_folds_a_sub_unit_into_its_parent_group(self):
+        self._add_parent_and_unit_songs()
+
+        with self._define(act_category="boy_group", entity="act", generation="3rd_gen"):
+            results = charts.compute_chart("t")
+        with self._define(act_category="boy_group", entity="act", generation="4th_gen"):
+            fourth_gen = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["act"], r["debut_year"], r["releases"], r["views"], r["id"]) for r in results],
+            [("NCT", 2016, 3, 16000, "v_kick"), ("BTS", 2013, 1, 4000, "v_bts")],
+        )
+        self.assertEqual(fourth_gen, [])
+
+    def test_song_and_max_per_act_charts_keep_a_sub_unit_separate(self):
+        self._add_parent_and_unit_songs()
+
+        with self._define(act_category="boy_group", generation="4th_gen"):
+            fourth_gen_songs = charts.compute_chart("t")
+        with self._define(act_category="boy_group", max_per_act=1):
+            capped = charts.compute_chart("t")
+
+        self.assertEqual([r["id"] for r in fourth_gen_songs], ["v_kick", "v_love"])
+        self.assertEqual([r["id"] for r in capped], ["v_kick", "v_bts", "v_nct"])
+
     def test_required_video_kinds_picks_admitted_representative_and_sums_all_views(self):
         self.conn.execute(
             "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "

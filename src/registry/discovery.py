@@ -316,6 +316,25 @@ def act_debut_year_overrides(genre: str) -> dict[str, int]:
     return result
 
 
+def act_parent_overrides(genre: str) -> dict[str, str]:
+    """Load curated sub-unit to parent group names from `<genre>_act_types.yaml`."""
+    path = CHANNELS_DIR / f"{genre}_act_types.yaml"
+    raw = _load_yaml_dict(path).get("parent_act")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping for 'parent_act' in {path}")
+    result = {str(unit).strip(): str(parent or "").strip() for unit, parent in raw.items() if str(unit).strip()}
+    units = {unit.casefold() for unit in result}
+    for unit, parent in result.items():
+        if not parent or parent.casefold() in units:
+            raise ValueError(
+                f"Invalid parent {parent!r} for {unit!r} in 'parent_act' ({path}); "
+                "expected a group name that is not itself a sub-unit"
+            )
+    return result
+
+
 def act_classifier_aliases(genre: str) -> list[tuple[str, str | None, tuple[str, ...], bool, str | None]]:
     """Load classifier-only spelling and member-act aliases from `<genre>_act_types.yaml`."""
     path = CHANNELS_DIR / f"{genre}_act_types.yaml"

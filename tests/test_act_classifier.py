@@ -1632,5 +1632,68 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
         self.assertEqual(missing_lead.categories, frozenset())
 
 
+class ParentActTest(unittest.TestCase):
+    def _classifier(self, parent_acts):
+        channels = [("UC_nct", "NCT"), ("UC_wayv", "WayV"), ("UC_127", "NCT 127"), ("UC_bts", "BTS")]
+        return act_classifier.ActClassifier(
+            channels=[
+                {"channel_id": cid, "display_name": name, "act_type": "boy_group", "is_shared": 0, "source": "wikidata"}
+                for cid, name in channels
+            ],
+            act_overrides={},
+            channel_overrides={},
+            aliases=[],
+            debut_year_overrides={"NCT": 2016, "WayV": 2019, "BTS": 2013},
+            parent_acts=parent_acts,
+        )
+
+    def test_sub_unit_folds_into_its_parent_only_when_chart_acts_asks(self):
+        classifier = self._classifier({"WAYV": "nct", "NCT 127": "NCT"})
+        wayv = classifier.classify_song(canonical_title="WayV 'Kick Back' MV", channel_id="UC_wayv")
+        bts = classifier.classify_song(canonical_title="BTS 'Dynamite' MV", channel_id="UC_bts")
+        nct = act_classifier.CreditedAct("NCT", "boy_group", tracked=True, debut_year=2016)
+
+        self.assertEqual(
+            act_classifier.chart_acts(wayv, generation="4th_gen"),
+            [act_classifier.CreditedAct("WayV", "boy_group", tracked=True, debut_year=2019, parent=nct)],
+        )
+        self.assertEqual(act_classifier.chart_acts(wayv, generation="4th_gen", fold_units=True), [])
+        self.assertEqual(act_classifier.chart_acts(wayv, generation="3rd_gen", fold_units=True), [nct])
+        self.assertEqual(
+            act_classifier.chart_acts(bts, fold_units=True),
+            [act_classifier.CreditedAct("BTS", "boy_group", tracked=True, debut_year=2013)],
+        )
+
+        units_and_parent = act_classifier.SongClassification(
+            (wayv.acts[0], act_classifier.CreditedAct("NCT 127", "boy_group", parent=nct), nct),
+            frozenset({"boy_group", "male"}),
+            "title",
+        )
+        self.assertEqual(act_classifier.chart_acts(units_and_parent, fold_units=True), [nct])
+
+    def test_parent_that_is_not_a_known_act_fails_loudly(self):
+        classifier = self._classifier({"NCT 127": "NCT U"})
+        with self.assertRaisesRegex(ValueError, "NCT U"):
+            classifier.classify_song(canonical_title="NCT 127 'Fact Check' MV", channel_id="UC_127")
+        self.assertEqual(
+            self._classifier({"EXO-SC": "Exo"}).classify_song(
+                canonical_title="BTS 'Dynamite' MV", channel_id="UC_bts",
+            ).acts[0].parent,
+            None,
+        )
+
+    def test_parent_act_loader_reads_the_yaml_mapping(self):
+        tmpdir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(discovery, "CHANNELS_DIR", tmpdir))
+        path = tmpdir / "kpop_act_types.yaml"
+
+        path.write_text('parent_act:\n  "WayV": "NCT"\n  "NCT 127": "NCT"\n', encoding="utf-8")
+        self.assertEqual(discovery.act_parent_overrides("kpop"), {"WayV": "NCT", "NCT 127": "NCT"})
+
+        path.write_text('parent_act:\n  "WayV-TEN&YANGYANG": "WayV"\n  "WayV": "NCT"\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "WayV"):
+            discovery.act_parent_overrides("kpop")
+
+
 if __name__ == "__main__":
     unittest.main()
