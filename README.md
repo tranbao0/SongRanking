@@ -212,21 +212,25 @@ To add a new genre:
 
 ## Git-synced registry database
 
-The registry (`channels`, `videos`, `songs`, `view_snapshots`, and `rejected_videos`) is stored as deterministic SQL text in a private Git repository (`REGISTRY_DATA_REPO_URL`).
+The registry (`channels`, `videos`, `songs`, `view_snapshots`, and `rejected_videos`) is stored as deterministic SQL text in a Git repository (`REGISTRY_DATA_REPO_URL`).
 `channels`, `songs`, and `videos` are written in sorted key order, while `view_snapshots` and `rejected_videos` are stored in append-only monthly chunk files.
 One writer machine pushes updates and any other machine pulls a read-only copy.
+
+The K-pop registry is public at [DB-SongRanking-K-pop](https://github.com/tranbao0/DB-SongRanking-K-pop) under the [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) license.
+To pull a read-only copy of the K-pop dataset:
+
+1. Set `REGISTRY_DATA_REPO_URL=https://github.com/tranbao0/DB-SongRanking-K-pop.git` in `.env`.
+2. Run `python run.py pull`.
 
 All commands operate on a local SQLite working copy (`data/.registry_working.db`).
 `pull` and `sync` save a timestamped pre-pull backup (`data/registry.<timestamp>.pre-pull.db`, retaining the 3 most recent backups) before rebuilding `data/.registry_working.db` from the data repository.
 Push local edits with `python run.py push` before running `pull` or `sync`.
 
-To set up a new registry data repository:
+To set up your own data repository:
 
-1. Create an empty private Git repository.
+1. Create an empty Git repository.
 2. Add `REGISTRY_DATA_REPO_URL=<your-repo-url>` to `.env`.
 3. Run `python run.py sync` or `python run.py push` to populate it.
-
-For self-service read-only access to a shared registry, see [tools/demo-access](tools/demo-access).
 
 ## YouTube upload and thumbnails
 
@@ -324,6 +328,7 @@ Running tests makes zero network requests, spends zero API quota, and leaves `da
 
 ## License and policies
 
-- [MIT License](LICENSE)
+- [MIT License](LICENSE) (code)
+- [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (public K-pop dataset in [DB-SongRanking-K-pop](https://github.com/tranbao0/DB-SongRanking-K-pop))
 - [Privacy Policy](PRIVACY.md)
 - [Terms of Service](TERMS.md)
