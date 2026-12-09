@@ -316,6 +316,16 @@ class CuratedYamlValidationTest(unittest.TestCase):
         self.assertIn("UCKOY4n0sv1pAPs5E4LxtSXQ", by_id)
         self.assertEqual(by_id["UCKOY4n0sv1pAPs5E4LxtSXQ"]["display_name"], "ALLDAY PROJECT")
 
+    def test_kpop_manual_yaml_tracks_mamamoo_as_a_girl_group_artist_channel(self):
+        # Wikidata tags MAMAMOO with pop, jazz and R&B but not K-pop, so the
+        # genre query never returns its channel.
+        manual = discovery._manual_channels("kpop")
+        entry = {e["channel_id"]: e for e in manual}["UCuhAUMLzJxlP1W7mEk0_6lA"]
+        self.assertEqual(entry["display_name"], "MAMAMOO")
+        self.assertFalse(entry["is_shared"])
+        acts = {name.lower(): act_type for name, act_type in discovery.act_type_overrides("kpop")["acts"].items()}
+        self.assertEqual(acts["mamamoo"], "girl_group")
+
 
 class SyncActTypesTest(unittest.TestCase):
     def setUp(self):
