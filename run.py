@@ -15,7 +15,8 @@ Usage:
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
   python run.py sync-act-types            # backfill channel act types from overrides and Wikidata
   python run.py sync-act-types --genre kpop --force  # re-fetch Wikidata act types for one genre
-  python run.py audit-acts                # audit song act-type classification coverage (read-only)
+  python run.py audit-acts                # audit song act-type and group debut-year coverage (read-only)
+  python run.py audit-acts --wikidata     # same, with Wikidata debut-year proposals and disagreements
 
   python run.py chart --name kpop_alltime # render a named chart from data/charts.yaml
   python run.py chart --name kpop_songs_of_year --year 2025  # render a release-year chart for another year
@@ -211,6 +212,11 @@ def main():
         type=int,
         default=20,
         help="Max unresolved shared-channel songs to list per genre (default: 20).",
+    )
+    audit_acts.add_argument(
+        "--wikidata",
+        action="store_true",
+        help="Propose Wikidata debut years for undated groups and list debut_years entries that disagree.",
     )
 
     chart = commands.add_parser("chart")
@@ -555,6 +561,7 @@ def main():
         import sqlite3
         from contextlib import closing
         from registry import act_classifier, db
+        from registry.providers import wikidata
 
         db_path = db.LOCAL_WORKING_DB_PATH
         if not db_path.exists():
@@ -566,6 +573,7 @@ def main():
                 conn,
                 genres=args.genre,
                 sample_limit=args.sample,
+                wikidata_years=wikidata.fetch_start_years if args.wikidata else None,
             )
         print(act_classifier.format_audit_report(results))
         if any(stats.get("status") != "ok" for stats in results.values()):

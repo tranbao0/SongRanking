@@ -18,6 +18,7 @@ from .context import add_channel, make_db
 
 import run
 from registry import act_classifier, db, discovery
+from registry.providers import wikidata
 
 
 def _add_song(
@@ -900,6 +901,9 @@ class AuditActsAndCliTest(unittest.TestCase):
         self.enterContext(mock.patch.object(db, "LOCAL_WORKING_DB_PATH", db_path))
         self.enterContext(mock.patch.object(run.config, "load_env"))
         self.enterContext(mock.patch.object(run.config, "configure_console"))
+        self.enterContext(mock.patch.object(
+            discovery, "act_debut_year_overrides", return_value={"Twice": 2015, "Xdinary Heroes": 2021},
+        ))
 
         with closing(db.get_connection()) as conn:
             add_channel(conn, "UC_twice", "kpop", "Twice", "wikidata")
@@ -949,6 +953,113 @@ class AuditActsAndCliTest(unittest.TestCase):
         self.assertIn("girl_group", output)
         self.assertIn("unresolved", output.lower())
         self.assertEqual(db_path.read_bytes(), before_bytes)
+
+    def _debut_audit_db(self) -> Path:
+        tmpdir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        db_path = tmpdir / ".registry_working.db"
+        self.enterContext(mock.patch.object(db, "LOCAL_WORKING_DB_PATH", db_path))
+        self.enterContext(mock.patch.object(run.config, "load_env"))
+        self.enterContext(mock.patch.object(run.config, "configure_console"))
+        self.enterContext(mock.patch.object(
+            discovery, "act_debut_year_overrides",
+            return_value={"Aurora Girls": 2016, "Echo Crew": 2020, "Faded Group": 2014},
+        ))
+        self.enterContext(mock.patch.object(
+            discovery, "act_classifier_aliases", return_value=[("Echo Crew", None, ("Echo Crews",))],
+        ))
+        channels = [
+            ("UC_a", "Aurora Girls", "wikidata", "Q101", "girl_group", [400]),
+            ("UC_a2", "Aurora Girls+", "wikidata", "Q106", "girl_group", []),
+            ("UC_b", "Beacon Boys", "wikidata", "Q102", "boy_group", [300, 200]),
+            ("UC_c", "Comet Girls", "manual", None, "girl_group", [900]),
+            ("UC_d", "Dawn", "wikidata", "Q104", "female_solo", [5000]),
+            ("UC_e", "Echo Crews", "wikidata", "Q105", "boy_group", [100]),
+        ]
+        with closing(db.get_connection()) as conn:
+            for cid, name, source, qid, act_type, views in channels:
+                add_channel(conn, cid, "kpop", name, source)
+                conn.execute(
+                    "UPDATE channels SET source_ref = ?, act_type = ? WHERE channel_id = ?", (qid, act_type, cid),
+                )
+                for i, count in enumerate(views):
+                    song_id = _add_song(conn, cid, f"{name} 'Song {i}' MV")
+                    conn.execute(
+                        "INSERT INTO view_snapshots (video_id, snapshot_date, views) VALUES (?, '2026-12-01', ?)",
+                        (f"vid_{song_id}", count),
+                    )
+            conn.commit()
+        return db_path
+
+    @staticmethod
+    def _time_claim(year: int, *, rank: str = "normal", precision: int = 11) -> dict:
+        return {
+            "rank": rank,
+            "mainsnak": {"datavalue": {"value": {"time": f"+{year}-03-01T00:00:00Z", "precision": precision}}},
+        }
+
+    def test_audit_lists_undated_group_acts_by_views_and_wikidata_disagreements(self):
+        db_path = self._debut_audit_db()
+        entities = {
+            "Q101": {"claims": {"P571": [self._time_claim(2015)]}},
+            "Q102": {"claims": {"P571": [self._time_claim(2019)]}},
+            "Q105": {"claims": {"P571": [self._time_claim(2020)]}},
+        }
+        fetch = self.enterContext(mock.patch.object(wikidata, "_fetch_entities_chunked", return_value=entities))
+
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as ro_conn:
+            ro_conn.row_factory = sqlite3.Row
+            offline = act_classifier.audit_acts(ro_conn, genres=["kpop"])["kpop"]
+            fetch.assert_not_called()
+            kpop = act_classifier.audit_acts(
+                ro_conn, genres=["kpop"], wikidata_years=wikidata.fetch_start_years,
+            )["kpop"]
+
+        self.assertEqual(offline["status"], "undated_group_acts")
+        self.assertEqual([a["name"] for a in offline["undated_group_acts"]], ["Comet Girls", "Beacon Boys"])
+        self.assertEqual(offline["debut_year_conflicts"], [])
+        self.assertEqual(sorted(fetch.call_args.args[0]), ["Q101", "Q102", "Q105"])
+        comet, beacon = kpop["undated_group_acts"]
+        self.assertEqual(
+            beacon,
+            {"name": "Beacon Boys", "act_type": "boy_group", "songs": 2, "views": 500,
+             "qid": "Q102", "wikidata_year": 2019},
+        )
+        self.assertEqual((comet["views"], comet["qid"], comet["wikidata_year"]), (900, None, None))
+        self.assertEqual(
+            kpop["debut_year_conflicts"],
+            [{"name": "Aurora Girls", "year": 2016, "qid": "Q101", "wikidata_year": 2015}],
+        )
+        report_text = act_classifier.format_audit_report({"kpop": kpop})
+        self.assertIn("girl_group", report_text)
+        self.assertLess(report_text.index("Comet Girls"), report_text.index("Beacon Boys"))
+        self.assertIn("Aurora Girls: debut_years 2016, Wikidata 2015 (Q101)", report_text)
+
+        with mock.patch("sys.argv", ["run.py", "audit-acts", "--genre", "kpop", "--wikidata"]), \
+             redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as cm:
+                run.main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("Beacon Boys", out.getvalue())
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_fetch_start_years_reads_dated_non_deprecated_claims(self):
+        entities = {
+            "Q1": {"claims": {"P571": [self._time_claim(2010, rank="deprecated"), self._time_claim(2012)]}},
+            "Q2": {"claims": {"P571": [{"rank": "normal", "mainsnak": {"snaktype": "novalue"}},
+                                       self._time_claim(2010, precision=8)]}},
+            "Q3": {"missing": ""},
+            "Q4": {"claims": {"P2031": [self._time_claim(2019)]}},
+            "Q5": {"claims": {"P571": [self._time_claim(2016)], "P2031": [self._time_claim(2014)]}},
+        }
+        with mock.patch.object(wikidata, "_fetch_entities_chunked", return_value=entities) as fetch:
+            self.assertEqual(
+                wikidata.fetch_start_years(["Q1", "Q2", "Q3", "Q4", "Q5", "Q1", "bad"]),
+                {"Q1": 2012, "Q4": 2019, "Q5": 2016},
+            )
+        fetch.assert_called_once_with(["Q1", "Q2", "Q3", "Q4", "Q5"])
+        with mock.patch.object(wikidata, "_fetch_entities_chunked") as fetch:
+            self.assertEqual(wikidata.fetch_start_years([]), {})
+        fetch.assert_not_called()
 
     def test_audit_acts_works_read_only_on_legacy_db_without_act_type_column(self):
         tmpdir = Path(self.enterContext(tempfile.TemporaryDirectory()))

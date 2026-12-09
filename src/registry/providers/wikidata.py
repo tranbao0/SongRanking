@@ -70,6 +70,8 @@ _GENRE_ANCHORS = {
 
 _QID_RE = re.compile(r"Q\d+$")
 _EXACT_QID_RE = re.compile(r"^Q\d+$")
+_TIME_YEAR_RE = re.compile(r"^\+(\d{4})-")
+_START_YEAR_PROPS = ("P571", "P2031")
 
 _HUMAN_QID = "Q5"
 _FEMALE_P21 = frozenset({"Q6581072", "Q1052281"})
@@ -316,3 +318,36 @@ def fetch_act_types(qids: Iterable[str]) -> dict[str, str]:
                 classified[qid] = act_type
 
     return classified
+
+
+def _claim_years(entity: dict, prop: str) -> list[int]:
+    """Extract years from non-deprecated time claims dated to at least year precision."""
+    years: list[int] = []
+    for statement in entity.get("claims", {}).get(prop, []):
+        if statement.get("rank") == "deprecated":
+            continue
+        value = statement.get("mainsnak", {}).get("datavalue", {}).get("value")
+        if not isinstance(value, dict) or not isinstance(value.get("time"), str) or value.get("precision", 0) < 9:
+            continue
+        match = _TIME_YEAR_RE.match(value["time"])
+        if match:
+            years.append(int(match.group(1)))
+    return years
+
+
+def fetch_start_years(qids: Iterable[str]) -> dict[str, int]:
+    """Return the earliest inception (P571), else work period start (P2031), year for each QID."""
+    clean_qids = list(dict.fromkeys(
+        q.strip() for q in qids if isinstance(q, str) and _EXACT_QID_RE.match(q.strip())
+    ))
+    if not clean_qids:
+        return {}
+    entities = _fetch_entities_chunked(clean_qids)
+    years: dict[str, int] = {}
+    for qid in clean_qids:
+        ent = entities.get(qid) or {}
+        for prop in _START_YEAR_PROPS:
+            if found := _claim_years(ent, prop):
+                years[qid] = min(found)
+                break
+    return years
