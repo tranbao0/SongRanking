@@ -441,5 +441,100 @@ class GitSyncTest(unittest.TestCase):
                 db.push_from_local()
 
 
+class AppendChunkSplitTest(unittest.TestCase):
+    """
+    Each month of an append table is split into part files under a byte cap,
+    so no file in the data repo grows past the host's file size limit.
+    """
+
+    LIMIT = 700
+
+    def setUp(self):
+        self.conn = make_db()
+        add_channel(self.conn, "UC_a", "kpop", "Channel A", "manual")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.table_dir = Path(self._tmp.name) / "rejected_videos"
+        for i in range(12):
+            self._add_rejected(f"r{i:02d}", "2026-08" if i < 10 else "2026-11")
+        self.conn.commit()
+
+    def _add_rejected(self, video_id, month):
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) VALUES (?, ?, ?, ?, ?)",
+            (video_id, "UC_a", f"아일릿 축하공연 〈♬ 체포하겠어〉 {video_id}", f"{month}-05T10:00:00", "title"),
+        )
+
+    def _sync(self, limit=LIMIT):
+        with mock.patch.object(db, "_APPEND_CHUNK_MAX_BYTES", limit):
+            db._sync_append_table(self.conn, "rejected_videos", self.table_dir)
+
+    def _files(self):
+        return {p.name: p.read_bytes() for p in sorted(self.table_dir.glob("*.sql"))}
+
+    def _assert_round_trip(self, limit=LIMIT):
+        loaded = sqlite3.connect(":memory:")
+        db._apply_schema(loaded)
+        for chunk in self.table_dir.glob("*.sql"):
+            self.assertLessEqual(chunk.stat().st_size, limit, chunk.name)
+            db._load_dump_file(loaded, chunk)
+        query = "SELECT * FROM rejected_videos ORDER BY video_id"
+        self.assertEqual(loaded.execute(query).fetchall(), [tuple(r) for r in self.conn.execute(query)])
+        loaded.close()
+
+    def test_a_month_past_the_cap_is_written_as_several_parts_that_load_back_whole(self):
+        self._sync()
+        names = list(self._files())
+        self.assertIn("2026-08.sql", names)
+        self.assertIn("2026-08_2.sql", names)
+        self.assertIn("2026-11.sql", names)
+        self._assert_round_trip()
+
+        with mock.patch.object(db, "_APPEND_CHUNK_MAX_BYTES", self.LIMIT):
+            db._regenerate_append_table(self.conn, "rejected_videos", self.table_dir)
+        self.assertEqual(list(self._files()), names)
+        self._assert_round_trip()
+
+    def test_appending_touches_only_the_last_part_and_rolls_over_when_full(self):
+        self._sync()
+        before = self._files()
+        self._sync()
+        self.assertEqual(self._files(), before)
+
+        for i in range(12, 16):
+            self._add_rejected(f"r{i:02d}", "2026-08")
+        self.conn.commit()
+        self._sync()
+        after = self._files()
+
+        last_part = max((n for n in before if n.startswith("2026-08")), key=lambda n: (len(n), n))
+        for name, content in before.items():
+            if name != last_part:
+                self.assertEqual(after[name], content, name)
+        self.assertTrue(after[last_part].startswith(before[last_part]))
+        self.assertGreater(len(after), len(before))
+        self._assert_round_trip()
+
+    def test_an_existing_file_past_the_cap_is_regenerated_into_parts(self):
+        self._sync(limit=10**9)
+        self.assertEqual(list(self._files()), ["2026-08.sql", "2026-11.sql"])
+
+        self._sync()
+        self.assertIn("2026-08_2.sql", self._files())
+        self._assert_round_trip()
+
+    def test_a_crlf_checkout_of_full_parts_is_appended_to_not_regenerated(self):
+        self._sync()
+        line_bytes = len((self.table_dir / "2026-08.sql").read_bytes().split(b"\n")[0]) + 1
+        limit = 3 * line_bytes + 1
+        with mock.patch.object(db, "_APPEND_CHUNK_MAX_BYTES", limit):
+            db._regenerate_append_table(self.conn, "rejected_videos", self.table_dir)
+        for chunk in self.table_dir.glob("*.sql"):
+            chunk.write_bytes(chunk.read_bytes().replace(b"\n", b"\r\n"))
+        before = self._files()
+        self._sync(limit=limit)
+        self.assertEqual(self._files(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

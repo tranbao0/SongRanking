@@ -83,6 +83,11 @@ _INNERTUBE_HEADERS = {
 }
 _INNERTUBE_TIMEOUT = 20
 _INNERTUBE_UPLOAD_THRESHOLD = 1000
+# A truncated JSON body or an unrecognized continuation page is usually a
+# one-off server hiccup, so the same request is sent again up to this many times.
+_INNERTUBE_PAGE_ATTEMPTS = 3
+# Uploads playlists list only a channel's newest 20,000 uploads.
+_PLAYLIST_LISTING_CAP = 20_000
 _INNERTUBE_PLAYLIST_CONTAINERS = (
     ("playlistVideoListRenderer", "contents"),
     ("appendContinuationItemsAction", "continuationItems"),
@@ -174,6 +179,7 @@ def _list_new_uploads(
     published_after: str | None = None,
     stop_on_known: bool = True,
     innertube_channel_id: str | None = None,
+    upload_count: int | None = None,
 ) -> list[dict]:
     """
     List uploads not already in `known_video_ids`. When `innertube_channel_id`
@@ -183,7 +189,8 @@ def _list_new_uploads(
     published_after = _validate_published_after(published_after)
     if innertube_channel_id:
         return _list_uploads_innertube(
-            innertube_channel_id, known_video_ids, stop_on_known=stop_on_known,
+            innertube_channel_id, known_video_ids,
+            stop_on_known=stop_on_known, upload_count=upload_count,
         )
 
     videos, page_token, page_num = [], None, 0
@@ -310,11 +317,14 @@ def _list_uploads_innertube(
     known_video_ids: set[str],
     *,
     stop_on_known: bool = True,
+    upload_count: int | None = None,
 ) -> list[dict]:
     """
     Page a channel's long-form uploads playlist (VLUULF, fallback VLUU) via
     YouTube InnerTube at zero YouTube Data API quota cost. Raises
     _InnerTubeListingError on any failed, unrecognised, or interrupted walk.
+    `upload_count` is the channel's total upload count, used to report a
+    walk that reached the end of the listing without reaching every upload.
     """
     if not channel_id.startswith("UC") or len(channel_id) < 3:
         raise _InnerTubeListingError("unsupported channel ID")
@@ -322,20 +332,24 @@ def _list_uploads_innertube(
     browse_ids = (f"VLUULF{suffix}", f"VLUU{suffix}")
 
     def _post(session, payload: dict) -> dict:
-        try:
-            response = session.post(
-                _INNERTUBE_BROWSE_URL,
-                json=payload,
-                headers=_INNERTUBE_HEADERS,
-                timeout=_INNERTUBE_TIMEOUT,
-            )
-            response.raise_for_status()
-            data = response.json()
-        except (requests.RequestException, ValueError, TypeError) as err:
-            raise _InnerTubeListingError(f"browse request failed: {err}") from err
-        if not isinstance(data, dict):
-            raise _InnerTubeListingError("browse response is not a JSON object")
-        return data
+        for attempt in range(1, _INNERTUBE_PAGE_ATTEMPTS + 1):
+            try:
+                response = session.post(
+                    _INNERTUBE_BROWSE_URL,
+                    json=payload,
+                    headers=_INNERTUBE_HEADERS,
+                    timeout=_INNERTUBE_TIMEOUT,
+                )
+                response.raise_for_status()
+                data = response.json()
+            except (requests.RequestException, ValueError, TypeError) as err:
+                # requests' JSONDecodeError is both a RequestException and a ValueError.
+                if isinstance(err, ValueError) and attempt < _INNERTUBE_PAGE_ATTEMPTS:
+                    continue
+                raise _InnerTubeListingError(f"browse request failed: {err}") from err
+            if not isinstance(data, dict):
+                raise _InnerTubeListingError("browse response is not a JSON object")
+            return data
 
     videos: list[dict] = []
     with requests.Session() as session:
@@ -351,8 +365,10 @@ def _list_uploads_innertube(
             raise _InnerTubeListingError("unrecognized playlist response")
 
         page_num = 1
+        listed = 0
         while True:
             stop = False
+            listed += len(page_items)
             for item in page_items:
                 vid = item["video_id"]
                 if vid in known_video_ids:
@@ -365,16 +381,26 @@ def _list_uploads_innertube(
             if page_num % _PAGE_LOG_INTERVAL == 0:
                 print(f"    ...InnerTube page {page_num} ({len(videos)} new video(s) so far)")
 
-            if stop or not next_token:
+            if stop:
+                break
+            if not next_token:
+                if upload_count is not None and upload_count > _PLAYLIST_LISTING_CAP:
+                    print(
+                        f"    listed {listed:,} of {upload_count:,} uploads "
+                        f"(playlist listing stops at the newest {_PLAYLIST_LISTING_CAP:,})"
+                    )
                 break
             if shutdown.requested():
                 raise _InnerTubeListingError("interrupted by shutdown")
 
-            data = _post(session, {"context": {"client": _INNERTUBE_CLIENT_CONTEXT}, "continuation": next_token})
             page_num += 1
-            page_items, next_token, page_recognized = _extract_innertube_playlist_page(data)
-            if not page_recognized:
-                raise _InnerTubeListingError(f"unrecognized continuation response on page {page_num}")
+            payload = {"context": {"client": _INNERTUBE_CLIENT_CONTEXT}, "continuation": next_token}
+            for attempt in range(1, _INNERTUBE_PAGE_ATTEMPTS + 1):
+                page_items, next_token, page_recognized = _extract_innertube_playlist_page(_post(session, payload))
+                if page_recognized:
+                    break
+                if attempt == _INNERTUBE_PAGE_ATTEMPTS:
+                    raise _InnerTubeListingError(f"unrecognized continuation response on page {page_num}")
 
     return videos
 
@@ -1240,6 +1266,7 @@ def _sync_channel(
                     youtube, playlist_id, known_ids,
                     stop_on_known=stop_on_known,
                     innertube_channel_id=channel_id,
+                    upload_count=video_count,
                 )
             except _InnerTubeListingError as err:
                 display_name = row["display_name"]

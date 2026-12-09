@@ -16,9 +16,10 @@ and `videos` stay small (low tens of thousands of rows) and are fully
 re-dumped on every push - simple, and cheap enough to redo every time.
 `rejected_videos` and `view_snapshots` are the two tables with real
 long-term growth (hundreds of thousands of rows and climbing by design),
-so those are append-only chunk files (one per calendar month, keyed off
-each row's own date column) - a routine push only touches the current
-month's file, never rewrites history, which keeps git's history growing
+so those are append-only chunk files (one or more per calendar month,
+keyed off each row's own date column and split under a byte cap) - a
+routine push only touches the current month's last file, never rewrites
+history, which keeps git's history growing
 proportional to new content rather than to total size. See
 _FULL_DUMP_TABLES/_APPEND_TABLES below.
 
@@ -169,7 +170,8 @@ _MIGRATIONS = [
 # "what actually changed" signal instead of a custom diff needing to.
 _FULL_DUMP_TABLES = ("channels", "songs", "videos")
 
-# Large tables with mostly new rows. Push regenerates chunks after deletions.
+# Large tables with mostly new rows. Push regenerates chunks after deletions
+# or when a chunk file is past _APPEND_CHUNK_MAX_BYTES.
 _APPEND_TABLES = ("rejected_videos", "view_snapshots")
 
 # The date column each append table's chunk files are bucketed by (one
@@ -177,6 +179,10 @@ _APPEND_TABLES = ("rejected_videos", "view_snapshots")
 # push after a multi-day gap still files rows under the month they
 # actually belong to rather than lumping them into the push date's month.
 _APPEND_DATE_COLUMN = {"rejected_videos": "checked_at", "view_snapshots": "snapshot_date"}
+
+# Byte cap per chunk file, under the git host's 50 MB file limit. A month
+# past the cap continues in part files: 2026-08.sql, 2026-08_2.sql, ...
+_APPEND_CHUNK_MAX_BYTES = 40 * 1024 * 1024
 
 _TABLES = _FULL_DUMP_TABLES + _APPEND_TABLES
 
@@ -332,9 +338,9 @@ def pull_to_local() -> None:
     local working copy currently holds (see _backup_and_prune_local - a
     pull discards not-yet-pushed local work, so this is what makes that
     recoverable), then replay channels.sql/songs.sql/videos.sql followed
-    by every rejected_videos/*.sql and view_snapshots/*.sql chunk file (in
-    filename order, which is chronological - see _APPEND_DATE_COLUMN) into
-    a fresh schema.
+    by every rejected_videos/*.sql and view_snapshots/*.sql chunk file into
+    a fresh schema (load order does not matter: every row has its own
+    primary key).
 
     Always a full rebuild from the data repo. Called by `pull` and at the
     start of `sync` so a sync sees whatever was last pushed and skips
@@ -391,6 +397,54 @@ def _existing_append_pks(table: str, table_dir: Path) -> set[tuple]:
         scratch.close()
 
 
+def _chunk_path(table_dir: Path, month: str, part: int) -> Path:
+    return table_dir / (f"{month}.sql" if part == 1 else f"{month}_{part}.sql")
+
+
+def _chunk_size(path: Path) -> int:
+    """
+    `path`'s size as git stores it: a checkout with CRLF line endings is
+    measured without the CRs.
+    """
+    size = path.stat().st_size
+    if size > _APPEND_CHUNK_MAX_BYTES:
+        size -= path.read_bytes().count(b"\r\n")
+    return size
+
+
+def _append_chunk_lines(table_dir: Path, month: str, lines: list[str]) -> None:
+    """
+    Append `lines` to `month`'s last part file, starting a new part
+    whenever the next line would take the current one past
+    _APPEND_CHUNK_MAX_BYTES.
+    """
+    part = 1
+    while _chunk_path(table_dir, month, part + 1).exists():
+        part += 1
+    path = _chunk_path(table_dir, month, part)
+    size = _chunk_size(path) if path.exists() else 0
+    pending: list[str] = []
+    for line in lines:
+        line_bytes = len(line.encode("utf-8")) + 1
+        if size and size + line_bytes > _APPEND_CHUNK_MAX_BYTES:
+            if pending:
+                _append_text(path, pending)
+                pending = []
+            part += 1
+            path = _chunk_path(table_dir, month, part)
+            size = 0
+        pending.append(line)
+        size += line_bytes
+    if pending:
+        _append_text(path, pending)
+
+
+def _append_text(path: Path, lines: list[str]) -> None:
+    # newline="\n" keeps the bytes on disk equal to the bytes counted against the cap.
+    with path.open("a", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def _regenerate_append_table(conn: sqlite3.Connection, table: str, table_dir: Path) -> None:
     """
     Rebuild every chunk file for `table` from its current local state,
@@ -414,8 +468,7 @@ def _regenerate_append_table(conn: sqlite3.Connection, table: str, table_dir: Pa
     if by_month:
         table_dir.mkdir(parents=True, exist_ok=True)
     for month, rows in by_month.items():
-        lines = [_insert_line(table, columns, v) for v in rows]
-        (table_dir / f"{month}.sql").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _append_chunk_lines(table_dir, month, [_insert_line(table, columns, v) for v in rows])
 
 
 def _sync_append_table(conn: sqlite3.Connection, table: str, table_dir: Path) -> None:
@@ -423,11 +476,12 @@ def _sync_append_table(conn: sqlite3.Connection, table: str, table_dir: Path) ->
     Bring `table`'s chunk files up to date with the local working copy's
     current state: append whatever primary keys exist locally but aren't
     in the chunk files yet (see _existing_append_pks) to their date
-    column's chunk file, without touching existing content - unless a
+    column's last chunk file, without touching existing content - unless a
     primary key the chunk files already have is now missing locally, in
     which case that's a deletion the append-only path can't represent
-    (see _regenerate_append_table's docstring), so every chunk file is
-    rebuilt from scratch instead.
+    (see _regenerate_append_table's docstring), or a chunk file is past
+    _APPEND_CHUNK_MAX_BYTES, so every chunk file is rebuilt from scratch
+    instead.
 
     Diffing full primary-key sets against each other, rather than
     tracking a watermark, is deliberate: SQLite's implicit rowid is *not*
@@ -456,7 +510,10 @@ def _sync_append_table(conn: sqlite3.Connection, table: str, table_dir: Path) ->
         if pk not in existing:
             new_rows.append(values)
 
-    if existing - current_pks:
+    oversize = table_dir.is_dir() and any(
+        _chunk_size(chunk) > _APPEND_CHUNK_MAX_BYTES for chunk in table_dir.glob("*.sql")
+    )
+    if existing - current_pks or oversize:
         _regenerate_append_table(conn, table, table_dir)
         return
     if not new_rows:
@@ -468,9 +525,7 @@ def _sync_append_table(conn: sqlite3.Connection, table: str, table_dir: Path) ->
 
     table_dir.mkdir(parents=True, exist_ok=True)
     for month, month_rows in by_month.items():
-        lines = [_insert_line(table, columns, v) for v in month_rows]
-        with (table_dir / f"{month}.sql").open("a", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        _append_chunk_lines(table_dir, month, [_insert_line(table, columns, v) for v in month_rows])
 
 
 def push_from_local() -> None:
