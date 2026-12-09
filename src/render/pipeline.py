@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from render import encoding, song_section, studio_audio
+from render.sponsorblock import extract_video_id
 from render.heatmap import CLIP_DURATION
 from render.overlay import format_header_date, format_header_month_year, is_vertical_stack, load_style
 from render.encoding import (
@@ -24,6 +25,7 @@ from shared.cache_cleanup import is_render_intermediate_name
 from shared.title_cleaner import (
     format_bilingual_name,
     has_uncleaned_metadata,
+    needs_latin_name,
     normalize_chart_artists,
 )
 
@@ -265,6 +267,58 @@ def _save_pending_titles(csv_path, pending_titles, songs) -> None:
             print(f"WARNING - Could not save cleaned titles to {path}: {exc}")
 
 
+def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act_rows) -> list[dict]:
+    """
+    Give each song an already cleaned title and artist where one is known,
+    and return the songs that still need Gemini. Sources, first match wins:
+    this chart's CSV row, this chart's pending titles, then every saved chart
+    CSV by video id, so one video gets one title on every chart. Act chart
+    rows hold the act in `artist`, so only act charts reuse them.
+    """
+    cached_rows = {row["url"]: row for row in load_songs(csv_path)} if os.path.exists(csv_path) else {}
+    shared_titles: dict[str, list[dict]] = {}
+    for chart_csv in sorted(Path(config.CHARTS_DIR).glob("*.csv")):
+        for row in load_songs(chart_csv):
+            video_id = extract_video_id(row.get("url"))
+            if video_id and (include_act_rows or not row.get("act")):
+                shared_titles.setdefault(video_id, []).append(row)
+
+    pending_cleanup = []
+    for song in songs:
+        cached = cached_rows.get(song["url"])
+        if cached:
+            dirty_metadata = has_uncleaned_metadata(cached["title"], cached["artist"])
+            if not dirty_metadata:
+                cached_title = format_bilingual_name(cached["title"], is_title=True)
+                cached_artist = format_bilingual_name(cached["artist"], is_title=False)
+                missing_name = (
+                    needs_latin_name(cached_title)
+                    or needs_latin_name(cached_artist, is_title=False)
+                )
+                was_cleaned = cached["title_cleaned"] == "true"
+                if was_cleaned or missing_name:
+                    song["title"], song["artist"] = cached_title, cached_artist
+                if was_cleaned and not missing_name:
+                    song["title_cleaned"] = "true"
+                    continue
+        known = [pending_titles.get(song["url"]), *shared_titles.get(extract_video_id(song["url"]), ())]
+        for entry in known:
+            if not isinstance(entry, dict) or entry.get("title_cleaned") != "true":
+                continue
+            title, artist = entry.get("title"), entry.get("artist")
+            if (isinstance(title, str) and isinstance(artist, str)
+                    and not has_uncleaned_metadata(title, artist)):
+                title = format_bilingual_name(title, is_title=True)
+                artist = format_bilingual_name(artist, is_title=False)
+                if not needs_latin_name(title) and not needs_latin_name(artist, is_title=False):
+                    song["title"], song["artist"] = title, artist
+                    song["title_cleaned"] = "true"
+                    break
+        else:
+            pending_cleanup.append(song)
+    return pending_cleanup
+
+
 def _filter_songs_for_target_date(songs: list[dict], target_day) -> list[dict]:
     if target_day is None:
         return songs
@@ -383,10 +437,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     history = None
     if chart_name:
         from charts import chart_csv_path, compute_chart, load_definition, resolve_chart_target_date
-        from shared.title_cleaner import (
-            clean_titles as clean_titles_fn,
-            needs_latin_name,
-        )
+        from shared.title_cleaner import clean_titles as clean_titles_fn
         definition = load_definition(chart_name, release_year=release_year)
         csv_path = chart_csv_path(chart_name, definition)
         resolved_target_date = resolve_chart_target_date(
@@ -471,41 +522,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 history = load_history(csv_path, debut=debut)
                 songs   = songs_from_search(results, history)
 
-                cached_rows = {
-                    row["url"]: row for row in load_songs(csv_path)
-                } if os.path.exists(csv_path) else {}
                 pending_titles = _load_pending_titles(csv_path)
-
-                pending_cleanup = []
-                for song in songs:
-                    cached = cached_rows.get(song["url"])
-                    if cached:
-                        dirty_metadata = has_uncleaned_metadata(cached["title"], cached["artist"])
-                        if not dirty_metadata:
-                            cached_title = format_bilingual_name(cached["title"], is_title=True)
-                            cached_artist = format_bilingual_name(cached["artist"], is_title=False)
-                            missing_name = (
-                                needs_latin_name(cached_title)
-                                or needs_latin_name(cached_artist, is_title=False)
-                            )
-                            was_cleaned = cached["title_cleaned"] == "true"
-                            if was_cleaned or missing_name:
-                                song["title"], song["artist"] = cached_title, cached_artist
-                            if was_cleaned and not missing_name:
-                                song["title_cleaned"] = "true"
-                                continue
-                    pending = pending_titles.get(song["url"])
-                    if isinstance(pending, dict) and pending.get("title_cleaned") == "true":
-                        title, artist = pending.get("title"), pending.get("artist")
-                        if (isinstance(title, str) and isinstance(artist, str)
-                                and not has_uncleaned_metadata(title, artist)):
-                            title = format_bilingual_name(title, is_title=True)
-                            artist = format_bilingual_name(artist, is_title=False)
-                            if not needs_latin_name(title) and not needs_latin_name(artist, is_title=False):
-                                song["title"], song["artist"] = title, artist
-                                song["title_cleaned"] = "true"
-                                continue
-                    pending_cleanup.append(song)
+                pending_cleanup = _songs_needing_title_cleanup(
+                    songs, csv_path, pending_titles, include_act_rows=definition.get("entity") == "act",
+                )
 
                 if pending_cleanup:
                     print(f"Cleaning up titles via Gemini for {len(pending_cleanup)} song(s)...")
@@ -536,8 +556,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             return
         history = load_history(csv_path, debut=debut)
         songs   = songs_from_search(results, history)
-        print("Cleaning up titles via AI...")
-        songs = clean_titles_fn(songs)
+        pending_cleanup = _songs_needing_title_cleanup(songs, csv_path, {}, include_act_rows=False)
+        if pending_cleanup:
+            print(f"Cleaning up titles via AI for {len(pending_cleanup)} song(s)...")
+            clean_titles_fn(pending_cleanup)
 
         # Merge in any CSV songs that weren't returned by the search
         if os.path.exists(csv_path):
@@ -1449,7 +1471,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 print(f"WARNING - Thumbnail generation failed: {exc}\n")
 
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
-                       track_title_cleanup=bool(chart_name), debut=debut, thumbnail_hero=thumbnail_hero)
+                       track_title_cleanup=bool(chart_name or search), debut=debut, thumbnail_hero=thumbnail_hero)
         _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 

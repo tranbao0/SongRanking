@@ -57,11 +57,11 @@ class ChartTitleCleanupTest(unittest.TestCase):
             if f"title: [MV] {title} | artist: 1theK" in prompt
         ])
 
-    def run_chart(self, **kwargs):
+    def run_chart(self, name="test", **kwargs):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            pipeline.run_pipeline(chart_name="test", download_workers=1, encode_workers=1, **kwargs)
-        with self.csv_path.open(newline="", encoding="utf-8") as state:
+            pipeline.run_pipeline(chart_name=name, download_workers=1, encode_workers=1, **kwargs)
+        with (self.csv_path.parent / f"{name}.csv").open(newline="", encoding="utf-8") as state:
             rows = list(csv.DictReader(state))
         return [(row["title"], row["artist"], row.get("title_cleaned")) for row in rows], output.getvalue()
 
@@ -90,6 +90,45 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.gemini.assert_not_called()
         self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
         self.assertFalse((Path(pipeline.CLIPS_DIR) / "test" / ".pending_titles.json").exists())
+
+    def test_cleaned_titles_are_reused_by_video_id_across_charts(self):
+        names = ("Alpha", "Beta", "Gamma")
+        ids = ("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3")
+        self.compute.return_value = [
+            {**self.results[0], "url": f"https://www.youtube.com/watch?v={video_id}",
+             "title": f"[MV] {name}", "views": views}
+            for name, video_id, views in zip(names, ids, (300, 200, 100))
+        ]
+        with (self.csv_path.parent / "other.csv").open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "Alpha Song", "Alpha Artist", f"https://youtu.be/{ids[0]}", "1", "true"))
+        with (self.csv_path.parent / "acts.csv").open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned", "act"))
+            writer.writerow(("1", "Beta Song", "Beta Act", f"https://www.youtube.com/watch?v={ids[1]}",
+                             "1", "true", "Beta Act"))
+        self.gemini.side_effect = lambda prompt, **kwargs: json.dumps([
+            {"title": f"{name} Song", "artist": "Artist"}
+            for name in names
+            if f"title: [MV] {name} | artist: 1theK" in prompt
+        ])
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_called_once()
+        entries_text = self.gemini.call_args.args[0].split("\n\n", 1)[1]
+        self.assertNotIn("Alpha", entries_text)
+        self.assertIn("title: [MV] Beta | artist: 1theK", entries_text)
+        self.assertIn("title: [MV] Gamma | artist: 1theK", entries_text)
+        expected = [("Alpha Song", "Alpha Artist", "true"), ("Beta Song", "Artist", "true"),
+                    ("Gamma Song", "Artist", "true")]
+        self.assertEqual(rows, expected)
+
+        self.gemini.reset_mock()
+        rows, _ = self.run_chart(name="second")
+        self.gemini.assert_not_called()
+        self.assertEqual(rows, expected)
 
     def test_failed_chunk_is_saved_and_only_that_song_is_retried(self):
         def fail_second(prompt, **kwargs):
@@ -125,6 +164,42 @@ class ChartTitleCleanupTest(unittest.TestCase):
             self.gemini.assert_called_once()
             self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
         self.assert_raw_title_warning(output, 2)
+
+    def test_search_with_unavailable_gemini_retries_raw_titles_next_run(self):
+        data_file = self.csv_path.parent.parent / "songs.csv"
+        self.enterContext(mock.patch.object(pipeline, "DATA_FILE", str(data_file)))
+        results = [
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=IVEIVEIVE01",
+             "title": "IVE 아이브 'LOVE DIVE' MV", "uploader": "STARSHIP", "views": 200},
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=IUIUIUIUI02",
+             "title": "IU - Blueming", "uploader": "IU Official", "views": 100},
+        ]
+        search = mock.Mock(return_value=results)
+        unexpected_fetch = mock.Mock(side_effect=AssertionError("Unexpected metadata fetch"))
+        self.enterContext(mock.patch.object(pipeline, "_select_backend", return_value=(unexpected_fetch, search)))
+        self.gemini.side_effect = lambda prompt, **kwargs: json.dumps([
+            {"title": title, "artist": artist}
+            for raw, title, artist in (("LOVE DIVE", "LOVE DIVE", "IVE"), ("Blueming", "Blueming", "IU"))
+            if raw in prompt
+        ])
+
+        def run_search():
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(search="kpop", download_workers=1, encode_workers=1)
+            with data_file.open(newline="", encoding="utf-8") as state:
+                return [(row["title"], row["artist"], row.get("title_cleaned")) for row in csv.DictReader(state)]
+
+        self.available.return_value = False
+        rows = run_search()
+        self.gemini.assert_not_called()
+        with self.subTest(run="first"):
+            self.assertEqual(rows, [("IVE 아이브 'LOVE DIVE' MV", "STARSHIP", "false"),
+                                    ("IU - Blueming", "IU Official", "false")])
+        self.available.return_value = True
+        rows = run_search()
+        with self.subTest(run="retry"):
+            self.gemini.assert_called_once()
+            self.assertEqual(rows, [("LOVE DIVE", "IVE", "true"), ("Blueming", "IU", "true")])
 
     def test_legacy_chart_rows_are_reused_and_migrate_even_if_off_chart(self):
         with self.csv_path.open("w", newline="", encoding="utf-8") as state:
