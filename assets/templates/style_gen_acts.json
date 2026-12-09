@@ -1,0 +1,154 @@
+{
+  "font_bold":    "C:/Windows/Fonts/malgunbd.ttf",
+
+  "canvas": {
+    "width":  2560,
+    "height": 1440,
+    "fps":    30
+  },
+
+  "transition": {
+    "video_type":            "fade",
+    "overlay_duration":      1.35,
+    "overlay_exit_duration": 0.85,
+    "duration":              0.6
+  },
+
+  "bar": {
+    "solid_height":    248,
+    "unranked_solid_height": 196,
+    "fade_height":     24,
+    "bottom_margin":   116,
+    "color":           [8, 9, 18],
+    "opacity":         0.94,
+    "opacity_right":   0.30,
+    "margin_left":     108,
+    "margin_right":    112,
+    "padding_top":     26,
+    "padding_bottom":  26,
+    "spine_width":     7,
+    "spine_alpha":     245,
+    "rank_panel_color": [14, 16, 30],
+    "rank_panel_alpha": 56,
+    "rail_top_alpha":   58,
+    "rail_bottom_alpha": 38
+  },
+
+  "rank": {
+    "fontsize":      74,
+    "color":         [255, 199, 46],
+    "shadow_color":  [0, 0, 0],
+    "shadow_alpha":  195,
+    "shadow_offset": [0, 3]
+  },
+
+  "rank_change": {
+    "chip_gap":   28,
+    "fontsize":   35,
+    "color_up":   [110, 231, 183],
+    "color_down": [248, 113, 113],
+    "color_same": [220, 223, 235]
+  },
+
+  "divider": {
+    "gap":        34,
+    "width":      2,
+    "color":      [255, 255, 255],
+    "alpha":      78,
+    "tick_alpha": 135
+  },
+
+  "title": {
+    "fontsize":          58,
+    "color":             [255, 255, 255],
+    "max_width_reserve": 330,
+    "separator":         "  by  ",
+    "separator_color":   [220, 223, 235],
+    "artist_fontsize":   36,
+    "artist_color":      [220, 223, 235],
+    "featured_prefix":   "  FEATURING "
+  },
+
+  "row_gap": -2,
+
+  "stats": {
+    "group_gap":   26,
+    "value_gap":   10,
+    "fontsize":    34,
+    "label_color": [220, 223, 235],
+    "items": [
+      {"key": "debut",  "label": "DEBUT:",            "value_color": [220, 223, 235]},
+      {"key": "songs",  "label": "SONGS:",            "value_color": [220, 223, 235]},
+      {"key": "peak",   "label": "PEAK:",             "value_color": [0, 229, 255]},
+      {"key": "months", "label": "MONTHS ON CHARTS:", "value_color": [105, 255, 113]},
+      {"key": "views",  "label": "VIEWS:",            "value_color": [255, 215, 0]}
+    ],
+    "delta_color_up":   [110, 231, 183],
+    "delta_color_down": [248, 113, 113]
+  },
+
+  "view_sources": {
+    "bar_width":       400,
+    "min_bar_width":   180,
+    "bar_height":      10,
+    "bar_gap":         2,
+    "min_slice_width": 4,
+    "legend_gap":      30,
+    "item_gap":        26,
+    "swatch_size":     9,
+    "swatch_gap":      8,
+    "label_gap":       6,
+    "label_fontsize":  26,
+    "value_fontsize":  28,
+    "min_fontsize":    18,
+    "badge_clearance": 36,
+    "colors": {
+      "MV":    [0, 229, 255],
+      "DANCE": [110, 231, 183],
+      "PERF":  [255, 199, 46],
+      "LIVE":  [248, 113, 113],
+      "LYRIC": [167, 139, 250],
+      "AUDIO": [196, 204, 222]
+    }
+  },
+
+  "badge": {
+    "diameter":            254,
+    "margin_right":        112,
+    "center_y_offset":     0,
+    "ring_color":          [255, 255, 255],
+    "ring_alpha":          245,
+    "fontsize":            33,
+    "min_fontsize":        20,
+    "kicker_fontsize":     19,
+    "kicker_min_fontsize": 15,
+    "line_gap":            7,
+    "text_color":          [255, 255, 255]
+  },
+
+  "badge_types": {
+    "new_entry":        {"line1": "NEW",     "line2": "ENTRY",    "color": [111, 66, 233]},
+    "re_entry":          {"line1": "RE",      "line2": "ENTRY",    "color": [183, 43, 148]},
+    "highest_increase":  {"line1": "HIGHEST", "line2": "INCREASE", "color": [238, 117, 16]},
+    "highest_jump":      {"line1": "HIGHEST", "line2": "JUMP",     "color": [8, 168, 111]}
+  },
+
+  "bookends": {
+    "enabled":                   true,
+    "intro_duration":            6.0,
+    "min_pre_roll":              4.5,
+    "beat_snap_window":          0.45,
+    "video_fade_in":             0.50,
+    "audio_fade_in":             0.85,
+    "intro_slab_alpha_left":     0.78,
+    "intro_slab_alpha_right":    0.52,
+    "outro_duration":            15.0,
+    "outro_transition_duration": 1.0,
+    "outro_video_fade_out":      1.0,
+    "outro_audio_fade_out":      1.6,
+    "outro_audio_cache_path":    "assets/clips/audio/rose_gone_inst.m4a",
+    "outro_audio_url":           "https://www.youtube.com/watch?v=Ri8WF0yGjp8",
+    "outro_audio_start":         0.0,
+    "channel_name":              "K-POP SONGS RANKINGS"
+  }
+}
