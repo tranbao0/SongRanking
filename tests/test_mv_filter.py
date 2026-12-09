@@ -365,6 +365,9 @@ class BlockedTitleTest(unittest.TestCase):
             "1위 팀엔 🍎패드⁉ 좌충우돌 골차의 MV 대항전🎞 | 골든차일드 | CH.GOL-CHA4! Ep.4",
             "'Yukiakari' 뮤직비디오 촬영장 인터뷰 | &TEAM",
             "TEEN TOP ON AIR - 사각지대 뮤직비디오 BEHIND STORY",
+            'Lovelyz "Candy Jelly Love" (Behind the MV)',
+            "[Behind] 'Young Blood' MV | DRIPPIN(드리핀)",
+            "아이유(IU) : [BEHIND] ‘어젯밤 이야기(Eojetbam Iyagi : Last night story)’ M/V Filming",
         )
         for title in about_mv:
             with self.subTest(title=title):
@@ -953,6 +956,104 @@ class SingleSongEventStageTest(unittest.TestCase):
                     kind = mv_filter.video_kind(title, attach_only=attach_only)
                     self.assertEqual(kind, "dance_practice")
                     self.assertEqual(mv_filter.view_source_bucket(title, kind), "DANCE")
+
+
+class AnchoredBroadcastStageTest(unittest.TestCase):
+    def test_single_song_stage_shapes_are_admitted_on_attach_only_channels(self):
+        titles = (
+            "RESCENE(리센느) – Deja Vu l Show Champion l EP.563 l 250716",
+            "[COMEBACK] 라이즈(RIIZE) - Boom Boom Bass l Show Champion l EP.523 l 240626",
+            "[HOT DEBUT] 율(YUL) – 아니라고 말해요 l Show Champion l EP.562 l 250709",
+            "[최초 공개] fromis_9 - DM (프로미스나인 - 디엠) | Show Champion | EP.421",
+            "OMEGA X - WHAT'S GOIN' ON (오메가엑스 - 왓츠 고잉 온) | Show Champion | EP.411",
+            "빌리 - 댕! (호커스 포커스) l #쇼챔피언┃EP.497",
+            "KINGDOM, Black Crown(킹덤,Black Crown) [THE SHOW 211026]",
+            "VERIVERY, TRIGGER (베리베리, TRIGGER) [THE SHOW 210831] UHD",
+            "Give Me Love – cosmosy [THE SHOW] 261110 방송",
+            "Diamond Hour – ALPHA DRIVE ONE [THE SHOW] Broadcast on 09/01/26",
+            "[COMEBACK] Hearts2Hearts(하츠투하츠) - FOCUS l Show Champion l EP.575 l 251029",
+            "Hearts2Hearts (하츠투하츠), FOCUS [THE SHOW 251028]",
+            "ILLIT (아일릿) 축하공연 〈♬ 체포하겠어〉 [제47회 청룡영화상 시상식] | KBS 261125 방송",
+            "김원준(Kim Won-jun) 축하공연 〈♬ Show〉 [제47회 청룡영화상 시상식] | KBS 261125 방송",
+            "김민하 (Kim Min Ha) 축하공연 〈♬ That’s Life〉 [제5회 청룡시리즈어워즈] | KBS 260731 방송",
+            "미각보이즈(MIGAKBOYS) with 황석호(이상이) 축하공연 〈♬ My Flavor〉 [제5회 청룡시리즈어워즈] | KBS 260731 방송",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_valid_mv(title, 220, channel_name="Broadcaster", attach_only=True))
+                self.assertEqual(mv_filter.video_kind(title, attach_only=True), "stage")
+                self.assertTrue(mv_filter.is_attach_only_stage(title, attach_only=True))
+
+    def test_unknown_leading_tags_and_segments_stay_blocked(self):
+        titles = (
+            "[덕질캡처용♥CLEAN] KEYVITUP (키빗업) - NAGARI l Show Champion l EP.621 l 261202",
+            "[For Fan Captures♥CLEAN] AMPERS&ONE - King’s Way | Show Champion | EP.621 | 12/02/26",
+            "[STAGE:ON] SAY MY NAME (세이마이네임) - 꾸꾸꾸+8llowme l Show Champion l EP.618 l 261111",
+            "[SPECIAL STAGE] 이펙스(EPEX) - 예쁘다 (원곡 : SEVENTEEN) l Show Champion l EP.500 l 231115",
+            "[쇼챔 1위] 5월 2주 챔피언송 <LE SSERAFIM - UNFORGIVEN> 앵콜 Full ver. l Show Champion l EP.475",
+            "[STAGE CHAMPION] SHOW CHAMPION 560회 BEST CLIP TOP3✨ l Show Champion l EP.561 l 250702",
+            "[JJaeLiView] AEN [THE SHOW] 09/01/26 Broadcast",
+            "(OLD VER.) EVERGLOW, PLAYER [THE SHOW 200324]",
+            "(CLEAN.VER) IZ*ONE, FIESTA [THE SHOW 200225]",
+            "fromis_9, LOVE RUMPUMPUM [THE SHOW, Fancam, 190716] 60P",
+            "김윤아 (Kim Yun A) 축하공연 〈♬ Going Home + 타인의 고통 + 장밋빛 인생〉 [제47회 청룡영화상 시상식] | KBS 261125 방송",
+            "최예나 (YENA) 축하공연 〈♬ 네모네모(NEMONEMO) + 캐치캐치(Catch Catch)〉 [제5회 청룡시리즈어워즈] | KBS 260731 방송",
+            "Tiger JK with Mimi of Oh My Girl + Lee Eun-ji Special Performance 〈♬ Angel + Good Life + Monster〉",
+            "[청룡직캠] 아일릿(ILLIT) 이로하(IROHA) 직캠 - 체포하겠어 (You’re Under Arrest) [제47회 청룡영화상 시상식] | KBS 방송",
+            "[청룡풀캠] 아일릿(ILLIT) - 체포하겠어 (You’re Under Arrest) [제47회 청룡영화상 시상식] | KBS 방송",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertTrue(mv_filter.is_blocked_title(title, channel_name="Broadcaster", attach_only=True))
+
+    def test_cam_and_segment_formats_are_explicit_blocks(self):
+        titles = (
+            "[쇼챔 원픽캠 4K] RESCENE LIV (리센느 리브) - Pretty Girl | Show Champion | EP.603 | 260715",
+            "[Show Champion One Pick Cam 4K] HAN YISEO - Subway | Show Champion | EP.621 | 12/02/26",
+            "[FAN PICK CAM 4K] THE SHOW CHOICE - A2O SOUL 'ZAI' [THE SHOW] 11/17/26 Broadcast",
+            "[Show Champion 4K] KO1KEYZ KOSUKE - KO1KEYZ (Korean ver.) | Show Champion | EP.614 | 261014",
+            "[엔딩원샷] EVNNE(이븐) - UGLY l Show Champion l EP.504 l 240207",
+            "[Show Champion Vocal Cam] 87dance - Beautiful Complex | Show Champion | EP.614 | 10/14/26",
+            "[MC Corner] A friendly comeback interview! ‘&TEAM’ is here!✋🏻 l Show Champion l EP.595 l 260429",
+            "8TURN, TIC TAC 해민 포커스, 하이! 컨택 [THE SHOW 230221]",
+            "TOMORROW X TOGETHER, THE SHOW CHOICE! [THE SHOW 200526]",
+            "Apink, LUV (에이핑크, LUV) [더쇼 팬PD 170724]",
+            "EPEX, Breathe in Love (이펙스, Breathe in Love) [THE SHOW 가을소풍 in 금산 241015]",
+            "WJSN, The Show; On the Way Out! (191203)",
+            "[MC TALK] MC Jjaerippo ❤ xikers MINJAE & FLARE U RIEWOO ❤ [THE SHOW] Broadcast on 11/17/26",
+            "[리액션캠] 보이넥스트도어 - 오늘만 I LOVE YOU 축하공연 [제46회 청룡영화상 시상식] | KBS 방송",
+            "[리액션캠  4K] 원밀리언 'Natural (원곡: Imagine Dragons)' 축하공연 [제44회 청룡영화상 시상식] | KBS 231124 방송",
+            "[리허설 CAM 4k] BOYNEXTDOOR(보이넥스트도어) - 오늘만 I LOVE YOU [제46회 청룡영화상 시상식] | KBS 방송",
+            "ATEEZ, WONDERLAND SAN Focus [THE SHOW 191015]",
+            "OH HAYOUNG, Don't Make Me Laugh Focus cam [THE SHOW 190827]",
+            "TOMORROW X TOGETHER, Run Away BEOMGYU FocusT [THE SHOW 191029]",
+            "WEi, OVERDRIVE Kim Jun-seo Focus, High! Contact [THE SHOW 230704]",
+            "Show Champion MC Cuts: Keum Dong-hyun & Gaon - 5th Week of May 📁 | Show Champion | EP.519 | 05/29/24",
+            "ENHYPEN, Self PT Full ver. (엔하이픈, 셀피티 풀버젼) [THE SHOW 210525]",
+            "CIX, HAPPY STAN LIVE Full Version (씨아이엑스, 행덕라이브) [THE SHOW 201110]",
+            "CLC, Waiting LIVE Full Ver. [THE SHOW 190924]",
+            "PARK JIHOON, KK DANCE (박지훈, ㅋㅋ댄스) [THE SHOW 200602]",
+            "2주 연속 1위 ♥ IVE - ELEVEN 앵콜 Full ver. (6분할 앵콜은 처음이지? ^-^) | Show Champion | EP.420",
+            "♥I HAVE 챔피언송♥ IVE - ELEVEN 앵콜 Full ver. | Show Champion | EP.419",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertTrue(
+                    mv_filter.is_explicitly_blocked_title(title, channel_name="Broadcaster", attach_only=True)
+                )
+
+    def test_song_names_with_the_show_keep_their_result(self):
+        titles = (
+            ("DAY6(데이식스) \"Welcome to the Show\" M/V", "JYP Entertainment", False, "mv"),
+            ("Welcome to the Show - DAY6 [Music Bank] | KBS WORLD TV 240322", "KBS WORLD TV", True, "stage"),
+            ("HENRY LAU - 'ENJOY THE SHOW' (Live Performance)", "Henry Lau", False, "stage"),
+        )
+        for title, channel_name, attach_only, kind in titles:
+            with self.subTest(title=title):
+                self.assertFalse(
+                    mv_filter.is_blocked_title(title, channel_name=channel_name, attach_only=attach_only)
+                )
+                self.assertEqual(mv_filter.video_kind(title, attach_only=attach_only), kind)
 
 
 if __name__ == "__main__":

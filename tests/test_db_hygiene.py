@@ -6,7 +6,7 @@ from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from .context import add_channel, add_video
+from .context import add_channel, add_snapshot, add_video
 from registry import catalog, db, db_hygiene, discovery
 
 
@@ -177,8 +177,21 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertNotIn(bad_solo, remaining_songs)
         self.assertEqual(remaining_songs[mixed], "TUIDE 'SUN KISS' Official Music Video")
         self.assertIn(pinned_cover, remaining_songs)
-        rejected_ids = {r[0] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
-        self.assertEqual(rejected_ids, {f"{bad_solo}-0", f"{mixed}-0"})
+        rejected = dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos"))
+        self.assertEqual(rejected, {f"{bad_solo}-0": "title", f"{mixed}-0": "title"})
+
+    def test_legacy_moves_record_why_each_upload_left(self):
+        add_video(self.conn, "legacy-blocked", "alpha", "NiziU Jolly Jolly Teaser")
+        add_video(self.conn, "legacy-ungrouped", "alpha", "NiziU 'Jolly Jolly' M/V")
+        add_snapshot(self.conn, "legacy-ungrouped", "2026-01-01", 10)
+        grouped = self.add_song("alpha", ("alpha", "NiziU 'Take a picture' M/V"))
+        add_snapshot(self.conn, f"{grouped}-0", "2026-01-02", 10)
+
+        self.assertIn("  Move 2 legacy upload(s) to rejected videos.", self.clean())
+        self.assertEqual(
+            dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos")),
+            {"legacy-blocked": "title", "legacy-ungrouped": "grouping"},
+        )
 
     def test_excluded_channels_are_purged_during_cleanup(self):
         self.add_channel("UC_bad", "El Bogueto")
@@ -365,7 +378,7 @@ class CleanDbAnchorsTest(unittest.TestCase):
             )
             self.assertEqual(
                 legacy.execute("SELECT video_id, reason FROM rejected_videos").fetchall(),
-                [("legacy-blocked", None)],
+                [("legacy-blocked", "title")],
             )
             self.assertEqual(legacy.execute("SELECT video_id FROM videos").fetchall(), [])
             self.assertEqual(legacy.execute("SELECT song_id FROM songs").fetchall(), [])

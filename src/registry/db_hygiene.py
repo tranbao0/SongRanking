@@ -71,10 +71,10 @@ def _legacy_uploads(conn):
             continue
         title = normalize_text(row["title"])
         attach_only = is_attach_only(row["genre"], row["channel_id"], row["source"])
-        if row["has_snapshots"] or is_blocked_title(
-            title, channel_name=row["display_name"], attach_only=attach_only,
-        ):
-            uploads.append({**dict(row), "title": title})
+        if is_blocked_title(title, channel_name=row["display_name"], attach_only=attach_only):
+            uploads.append({**dict(row), "title": title, "reason": "title"})
+        elif row["has_snapshots"]:
+            uploads.append({**dict(row), "title": title, "reason": "grouping"})
     return uploads
 
 
@@ -115,11 +115,11 @@ def _blocked_grouped_uploads(conn):
         title = normalize_text(row["title"])
         tags = _parse_tags(row["tags"])
         attach_only = is_attach_only(row["genre"], row["channel_id"], row["source"])
-        if (
-            is_explicitly_blocked_title(title, channel_name=row["display_name"], attach_only=attach_only)
-            or contains_ai_music_marker(title, tags=tags)
-        ):
-            uploads.append({**dict(row), "title": title})
+        if is_explicitly_blocked_title(title, channel_name=row["display_name"], attach_only=attach_only):
+            uploads.append({**dict(row), "title": title, "reason": "title"})
+            continue
+        if contains_ai_music_marker(title, tags=tags):
+            uploads.append({**dict(row), "title": title, "reason": "metadata"})
             continue
         if row["is_shared"]:
             genre = row["genre"]
@@ -127,7 +127,7 @@ def _blocked_grouped_uploads(conn):
                 excluded_indexes[genre] = catalog._excluded_artist_index(genre)
             excluded_index = excluded_indexes[genre]
             if excluded_index and excluded_index.match_performer(title) is not None:
-                uploads.append({**dict(row), "title": title})
+                uploads.append({**dict(row), "title": title, "reason": "title"})
     return uploads
 
 

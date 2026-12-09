@@ -2197,6 +2197,31 @@ class StageSongCoreTest(unittest.TestCase):
                 self.assertEqual(got, core)
                 self.assertTrue(is_event)
 
+    def test_music_show_stage_shapes_leave_the_song_core(self):
+        cases = [
+            ("RESCENE(리센느) – Deja Vu l Show Champion l EP.563 l 250716", "deja vu", "rescene 리센느"),
+            ("[COMEBACK] 라이즈(RIIZE) - Boom Boom Bass l Show Champion l EP.523 l 240626",
+             "boom boom bass", "라이즈 riize"),
+            ("KINGDOM, Black Crown [THE SHOW 211026]", "black crown", "kingdom"),
+            ("VERIVERY, TRIGGER (베리베리, TRIGGER) [THE SHOW 210831] UHD", "trigger 베리베리 trigger", "verivery"),
+            ("Give Me Love – cosmosy [THE SHOW] 261110 방송", "give me love", "cosmosy"),
+        ]
+        names = frozenset({"RESCENE", "RIIZE", "KINGDOM", "VERIVERY", "cosmosy"})
+        for title, core, lhs in cases:
+            with self.subTest(title):
+                got, is_event, _, dash_lhs = song_grouping.event_song_core(title, artist_names=names)
+                self.assertEqual((got, dash_lhs), (core, lhs))
+                self.assertTrue(is_event)
+        got, _, _, dash_lhs = song_grouping.event_song_core("Hush – XLOV [THE SHOW] 261103 방송")
+        self.assertEqual((got, dash_lhs), ("hush", "xlov"))
+
+    def test_at_handle_in_stage_billing_artist_keeps_the_song(self):
+        title = "FANTASY BOYS @IN_US, SPACEMAN (판타지 보이즈, 스페이스맨) [THE SHOW 230523]"
+        got, _, _, dash_lhs = song_grouping.event_song_core(title)
+        self.assertEqual(got, "spaceman 판타지 보이즈 스페이스맨")
+        self.assertEqual(dash_lhs, "fantasy boys")
+        self.assertNotEqual(normalize_title(title), normalize_title("FANTASY BOYS SPECIAL STAGE"))
+
     def test_song_hashtags_stay_in_the_core(self):
         first = song_grouping.event_song_core("Kim Nam Joo (김남주) [BAD JOO’S] Special Stage #My_Name")[0]
         second = song_grouping.event_song_core(

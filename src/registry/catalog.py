@@ -50,7 +50,6 @@ from shared.mv_filter import (
     is_attach_only_stage,
     is_blocked_title,
     is_valid_mv,
-    matches_base_allowed_types,
     video_kind,
 )
 from shared.text_norm import normalize_text
@@ -1610,6 +1609,7 @@ _REJECT_RULE_SOURCES = (
     Path(mv_filter.__file__),
     Path(song_grouping.__file__),
     Path(text_norm.__file__),
+    Path(__file__),
 )
 
 
@@ -1635,13 +1635,11 @@ def _channel_rules_digest(rules_digest: str, row, attach_only: bool) -> str:
 
 def _recheck_eligible(reason: str | None, title: str, channel_attach_only: bool) -> bool:
     """
-    Title rejections always get another look. Grouping, metadata and
-    baseline-allowed legacy rejections only do when the upload is a
-    stage that can attach to a song that may exist now.
+    Title rejections and rejections with no recorded reason always get
+    another look. Grouping and metadata rejections only do when the upload
+    is a stage that can attach to a song that may exist now.
     """
-    if reason == "title":
-        return True
-    if reason is None and not matches_base_allowed_types(title):
+    if reason is None or reason == "title":
         return True
     return channel_attach_only or is_attach_only_stage(title)
 
