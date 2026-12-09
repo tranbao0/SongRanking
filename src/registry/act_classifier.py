@@ -94,6 +94,10 @@ _FORMAT_PAREN_RE = re.compile(
 _EXTRA_PARTNER_SEP_RE = re.compile(r"\s+(?:\+|and|vs\.?)\s+|(?<=\))\s*\+\s*", re.IGNORECASE)
 _TIGHT_AMP_RE = re.compile(r"(?<=\w)&(?=\w)")
 _NAMED_SOLO_PAREN_RE = re.compile(r"^(.+?)\s+solo$", re.IGNORECASE)
+_BARE_SOLO_RE = re.compile(r"(?<!\S)(?:solo|솔로)(?!\S)", re.IGNORECASE)
+_MEMBER_DUET_JOINER_RE = re.compile(r"^(?:x|×|&|with)$", re.IGNORECASE)
+_SEGMENT_SEP_RE = re.compile(r"\s+[-–_]\s+")
+_QUOTE_CHARS = "'‘’\"“”「『"
 _NON_MEMBER_SOLO_WORDS = frozenset({
     "solo", "member", "piano", "guitar", "drum", "bass", "dance", "vocal",
     "band", "acoustic", "live", "inst", "instrumental", "stage", "full",
@@ -105,6 +109,8 @@ _IGNORED_PARTNERS = frozenset({
 })
 _NATIVE_SCRIPT_RE = re.compile(r"[가-힣一-龥ぁ-んァ-ン]")
 _HANGUL_ONLY_RE = re.compile(r"^[가-힣\s]+$")
+_NATIVE_THEN_LATIN_RE = re.compile(r"^([가-힣一-龥ぁ-んァ-ン][가-힣一-龥ぁ-んァ-ン\s]*?)[\s•·]*([A-Za-z0-9][^가-힣一-龥ぁ-んァ-ン]*)$")
+_LATIN_THEN_NATIVE_RE = re.compile(r"^([A-Za-z0-9][^가-힣一-龥ぁ-んァ-ン]*?)[\s•·]*([가-힣一-龥ぁ-んァ-ン][가-힣一-龥ぁ-んァ-ン\s]*)$")
 
 _ResolvedAct = tuple[str, str, bool]
 
@@ -370,6 +376,22 @@ def _extract_named_solo_tag(title: str) -> str | None:
                 member = m.group(1).strip(" -–:.,")
                 if member and member.lower() not in _NON_MEMBER_SOLO_WORDS:
                     return member
+    return None
+
+
+def _extract_bare_solo_name(title: str) -> str | None:
+    """Extract the name before a bare 'solo' / '솔로' word outside brackets, as in '경리 솔로 어젯밤', or None."""
+    text = _unwrap_whole_title_quotes(title)
+    groups = _iter_balanced_groups(text)
+    for m in _BARE_SOLO_RE.finditer(text):
+        if any(start <= m.start() < end for start, end, _ in groups):
+            continue
+        if (after := text[m.end():].split(None, 1)) and after[0].lower().startswith("ver"):
+            continue
+        before = text[:m.start()].split()
+        member = before[-1].strip(" -–:.,") if before else ""
+        if member and member[0] not in _QUOTE_CHARS and member[-1] not in _QUOTE_CHARS and member.lower() not in _NON_MEMBER_SOLO_WORDS:
+            return member
     return None
 
 
@@ -852,6 +874,16 @@ class ActClassifier:
                 )
                 if member_hit is not None and member_hit[1] in _SOLO_ACT_TYPES:
                     return member_hit
+
+        # 4. Native and Latin names side by side (e.g. '브라운 아이드 걸스 Brown Eyed Girls'): both halves must name the same act.
+        for pair_re in (_NATIVE_THEN_LATIN_RE, _LATIN_THEN_NATIVE_RE):
+            if m := pair_re.match(outer or cleaned):
+                hits = [
+                    self._resolve_exact(half.strip(), anchor_artist=anchor_artist, allow_performer_only=allow_performer_only)
+                    for half in m.groups()
+                ]
+                if hits[0] is not None and hits[1] is not None and hits[0][0] == hits[1][0]:
+                    return hits[0]
         return None
 
     def resolve_act(
@@ -984,6 +1016,29 @@ class ActClassifier:
                     if not known_kr or song_grouping._compact_key(next_tok) not in known_kr:
                         continue
             return [CreditedAct(hit[0], hit[1], "primary", tracked=hit[2])]
+        return []
+
+    def _member_duet_acts(self, title: str, anchor_artist: str) -> list[CreditedAct]:
+        """
+        A member duet after the group channel's name, as in '나인뮤지스[9MUSES] - 경리 X 최낙타 "봄봄" MV':
+        a later segment that opens with the group's own soloist member and a duet joiner names the performers.
+        """
+        if not (anchor_tbl := self._anchors.get(anchor_artist.lower())):
+            return []
+        text = _strip_leading_tags(_unwrap_whole_title_quotes(title))
+        for sep in song_grouping._top_level_matches(text, _SEGMENT_SEP_RE):
+            tokens = text[sep.end():].split()
+            for width in (2, 1):
+                if width >= len(tokens) or not _MEMBER_DUET_JOINER_RE.match(tokens[width]):
+                    continue
+                lead = " ".join(tokens[:width])
+                member = anchor_tbl.get(song_grouping._space_key(lead), song_grouping._compact_key(lead))
+                if member is None or member[1] not in _SOLO_ACT_TYPES:
+                    continue
+                credit = re.split(f"[{_QUOTE_CHARS}]|{_SEGMENT_SEP_RE.pattern}", text[sep.end():], maxsplit=1)[0]
+                acts = self._parse_slot(credit, anchor_artist=anchor_artist)
+                if acts and acts[0].name == member[0]:
+                    return acts
         return []
 
     def _song_first_broadcast_acts(
@@ -1157,6 +1212,13 @@ class ActClassifier:
                 else:
                     slot_acts = [CreditedAct(solo_member, None, "primary", tracked=False)]
                     source = "partial"
+            # A bare 'solo' word is also a song or show word ('Solo Day', 'Solo Stage'), so only a known soloist before it counts.
+            elif (bare_solo := _extract_bare_solo_name(titles[0])) and (
+                hit := self.resolve_act(bare_solo, anchor_artist=anchor_artist, allow_performer_only=True)
+            ) and hit[1] in _SOLO_ACT_TYPES:
+                slot_acts = [CreditedAct(hit[0], hit[1], "primary", tracked=hit[2])]
+            elif anchor_artist and (duet_acts := self._member_duet_acts(titles[0], anchor_artist)):
+                slot_acts = duet_acts
 
         if not slot_acts:
             for vid in video_ids:
