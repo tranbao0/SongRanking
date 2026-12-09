@@ -1284,7 +1284,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 max_duration=None, item_index=None, total_items=None,
                 header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
-                video_fade_out_duration=0.0, view_sources=None, use_cache=False):
+                video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1339,6 +1339,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         rank_change=rank_change,
         include_badge=not has_badge,
         ranked=ranked,
+        act=act,
         **overlay_extra,
     )
     img.save(overlay_png)
@@ -1401,14 +1402,14 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
-            ranked=ranked, **bar_anim_extra,
+            ranked=ranked, act=act, **bar_anim_extra,
         )
         render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
-            ranked=ranked, **bar_anim_extra,
+            ranked=ranked, act=act, **bar_anim_extra,
         )
 
         badge_pos = None

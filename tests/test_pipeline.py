@@ -2006,5 +2006,101 @@ class PipelineMovementAndBadgeIntegrityTest(unittest.TestCase):
         self.assertEqual(encoded["5"]["entry_type"], "new_entry")
 
 
+class PipelineActChartEncodeTest(unittest.TestCase):
+    ACT_DEFINITION = {"name": "gen_acts", "genre": "kpop", "metric": "cumulative", "limit": 20, "ranked": True,
+                      "entity": "act", "style": "style_gen_acts.json", "views_delta_days": 30}
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.charts_dir = root / "charts"
+        self.charts_dir.mkdir()
+        self.clips_dir = root / "clips"
+        self.clips_dir.mkdir()
+
+    def _run(self, results=None, *, definition=None, chart_name="gen_acts", **run_kwargs):
+        encoded = {}
+
+        def fake_encode(style, raw_clip, **kwargs):
+            encoded[kwargs["rank"]] = dict(kwargs)
+            return f"seg_{kwargs['rank']}.mp4"
+
+        with contextlib.ExitStack() as stack:
+            if definition is not None:
+                stack.enter_context(mock.patch("charts.load_definition", return_value=definition))
+            stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", self.charts_dir))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
+                "canvas": {"width": 1920, "height": 1080, "fps": 30},
+                "transition": {"duration": 0.6},
+            }))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            self.download = stack.enter_context(mock.patch.object(pipeline, "download_song", return_value="raw.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch("render.thumbnail.generate_chart_thumbnail"))
+            stack.enter_context(mock.patch("charts.compute_chart", return_value=results or []))
+            stack.enter_context(mock.patch("shared.title_cleaner.clean_titles", side_effect=lambda songs: songs))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    chart_name=None if "csv_file" in run_kwargs else chart_name,
+                    download_workers=1, encode_workers=1, **run_kwargs,
+                )
+        return encoded
+
+    @staticmethod
+    def _act_result(rank, act, title, debut_year, releases, views):
+        return {"url": f"https://www.youtube.com/watch?v=act{rank:08d}", "title": title, "uploader": act,
+                "views": views, "release_year": 2019, "release_date": "2019.02.12", "years_on_chart": 1,
+                "act": act, "act_type": "girl_group", "releases": releases, "debut_year": debut_year}
+
+    def test_act_rows_encode_with_the_act_mapping(self):
+        encoded = self._run([
+            self._act_result(1, "ITZY", "WANNABE", 2019, 12, 5_000_000),
+            self._act_result(2, "Dreamcatcher", "MAISON", None, 30, 4_000_000),
+        ], definition=self.ACT_DEFINITION)
+        self.assertEqual(encoded["1"]["act"],
+                         {"name": "ITZY", "featured_title": "WANNABE", "debut_year": 2019, "songs": 12})
+        self.assertEqual(encoded["2"]["act"],
+                         {"name": "Dreamcatcher", "featured_title": "MAISON", "debut_year": None, "songs": 30})
+        self.assertEqual((encoded["1"]["artist"], encoded["1"]["views"]), ("ITZY", 5_000_000))
+
+    def test_offline_act_reload_keeps_the_debut_year_and_act_total_views(self):
+        csv_path = self.charts_dir / "gen_acts.csv"
+        csv_path.write_text(
+            "rank,title,artist,url,peak,is_new_entry,start,end,years_on_chart,release_date,last_views,last_rank,"
+            "views_baseline,views_baseline_at,title_cleaned,act,releases,debut_year\n"
+            "1,WANNABE,ITZY,u1,1,false,00:01:00,00:01:15,1,2019.02.12,5000000,1,4000000,2026-12-01,true,ITZY,12,2019\n"
+            "2,MAISON,Dreamcatcher,u2,2,false,00:01:00,00:01:15,1,2022.04.12,4000000,2,3000000,2026-12-01,true,"
+            "Dreamcatcher,30,\n",
+            encoding="utf-8",
+        )
+        encoded = self._run(definition=self.ACT_DEFINITION, csv_file=str(csv_path))
+        self.assertEqual(encoded["1"]["act"],
+                         {"name": "ITZY", "featured_title": "WANNABE", "debut_year": 2019, "songs": 12})
+        self.assertIsNone(encoded["2"]["act"]["debut_year"])
+        self.assertEqual(encoded["1"]["views"], 5_000_000)
+
+    def test_song_rows_encode_without_an_act(self):
+        encoded = self._run([
+            {"url": "https://www.youtube.com/watch?v=song0000001", "title": "Song", "uploader": "Artist",
+             "views": 1_000_000, "release_year": 2024, "release_date": "2024.01.01", "years_on_chart": 2},
+        ], chart_name="kpop_alltime")
+        self.assertIsNone(encoded["1"]["act"])
+
+    def test_yearly_act_chart_stays_gated_until_its_template_exists(self):
+        import charts
+        self.assertFalse(charts.resolve_style_path("style_acts.json", default_style=pipeline.STYLE_FILE).is_file())
+        result = self._act_result(1, "ITZY", "WANNABE", 2019, 12, 5_000_000)
+        with self.assertRaisesRegex(ValueError, "style_acts.json"):
+            self._run([result], chart_name="kpop_girl_group_acts_of_year", release_year=2026)
+        self.download.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
