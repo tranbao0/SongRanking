@@ -146,6 +146,53 @@ class GenerationChartFilterTest(unittest.TestCase):
         acts = [r["act"] for r in rows]
         self.assertEqual(acts, ["NewJeans", "Itzy", "I-dle"])
 
+    def test_max_per_act_keeps_each_acts_top_song_once_then_applies_limit(self):
+        self._song(11, "UC_jyp", "ITZY x (G)I-DLE 'Collab' MV", [("collab_mv", 9000)])
+        self.conn.commit()
+        rows = self._compute(act_category="girl_group", generation="4th_gen", max_per_act=1)
+        # The collab is I-dle's top song but not Itzy's, so it shows once and replaces I-dle's solo song.
+        self.assertEqual([r["id"] for r in rows], ["itzy_mv", "nj_mv", "collab_mv"])
+        rows = self._compute(act_category="girl_group", generation="4th_gen", max_per_act=2)
+        self.assertEqual([r["id"] for r in rows], ["itzy_mv", "nj_mv", "collab_mv", "idle_mv", "same_mv"])
+        rows = self._compute(act_category="girl_group", generation="4th_gen", max_per_act=1, limit=2)
+        self.assertEqual([r["id"] for r in rows], ["itzy_mv", "nj_mv"])
+
+    def test_max_per_act_on_chart_without_act_filters(self):
+        rows = self._compute(max_per_act=1)
+        self.assertEqual(
+            [r["id"] for r in rows],
+            ["unk_mv", "bm_mv", "skz_mv", "itzy_mv", "cross_mv", "dc_mv", "idle_mv"],
+        )
+
+    def test_max_per_act_refreshes_every_qualifying_song(self):
+        ids = charts._candidate_video_ids(
+            self.conn, "kpop", 1, None, None, act_category="girl_group", generation="4th_gen", max_per_act=1,
+        )
+        self.assertEqual(set(ids), {"itzy_mv", "nj_mv", "idle_mv", "same_mv"})
+
+    def test_max_per_act_validation(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "charts.yaml"
+        self.enterContext(mock.patch.object(charts, "CHARTS_FILE", path))
+        base = "- name: cap\n  genre: kpop\n  metric: cumulative\n  limit: 10\n"
+        for bad in ("0", "-1", "true", "'1'", "1.5", "act_entity"):
+            extra = "  entity: act\n  max_per_act: 1\n" if bad == "act_entity" else f"  max_per_act: {bad}\n"
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "max_per_act"):
+                path.write_text(base + extra, encoding="utf-8")
+                charts.load_definition("cap")
+        path.write_text(base + "  max_per_act: 2\n", encoding="utf-8")
+        self.assertEqual(charts.load_definition("cap")["max_per_act"], 2)
+
+    def test_top_song_each_repository_entry(self):
+        defn = charts.load_definition("kpop_4th_gen_girl_group_top_song_each")
+        top10 = charts.load_definition("kpop_4th_gen_girl_group_top10")
+        self.assertEqual(defn["max_per_act"], 1)
+        self.assertEqual(defn["header_subtitle"], "TOP SONG EACH")
+        for key in (
+            "genre", "metric", "act_category", "generation", "ranked", "limit", "style",
+            "clip_duration", "header_title", "playback_order",
+        ):
+            self.assertEqual(defn[key], top10[key], key)
+
     def test_charts_yaml_definition_validation_and_repository_entry(self):
         defn = charts.load_definition("kpop_4th_gen_girl_group_top10")
         self.assertEqual(defn["genre"], "kpop")

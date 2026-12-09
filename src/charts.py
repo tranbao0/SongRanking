@@ -182,8 +182,17 @@ def _thumbnail_hero(definition: dict) -> str:
     return value
 
 
+def _validate_max_per_act(value, *, chart_name: str | None = None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        label = f"Chart {chart_name!r} " if chart_name else ""
+        raise ValueError(f"{label}max_per_act must be a positive integer: {value!r}")
+    return value
+
+
 def _validate_chart_kind(out: dict) -> None:
-    """Validate act_category, generation, and entity, and default limit by chart kind."""
+    """Validate act_category, generation, entity, and max_per_act, and default limit by chart kind."""
     name = out["name"]
     category = out.get("act_category")
     if category is not None and category not in act_classifier.CATEGORY_ORDER:
@@ -201,6 +210,8 @@ def _validate_chart_kind(out: dict) -> None:
     if entity == "act" and out.get("metric") != "cumulative":
         raise ValueError(f"Chart {name!r} entity 'act' needs metric 'cumulative': {out.get('metric')!r}")
     out["entity"] = entity
+    if _validate_max_per_act(out.get("max_per_act"), chart_name=name) is not None and entity == "act":
+        raise ValueError(f"Chart {name!r} max_per_act only applies to song charts")
     if out.get("limit") is None:
         if entity == "act":
             out["limit"] = _DEFAULT_ACT_LIMIT
@@ -476,9 +487,10 @@ def _classified_groups(
     act_category: str | None,
     entity: str,
     generation: str | None = None,
+    max_per_act: int | None = None,
 ) -> tuple[dict[int, list], dict]:
-    """Keep song groups matching act_category and generation, returning classifications for act charts."""
-    if act_category is None and generation is None and entity != "act":
+    """Keep song groups matching act_category and generation, returning classifications for act and max_per_act charts."""
+    if act_category is None and generation is None and entity != "act" and max_per_act is None:
         return groups, {}
     classified = act_classifier.classify_songs(conn, genre, groups.keys())
     if act_category is not None:
@@ -536,6 +548,32 @@ def _aggregate_act_entries(
             act_entry["members"].extend(entry["members"])
             act_entry["cumulative"] += entry["cumulative"]
     return list(by_act.values())
+
+
+def _cap_entries_per_act(
+    entries: list[dict],
+    classified: dict,
+    max_per_act: int,
+    act_category: str | None,
+    generation: str | None,
+) -> list[dict]:
+    """Keep a song when it is among the top `max_per_act` songs of at least one of its counted acts."""
+    kept = []
+    counts: dict[str, int] = {}
+    for entry in entries:
+        classification = classified.get(entry["representative"]["song_id"])
+        if classification is None:
+            continue
+        if act_category is None and generation is None:
+            acts = act_classifier.credited_acts(classification)
+        else:
+            acts = act_classifier.chart_acts(classification, act_category, generation)
+        keys = {song_grouping._compact_key(act.name) or act.name.casefold() for act in acts}
+        if any(counts.get(key, 0) < max_per_act for key in keys):
+            kept.append(entry)
+        for key in keys:
+            counts[key] = counts.get(key, 0) + 1
+    return kept
 
 
 def _entry_key(entry: dict):
@@ -806,6 +844,7 @@ def _candidate_video_ids(
     act_category: str | None = None,
     generation: str | None = None,
     entity: str = "song",
+    max_per_act: int | None = None,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -825,7 +864,8 @@ def _candidate_video_ids(
         qualifying songs by last-known cumulative views (whatever the most
         recent snapshot on file says, even if stale) - the only songs
         actually close enough to the cutoff to matter. An act chart sums
-        every qualifying song, so all of them qualify.
+        every qualifying song, and a max_per_act chart can reach far below the
+        cutoff, so for both all of them qualify.
 
     Every member of a qualifying song is included, not just the one that
     triggered it, so the group's cumulative total is refreshed
@@ -849,7 +889,7 @@ def _candidate_video_ids(
         for sid, members in groups.items()
         if not _is_excluded_song_group(members, excluded_index)
     }
-    groups, _ = _classified_groups(conn, genre, groups, act_category, entity, generation)
+    groups, _ = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
     if latest_release_date_only and groups:
         release_dates = {
             sid: _release_day(_group_published_at(members))
@@ -889,7 +929,8 @@ def _candidate_video_ids(
         key=lambda members: sum(r["last_views"] or 0 for r in members),
         reverse=True,
     )
-    for members in (ranked_groups if entity == "act" else ranked_groups[:limit * _CANDIDATE_BUFFER]):
+    whole_pool = entity == "act" or max_per_act is not None
+    for members in (ranked_groups if whole_pool else ranked_groups[:limit * _CANDIDATE_BUFFER]):
         candidates.update(r["video_id"] for r in members)
 
     return list(candidates)
@@ -1133,6 +1174,7 @@ def _rank_chart_entries(
     act_category = definition.get("act_category")
     generation = act_classifier.validate_generation(definition.get("generation"))
     entity = definition.get("entity") or "song"
+    max_per_act = _validate_max_per_act(definition.get("max_per_act"), chart_name=chart_name)
 
     rows = _video_rows(conn, genre) if video_rows is None else video_rows
     groups = _eligible_groups(
@@ -1146,7 +1188,7 @@ def _rank_chart_entries(
         completed_days_only=completed_days_only,
         release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
     )
-    groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation)
+    groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
 
     if views_by_id is None:
         views_by_id = _latest_and_baseline_views(
@@ -1182,6 +1224,10 @@ def _rank_chart_entries(
         entries = [e for e in entries if e["gained"] is not None]
     if entity == "act":
         entries = _aggregate_act_entries(entries, classified, act_category, generation)
+    elif max_per_act is not None:
+        entries = _cap_entries_per_act(
+            _sort_chart_entries(entries, metric), classified, max_per_act, act_category, generation
+        )
 
     return entries, views_by_id
 
@@ -1482,6 +1528,7 @@ def compute_chart(
     act_category = definition.get("act_category")
     generation = act_classifier.validate_generation(definition.get("generation"))
     entity = definition.get("entity") or "song"
+    max_per_act = _validate_max_per_act(definition.get("max_per_act"), chart_name=name)
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -1514,6 +1561,7 @@ def compute_chart(
             act_category=act_category,
             generation=generation,
             entity=entity,
+            max_per_act=max_per_act,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
