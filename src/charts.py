@@ -887,19 +887,25 @@ def _ordered_representatives(
     `required` qualify, ordered by latest views descending. Otherwise,
     visual members (kinds outside `_STATIC_VIDEO_KINDS`) come first ordered
     by latest views descending, followed by static members ordered by latest
-    views descending. Equal-view ties preserve member iteration order.
+    views descending. Equal-view ties preserve member iteration order. In a
+    group with no MV, a pinned lyric video (from `<genre>_manual_videos.yaml`)
+    counts as visual because each pin is a deliberate official pick.
     """
-    primary = []
-    fallback = []
+    eligible = []
     for v in members:
         data = views_by_id.get(v["video_id"])
         if data is None or data["latest"] is None:
             continue
-        kind = _member_video_kind(v)
+        eligible.append((v, _member_video_kind(v)))
+    has_mv = any(kind == "mv" for _, kind in eligible)
+
+    primary = []
+    fallback = []
+    for v, kind in eligible:
         if required is not None:
             if kind in required:
                 primary.append(v)
-        elif kind not in _STATIC_VIDEO_KINDS:
+        elif kind not in _STATIC_VIDEO_KINDS or (kind == "lyric" and not has_mv and _is_pinned_video(v)):
             primary.append(v)
         else:
             fallback.append(v)
@@ -909,6 +915,10 @@ def _ordered_representatives(
         return primary
     fallback.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
     return primary + fallback
+
+
+def _is_pinned_video(row) -> bool:
+    return "channel_source" in row.keys() and row["channel_source"] == "manual_video"
 
 
 def _build_group_entry(
