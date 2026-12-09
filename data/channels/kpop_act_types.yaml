@@ -381,3 +381,128 @@ aliases:
   "SUGA": {anchor: "BTS", act_type: male_solo, match: ["SUGA", "슈가"]}
   "Agust D": {anchor: "BTS", act_type: male_solo}
   "V": {anchor: "BTS", act_type: male_solo, performer_only: true, match: ["V", "뷔"]}
+
+# Debut years for generation classification.
+# 1st_gen: 1990..2002 | 2nd_gen: 2003..2011 | 3rd_gen: 2012..2017 | 4th_gen: 2018..2022 | 5th_gen: 2023+
+debut_years:
+  # 4th gen girl groups (2018-2022 debuts)
+  "Itzy": 2019
+  "I-dle": 2018
+  "NewJeans": 2022
+  "Ive": 2021
+  "Aespa": 2020
+  "Le Sserafim": 2022
+  "Iz*One": 2018
+  "STAYC": 2020
+  "Fifty Fifty": 2022
+  "Nmixx": 2022
+  "Everglow": 2019
+  "Kep1er": 2022
+  "Loona": 2018
+  "Fromis 9": 2018
+  "K/DA": 2018
+  "NiziU": 2020
+  "GOT the beat": 2022
+  "Weeekly": 2020
+  "Viviz": 2022
+  "Billlie": 2021
+  "Secret Number": 2020
+  "Purple Kiss": 2021
+  "Tri.be": 2021
+  "Rocket Punch": 2019
+  "GWSN": 2018
+  "Lightsum": 2021
+  "CLASS:y": 2022
+  "bugAboo": 2021
+  "Nature": 2018
+  "H1-Key": 2022
+  "ICHILLIN'": 2021
+  "Cherry Bullet": 2019
+  "cignature": 2020
+  "WOOAH": 2020
+  "CSR": 2022
+  "Lapillus": 2022
+  "PIXY": 2021
+  "BVNDIT": 2019
+  "MAJORS": 2021
+
+  # 5th gen girl groups (2023+ debuts)
+  "Babymonster": 2023
+  "Illit": 2024
+  "Kiss of Life": 2023
+  "TripleS": 2023
+  "KATSEYE": 2024
+  "MEOVV": 2024
+  "HUNTR/X": 2025
+  "Hearts2Hearts": 2025
+  "QWER": 2023
+  "Rescene": 2024
+  "Izna": 2024
+  "KiiiKiii": 2025
+  "Unis": 2024
+  "GIRLSET": 2025
+  "VCHA": 2024
+  "MAVE:": 2023
+  "Badvillain": 2024
+  "ARTMS": 2024
+  "BBGIRLS": 2023
+  "cosmosy": 2025
+  "Candy Shop": 2024
+
+  # 3rd gen girl groups (2012-2017 debuts)
+  "Blackpink": 2016
+  "Twice": 2015
+  "Red Velvet": 2014
+  "Momoland": 2016
+  "GFriend": 2015
+  "Oh My Girl": 2015
+  "EXID": 2012
+  "CLC": 2015
+  "Crayon Pop": 2012
+  "Dreamcatcher": 2017
+  "Pristin": 2017
+  "Bolbbalgan4": 2016
+  "Lovelyz": 2014
+  "April": 2015
+  "WJSN": 2016
+  "Weki Meki": 2017
+  "AOA": 2012
+  "MAMAMOO": 2014
+
+  # 1st and 2nd gen girl groups
+  "2NE1": 2009
+  "Girls' Generation": 2007
+  "SISTAR": 2010
+  "Wonder Girls": 2007
+  "f(x)": 2009
+  "Miss A": 2010
+  "Apink": 2011
+  "Kara": 2007
+  "4Minute": 2009
+  "Brown Eyed Girls": 2006
+  "Girl's Day": 2010
+  "Davichi": 2008
+  "Rainbow": 2009
+  "After School": 2009
+  "T-ara": 2009
+  "Jewelry": 2001
+  "S.E.S.": 1997
+
+  # Major boy and co-ed groups across generations
+  "BTS": 2013
+  "EXO": 2012
+  "Seventeen": 2015
+  "NCT": 2016
+  "Stray Kids": 2018
+  "Ateez": 2018
+  "Tomorrow X Together": 2019
+  "ENHYPEN": 2020
+  "Treasure": 2020
+  "Zerobaseone": 2023
+  "Riize": 2023
+  "BoyNextDoor": 2023
+  "TWS": 2024
+  "Plave": 2023
+  "NCT WISH": 2024
+  "ALLDAY PROJECT": 2025
+  "Saja Boys": 2025

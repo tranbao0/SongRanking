@@ -8,7 +8,7 @@ from pathlib import Path
 
 from render import encoding, song_section, studio_audio
 from render.heatmap import CLIP_DURATION
-from render.overlay import format_header_date, is_vertical_stack, load_style
+from render.overlay import format_header_date, format_header_month_year, is_vertical_stack, load_style
 from render.encoding import (
     SongPiece, describe_render_backend, detect_render_backend, resolve_encode_workers,
     download_song, encode_song, encode_transition, concatenate_clips, _log,
@@ -578,6 +578,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         if header_title is not None
         else (definition.get("header_title") if definition else None)
     )
+    resolved_header_subtitle = definition.get("header_subtitle") if definition else None
 
     # Segments, transitions, and the final compilation for this run all land
     # in their own subfolder, named after the CSV they're tied to (a chart's
@@ -649,13 +650,16 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # height in vertical_stack so 1920px canvas height does not force 4K upgrades).
     target_video_height = int(style.get("video_frame", {}).get("height", 608)) if vertical_stack else ch
     min_raw_height = max(encoding.MIN_RAW_HEIGHT, target_video_height)
-    header_date = (
-        format_header_date(
-            [s["_meta"]["release_date"] for s in songs],
-            fallback_date=resolved_target_date,
-        )
-        if vertical_stack else None
-    )
+    if vertical_stack:
+        if (style.get("header") or {}).get("date_format") == "month_year":
+            header_date = format_header_month_year(resolved_target_date)
+        else:
+            header_date = format_header_date(
+                [s["_meta"]["release_date"] for s in songs],
+                fallback_date=resolved_target_date,
+            )
+    else:
+        header_date = None
     shorter_output = effective_clip_duration < CLIP_DURATION
 
     def _maybe_pair_studio_audio(song, clip_path, clip_start, *, intro=False):
@@ -958,12 +962,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "header_title": resolved_header_title,
                 "header_date": header_date,
             }
+            if resolved_header_subtitle is not None:
+                extra_encode_kwargs["header_subtitle"] = resolved_header_subtitle
         else:
             if intro_mov:
                 extra_encode_kwargs["intro_mov"] = intro_mov
                 extra_encode_kwargs["intro_frames"] = intro_frames
-            if ranked and song.get("view_sources"):
-                extra_encode_kwargs["view_sources"] = song["view_sources"]
+        if ranked and song.get("view_sources"):
+            extra_encode_kwargs["view_sources"] = song["view_sources"]
         if video_fade_in_duration:
             extra_encode_kwargs["video_fade_in_duration"] = video_fade_in_duration
         if video_fade_out_duration:
@@ -1193,6 +1199,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "item_index_a": item_index_a,
                 "item_index_b": item_index_b,
                 "total_items": total_surviving,
+                **({"header_subtitle": resolved_header_subtitle} if resolved_header_subtitle is not None else {}),
             }
             if vertical_stack else {}
         )

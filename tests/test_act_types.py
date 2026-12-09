@@ -294,7 +294,7 @@ class CuratedYamlValidationTest(unittest.TestCase):
         self.assertTrue(path.is_file(), f"Missing {path}")
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         self.assertIsInstance(raw, dict)
-        self.assertTrue({"channels", "acts"} <= set(raw.keys()) <= {"channels", "acts", "aliases"})
+        self.assertTrue({"channels", "acts"} <= set(raw.keys()) <= {"channels", "acts", "aliases", "debut_years"})
 
         overrides = discovery.act_type_overrides("kpop")
         self.assertEqual(set(overrides.keys()), {"channels", "acts"})

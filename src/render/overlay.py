@@ -70,6 +70,12 @@ def format_header_date(release_dates=None, fallback_date: date | None = None) ->
     return f"{_MONTH_ABBR[chosen.month - 1]} {chosen.day}"
 
 
+def format_header_month_year(reference_date=None) -> str:
+    """Format `reference_date` (or KST today) as uppercase `MON YYYY` (e.g. `DEC 2026`)."""
+    chosen = _parse_release_date(reference_date) or today_kst()
+    return f"{_MONTH_ABBR[chosen.month - 1]} {chosen.year}"
+
+
 def _shadow_cfg(style):
     cfg = style.get("shadow")
     if cfg is not None:
@@ -1419,13 +1425,14 @@ def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha
 
 
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
-                              item_index=None, total_items=None):
+                              item_index=None, total_items=None,
+                              header_subtitle=None):
     """
     Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
     hairline borders plus the full-width top broadcast header strip (title,
-    date, and optional right-aligned `i / N` progress counter). Composited
-    over every frame of both song segments and transitions so the header and
-    frame borders stay steady across song boundaries.
+    divider, gold accent or date, and optional right-aligned counter or date).
+    Composited over every frame of both song segments and transitions so the
+    header and frame borders stay steady across song boundaries.
     """
     cw = style.get("canvas", {}).get("width", 1080)
     ch = style.get("canvas", {}).get("height", 1920)
@@ -1448,11 +1455,22 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
     date_str = normalize_text(header_date or "").strip()
-    if item_index is not None and total_items is not None and int(total_items) > 0:
-        resolved_counter = f"{int(item_index)} / {int(total_items)}"
+    right_slot = str((header or {}).get("right_slot", "counter")).strip().lower()
+    if right_slot == "date":
+        if header_subtitle is not None:
+            left_accent_str = normalize_text(header_subtitle).strip()
+        elif total_items is not None and int(total_items) > 0:
+            left_accent_str = f"TOP {int(total_items)}"
+        else:
+            left_accent_str = ""
+        right_str = date_str
     else:
-        resolved_counter = ""
-    if not header or (not title_str and not date_str and not resolved_counter):
+        left_accent_str = normalize_text(header_subtitle).strip() if header_subtitle is not None else date_str
+        if item_index is not None and total_items is not None and int(total_items) > 0:
+            right_str = f"{int(item_index)} / {int(total_items)}"
+        else:
+            right_str = ""
+    if not header or (not title_str and not left_accent_str and not right_str):
         return img
 
     hy = int(header.get("y", 402))
@@ -1493,32 +1511,32 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     d_w = int(d_cfg.get("width", 2))
 
     tmp_draw = ImageDraw.Draw(strip)
-    counter_font = _font(fb, int(header.get("counter_fontsize", 30)))
-    counter_w, counter_h = _measure(tmp_draw, counter_font, resolved_counter)[2:] if resolved_counter else (0, 0)
-    if resolved_counter:
-        if total_items is not None and int(total_items) > 0:
+    right_font = _font(fb, int(header.get("counter_fontsize", 30)))
+    right_w = _text_w(tmp_draw, right_font, right_str) if right_str else 0
+    if right_str:
+        if right_slot != "date" and total_items is not None and int(total_items) > 0:
             total_n = int(total_items)
             n_digits = max(len(str(total_n)), len(str(int(item_index))))
             # Reserve the widest possible counter for this total so title fit,
             # divider, and date stay 0-px invariant across 1 / N .. N / N.
-            max_counter_w = max(
-                counter_w,
+            max_right_w = max(
+                right_w,
                 *(
-                    _text_w(tmp_draw, counter_font, f"{digit * n_digits} / {total_n}")
+                    _text_w(tmp_draw, right_font, f"{digit * n_digits} / {total_n}")
                     for digit in "0123456789"
                 ),
             )
         else:
-            max_counter_w = counter_w
-        counter_reserve = max_counter_w + 24
+            max_right_w = right_w
+        right_reserve = max_right_w + 24
     else:
-        counter_reserve = 0
-    left_content_w = max(1, max_content_w - counter_reserve)
+        right_reserve = 0
+    left_content_w = max(1, max_content_w - right_reserve)
 
-    date_font = _font(fb, int(header.get("date_fontsize", 32)))
-    date_w = _text_w(tmp_draw, date_font, date_str) if date_str else 0
+    accent_font = _font(fb, int(header.get("date_fontsize", 32)))
+    accent_w = _text_w(tmp_draw, accent_font, left_accent_str) if left_accent_str else 0
 
-    reserved = (2 * d_gap + d_w + date_w) if (title_str and date_str) else 0
+    reserved = (2 * d_gap + d_w + accent_w) if (title_str and left_accent_str) else 0
     title_max_w = max(1, left_content_w - reserved)
     title_font, display_title = _fit_line_text(
         tmp_draw, fb, title_str, title_max_w,
@@ -1544,7 +1562,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
         )
         cursor_x += tw
 
-    if date_str:
+    if left_accent_str:
         if display_title:
             div_x = int(round(cursor_x + d_gap))
             div_h = max(12, int(round(hh * 0.50)))
@@ -1557,24 +1575,25 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             cursor_x = div_x + d_w + d_gap
         _draw_fixed_centered_text(
             sh_draw, cursor_x + shadow_off[0], cy + shadow_off[1],
-            date_str, date_font, text_shadow_rgba,
+            left_accent_str, accent_font, text_shadow_rgba,
         )
         _draw_fixed_centered_text(
-            fg_draw, cursor_x, cy, date_str, date_font,
+            fg_draw, cursor_x, cy, left_accent_str, accent_font,
             _rgba(header.get("date_color", [255, 199, 46])),
         )
 
-    if resolved_counter:
-        counter_x = right_x - counter_w
-        counter_color = _rgba(header.get("counter_color", [220, 223, 235]))
+    if right_str:
+        rx = right_x - right_w
+        right_color = _rgba(header.get("counter_color", [220, 223, 235]))
+        right_ref = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if right_slot == "date" else "0123456789/"
         _draw_fixed_centered_text(
-            sh_draw, counter_x + shadow_off[0], cy + shadow_off[1],
-            resolved_counter, counter_font, text_shadow_rgba,
-            ref_text="0123456789/",
+            sh_draw, rx + shadow_off[0], cy + shadow_off[1],
+            right_str, right_font, text_shadow_rgba,
+            ref_text=right_ref,
         )
         _draw_fixed_centered_text(
-            fg_draw, counter_x, cy, resolved_counter, counter_font, counter_color,
-            ref_text="0123456789/",
+            fg_draw, rx, cy, right_str, right_font, right_color,
+            ref_text=right_ref,
         )
 
     strip.alpha_composite(sh_layer, (0, 0))
@@ -1745,6 +1764,315 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     }
 
 
+def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
+                           title_start, title_min, artist_start, artist_min):
+    """
+    Fit `title + sep + artist` inside `max_width` by scaling both fonts down
+    together first, truncating `title` with an ellipsis only at the floor size.
+    """
+    norm_title = normalize_text(title).strip()
+    norm_artist = normalize_text(artist).strip().upper()
+    norm_sep = normalize_text(sep) if norm_artist else ""
+
+    def _run_extent(t_str, t_font, a_font):
+        w = 0.0
+        if t_str:
+            w += draw.textlength(t_str, font=t_font)
+        if norm_artist:
+            w += draw.textlength(norm_sep, font=a_font)
+            w += _baseline_right_extent(draw, a_font, norm_artist)
+        elif t_str:
+            w = _baseline_right_extent(draw, t_font, t_str)
+        return w
+
+    ratio = artist_start / max(1.0, float(title_start))
+    t_size = int(round(title_start))
+    t_floor = max(10, int(round(title_min)))
+    a_floor = max(10, int(round(artist_min)))
+    while t_size >= t_floor:
+        a_size = max(a_floor, int(round(t_size * ratio)))
+        tf = _font(font_path, t_size)
+        af = _font(font_path, a_size)
+        if _run_extent(norm_title, tf, af) <= max_width:
+            return tf, af, norm_title, norm_sep, norm_artist
+        t_size -= 1
+
+    tf = _font(font_path, t_floor)
+    af = _font(font_path, a_floor)
+    display_title = norm_title
+    while len(display_title) > 1 and _run_extent(display_title + "…", tf, af) > max_width:
+        display_title = display_title[:-1].rstrip()
+    if display_title != norm_title:
+        display_title = (display_title + "…") if display_title else "…"
+    return tf, af, display_title, norm_sep, norm_artist
+
+
+def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view_sources=None):
+    """
+    Build the lower-third bar layers for ranked `vertical_stack` (9:16 Shorts):
+    period-free gold rank cell at x >= 84, full-height ticked vertical divider,
+    and right content block inside x <= 855 holding Row 1 (Title by ARTIST),
+    Row 2 (VIEWS total), and Row 3 (View Sources bar + inline color-keyed percentages).
+    """
+    fb = style["font_bold"]
+    cw = style.get("canvas", {}).get("width", 1080)
+    ch = style.get("canvas", {}).get("height", 1920)
+
+    bar = style["bar"]
+    bar_top = int(bar["y"])
+    solid_h = int(bar["solid_height"])
+    fade_h = int(bar.get("fade_height", 24))
+    bar_bottom = bar_top + solid_h
+    top_fade_h = min(fade_h, bar_top)
+    bottom_fade_h = min(fade_h, max(0, ch - bar_bottom))
+    band_top = bar_top - top_fade_h
+    band_h = top_fade_h + solid_h + bottom_fade_h
+
+    bar_top_l = top_fade_h
+    bar_bottom_l = top_fade_h + solid_h
+    bar_color = _rgb(bar["color"])
+    bar_alpha = bar["opacity"] * 255
+    min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
+    spine_x = max(0, int(bar.get("spine_x", 0)))
+    spine_w = max(0, int(bar.get("spine_width", 0)))
+    spine_rgb = _accent_rgb(style, bar)
+
+    backdrop = _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha)
+    if bar["opacity"] > 0:
+        rail_x = spine_x + spine_w
+        _draw_fading_rails(
+            backdrop, rail_x, bar_top_l, bar_bottom_l - 2, cw - rail_x,
+            int(bar.get("rail_top_alpha", 0)), int(bar.get("rail_bottom_alpha", 0)),
+        )
+
+    spine_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if spine_w > 0 and bar["opacity"] > 0 and spine_x < cw:
+        spine_alpha = int(bar.get("spine_alpha", 245))
+        actual_spine_w = min(spine_w, cw - spine_x)
+        spine_patch = Image.new("RGBA", (actual_spine_w, solid_h), (*spine_rgb, spine_alpha))
+        spine_layer.alpha_composite(spine_patch, (spine_x, bar_top_l))
+
+    shadow_off, text_shadow_rgba = _shadow_cfg(style)
+    left_x = int(bar.get("margin_left", 84))
+    right_safe_pad = int(bar.get("right_safe_pad", 225))
+    right_x = cw - right_safe_pad - max(0, shadow_off[0])
+
+    r_cfg = style.get("rank", {"fontsize": 70, "color": [255, 199, 46]})
+    d_cfg = style.get("divider", {"gap_left": 20, "gap_right": 22, "width": 2, "color": [255, 255, 255], "alpha": 96, "tick_alpha": 145})
+    t_cfg = style["title"]
+    v_cfg = style.get("views", {"label": "VIEWS:", "fontsize": 32, "min_fontsize": 22, "value_gap": 10, "label_color": [220, 223, 235], "value_color": [255, 199, 46]})
+    vs_cfg = style.get("view_sources", {})
+
+    tmp_draw = ImageDraw.Draw(backdrop)
+    rank_font = _font(fb, int(r_cfg.get("fontsize", 70)))
+    rank_text = f"{int(rank)}"
+    rank_digits = max(2, len(rank_text))
+    max_rank_w = max(_text_w(tmp_draw, rank_font, d * rank_digits) for d in "0123456789")
+    rank_w = _text_w(tmp_draw, rank_font, rank_text)
+
+    d_w = int(d_cfg.get("width", 2))
+    div_gap_left = int(d_cfg.get("gap_left", d_cfg.get("gap", 20)))
+    div_gap_right = int(d_cfg.get("gap_right", d_cfg.get("gap", 22)))
+    div_x = int(round(left_x + max_rank_w + div_gap_left))
+    text_x = float(div_x + d_w + div_gap_right)
+    avail_w = max(1.0, right_x - text_x)
+
+    rank_center_y = bar_top_l + solid_h / 2.0
+    div_top = bar_top_l + 22
+    div_bot = bar_bottom_l - 22
+
+    # Row 1: Song title + "  by  " + ARTIST.
+    title_font, artist_font, display_title, sep_text, artist_text = _fit_title_with_artist(
+        tmp_draw, fb, title, artist,
+        t_cfg.get("separator", "  by  "),
+        avail_w,
+        int(t_cfg.get("fontsize", 44)),
+        int(t_cfg.get("min_fontsize", 24)),
+        int(t_cfg.get("artist_fontsize", 28)),
+        int(t_cfg.get("artist_min_fontsize", 18)),
+    )
+
+    # Row 2: VIEWS: <total>.
+    views_label = normalize_text(v_cfg.get("label", "VIEWS:")).strip()
+    views_value = f"{int(views):,}"
+    v_gap = int(v_cfg.get("value_gap", 10))
+    v_size = int(v_cfg.get("fontsize", 32))
+    v_floor = int(v_cfg.get("min_fontsize", 22))
+    while v_size > v_floor:
+        vf = _font(fb, v_size)
+        row2_w = tmp_draw.textlength(views_label, font=vf) + v_gap + _baseline_right_extent(tmp_draw, vf, views_value)
+        if row2_w <= avail_w:
+            break
+        v_size -= 1
+    views_font = _font(fb, v_size)
+
+    parsed_sources = mv_filter.parse_view_sources(view_sources)
+
+    # Lock Row 1 / Row 2 / Row 3 vertical rhythm across ranks 10..1.
+    nom_title_font = _font(fb, int(t_cfg.get("fontsize", 44)))
+    nom_views_font = _font(fb, int(v_cfg.get("fontsize", 32)))
+    h1_slot = sum(nom_title_font.getmetrics())
+    h2_slot = sum(nom_views_font.getmetrics())
+    bar_h = int(vs_cfg.get("bar_height", 10))
+    bar_legend_gap = int(vs_cfg.get("bar_legend_gap", 12))
+    nom_leg_h = sum(_font(fb, int(vs_cfg.get("value_fontsize", 21))).getmetrics())
+    row3_h = (bar_h + bar_legend_gap + nom_leg_h) if parsed_sources else 0
+    gap12 = 10
+    gap23 = 18 if parsed_sources else 0
+    total_h = h1_slot + gap12 + h2_slot + gap23 + row3_h
+    top_y = bar_top_l + max(10.0, (solid_h - total_h) / 2.0)
+
+    row1_center_y = top_y + h1_slot / 2.0
+    row2_center_y = top_y + h1_slot + gap12 + h2_slot / 2.0
+    row3_bar_y0 = int(round(top_y + h1_slot + gap12 + h2_slot + gap23))
+    row3_leg_cy = row3_bar_y0 + bar_h + bar_legend_gap + nom_leg_h / 2.0
+
+    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    # Left period-free gold rank cell.
+    rank_x = left_x + (max_rank_w - rank_w) / 2.0
+    _draw_fixed_centered_text(
+        sh_draw, rank_x + shadow_off[0], rank_center_y + shadow_off[1],
+        rank_text, rank_font, text_shadow_rgba, ref_text="0",
+    )
+    _draw_fixed_centered_text(
+        fg_draw, rank_x, rank_center_y,
+        rank_text, rank_font, _rgba(r_cfg.get("color", [255, 199, 46])), ref_text="0",
+    )
+
+    # Row 1: Title + by + ARTIST.
+    r1_base = row1_center_y + (title_font.getmetrics()[0] - title_font.getmetrics()[1]) / 2.0
+    cx = text_x
+    if display_title:
+        _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], display_title, title_font, text_shadow_rgba)
+        cx += _draw_baseline(fg_draw, cx, r1_base, display_title, title_font, _rgba(t_cfg.get("color", [255, 255, 255])))
+    if artist_text:
+        _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], sep_text, artist_font, text_shadow_rgba)
+        cx += _draw_baseline(fg_draw, cx, r1_base, sep_text, artist_font, _rgba(t_cfg.get("separator_color", [220, 223, 235])))
+        _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], artist_text, artist_font, text_shadow_rgba)
+        _draw_baseline(fg_draw, cx, r1_base, artist_text, artist_font, _rgba(t_cfg.get("artist_color", [220, 223, 235])))
+
+    # Row 2: VIEWS: <total>.
+    r2_base = row2_center_y + (views_font.getmetrics()[0] - views_font.getmetrics()[1]) / 2.0
+    _draw_baseline(sh_draw, text_x + shadow_off[0], r2_base + shadow_off[1], views_label, views_font, text_shadow_rgba)
+    lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [220, 223, 235])))
+    vx = text_x + lbl_w + v_gap
+    _draw_baseline(sh_draw, vx + shadow_off[0], r2_base + shadow_off[1], views_value, views_font, text_shadow_rgba)
+    _draw_baseline(fg_draw, vx, r2_base, views_value, views_font, _rgba(v_cfg.get("value_color", [255, 199, 46])))
+
+    # Row 3: Full-width segmented View Sources proportion bar + inline color-keyed percentages.
+    vs_bar_bbox = None
+    if parsed_sources and vs_cfg.get("colors"):
+        src_colors = vs_cfg["colors"]
+        bar_w = int(math.floor(avail_w))
+        bar_gap = int(vs_cfg.get("bar_gap", 2))
+        min_slice_w = int(vs_cfg.get("min_slice_width", 6))
+        seg_widths = _allocate_bar_segment_widths(
+            [pct for _, pct in parsed_sources], bar_w, bar_gap, min_slice_w,
+        )
+        bar_x0 = int(round(text_x))
+        bar_y0 = row3_bar_y0
+        bar_y1 = bar_y0 + bar_h - 1
+        bx_cur = bar_x0
+        for (bucket, _), seg_w in zip(parsed_sources, seg_widths):
+            col_rgb = _rgb(src_colors[bucket])
+            sh_draw.rectangle(
+                [bx_cur + shadow_off[0], bar_y0 + shadow_off[1], bx_cur + seg_w - 1 + shadow_off[0], bar_y1 + shadow_off[1]],
+                fill=(0, 0, 0, 150),
+            )
+            fg_draw.rectangle([bx_cur, bar_y0, bx_cur + seg_w - 1, bar_y1], fill=(*col_rgb, 255))
+            bx_cur += seg_w + bar_gap
+        vs_bar_bbox = (bar_x0, bar_y0, bar_x0 + bar_w, bar_y1 + 1)
+
+        swatch_sz = int(vs_cfg.get("swatch_size", 8))
+        swatch_gap = int(vs_cfg.get("swatch_gap", 6))
+        label_gap = int(vs_cfg.get("label_gap", 5))
+        item_gap = int(vs_cfg.get("item_gap", 18))
+        min_item_gap = int(vs_cfg.get("min_item_gap", 10))
+        lbl_size = int(vs_cfg.get("label_fontsize", 20))
+        val_size = int(vs_cfg.get("value_fontsize", 21))
+        min_fsize = int(vs_cfg.get("min_fontsize", 14))
+
+        def _legend_width(it_gap, l_sz, v_sz):
+            fl = _font(fb, l_sz)
+            fv = _font(fb, v_sz)
+            w_tot = 0.0
+            for idx, (bucket, pct) in enumerate(parsed_sources):
+                w_tot += swatch_sz + swatch_gap + _text_w(tmp_draw, fl, bucket) + label_gap + _text_w(tmp_draw, fv, f"{pct}%")
+                if idx < len(parsed_sources) - 1:
+                    w_tot += it_gap
+            return w_tot
+
+        while item_gap > min_item_gap and _legend_width(item_gap, lbl_size, val_size) > avail_w:
+            item_gap -= 2
+        while lbl_size > min_fsize and _legend_width(item_gap, lbl_size, val_size) > avail_w:
+            lbl_size -= 1
+            val_size = max(min_fsize, val_size - 1)
+
+        f_src_lbl = _font(fb, lbl_size)
+        f_src_val = _font(fb, val_size)
+        neutral_rgba = _rgba(vs_cfg.get("label_color", [220, 223, 235]))
+        lx = float(bar_x0)
+        sw_y0 = int(round(row3_leg_cy - swatch_sz / 2.0))
+        sw_y1 = sw_y0 + swatch_sz - 1
+        for bucket, pct in parsed_sources:
+            col_rgb = _rgb(src_colors[bucket])
+            sx = int(round(lx))
+            sh_draw.rectangle(
+                [sx + shadow_off[0], sw_y0 + shadow_off[1], sx + swatch_sz - 1 + shadow_off[0], sw_y1 + shadow_off[1]],
+                fill=(0, 0, 0, 165),
+            )
+            fg_draw.rectangle([sx, sw_y0, sx + swatch_sz - 1, sw_y1], fill=(*col_rgb, 255))
+            lx += swatch_sz + swatch_gap
+
+            _draw_fixed_centered_text(
+                sh_draw, lx + shadow_off[0], row3_leg_cy + shadow_off[1],
+                bucket, f_src_lbl, text_shadow_rgba,
+            )
+            lw = _draw_fixed_centered_text(fg_draw, lx, row3_leg_cy, bucket, f_src_lbl, neutral_rgba)
+            lx += lw + label_gap
+
+            pct_txt = f"{pct}%"
+            _draw_fixed_centered_text(
+                sh_draw, lx + shadow_off[0], row3_leg_cy + shadow_off[1],
+                pct_txt, f_src_val, text_shadow_rgba, ref_text="0123456789%",
+            )
+            pw = _draw_fixed_centered_text(
+                fg_draw, lx, row3_leg_cy, pct_txt, f_src_val, (*col_rgb, 255), ref_text="0123456789%",
+            )
+            lx += pw + item_gap
+
+    base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    base_plane.alpha_composite(backdrop, (0, 0))
+    base_plane.alpha_composite(spine_layer, (0, 0))
+
+    content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    _draw_divider_on(content_plane, div_x, div_top, div_bot, d_cfg)
+    content_plane.alpha_composite(sh_layer, (0, 0))
+    content_plane.alpha_composite(fg_layer, (0, 0))
+
+    return {
+        "cw": cw,
+        "ch": ch,
+        "band_top": band_top,
+        "band_h": band_h,
+        "bar_top_l": bar_top_l,
+        "bar_bottom_l": bar_bottom_l,
+        "spine_x": spine_x,
+        "spine_w": spine_w,
+        "divider_x": div_x,
+        "view_sources_bar_bbox": vs_bar_bbox,
+        "rank_center_y": (bar_top + bar_bottom) / 2.0,
+        "r_cfg": {"color": list(spine_rgb)},
+        "bar_cfg": bar,
+        "base_plane": base_plane,
+        "content_plane": content_plane,
+    }
+
+
 def _allocate_bar_segment_widths(
     percentages: list[int | str], total_width: int, gap: int, min_width: int,
 ) -> list[int]:
@@ -1786,6 +2114,15 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     holds and horizontal side-swipe transitions share pixel-identical layout.
     """
     if is_vertical_stack(style):
+        if ranked:
+            return _build_vertical_ranked_bar_layers(
+                style,
+                rank=rank,
+                title=title,
+                artist=artist,
+                views=views,
+                view_sources=view_sources,
+            )
         return _build_vertical_bar_layers(
             style,
             title=title,
@@ -2281,7 +2618,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          views, entry_type="", views_gained=None, rank_change="",
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
-                         header_title=None, header_date=None,
+                         header_title=None, header_date=None, header_subtitle=None,
                          include_frame=True, view_sources=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
@@ -2303,9 +2640,16 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
     img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     if is_vertical_stack(style) and include_frame:
-        resolved_date = format_header_date(release_date) if header_date is None else header_date
+        if header_date is None:
+            if (style.get("header") or {}).get("date_format") == "month_year":
+                resolved_date = format_header_month_year()
+            else:
+                resolved_date = format_header_date(release_date)
+        else:
+            resolved_date = header_date
         frame_img = build_frame_overlay_image(
             style, header_title=header_title, header_date=resolved_date,
+            header_subtitle=header_subtitle,
             item_index=item_index, total_items=total_items,
         )
         img.alpha_composite(frame_img, (0, 0))

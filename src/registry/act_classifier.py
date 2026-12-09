@@ -19,6 +19,14 @@ from shared.text_norm import normalize_text
 from shared.title_cleaner import _KNOWN_GROUP_KOREAN_NAMES
 
 CATEGORY_ORDER = ("girl_group", "boy_group", "female", "male", "female_solo", "male_solo")
+GENERATION_RANGES: dict[str, tuple[int, int | None]] = {
+    "1st_gen": (1990, 2002),
+    "2nd_gen": (2003, 2011),
+    "3rd_gen": (2012, 2017),
+    "4th_gen": (2018, 2022),
+    "5th_gen": (2023, None),
+}
+GENERATION_ORDER = tuple(GENERATION_RANGES)
 COLLAB_ATTRIBUTION_CO_BILLED = "co_billed"
 COLLAB_ATTRIBUTION_ALL = "all"
 COLLAB_ATTRIBUTION_PRIMARY = "primary_only"
@@ -109,6 +117,11 @@ class CreditedAct:
     act_type: str | None
     role: str = "primary"
     tracked: bool = False
+    debut_year: int | None = None
+
+    @property
+    def generation(self) -> str | None:
+        return generation_for_debut_year(self.debut_year)
 
 
 @dataclass(frozen=True)
@@ -119,6 +132,41 @@ class SongClassification:
     categories: frozenset[str]
     source: str
     unresolved_acts: tuple[str, ...] = ()
+
+    @property
+    def generations(self) -> frozenset[str]:
+        return generations_for_acts(self.acts)
+
+
+def generation_for_debut_year(debut_year: int | None) -> str | None:
+    """Map an integer debut year to its K-pop generation bucket, or None if unknown."""
+    if debut_year is None or isinstance(debut_year, bool) or not isinstance(debut_year, int):
+        return None
+    for gen, (start, end) in GENERATION_RANGES.items():
+        if debut_year >= start and (end is None or debut_year <= end):
+            return gen
+    return None
+
+
+def validate_generation(generation: str | None) -> str | None:
+    """Validate a generation name against GENERATION_RANGES, allowing None."""
+    if generation is None:
+        return None
+    if not isinstance(generation, str) or generation not in GENERATION_RANGES:
+        allowed = ", ".join(GENERATION_ORDER)
+        raise ValueError(f"Invalid generation {generation!r}; expected one of: {allowed}")
+    return generation
+
+
+def generations_for_acts(acts: Sequence[CreditedAct]) -> frozenset[str]:
+    """Return the shared generation of a song's primary acts; mixed or unknown primaries return empty."""
+    primary = [act for act in acts if act.role == "primary"]
+    if not primary:
+        return frozenset()
+    gens = {act.generation for act in primary}
+    if None in gens or len(gens) != 1:
+        return frozenset()
+    return frozenset(gens)
 
 
 def validate_collab_attribution(mode: str) -> str:
@@ -167,11 +215,17 @@ def credited_acts(
     return primary[:1] if primary else list(classification.acts[:1])
 
 
-def chart_acts(classification: SongClassification, category: str | None = None) -> list[CreditedAct]:
-    """Co-billed acts a song credits toward a category's act tally; acts with no act_type get none."""
+def chart_acts(
+    classification: SongClassification,
+    category: str | None = None,
+    generation: str | None = None,
+) -> list[CreditedAct]:
+    """Co-billed acts a song credits toward a category/generation act tally; untyped acts get none."""
     return [
         act for act in credited_acts(classification)
-        if (cats := categories_for_acts([act])) and (category is None or category in cats)
+        if (cats := categories_for_acts([act]))
+        and (category is None or category in cats)
+        and (generation is None or act.generation == generation)
     ]
 
 
@@ -447,9 +501,11 @@ class ActClassifier:
         aliases: Sequence[tuple],
         classifier_aliases: Sequence[tuple] = (),
         manual_videos: Sequence[dict] = (),
+        debut_year_overrides: dict[str, int] | None = None,
     ):
         self._channel_by_id: dict[str, tuple[str, str | None, bool, bool]] = {}
         self._canonical_rename: dict[str, str] = {}
+        self._debut_year_by_name: dict[str, int] = {}
         self._tracked, self._aliases, self._perf = _NameTable(), _NameTable(), _NameTable()
         self._anchors: dict[str, _NameTable] = {}
         self._anchor_alias_names: dict[str, set[str]] = {}
@@ -593,6 +649,22 @@ class ActClassifier:
         for tbl in self._anchors.values():
             tbl.finalize()
 
+        for raw_name, year in (debut_year_overrides or {}).items():
+            raw_clean = normalize_text(raw_name).strip()
+            if not raw_clean or isinstance(year, bool) or not isinstance(year, int):
+                continue
+            canon = self._canonical_rename.get(raw_clean.lower(), raw_clean)
+            self._debut_year_by_name[canon.lower()] = year
+            self._debut_year_by_name[raw_clean.lower()] = year
+
+    def debut_year_for(self, name: str) -> int | None:
+        """Return the resolved debut year for an act name, or None if unknown."""
+        clean = normalize_text(name).strip()
+        if not clean:
+            return None
+        canon = self._canonical_rename.get(clean.lower(), clean)
+        return self._debut_year_by_name.get(canon.lower()) or self._debut_year_by_name.get(clean.lower())
+
     @classmethod
     def from_connection(cls, conn: sqlite3.Connection, genre: str = "kpop") -> ActClassifier:
         """Build a classifier for one genre from the registry DB and local YAML files."""
@@ -610,6 +682,7 @@ class ActClassifier:
             aliases=discovery.artist_aliases(genre),
             classifier_aliases=discovery.act_classifier_aliases(genre),
             manual_videos=discovery.manual_videos(genre),
+            debut_year_overrides=discovery.act_debut_year_overrides(genre),
         )
 
     def _resolve_exact(
@@ -1052,6 +1125,16 @@ class ActClassifier:
             else set()
         )
         combined = self._dedupe_and_order_acts([*slot_acts, *feat_acts], anchor_name=ch_name, anchor_tracked=ch_tracked)
+        combined = tuple(
+            CreditedAct(
+                act.name,
+                act.act_type,
+                act.role,
+                tracked=act.tracked,
+                debut_year=self.debut_year_for(act.name),
+            )
+            for act in combined
+        )
         unresolved = tuple(act.name for act in combined if act.act_type is None)
         if not slot_acts:
             return SongClassification(combined, frozenset(), "unresolved", unresolved)

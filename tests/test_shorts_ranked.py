@@ -1,0 +1,250 @@
+"""
+Tests for the reusable ranked 9:16 YouTube Shorts layout (style_shorts_ranked.json):
+pixel geometry, 84 px symmetric margins, no left spine, x <= 855 content safe zone,
+period-free rank cell stability, View Sources Row 3 with <1%, header divider, and
+encoding/transition wiring.
+"""
+
+import copy
+import os
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image, ImageChops
+
+from . import context
+from render import encoding, overlay
+from shared import config
+
+_ = context
+
+
+def _is_gold(px):
+    return px[0] > 180 and px[1] > 130 and px[2] < 90 and px[3] > 50
+
+
+class RankedShortsStyleAndOverlayTest(unittest.TestCase):
+    def setUp(self):
+        self.style_path = config.TEMPLATES_DIR / "style_shorts_ranked.json"
+        self.style = overlay.load_style(self.style_path)
+
+    def test_ranked_shorts_template_geometry_and_margins(self):
+        self.assertEqual(self.style["layout"], "vertical_stack")
+        self.assertEqual(self.style["canvas"], {"width": 1080, "height": 1920, "fps": 30})
+        self.assertEqual(self.style["video_frame"]["y"], 530)
+        self.assertEqual(self.style["video_frame"]["height"], 608)
+        self.assertEqual(self.style["header"]["y"], 402)
+        self.assertEqual(self.style["header"]["height"], 86)
+        self.assertEqual(self.style["header"]["spine_x"], 0)
+        self.assertEqual(self.style["header"]["spine_width"], 0)
+        self.assertEqual(self.style["header"]["margin_left"], 84)
+        self.assertEqual(self.style["header"]["margin_right"], 84)
+        self.assertEqual(self.style["header"]["right_slot"], "date")
+        self.assertEqual(self.style["header"]["date_format"], "month_year")
+        self.assertEqual(self.style["bar"]["y"], 1186)
+        self.assertEqual(self.style["bar"]["spine_x"], 0)
+        self.assertEqual(self.style["bar"]["spine_width"], 0)
+        self.assertEqual(self.style["bar"]["margin_left"], 84)
+        self.assertEqual(self.style["bar"]["right_safe_pad"], 225)
+        self.assertLessEqual(
+            self.style["bar"]["y"] + self.style["bar"]["solid_height"] + self.style["bar"]["fade_height"],
+            1620,
+        )
+
+    def test_format_header_month_year(self):
+        self.assertEqual(overlay.format_header_month_year(date(2026, 12, 8)), "DEC 2026")
+        self.assertEqual(overlay.format_header_month_year("2026-01-05"), "JAN 2026")
+
+    def test_ranked_header_margins_divider_and_no_spine(self):
+        img = overlay.build_frame_overlay_image(
+            self.style,
+            header_title="4TH GEN GIRL GROUPS",
+            header_subtitle="TOP 10",
+            header_date="DEC 2026",
+            item_index=1,
+            total_items=10,
+        )
+        hdr_y = self.style["header"]["y"]
+        hdr_h = self.style["header"]["height"]
+        hdr_mid_y = hdr_y + hdr_h // 2
+
+        for y in (hdr_y + 4, hdr_mid_y, hdr_y + hdr_h - 4):
+            gold_xs = [x for x in range(84) if _is_gold(img.getpixel((x, y)))]
+            self.assertEqual(gold_xs, [], f"Unexpected header gold spine at y={y}: {gold_xs}")
+
+        # Full-bleed dark translucent backdrop and hairline rails start at x=0.
+        self.assertGreater(img.getpixel((0, hdr_mid_y))[3], 150)
+        self.assertGreater(img.getpixel((0, hdr_y))[0], img.getpixel((0, hdr_mid_y))[0] + 40)
+        self.assertGreater(img.getpixel((0, hdr_y + hdr_h - 1))[0], img.getpixel((0, hdr_mid_y))[0] + 40)
+
+        # Isolate header text and divider inside symmetric 84 px horizontal margins (84..996).
+        text_only = copy.deepcopy(self.style)
+        text_only["header"]["opacity"] = 0.0
+        text_only["video_frame"]["border_alpha"] = 0
+        hdr_text = overlay.build_frame_overlay_image(
+            text_only,
+            header_title="4TH GEN GIRL GROUPS",
+            header_subtitle="TOP 10",
+            header_date="DEC 2026",
+        )
+        bbox = hdr_text.getbbox()
+        self.assertIsNotNone(bbox)
+        self.assertGreaterEqual(bbox[0], 84)
+        self.assertLessEqual(bbox[0], 92)
+        self.assertLessEqual(bbox[2], 996)
+        self.assertGreaterEqual(bbox[2], 960)
+
+        # Gold TOP 10 accent and right-aligned neutral DEC 2026 both appear in header.
+        gold_pixels = [
+            x for y in range(hdr_y, hdr_y + hdr_h) for x in range(84, 996)
+            if _is_gold(hdr_text.getpixel((x, y)))
+        ]
+        self.assertTrue(gold_pixels, "Expected gold TOP 10 accent in ranked header")
+        self.assertGreater(min(gold_pixels), 400)
+        self.assertLess(max(gold_pixels), 820)
+
+        # Vertical divider separates title and TOP 10 cleanly.
+        title_only = overlay.build_frame_overlay_image(
+            text_only, header_title="4TH GEN GIRL GROUPS", header_subtitle="", header_date="",
+        )
+        title_right = title_only.getbbox()[2]
+        divider_crop = hdr_text.crop((title_right + 4, hdr_y + 16, min(gold_pixels) - 4, hdr_y + hdr_h - 16))
+        self.assertIsNotNone(divider_crop.getbbox(), "Missing header vertical divider between title and TOP 10")
+
+    def test_ranked_bar_pixel_bounds_no_spine_rank_stability_and_view_sources(self):
+        sources_6 = "PERF:51,AUDIO:39,MV:5,DANCE:4,LIVE:1,LYRIC:<1"
+        sources_5 = "MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1"
+
+        cases = [
+            (10, "Super Shy", "NewJeans", 682_894_959, sources_5),
+            (7, "POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", "K/DA", 744_929_531, "MV:91,LIVE:9"),
+            (2, "OMG", "NewJeans", 967_206_805, sources_6),
+            (1, "WANNABE", "ITZY", 1_257_963_881, sources_5),
+        ]
+        div_xs = set()
+        for rank, title, artist, views, vs in cases:
+            with self.subTest(rank=rank, title=title[:24]):
+                layers = overlay._build_bar_layers(
+                    self.style,
+                    rank=rank, title=title, artist=artist, peak=rank,
+                    release_date="2020.03.09", months_on_chart=1, views=views,
+                    ranked=True, view_sources=vs,
+                )
+                base_plane = layers["base_plane"]
+                content = layers["content_plane"]
+
+                # Zero gold spine pixels in lower-bar base.
+                gold_in_base = [i for i, px in enumerate(base_plane.get_flattened_data()) if _is_gold(px)]
+                self.assertEqual(gold_in_base, [], "Ranked Short base_plane must not contain a gold spine")
+
+                # Full-bleed white hairline rails at x=0.
+                bar_top_l = layers["bar_top_l"]
+                bar_mid_l = bar_top_l + self.style["bar"]["solid_height"] // 2
+                self.assertGreater(base_plane.getpixel((0, bar_top_l))[0], base_plane.getpixel((0, bar_mid_l))[0] + 40)
+
+                # All bar content stays inside x in [84, 855].
+                bbox = content.getbbox()
+                self.assertIsNotNone(bbox)
+                self.assertGreaterEqual(bbox[0], 84, f"Rank {rank} content crossed x=84: {bbox}")
+                self.assertLessEqual(bbox[2], 855, f"Rank {rank} content crossed x=855: {bbox}")
+
+                # Gold rank cell appears left of divider at x >= 84.
+                rank_gold = [
+                    x for y in range(content.height) for x in range(84, 220)
+                    if _is_gold(content.getpixel((x, y)))
+                ]
+                self.assertTrue(rank_gold, f"Missing gold rank digits for rank {rank}")
+                self.assertGreaterEqual(min(rank_gold), 84)
+                div_xs.add(layers["divider_x"])
+
+                # View Sources proportion bar renders cyan/mint/gold/coral/lavender segments.
+                self.assertIsNotNone(layers.get("view_sources_bar_bbox"))
+                vs_box = layers["view_sources_bar_bbox"]
+                self.assertGreaterEqual(vs_box[0], layers["divider_x"] + 16)
+                self.assertLessEqual(vs_box[2], 855)
+
+        # Divider position stays 0-px invariant between 2-digit rank 10 and 1-digit rank 1.
+        self.assertEqual(len(div_xs), 1, f"Divider shifted across ranks: {div_xs}")
+
+        # Full overlay stays clear of YouTube bottom caption zone (y >= 1620).
+        full = overlay.build_overlay_image(
+            self.style,
+            rank=1, title="WANNABE", artist="ITZY", peak=1,
+            release_date="2020.03.09", months_on_chart=1, views=1_257_963_881,
+            ranked=True, header_title="4TH GEN GIRL GROUPS", header_subtitle="TOP 10",
+            header_date="DEC 2026", view_sources=sources_5,
+        )
+        self.assertEqual(full.size, (1080, 1920))
+        self.assertIsNone(full.crop((0, 1620, 1080, 1920)).getbbox())
+
+    def test_ranked_bar_swipe_end_matches_static_hold_pixel_identically(self):
+        kwargs = dict(
+            rank=10, title="Super Shy", artist="NewJeans", peak=10,
+            release_date="2023.07.07", months_on_chart=1, views=682_894_959,
+            ranked=True, view_sources="AUDIO:46,MV:45,DANCE:6,LIVE:3,LYRIC:<1",
+        )
+        layers = overlay._build_bar_layers(self.style, **kwargs)
+        f_enter_end = overlay._render_bar_transition_frame(layers, 1.0, mode="enter")
+        f_exit_start = overlay._render_bar_transition_frame(layers, 0.0, mode="exit")
+        bar_only = overlay.build_overlay_image(self.style, include_frame=False, **kwargs)
+        static_strip = bar_only.crop((0, layers["band_top"], layers["cw"], layers["band_top"] + layers["band_h"]))
+        self.assertEqual(f_enter_end.tobytes(), static_strip.tobytes())
+        self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
+
+    def test_encode_song_and_transition_pass_view_sources_and_header_subtitle_on_ranked_shorts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_clip = os.path.join(tmp, "raw.mp4")
+            Path(raw_clip).write_bytes(b"fake")
+            out_trans = os.path.join(tmp, "trans.mp4")
+            captured_overlay = {}
+            captured_anim = {}
+            captured_frame = []
+
+            def _fake_overlay(*args, **kwargs):
+                captured_overlay.update(kwargs)
+                return Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+
+            def _fake_frame(*args, **kwargs):
+                captured_frame.append(kwargs)
+                return Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+
+            def _fake_anim(*args, **kwargs):
+                captured_anim.update(kwargs)
+                return kwargs["out_path"], 1162
+
+            with mock.patch.object(encoding, "build_overlay_image", side_effect=_fake_overlay), \
+                 mock.patch.object(encoding, "build_frame_overlay_image", side_effect=_fake_frame), \
+                 mock.patch.object(encoding, "render_bar_animation", side_effect=_fake_anim), \
+                 mock.patch.object(encoding, "_effective_clip_duration", return_value=6.0), \
+                 mock.patch.object(encoding, "_run_ffmpeg", return_value=None):
+                encoding.encode_song(
+                    self.style, raw_clip,
+                    rank=1, title="WANNABE", artist="ITZY", peak=1, entry_type="",
+                    views=1_257_963_881, release_date="2020.03.09", months_on_chart=1,
+                    clips_dir=tmp, ranked=True, max_duration=6.0,
+                    item_index=10, total_items=10,
+                    header_title="4TH GEN GIRL GROUPS", header_subtitle="TOP 10",
+                    header_date="DEC 2026",
+                    view_sources="MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1",
+                )
+                self.assertEqual(captured_overlay.get("view_sources"), "MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1")
+                self.assertEqual(captured_anim.get("view_sources"), "MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1")
+                self.assertEqual(captured_frame[-1].get("header_subtitle"), "TOP 10")
+
+                captured_frame.clear()
+                encoding.encode_transition(
+                    raw_clip, raw_clip, 1080, 1920, 30, out_trans,
+                    style=self.style, header_title="4TH GEN GIRL GROUPS",
+                    header_subtitle="TOP 10", header_date="DEC 2026",
+                    item_index_a=1, item_index_b=2, total_items=10,
+                )
+                # Static ranked header uses a single frame overlay (no dual counter crossfade).
+                self.assertEqual(len(captured_frame), 1)
+                self.assertEqual(captured_frame[0].get("header_subtitle"), "TOP 10")
+
+
+if __name__ == "__main__":
+    unittest.main()

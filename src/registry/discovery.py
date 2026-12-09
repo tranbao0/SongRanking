@@ -294,6 +294,28 @@ def act_type_overrides(genre: str) -> dict[str, dict[str, str]]:
     }
 
 
+def act_debut_year_overrides(genre: str) -> dict[str, int]:
+    """Load and validate curated act debut years from `<genre>_act_types.yaml`."""
+    path = CHANNELS_DIR / f"{genre}_act_types.yaml"
+    raw = _load_yaml_dict(path).get("debut_years")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping for 'debut_years' in {path}")
+    result: dict[str, int] = {}
+    for key, value in raw.items():
+        clean_key = str(key).strip()
+        if not clean_key:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 1950 <= value <= 2100:
+            raise ValueError(
+                f"Invalid debut year {value!r} for {clean_key!r} in 'debut_years' ({path}); "
+                "expected an integer year in 1950..2100"
+            )
+        result[clean_key] = value
+    return result
+
+
 def act_classifier_aliases(genre: str) -> list[tuple[str, str | None, tuple[str, ...], bool, str | None]]:
     """Load classifier-only spelling and member-act aliases from `<genre>_act_types.yaml`."""
     path = CHANNELS_DIR / f"{genre}_act_types.yaml"

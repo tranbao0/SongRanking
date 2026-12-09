@@ -34,8 +34,8 @@ from render import segment_cache, song_section
 from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
     build_song_filter_complex, build_transition_filter_complex,
-    extract_beat_envelope, format_header_date, is_vertical_stack,
-    render_badge_animation, render_bar_animation,
+    extract_beat_envelope, format_header_date, format_header_month_year,
+    is_vertical_stack, render_badge_animation, render_bar_animation,
 )
 from shared import config, shutdown, ytdlp_throttle
 from shared.youtube_api import extract_video_id
@@ -1282,7 +1282,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 views, release_date, months_on_chart, views_gained=None, rank_change="",
                 codec=None, head_trim=0.0, tail_trim=0.0, clips_dir=CLIPS_DIR, ranked=True,
                 max_duration=None, item_index=None, total_items=None,
-                header_title=None, header_date=None,
+                header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, use_cache=False):
     """
@@ -1302,7 +1302,10 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     """
     vertical    = is_vertical_stack(style)
     if vertical and header_date is None:
-        header_date = format_header_date(release_date)
+        if (style.get("header") or {}).get("date_format") == "month_year":
+            header_date = format_header_month_year()
+        else:
+            header_date = format_header_date(release_date)
     inputs      = dict(locals())
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
@@ -1325,7 +1328,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             "total_items": total_items,
             "include_frame": False,
         }
-    elif ranked and view_sources:
+    if ranked and view_sources:
         overlay_extra["view_sources"] = view_sources
     img = build_overlay_image(
         style,
@@ -1353,10 +1356,15 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     try:
         if vertical:
             frame_overlay_png = f"{clips_dir}/frame_{slug}_rank{rank}.png"
-            build_frame_overlay_image(
-                style, header_title=header_title, header_date=header_date,
-                item_index=item_index, total_items=total_items,
-            ).save(frame_overlay_png)
+            frame_kwargs = {
+                "header_title": header_title,
+                "header_date": header_date,
+                "item_index": item_index,
+                "total_items": total_items,
+            }
+            if header_subtitle is not None:
+                frame_kwargs["header_subtitle"] = header_subtitle
+            build_frame_overlay_image(style, **frame_kwargs).save(frame_overlay_png)
 
         full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
         if full_dur is None:
@@ -1386,7 +1394,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             {"item_index": item_index, "total_items": total_items}
             if vertical else {}
         )
-        if not vertical and ranked and view_sources:
+        if ranked and view_sources:
             bar_anim_extra["view_sources"] = view_sources
         _, bar_y = render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
@@ -1500,7 +1508,7 @@ def _build_transition_cmd(
 def encode_transition(
     clip_a, clip_b, cw, ch, fps, out_path, codec=None,
     video_transition="fade", duration=1.0, max_duration=None,
-    style=None, header_title=None, header_date=None,
+    style=None, header_title=None, header_date=None, header_subtitle=None,
     item_index_a=None, item_index_b=None, total_items=None, use_cache=False,
 ):
     """
@@ -1518,30 +1526,33 @@ def encode_transition(
     try:
         if vertical:
             resolved_date = "" if header_date is None else header_date
+            right_slot = str(((style or {}).get("header") or {}).get("right_slot", "counter")).strip().lower()
             has_distinct_counters = (
-                total_items is not None
+                right_slot != "date"
+                and total_items is not None
                 and int(total_items) > 0
                 and item_index_a is not None
                 and item_index_b is not None
                 and int(item_index_a) != int(item_index_b)
             )
+            subtitle_kw = {"header_subtitle": header_subtitle} if header_subtitle is not None else {}
             if has_distinct_counters:
                 frame_overlay_png = f"{out_path}.frame_a.png"
                 frame_overlay_b_png = f"{out_path}.frame_b.png"
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=item_index_a, total_items=total_items,
+                    item_index=item_index_a, total_items=total_items, **subtitle_kw,
                 ).save(frame_overlay_png)
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=item_index_b, total_items=total_items,
+                    item_index=item_index_b, total_items=total_items, **subtitle_kw,
                 ).save(frame_overlay_b_png)
             else:
                 frame_overlay_png = f"{out_path}.frame.png"
                 single_index = item_index_a if item_index_a is not None else item_index_b
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=single_index, total_items=total_items,
+                    item_index=single_index, total_items=total_items, **subtitle_kw,
                 ).save(frame_overlay_png)
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:
