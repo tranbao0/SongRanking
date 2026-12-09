@@ -1810,6 +1810,80 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
             self.assertEqual(daily_info["notices"], [])
             self.assertNotIn("\u2014", daily_desc)
 
+    def test_ranked_description_intros_include_single_song_and_view_sources_rule_only_on_ranked_charts(self):
+        ranked_charts = (
+            "kpop_alltime",
+            "jpop_alltime",
+            "kpop_top_year",
+            "kpop_weekly_gainers",
+        )
+        non_ranked_charts = (
+            "kpop_new_week",
+            "kpop_released_today",
+            "kpop_newest",
+            "jpop_newest",
+            "kpop_songs_of_year",
+            "kpop_girl_group_songs_of_year",
+            "kpop_girl_group_acts_of_year",
+        )
+
+        for chart_name in ranked_charts:
+            with self.subTest(ranked=chart_name):
+                intro = youtube_upload.default_chart_description_intro(chart_name)
+                self.assertIn("single-song official uploads", intro)
+                self.assertIn("fan uploads", intro)
+                self.assertIn("multi-song medleys", intro)
+                self.assertIn("View Sources", intro)
+                self.assertIn("under 1%", intro)
+                self.assertNotIn("<", intro)
+                self.assertNotIn(">", intro)
+                self.assertNotIn("\u2014", intro)
+                self.assertEqual(youtube_upload.validate_manual_description(intro), intro)
+
+        for chart_name in non_ranked_charts:
+            with self.subTest(non_ranked=chart_name):
+                intro = youtube_upload.default_chart_description_intro(
+                    chart_name,
+                    target_date=date(2026, 12, 6),
+                )
+                self.assertNotIn("View Sources", intro)
+                self.assertNotIn("single-song official uploads", intro)
+                self.assertNotIn("multi-song medleys", intro)
+
+    def test_longest_ranked_descriptions_with_rules_note_stay_under_5000_bytes(self):
+        cases = (
+            ("kpop_alltime", None, 200),
+            ("kpop_top_year", "Top 100 K-Pop Songs of the Last Year", 100),
+            ("kpop_weekly_gainers", "Top 50 Weekly K-Pop Gainers", 50),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for chart_name, title, count in cases:
+                with self.subTest(chart_name=chart_name):
+                    csv_path = Path(tmp) / f"{chart_name}.csv"
+                    csv_path.write_text(
+                        "rank,title,artist,url,start,end\n" + "".join(
+                            f"{rank},아주 긴 랭킹 노래 제목 {rank:03d} (Very Long Ranked Song Title {rank:03d}),"
+                            f"아티스트 그룹 이름 {rank:03d} (Artist Group {rank:03d}),"
+                            f"https://www.youtube.com/watch?v=rkvid{rank:06d},60,75\n"
+                            for rank in range(1, count + 1)
+                        ),
+                        encoding="utf-8",
+                    )
+                    body, info = youtube_upload.build_video_body(
+                        title=title,
+                        tracklist_csv=csv_path,
+                        chart_name=chart_name,
+                        target_date=date(2026, 12, 6),
+                    )
+                    desc = body["snippet"]["description"]
+                    intro = youtube_upload.default_chart_description_intro(chart_name)
+                    self.assertTrue(desc.startswith(intro + "\n\n"))
+                    self.assertLessEqual(len(desc.encode("utf-8")), 5000)
+                    self.assertLessEqual(info["description_bytes"], 5000)
+                    self.assertEqual(info["chapter_count"], count)
+                    self.assertEqual(info["truncated_chapters"], 0)
+                    self.assertEqual(youtube_upload.validate_manual_description(desc), desc)
+
 
 if __name__ == "__main__":
     unittest.main()

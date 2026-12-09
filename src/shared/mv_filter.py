@@ -1125,6 +1125,7 @@ _LOW_FIDELITY_TITLE_RE = re.compile(
 )
 
 VIEW_SOURCE_BUCKETS = ("MV", "DANCE", "PERF", "LIVE", "LYRIC", "AUDIO")
+VIEW_SOURCE_SUB_ONE = "<1"
 _VIEW_SOURCE_ORDER = {bucket: idx for idx, bucket in enumerate(VIEW_SOURCE_BUCKETS)}
 _KIND_TO_VIEW_SOURCE = {
     "mv": "MV",
@@ -1186,11 +1187,17 @@ def view_source_bucket(title: str, video_kind: str | None = None) -> str:
     return "MV"
 
 
-def compute_view_source_percentages(bucket_views: dict[str, int]) -> list[tuple[str, int]]:
+def _view_source_sort_key(item: tuple[str, int | str]) -> tuple[int, int]:
+    pct_rank = 0 if item[1] == VIEW_SOURCE_SUB_ONE else int(item[1])
+    return (-pct_rank, _VIEW_SOURCE_ORDER[item[0]])
+
+
+def compute_view_source_percentages(bucket_views: dict[str, int]) -> list[tuple[str, int | str]]:
     """
     Convert raw view totals per View Sources bucket into largest-remainder
-    integer percentages summing to 100, omitting 0% slices and sorting
-    descending by percentage (canonical bucket order breaks ties).
+    integer percentages summing to 100 across >= 1% buckets, keeping non-zero
+    < 1% buckets as '<1', omitting 0-view buckets, and sorting descending by
+    percentage (canonical bucket order breaks ties).
     """
     totals = {
         bucket: int(bucket_views.get(bucket, 0) or 0)
@@ -1201,26 +1208,49 @@ def compute_view_source_percentages(bucket_views: dict[str, int]) -> list[tuple[
     if grand_total <= 0:
         return []
 
-    exact = {bucket: (views * 100.0) / grand_total for bucket, views in totals.items()}
-    floors = {bucket: int(val) for bucket, val in exact.items()}
+    major = {bucket: views for bucket, views in totals.items() if views * 100 >= grand_total}
+    minor = [bucket for bucket in VIEW_SOURCE_BUCKETS if bucket in totals and bucket not in major]
+
+    major_total = sum(major.values())
+    floors = {bucket: (views * 100) // major_total for bucket, views in major.items()}
+    rem_num = {bucket: (views * 100) % major_total for bucket, views in major.items()}
     remainder = 100 - sum(floors.values())
     ranked_rem = sorted(
-        totals.keys(),
-        key=lambda b: (-(exact[b] - floors[b]), -totals[b], _VIEW_SOURCE_ORDER[b]),
+        major.keys(),
+        key=lambda b: (-rem_num[b], -major[b], _VIEW_SOURCE_ORDER[b]),
     )
     for bucket in ranked_rem[:remainder]:
         floors[bucket] += 1
 
-    nonzero = [(bucket, pct) for bucket, pct in floors.items() if pct > 0]
-    nonzero.sort(key=lambda item: (-item[1], _VIEW_SOURCE_ORDER[item[0]]))
-    return nonzero
+    entries: list[tuple[str, int | str]] = list(floors.items())
+    entries.extend((bucket, VIEW_SOURCE_SUB_ONE) for bucket in minor)
+    entries.sort(key=_view_source_sort_key)
+    return entries
 
 
-def parse_view_sources(raw) -> list[tuple[str, int]]:
-    """Parse serialized ('MV:65,DANCE:35') or list View Sources into sorted [(bucket, pct), ...]."""
+def _parse_view_source_pct(raw_val) -> int | str | None:
+    if isinstance(raw_val, str):
+        pct_str = raw_val.strip().rstrip("%").strip()
+        if pct_str == VIEW_SOURCE_SUB_ONE:
+            return VIEW_SOURCE_SUB_ONE
+        if pct_str.isdigit():
+            pct = int(pct_str)
+            return pct if pct > 0 else None
+        return None
+    if isinstance(raw_val, bool):
+        return None
+    try:
+        pct = int(raw_val)
+    except (TypeError, ValueError):
+        return None
+    return pct if pct > 0 else None
+
+
+def parse_view_sources(raw) -> list[tuple[str, int | str]]:
+    """Parse serialized ('MV:52,AUDIO:48,LIVE:<1') or list View Sources into sorted [(bucket, pct), ...]."""
     if not raw:
         return []
-    items: list[tuple[str, int]] = []
+    items: list[tuple[str, int | str]] = []
     if isinstance(raw, str):
         for part in raw.split(","):
             chunk = part.strip()
@@ -1228,10 +1258,9 @@ def parse_view_sources(raw) -> list[tuple[str, int]]:
                 continue
             bucket, pct_raw = chunk.split(":", 1)
             key = bucket.strip().upper()
-            pct_str = pct_raw.strip().rstrip("%")
-            if key in _VIEW_SOURCE_ORDER and pct_str.isdigit():
-                pct = int(pct_str)
-                if pct > 0:
+            if key in _VIEW_SOURCE_ORDER:
+                pct = _parse_view_source_pct(pct_raw)
+                if pct is not None:
                     items.append((key, pct))
     elif isinstance(raw, (list, tuple)):
         for entry in raw:
@@ -1239,13 +1268,10 @@ def parse_view_sources(raw) -> list[tuple[str, int]]:
                 continue
             key = str(entry[0]).strip().upper()
             if key in _VIEW_SOURCE_ORDER:
-                try:
-                    pct = int(entry[1])
-                except (TypeError, ValueError):
-                    continue
-                if pct > 0:
+                pct = _parse_view_source_pct(entry[1])
+                if pct is not None:
                     items.append((key, pct))
-    items.sort(key=lambda item: (-item[1], _VIEW_SOURCE_ORDER[item[0]]))
+    items.sort(key=_view_source_sort_key)
     return items
 
 

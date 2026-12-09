@@ -96,6 +96,11 @@ def _build_ranked_description_intro(
     else:
         return ""
 
+    rules_note = (
+        " Only single-song official uploads count, excluding unofficial fan uploads and "
+        "multi-song medleys, and View Sources shows under 1% for smaller counted sources."
+    )
+
     if metric == "cumulative":
         return (
             f"This chart ranks {scope} by total YouTube views across all official uploads "
@@ -103,7 +108,7 @@ def _build_ranked_description_intro(
             "video, dance practice, live clip, lyric video, and official audio from artist, "
             "label, TV, live-session, and official broadcast performance channels. Official "
             f"collaborations with international artists count when a {genre_label} artist is "
-            "credited on the track."
+            f"credited on the track.{rules_note}"
         )
     if (
         metric == "gained"
@@ -118,7 +123,7 @@ def _build_ranked_description_intro(
             "its official music video, performance video, dance practice, live clip, lyric "
             "video, and official audio from artist, label, TV, live-session, and official "
             "broadcast performance channels. Official collaborations with international artists "
-            f"count when a {genre_label} artist is credited on the track."
+            f"count when a {genre_label} artist is credited on the track.{rules_note}"
         )
     return ""
 

@@ -26,7 +26,7 @@ _HISTORY_KEYS = (
 
 
 def format_view_sources(raw) -> str:
-    """Serialize View Sources as a compact CSV cell such as 'MV:65,DANCE:27,PERF:5,AUDIO:3'."""
+    """Serialize View Sources as a compact CSV cell such as 'MV:52,AUDIO:48,LIVE:<1'."""
     return ",".join(f"{bucket}:{pct}" for bucket, pct in mv_filter.parse_view_sources(raw))
 
 
