@@ -10,8 +10,9 @@ from pathlib import Path
 from . import context  # noqa: F401  puts src/ on sys.path
 
 from render.chart_state import (
-    FIELDNAMES, determine_badges, load_history, pre_fetch_all, save_run_state, songs_from_search,
+    FIELDNAMES, determine_badges, load_history, load_songs, pre_fetch_all, save_run_state, songs_from_search,
 )
+from render import pipeline
 
 
 def _song(url, views, last_rank="", last_views="", title="Song", artist="Artist"):
@@ -519,6 +520,52 @@ class NewEntryWithHistoryTest(unittest.TestCase):
             songs = pre_fetch_all(songs_from_search(results, {}), lambda urls: {}, preserve_order=True)
         determine_badges(songs, history={})
         self.assertEqual([s["_entry_type"] for s in songs], [""] * 10)
+
+
+
+class ActDebutYearStateTest(unittest.TestCase):
+    def _result(self, debut_year, views=5_000_000):
+        return {"url": "https://youtu.be/wannabe", "title": "WANNABE", "uploader": "ITZY", "views": views,
+                "release_year": 2020, "release_date": "2020.03.09", "years_on_chart": 1,
+                "act": "ITZY", "act_type": "girl_group", "releases": 12, "debut_year": debut_year}
+
+    def _ranked(self, results, history):
+        def no_fetch(urls):
+            raise AssertionError(f"fetched {urls}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            songs = pre_fetch_all(songs_from_search(results, history), no_fetch, preserve_order=True)
+        return determine_badges(songs, history=history), no_fetch
+
+    def test_debut_year_and_act_total_views_survive_offline_reload(self):
+        csv_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "acts.csv"
+        songs, no_fetch = self._ranked([self._result(2019)], {})
+        save_run_state(songs, csv_path, debut=True)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            loaded = pre_fetch_all(pipeline._load_offline(str(csv_path), 20, "acts", active_only=True), no_fetch)
+        self.assertEqual(
+            [(s["act"], s["debut_year"], s["releases"], s["_meta"]["views"]) for s in loaded],
+            [("ITZY", "2019", "12", 5_000_000)],
+        )
+
+    def test_stale_act_csv_without_debut_year_loads_empty_and_gains_the_column(self):
+        csv_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "acts.csv"
+        csv_path.write_text(
+            "rank,title,artist,url,peak,is_new_entry,start,end,years_on_chart,release_date,last_views,last_rank,"
+            "views_baseline,views_baseline_at,title_cleaned,act,releases\n"
+            "1,WANNABE,ITZY,https://youtu.be/wannabe,1,false,00:01:00,00:01:15,1,2020.03.09,4000000,1,,,"
+            "true,ITZY,11\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(load_songs(csv_path)[0]["debut_year"], "")
+
+        songs, _ = self._ranked([self._result(2019)], load_history(csv_path))
+        save_run_state(songs, csv_path)
+        self.assertEqual(load_songs(csv_path)[0]["debut_year"], "2019")
+
+        songs, _ = self._ranked([self._result(None)], load_history(csv_path))
+        save_run_state(songs, csv_path)
+        self.assertEqual(load_songs(csv_path)[0]["debut_year"], "")
 
 
 if __name__ == "__main__":

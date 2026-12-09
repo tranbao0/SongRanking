@@ -16,7 +16,7 @@ from .context import make_db, add_channel, add_video, add_snapshot
 import charts
 from render import chart_state
 from shared.title_cleaner import normalize_chart_artists
-from registry import db
+from registry import db, discovery
 from shared.dates import today_kst
 
 
@@ -525,6 +525,33 @@ class ComputeChartTest(unittest.TestCase):
         self.assertEqual(
             [(r["id"], r["uploader"]) for r in results],
             [("v_pop", "NAYEON"), ("v_ice", "YUNA"), ("v_gas", "KEY"), ("v_grp", "Twice")],
+        )
+
+    def test_act_chart_items_carry_the_act_debut_year(self):
+        for cid, name, act_type in (("UC_itzy", "Itzy", "girl_group"), ("UC_dc", "Dreamcatcher", "girl_group")):
+            add_channel(self.conn, cid, "kpop", name, "wikidata")
+            self.conn.execute("UPDATE channels SET act_type = ? WHERE channel_id = ?", (act_type, cid))
+        for sid, cid, vid, title, views in (
+            (201, "UC_itzy", "v_wannabe", "ITZY 'WANNABE' M/V", 5000),
+            (202, "UC_itzy", "v_dalla", "ITZY 'DALLA DALLA' M/V", 3000),
+            (203, "UC_dc", "v_chase", "Dreamcatcher 'Chase Me' MV", 4000),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, ?, ?, '2026-01-01')",
+                (sid, cid, title),
+            )
+            add_video(self.conn, vid, cid, title=title, published_at=self._published(10), song_id=sid)
+            self._snapshot(vid, 0, views)
+        self.conn.commit()
+        self.enterContext(mock.patch.object(discovery, "act_debut_year_overrides", return_value={"Itzy": 2019}))
+
+        with self._define(act_category="girl_group", entity="act"):
+            results = charts.compute_chart("t")
+
+        self.assertEqual(
+            [(r["act"], r["debut_year"], r["releases"], r["views"]) for r in results],
+            [("Itzy", 2019, 2, 8000), ("Dreamcatcher", None, 1, 4000)],
         )
 
     def test_required_video_kinds_picks_admitted_representative_and_sums_all_views(self):

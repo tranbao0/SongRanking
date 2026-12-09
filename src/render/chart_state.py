@@ -160,6 +160,7 @@ def songs_from_search(results, history):
         if r.get("act"):
             song["act"] = r["act"]
             song["releases"] = str(r["releases"])
+            song["debut_year"] = str(r.get("debut_year") or "")
         songs.append(song)
     return songs
 
@@ -369,7 +370,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
       detected as re-entries that continue their count if they return.
     - Songs new to the CSV are added as fresh rows.
     - Chart CSVs record whether title cleanup completed for each song.
-    - Act charts key rows by act and record its act and releases.
+    - Act charts key rows by act and record its act, releases, and debut year.
     - With `debut`, the saved CSV is a draft: its comparison fields and its
       off-chart rows are dropped, so the next episode compares against this one.
     - `thumbnail_hero` is `(url, episode date)` of this episode's thumbnail
@@ -406,7 +407,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     if has_view_sources and "view_sources" not in fieldnames:
         fieldnames.append("view_sources")
     if any(song.get("act") for song in songs):
-        fieldnames.extend(col for col in ("act", "releases") if col not in fieldnames)
+        fieldnames.extend(col for col in ("act", "releases", "debut_year") if col not in fieldnames)
 
     chart_rows = []
     for song in songs:
@@ -438,6 +439,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         if song.get("act"):
             row["act"]      = song["act"]
             row["releases"] = song["releases"]
+            row["debut_year"] = song["debut_year"]
         row["title_cleaned"] = song.get("title_cleaned", "false")
         if "audio_url" in fieldnames:
             row["audio_url"] = (song.get("audio_url") or "").strip()
@@ -482,6 +484,8 @@ def load_songs(csv_path):
         rows = list(csv.DictReader(f))
     for row in rows:
         row.setdefault("title_cleaned", "true")
+        if row.get("act"):
+            row.setdefault("debut_year", "")
     return rows
 
 

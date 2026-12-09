@@ -536,6 +536,7 @@ def _aggregate_act_entries(
                 by_act[key] = {
                     "act": act.name,
                     "act_type": act.act_type,
+                    "debut_year": act.debut_year,
                     "songs": [],
                     "members": [],
                     "representative": entry["representative"],
@@ -1665,7 +1666,8 @@ def compute_chart(
                 item["credit_act"], aliases = billing_aliases[act.casefold()]
                 item["credit_aliases"] = list(aliases)
             if "act" in entry:
-                item.update(act=entry["act"], act_type=entry["act_type"], releases=len(entry["songs"]))
+                item.update(act=entry["act"], act_type=entry["act_type"], releases=len(entry["songs"]),
+                            debut_year=entry["debut_year"])
             results.append(item)
         return results
     finally:
