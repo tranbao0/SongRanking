@@ -28,7 +28,9 @@ BLOCKLIST = re.compile(
 
     r"|trailer|preview|documentary|docuseries|recap|interview|spoiler|unboxing|vlog|reaction|parody|fmv"
     r"|behind[\s-]the[\s-]scenes?"
-    r"|making\s+(?:film|of)"
+    r"|making\s+(?:film|of|ver\.?|version)"
+    r"|ng\s+(?:film|cut|clip|scenes?)"
+    r"|(?:mv|m/v|music\s+video)\s+(?:ng|bloopers?|outtakes?|b[\s-]?cut)"
     r"|concept\s+(?:film|photo|clip|trailer)"
     r"|episode"
     r"|director'?s\s+note"
