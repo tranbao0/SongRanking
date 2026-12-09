@@ -1,5 +1,5 @@
 """
-Local-working-copy-backed registry, synced with a private git repo (the
+Local-working-copy-backed registry, synced with a git repo (the
 "data repo"): genre-tagged channels, their catalogued videos, song
 groupings across duplicate uploads, and daily view-count snapshots. This
 is the historical data store that chart computation (charts.py) reads
