@@ -36,6 +36,12 @@
 #   across genders count only for female and male.
 # generation: optional; keeps only songs credited to acts in one debut generation
 #   (1st_gen, 2nd_gen, 3rd_gen, 4th_gen, 5th_gen; 4th_gen = 2018-2022 debuts).
+# max_per_act: optional positive integer N, song charts only; keeps at most N top songs per act.
+#   An act's top songs are its N best qualifying songs by the chart metric. A song credited to
+#   several acts counts for each of them, and stays in the chart once if it is a top song of
+#   at least one. Acts count as in act charts: co-billed acts matching act_category and
+#   generation, or every co-billed act when neither is set. Songs with no such act drop out.
+#   The chart then ranks the kept songs and takes limit.
 # entity: optional; song (default) | act. An act chart ranks credited acts by the summed
 #   views of their qualifying songs and features each act's highest-viewed song. It needs
 #   metric cumulative, ranks by act, and saves its ranking without a video until its
@@ -140,6 +146,21 @@
   clip_duration: 6.0
   header_title: "4TH GEN GIRL GROUPS"
   header_subtitle: "TOP 10"
+  playback_order: reverse
+
+- name: kpop_4th_gen_girl_group_top_song_each
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  generation: 4th_gen
+  max_per_act: 1
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 6.0
+  header_title: "4TH GEN GIRL GROUPS"
+  header_subtitle: "TOP SONG EACH"
   playback_order: reverse
 
 - name: jpop_alltime
