@@ -382,8 +382,6 @@ aliases:
   "Agust D": {anchor: "BTS", act_type: male_solo}
   "V": {anchor: "BTS", act_type: male_solo, performer_only: true, match: ["V", "뷔"]}
 
-# Debut years for generation classification.
-# 1st_gen: 1990..2002 | 2nd_gen: 2003..2011 | 3rd_gen: 2012..2017 | 4th_gen: 2018..2022 | 5th_gen: 2023+
 parent_act:
   # Official sub-units count as their parent group in act charts only.
   "NCT 127": "NCT"
@@ -394,6 +392,9 @@ parent_act:
   "SVT LEADERS": "Seventeen"
   "Red Velvet - Irene & Seulgi": "Red Velvet"
   "Odd Eye Circle": "Loona"
+
+# Debut years for generation classification.
+# 1st_gen: 1990..2002 | 2nd_gen: 2003..2011 | 3rd_gen: 2012..2017 | 4th_gen: 2018..2022 | 5th_gen: 2023+
 debut_years:
   # 4th gen girl groups (2018-2022 debuts)
   "Itzy": 2019
@@ -435,6 +436,27 @@ debut_years:
   "PIXY": 2021
   "BVNDIT": 2019
   "MAJORS": 2021
+  "UNI.T": 2018
+  "Pink Fantasy": 2018
+  "DreamNote": 2018
+  "A Train To Autumn": 2018
+  "ShaFLA": 2018
+  "We Girls": 2018
+  "Maywish": 2018
+  "3YE": 2019
+  "Z-Girls": 2019
+  "ANS": 2019
+  "LALARY": 2019
+  "Prisma": 2020
+  "LABELUP": 2020
+  "Rocking Doll": 2021
+  "Beauty Box": 2021
+  "Minimani": 2021
+  "ILY:1": 2022
+  "Queenz Eye": 2022
+  "mimiirose": 2022
+  "MAMAMOO+": 2022
+  "We;Na": 2022
 
   # 5th gen girl groups (2023+ debuts)
   "Babymonster": 2023
@@ -458,6 +480,17 @@ debut_years:
   "BBGIRLS": 2023
   "cosmosy": 2025
   "Candy Shop": 2024
+  "X:IN": 2023
+  "Kandis": 2023
+  "VVUP": 2024
+  "Madein": 2024
+  "USPEER": 2025
+  "EVORYS": 2025
+  "Tuide": 2026
+  "Ourbirthday": 2026
+  "dodree": 2026
+  "Latency": 2026
+  "GLINK": 2026
 
   # 3rd gen girl groups (2012-2017 debuts)
   "Blackpink": 2016
@@ -478,6 +511,26 @@ debut_years:
   "Weki Meki": 2017
   "AOA": 2012
   "MAMAMOO": 2014
+  "15&": 2012
+  "Two X": 2012
+  "Bestie": 2013
+  "DASONI": 2013
+  "Laboum": 2014
+  "Berry Good": 2014
+  "Purfles": 2014
+  "Wings": 2014
+  "D.Holic": 2014
+  "Minx": 2014
+  "DIA": 2015
+  "Gugudan": 2016
+  "Matilda": 2016
+  "CocoSori": 2016
+  "Favorite": 2017
+  "Alice": 2017
+  "G-reyish": 2017
+  "S.I.S": 2017
+  "Bonus Baby": 2017
+  "Good Day": 2017
 
   # 1st and 2nd gen girl groups
   "2NE1": 2009
@@ -497,6 +550,12 @@ debut_years:
   "T-ara": 2009
   "Jewelry": 2001
   "S.E.S.": 1997
+  "The Grace": 2005
+  "SeeYa": 2006
+  "Wink": 2008
+  "Nine Muses": 2010
+  "Dal Shabet": 2011
+  "Blady": 2011
 
   # Major boy and co-ed groups across generations
   "BTS": 2013
@@ -544,3 +603,129 @@ debut_years:
   "NCT WISH": 2024
   "ALLDAY PROJECT": 2025
   "Saja Boys": 2025
+
+  # 1st and 2nd gen boy groups
+  "H.O.T.": 1996
+  "Sechs Kies": 1997
+  "Shinhwa": 1998
+  "Fly to the Sky": 1999
+  "NELL": 2001
+  "TVXQ": 2003
+  "Buzz": 2003
+  "TRAX": 2004
+  "페퍼톤스": 2004
+  "SG Wannabe": 2004
+  "Super Junior": 2005
+  "Monday Kiz": 2005
+  "SS501": 2005
+  "SWEET SORROW": 2005
+  "BigBang": 2006
+  "F.T. Island": 2007
+  "Tritops": 2007
+  "SHINee": 2008
+  "2PM": 2008
+  "2AM": 2008
+  "U-KISS": 2008
+  "Highlight": 2009
+  "MBLAQ": 2009
+  "INFINITE": 2010
+  "CNBLUE": 2010
+  "Teen Top": 2010
+  "ZE:A": 2010
+  "B1A4": 2011
+  "BOYFRIEND": 2011
+  "BF": 2011
+  "Super Junior Donghae & Eunhyuk": 2011
+  "N-sonic": 2011
+
+  # 3rd gen boy groups (2012-2017 debuts)
+  "BtoB": 2012
+  "VIXX": 2012
+  "NU'EST": 2012
+  "B.A.P": 2012
+  "Cross Gene": 2012
+  "24K": 2012
+  "100%": 2012
+  "A-Jax": 2012
+  "History": 2013
+  "N.O.M": 2013
+  "AlphaBat": 2013
+  "M.Pire": 2013
+  "LC9": 2013
+  "5urprise": 2013
+  "Got7": 2014
+  "Winner": 2014
+  "JANNABI": 2014
+  "Uniq": 2014
+  "JJCC": 2014
+  "HALO": 2014
+  "Bigflo": 2014
+  "BTL": 2014
+  "Rion Five": 2014
+  "Obroject": 2014
+  "Day6": 2015
+  "iKon": 2015
+  "Monsta X": 2015
+  "N.Flying": 2015
+  "MeloMance": 2015
+  "Up10tion": 2015
+  "Snuper": 2015
+  "ROMEO": 2015
+  "Pentagon": 2016
+  "Astro": 2016
+  "SF9": 2016
+  "Victon": 2016
+  "KNK": 2016
+  "The Rose": 2017
+  "Golden Child": 2017
+  "ONF": 2017
+  "A.C.E": 2017
+  "MVP": 2017
+  "Rainz": 2017
+  "TST": 2017
+  "Myteen": 2017
+  "EXP EDITION": 2017
+
+  # 4th gen boy groups (2018-2022 debuts)
+  "Forestella": 2018
+  "LUCENTE": 2018
+  "Onewe": 2019
+  "1Team": 2019
+  "D1CE": 2019
+  "M.O.N.T": 2019
+  "Vanner": 2019
+  "ENOi": 2019
+  "BDC": 2019
+  "DKB": 2020
+  "2F": 2020
+  "MCND": 2020
+  "Bandage": 2020
+  "Ciipher": 2021
+  "NIK": 2021
+  "TFN": 2021
+  "LIONESSES": 2021
+  "Aimers": 2022
+
+  # 5th gen boy groups (2023+ debuts)
+  "82Major": 2023
+  "Ampers&One": 2023
+  "8Turn": 2023
+  "Hi-Fi Un!corn": 2023
+  "ONE PACT": 2023
+  "The Wind": 2023
+  "FANTASY BOYS": 2023
+  "Pow": 2023
+  "Lun8": 2023
+  "Nexz": 2024
+  "Nowz": 2024
+  "Dragon Pony": 2024
+  "Big O!cean": 2024
+  "KickFlip": 2025
+  "CLOSE YOUR EYES": 2025
+  "Xlov": 2025
+  "Idid": 2025
+  "FIVE O ONE": 2025
+  "ALPHA DRIVE ONE": 2026
+  "DAILY:DIRECTION": 2026
+  "NAZE": 2026
+  "WAYF Boys": 2026
