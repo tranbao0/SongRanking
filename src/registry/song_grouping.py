@@ -647,7 +647,20 @@ def _strip_at_event_tail(text: str) -> tuple[str, bool]:
     return text, False
 
 
+_BILLING_DASH_RE = re.compile(r"\s[-–]\s")
+
+
 def _preprocess_title(title: str) -> tuple[str, bool]:
+    billing = mv_filter.anchored_stage_billing(normalize_text(title))
+    if billing:
+        # Clean each side of the known ARTIST - Song split on its own so a tail
+        # rule never cuts the song off at an @handle or tag in the artist credit.
+        artist, song = _BILLING_DASH_RE.split(billing, maxsplit=1)
+        return f"{_preprocess_text(artist)[0].strip()} - {_preprocess_text(song)[0].strip()}", True
+    return _preprocess_text(title)
+
+
+def _preprocess_text(title: str) -> tuple[str, bool]:
     is_live_event = False
 
     def _strip_bracket(match):

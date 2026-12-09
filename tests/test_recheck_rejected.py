@@ -6,6 +6,7 @@ rules change re-opens every cached rejection exactly once.
 
 import io
 import unittest
+from pathlib import Path
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -139,6 +140,24 @@ class RecheckRejectedPassTest(unittest.TestCase):
         with mock.patch.object(catalog, "_reject_rules_source_digest", return_value="changed rules"):
             changed = self._run(stale_only=True)
         self.assertEqual(changed["channels_checked"], 2)
+
+    def test_rejections_without_a_reason_attach_once_they_pass_the_filter(self):
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES ('hw_dance', 'UC_hwasa', 'HWASA ''Good Goodbye'' Dance Practice (Full Cam Ver.)', "
+            "'2026-01-01T00:00:00', NULL)"
+        )
+        self.conn.commit()
+
+        summary = self._run()
+
+        self.assertIn("hw_dance", {item["video_id"] for item in summary["attached"]})
+        self.assertEqual(
+            self.conn.execute("SELECT song_id FROM videos WHERE video_id = 'hw_dance'").fetchone()[0], 1
+        )
+
+    def test_rules_digest_covers_the_recheck_eligibility_rule(self):
+        self.assertIn(Path(catalog.__file__), catalog._REJECT_RULE_SOURCES)
 
     def test_dry_run_does_not_stamp_digest(self):
         self._run(stale_only=True, dry_run=True)

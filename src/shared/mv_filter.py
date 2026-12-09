@@ -90,7 +90,8 @@ _NON_HASH_UNDERSCORE_RE = re.compile(r"(?:^|[\s(])#\S+|_")
 # (quoted song titles masked), so every admitted format shares one blocklist.
 _NON_SONG_PROMO_RE = re.compile(
     r"(?:"
-    r"\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
+    r"\[\s*behind\s*\]"
+    r"|\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage|mv|m/v|music\s+video)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
     r"|(?=\s*(?:$|[|/),!?.#:~\-+]|[^\x00-\x7f])))"
     r"|\bfan\s*cam\b|\bfollow\s*cam\b|직캠|셀캠"
     # Single-camera angle cuts; "HomeTheaterFullCam4K" has no word boundaries.
@@ -141,6 +142,14 @@ _ATTACH_ONLY_PROMO_RE = re.compile(
     r"|\bv[\s-]?log\b|브이로그|일기"
     r"|\bchat\s+(?:event|room)\b|\blive\s+chat\b|\bsecret\s+chat\b|채팅\s*(?:이벤트|방)"
     r"|\bletter\s+to\b|\b(?:fan|video|handwritten|voice)\s+letter\b|손편지|영상\s*편지"
+    r"|원픽캠|\b(?:one|fan)\s*pick\s+cam\b|거치캠|셀프캠|엔딩\s*원샷|\[\s*show\s+champion\s+4k\s*\]"
+    r"|\b(?:vocal|guitar|bass|drum|keyboard)\s+cam\b|(?:보컬|기타|베이스|드럼|건반)캠"
+    r"|하이!?\s*컨택|\bhi(?:gh)?!\s*contact\b|팬\s*pd(?![a-z])|가을\s*소풍|\bthe\s+show\s+choice\b|\bon\s+the\s+way\s+out\b"
+    r"|\bmc\s+(?:talk|corner|cuts?)\b|mc석|리허설\s*(?:cam\b|캠)"
+    # Member focus cams name the member between the song and the show tag ("Song MEMBER Focus [THE SHOW ...]").
+    r"|[\w)]\s+focus(?:t|\s*cam)?\s*\["
+    r"|\bkk\s*dance\b|ㅋㅋ\s*(?:dance|댄스)|\bself\s*pt\b|셀피티|\bhappy\s*stan\s*live\b|행덕\s*라이브|\bwaiting\s+live\b"
+    r"|\d+\s*주\s*연속\s*1\s*위|챔피언\s*송"
     r")",
     re.IGNORECASE,
 )
@@ -160,7 +169,7 @@ _FOCUS_UNENCLOSED_RE = re.compile(
 )
 
 _PROMOTION_TYPES = re.compile(
-    r"\b(?:commentary|코멘터리|리액션|응원법|fanchant"
+    r"\b(?:commentary|코멘터리|리액션(?:\s*캠)?|응원법|fanchant"
     r"|release\s+countdown|countdown\s+(?:clock|timer|calendar)"
     r"|poster\s+shooting|md\s*&\s*poster"
     r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind"
@@ -495,6 +504,34 @@ _TRACK_NUM_RE = re.compile(r"\[\s*track\s*#?\d+\b", re.IGNORECASE)
 _HASHTAG_RE = re.compile(r"#\S+")
 _ATTACH_ONLY_HASHTAG_RE = re.compile(r"(?<!\[)#(?!엠카운트다운\b)\S+")
 _SPACED_DASH_RE = re.compile(r"\s+[-–]\s+")
+# Whole-title shapes of official single-song stages whose show name is not a
+# broadcast pattern above. Each is anchored at both ends, so an unknown leading
+# tag or segment name fails closed. ` l ` and `┃` are separators only here.
+_SHOW_SEP = r"(?:\s+l\s+|\s*[|┃]\s*)"
+_ANCHORED_STAGE_RES = (
+    re.compile(
+        r"^(?:\[\s*(?:comeback|(?:solo\s+)?hot\s+debut|최초\s*공개)\s*\]\s*)?"
+        r"(?P<billing>[^|┃\[\]]+?\s[-–]\s[^|┃\[\]]+?)"
+        rf"{_SHOW_SEP}#?(?:show\s*champion|쇼챔피언){_SHOW_SEP}ep\.?\s*\d+"
+        rf"(?:{_SHOW_SEP}(?:\d{{6}}|\d{{1,2}}/\d{{1,2}}/\d{{2}}))?\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?!\([^)]*\bver\b)(?P<artist>[^,|\[\]]+?),\s*(?P<song>[^|\[\]]+?)\s*"
+        r"\[\s*(?:the\s*show|더\s*쇼)\s+\d{6}\s*\](?:\s*uhd)?\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?P<song>[^|\[\]]+?)\s[-–]\s(?P<artist>[^|\[\]]+?)\s*\[\s*the\s*show\s*\]\s*"
+        r"(?:\d{6}\s*방송|broadcast\s+on\s+\d{1,2}/\d{1,2}/\d{2}|\d{1,2}/\d{1,2}/\d{2}\s+broadcast)\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?P<artist>[^|\[\]〈〉]+?)\s+축하\s*공연\s*〈\s*♬\s*(?P<song>[^〈〉]+?)\s*〉\s*"
+        rf"\[[^\[\]]*{_AWARD_SHOW_WORD}[^\[\]]*\](?:\s*\|\s*(?:kbs|sbs|mbc)\s*\d{{6}}\s*방송)?\s*$",
+        re.IGNORECASE,
+    ),
+)
 
 _BASE_ALLOWED_TYPES_PATTERN = (
     r"\bm\s*/\s*v\b|\bmv\b"
@@ -516,7 +553,6 @@ _BASE_ALLOWED_TYPES_PATTERN = (
     r"|visualizer"          # static/looping visual, but the song is the content
     r"|official\s+audio|\baudio\b"
 )
-_BASE_ALLOWED_TYPES = re.compile(rf"(?:{_BASE_ALLOWED_TYPES_PATTERN})", re.IGNORECASE)
 ALLOWED_TYPES = re.compile(
     rf"({_BASE_ALLOWED_TYPES_PATTERN}|\bdance\s+video\b|{_LIVE_FORMAT_PATTERN})",
     re.IGNORECASE,
@@ -549,7 +585,25 @@ def _is_special_stage_cover_attribution(spaced: str, song_text: str) -> bool:
     return not bilingual
 
 
+def anchored_stage_billing(title: str) -> str | None:
+    """Return "ARTIST - Song" from a whole-title stage shape, or None."""
+    text = normalize_text(title).strip()
+    for shape in _ANCHORED_STAGE_RES:
+        match = shape.match(text)
+        if match is None:
+            continue
+        if "billing" in match.groupdict():
+            return match.group("billing").strip()
+        song = match.group("song").strip()
+        if _is_special_stage_cover_attribution(text, song):
+            return None
+        return f"{match.group('artist').strip()} - {song}"
+    return None
+
+
 def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool:
+    if attach_only and anchored_stage_billing(norm):
+        return True
     hashtag_re = _ATTACH_ONLY_HASHTAG_RE if attach_only else _HASHTAG_RE
     show_or_tour_re = _ATTACH_ONLY_SHOW_OR_TOUR_RE if attach_only else _SHOW_OR_TOUR_RE
     broadcast_re = _ATTACH_ONLY_BROADCAST_STAGE_RE if attach_only else _BROADCAST_STAGE_RE
@@ -615,6 +669,8 @@ def _matches_show_or_tour_stage(norm: str, *, attach_only: bool = False) -> bool
 
 
 def _has_non_broadcast_episode(norm: str, *, attach_only: bool = False) -> bool:
+    if attach_only and anchored_stage_billing(norm):
+        return False
     broadcast_re = _ATTACH_ONLY_BROADCAST_STAGE_RE if attach_only else _BROADCAST_STAGE_RE
     for match in _EPISODE_NUMBER_RE.finditer(norm):
         inside_broadcast_tag = False
@@ -667,11 +723,6 @@ def _has_allowed_type(norm: str, *, attach_only: bool = False) -> bool:
         or _is_third_party_series(piped)
         or _matches_show_or_tour_stage(piped, attach_only=True)
     )
-
-
-def matches_base_allowed_types(title: str) -> bool:
-    """Return True if title matches the baseline ALLOWED_TYPES markers."""
-    return bool(_BASE_ALLOWED_TYPES.search(normalize_text(title)))
 
 
 def is_attach_only_stage(title: str, *, attach_only: bool = False) -> bool:
