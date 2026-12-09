@@ -17,7 +17,7 @@ from render.encoding import (
 from render.chart_state import (
     DATA_FILE, load_history, songs_from_search, pre_fetch_all,
     determine_badges, save_run_state, load_songs, clean_csv_titles, without_baseline,
-    songs_from_csv,
+    songs_from_csv, load_thumbnail_hero,
 )
 from shared import config, shutdown
 from shared.cache_cleanup import is_render_intermediate_name
@@ -1380,6 +1380,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             except OSError as err:
                 print(f"WARNING - Could not write render metadata: {err}")
 
+        thumbnail_hero = None
         if not vertical_stack:
             thumbnail_path = os.path.join(clips_dir, "thumbnail.jpg")
             try:
@@ -1388,7 +1389,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             except OSError:
                 pass
             try:
-                from render.thumbnail import DEFAULT_FONT_PATH, generate_chart_thumbnail
+                from render.thumbnail import DEFAULT_FONT_PATH, generate_chart_thumbnail, resolve_hero
                 from shared.youtube_api import extract_video_id
 
                 clip_paths_by_id = {}
@@ -1402,10 +1403,25 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                         clip_paths_by_id[vid] = raw_path
                     if url:
                         clip_paths_by_id[url] = raw_path
+                # The stored hero is this episode's own on a same-day re-render, else the prior episode's.
+                dynamic_hero = bool(definition) and definition.get("thumbnail_hero") == "dynamic"
+                episode = (resolved_target_date or date.today()).isoformat()
+                stored = load_thumbnail_hero(csv_path) if dynamic_hero and not debut else None
+                stored_id = (extract_video_id(stored[0]) or "") if stored else ""
+                same_episode = bool(stored) and stored[1] == episode
+                hero = resolve_hero(
+                    surviving,
+                    dynamic=True,
+                    prior_hero="" if same_episode else stored_id,
+                    current_hero=stored_id if same_episode else "",
+                    clip_paths=clip_paths_by_id,
+                    allow_remote=not offline,
+                ) if dynamic_hero else None
                 generate_chart_thumbnail(
                     surviving,
                     thumbnail_path,
                     chart_name=chart_name or run_slug,
+                    hero_image=hero.image if hero else None,
                     clip_paths=clip_paths_by_id,
                     allow_remote=not offline,
                     reference_date=resolved_target_date,
@@ -1413,6 +1429,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
                 )
                 print(f"Thumbnail saved -> {thumbnail_path}\n")
+                if hero:
+                    thumbnail_hero = (hero.song["url"], episode)
             except Exception as exc:
                 try:
                     if os.path.exists(thumbnail_path):
@@ -1422,7 +1440,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 print(f"WARNING - Thumbnail generation failed: {exc}\n")
 
         save_run_state(songs, csv_path, views_delta_days=views_delta_days, ranked=ranked,
-                       track_title_cleanup=bool(chart_name), debut=debut)
+                       track_title_cleanup=bool(chart_name), debut=debut, thumbnail_hero=thumbnail_hero)
         _pending_titles_cache_path(csv_path).unlink(missing_ok=True)
         print(f"Updated {csv_path} for next run.\n")
 

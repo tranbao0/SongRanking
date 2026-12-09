@@ -412,6 +412,7 @@ def main():
                 allow_remote=not args.no_remote,
                 reference_date=reference_date,
                 allow_incomplete_date=args.allow_incomplete_date,
+                thumbnail_hero=definition.get("thumbnail_hero", "top"),
             )
         except (ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)

@@ -42,6 +42,11 @@
 #   style template exists.
 # limit: number of entries. Optional only on these charts: 10 for act charts, 50 for
 #   act_category song charts, 100 for release_year song charts.
+# thumbnail_hero: optional; dynamic | top. top shows the #1 song on the thumbnail.
+#   dynamic shows a fresh song: a new #1, else the highest increase, highest jump,
+#   highest new entry or re-entry, or newest release in the Top 25, and it skips
+#   the previous episode's song. Defaults to dynamic on ranked cumulative charts
+#   without release_year or published_within_days, and to top on other charts.
 - name: kpop_alltime
   genre: kpop
   metric: cumulative
