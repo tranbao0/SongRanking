@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image
+
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
 from render import cinema_bars, encoding, overlay
@@ -66,6 +68,29 @@ class ClipBarCropTest(unittest.TestCase):
         self.assertLessEqual(x + w, 280)
         self.assertGreaterEqual(w, 232)
 
+    def test_logo_inside_the_top_bar_keeps_the_letterbox_crop(self):
+        source = f"{LETTERBOX},drawbox=x=260:y=6:w=40:h=9:color=white:t=fill"
+        x, y, w, h = self._crop("logo_letterbox.mp4", source)
+        self.assertEqual((x, w), (0, 320))
+        self.assertGreaterEqual(y, 22)
+        self.assertLessEqual(y + h, 158)
+        self.assertGreaterEqual(h, 128)
+
+    def test_caption_inside_the_bottom_bar_keeps_the_letterbox_crop(self):
+        source = f"{LETTERBOX},drawbox=x=60:y=166:w=150:h=7:color=white:t=fill"
+        x, y, w, h = self._crop("caption_letterbox.mp4", source)
+        self.assertGreaterEqual(y, 22)
+        self.assertLessEqual(y + h, 158)
+        self.assertGreaterEqual(h, 128)
+
+    def test_logo_inside_a_side_bar_keeps_the_pillarbox_crop(self):
+        source = "testsrc2=s=240x180:r=10:d=3,pad=320:180:40:0:color=black,drawbox=x=8:y=150:w=24:h=20:color=white:t=fill"
+        x, y, w, h = self._crop("logo_pillar.mp4", source)
+        self.assertEqual((y, h), (0, 180))
+        self.assertGreaterEqual(x, 40)
+        self.assertLessEqual(x + w, 280)
+        self.assertGreaterEqual(w, 232)
+
     def test_full_frame_clip_gets_its_whole_frame_as_the_box(self):
         self.assertEqual(self._crop("full.mp4", "testsrc2=s=320x180:r=10:d=3"), (0, 0, 320, 180))
 
@@ -105,6 +130,82 @@ class ClipBarCropTest(unittest.TestCase):
         rows = _first_frame_rows(out, 320, 180)
         self.assertLess(max(rows[:20] + rows[-20:]), 12)
         self.assertGreater(min(rows[24:156]), 40)
+
+
+class StillBarCropTest(unittest.TestCase):
+    def _frame(self, top_bar, bottom_bar, height=180, width=320):
+        img = Image.new("L", (width, height), 0)
+        img.paste(128, (0, top_bar, width, height - bottom_bar))
+        return img
+
+    def test_logo_inside_a_bar_is_trimmed_with_the_bar(self):
+        img = self._frame(22, 22)
+        img.paste(255, (260, 6, 300, 15))
+        x0, y0, x1, y1 = cinema_bars.bar_crop_box(img)
+        self.assertGreaterEqual(y0, 22)
+        self.assertLessEqual(y1, 158)
+        self.assertEqual((x0, x1), (0, 320))
+
+    def test_dark_picture_edge_with_a_bright_patch_is_not_trimmed(self):
+        img = self._frame(0, 0)
+        img.paste(20, (0, 0, 320, 30))
+        img.paste(255, (150, 10, 170, 20))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 0, 320, 180))
+
+    def test_mark_with_only_a_thin_black_gap_before_the_picture_ends_the_bar(self):
+        img = self._frame(16, 16)
+        img.paste(255, (40, 10, 80, 14))
+        self.assertEqual(cinema_bars.bar_crop_box(img)[1], 12)
+
+    def test_mark_that_leaves_the_bars_unequal_ends_the_bar(self):
+        img = self._frame(30, 20)
+        img.paste(255, (40, 10, 80, 16))
+        self.assertEqual(cinema_bars.bar_crop_box(img)[1], 12)
+
+    def _hd_frame(self, picture=128):
+        img = self._frame(92, 92, height=720, width=1280)
+        img.paste(picture, (0, 92, 1280, 628))
+        if picture < 128:
+            img.paste(200, (500, 92, 780, 628))
+        return img
+
+    def test_marks_in_both_bars_at_the_same_depth_are_trimmed_with_the_bars(self):
+        img = self._hd_frame()
+        img.paste(255, (1100, 30, 1200, 60))
+        img.paste(255, (300, 660, 900, 690))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 94, 1280, 626))
+
+    def test_marks_in_both_bars_at_close_depths_are_trimmed_with_the_bars(self):
+        img = self._hd_frame()
+        img.paste(255, (1100, 30, 1200, 60))
+        img.paste(255, (300, 650, 900, 680))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 94, 1280, 626))
+
+    def test_caption_in_the_bottom_bar_of_a_dark_scene_is_trimmed_with_the_bar(self):
+        img = self._hd_frame(picture=20)
+        img.paste(255, (300, 660, 900, 690))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 94, 1280, 626))
+
+    def test_logo_in_the_top_bar_of_a_dark_scene_is_trimmed_with_the_bar(self):
+        img = self._hd_frame(picture=20)
+        img.paste(255, (1100, 30, 1200, 60))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 94, 1280, 626))
+
+    def test_full_frame_dark_scene_with_black_bands_is_not_trimmed(self):
+        for edge_lines in (0, 3):
+            img = Image.new("L", (1280, 720), 20)
+            img.paste(200, (500, 0, 780, 720))
+            img.paste(0, (0, 100, 1280, 130))
+            img.paste(0, (0, 590, 1280, 620))
+            img.paste(0, (0, 0, 1280, edge_lines))
+            with self.subTest(edge_lines=edge_lines):
+                self.assertEqual(cinema_bars.bar_crop_box(img), (0, 0, 1280, 720))
+
+    def test_dark_picture_rows_next_to_a_bar_stay_in_the_picture(self):
+        img = self._frame(22, 22)
+        img.paste(20, (0, 22, 320, 40))
+        img.paste(255, (150, 28, 170, 36))
+        self.assertEqual(cinema_bars.bar_crop_box(img)[1], 24)
 
 
 # A 2.75:1 picture letterboxed in a 16:9 file, with bright marker columns on its

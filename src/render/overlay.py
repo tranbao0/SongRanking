@@ -2172,17 +2172,11 @@ def _allocate_bar_segment_widths(
         order = sorted(adjustable, key=lambda i: (-raw[i], i))
         step = 1 if diff > 0 else -1
         rem = abs(diff)
-        idx = 0
-        while rem > 0 and order:
-            pos = order[idx % len(order)]
-            if step < 0 and raw[pos] <= floor_w:
-                idx += 1
-                if idx >= len(order) * 2:
-                    break
-                continue
-            raw[pos] += step
-            rem -= 1
-            idx += 1
+        # Segments at the floor width always fit the track, so a shrink finds a wider segment until it fits.
+        while rem > 0 and (movable := [i for i in order if step > 0 or raw[i] > floor_w]):
+            for pos in movable[:rem]:
+                raw[pos] += step
+            rem -= len(movable[:rem])
     return raw
 
 
