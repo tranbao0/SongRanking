@@ -533,6 +533,65 @@ class AlignAndMuxStudioAudioTest(unittest.TestCase):
         self.assertLess(abs(out_rms - studio_rms) / max(studio_rms, 1e-6), 0.25)
 
 
+class RepeatSectionAlignmentTest(unittest.TestCase):
+    """A clip whose section repeats in the studio track aligns to the repeat nearest its own timestamp."""
+
+    SR = 16000
+    NEAR_S = 30.0
+    FAR_S = 85.0
+    CLIP_S = 15.0
+
+    def _align_with_repeat(self, near_mix: float):
+        from render import studio_audio
+
+        sr = self.SR
+        studio = _synthesize_structured_track(duration_s=130.0, sample_rate=sr, seed=7)
+        near = slice(int(self.NEAR_S * sr), int((self.NEAR_S + self.CLIP_S) * sr))
+        far = slice(int(self.FAR_S * sr), int((self.FAR_S + self.CLIP_S) * sr))
+        section = studio[near].copy()
+        studio[far] = section
+        # A different ad-lib over the first repeat lowers its match with the clip.
+        studio[near] = section + near_mix * _synthesize_structured_track(
+            duration_s=self.CLIP_S, sample_rate=sr, seed=11,
+        )
+        studio = studio / float(np.max(np.abs(studio))) * 0.75
+        clip = _simulate_room_reverb_and_noise(section, sample_rate=sr, seed=99)
+
+        pcm = {
+            "visual.mp4": (np.clip(clip, -1.0, 1.0) * 32767.0).astype(np.int16),
+            "studio.m4a": (np.clip(studio, -1.0, 1.0) * 32767.0).astype(np.int16),
+        }
+        hop_s = studio_audio._HOP_LEN / float(studio_audio.ALIGN_SAMPLE_RATE)
+        with mock.patch.object(
+            studio_audio.song_section, "decode_audio_pcm", side_effect=lambda path: pcm[str(path)],
+        ):
+            v_feat = studio_audio._extract_alignment_features(pcm["visual.mp4"] / 32768.0)
+            s_feat = studio_audio._extract_alignment_features(pcm["studio.m4a"] / 32768.0)
+            score = studio_audio._ncc_multi_channel(s_feat, v_feat)
+            near_idx = int(round(self.NEAR_S / hop_s))
+            near = studio_audio._check_peak(score, s_feat, v_feat, near_idx)
+            far_corr = float(score[int(round(self.FAR_S / hop_s))])
+            result = studio_audio.align_studio_audio(
+                "visual.mp4", "studio.m4a", hint_offset_s=self.NEAR_S,
+            )
+        return result, near, far_corr
+
+    def test_closer_repeat_wins_over_slightly_stronger_far_repeat(self):
+        result, near, far_corr = self._align_with_repeat(near_mix=0.6)
+        self.assertGreater(far_corr - near.confidence, 0.04)
+        self.assertLess(far_corr - near.confidence, 0.07)
+        self.assertTrue(result.aligned, result)
+        self.assertAlmostEqual(result.offset_s, self.NEAR_S, delta=0.1)
+
+    def test_weak_peak_near_hint_loses_to_strong_far_peak(self):
+        result, near, far_corr = self._align_with_repeat(near_mix=1.5)
+        # The near peak passes every gate on its own; only its distance from the top rejects it.
+        self.assertTrue(near.aligned, near)
+        self.assertGreater(far_corr - near.confidence, 0.2)
+        self.assertTrue(result.aligned, result)
+        self.assertAlmostEqual(result.offset_s, self.FAR_S, delta=0.1)
+
+
 class StudioAudioFailSoftAndCleanupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -658,7 +658,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     shorter_output = effective_clip_duration < CLIP_DURATION
 
-    def _maybe_pair_studio_audio(song, clip_path, *, intro=False):
+    def _maybe_pair_studio_audio(song, clip_path, clip_start, *, intro=False):
+        """Pair `clip_path`, which starts at `clip_start` in the song's video, with studio audio."""
         if not studio_audio.should_pair_studio_audio(song):
             return clip_path
         if not clip_path or not os.path.isfile(clip_path):
@@ -666,10 +667,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         prefix = "studio_intro_raw" if intro else "studio_raw"
         out_path = os.path.join(clips_dir, f"{prefix}_rank{song['rank']}.mp4")
         hint_offset_s = None
-        start_str = song.get("start")
-        if start_str:
+        if clip_start not in (None, ""):
             try:
-                hint_offset_s = encoding._parse_time_to_seconds(str(start_str))
+                hint_offset_s = encoding._parse_time_to_seconds(str(clip_start))
             except ValueError:
                 hint_offset_s = None
         return studio_audio.pair_clip_with_studio_audio(
@@ -682,7 +682,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     def _audible_clip(song, raw_clip):
         """Pair `raw_clip` as it will render and return it with the reason its audio fails, or None."""
-        clip = _maybe_pair_studio_audio(song, raw_clip)
+        # The saved window holds the clip's real start, after any silence shift.
+        window = read_raw_window(raw_clip) if raw_clip else None
+        clip_start = window[0] if window else song.get("start")
+        clip = _maybe_pair_studio_audio(song, raw_clip, clip_start)
         return clip, _clip_failure_reason(clip)
 
     def _download(song):
@@ -870,7 +873,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     min_height=min_raw_height,
                 )
                 extended_downloaded = True
-                active_raw = _maybe_pair_studio_audio(song, active_raw, intro=True)
+                active_raw = _maybe_pair_studio_audio(song, active_raw, intro_start, intro=True)
             except RuntimeError as err:
                 if shutdown.requested():
                     raise

@@ -44,6 +44,10 @@ _BAND_EDGES_HZ = (
 MIN_CORRELATION = 0.22
 MIN_PEAK_Z = 5.0
 MIN_HALF_CORRELATION = 0.18
+# A repeat of the clip's section (a second chorus) scoring within this much of
+# the strongest match is a real candidate: live noise shifts raw correlation
+# between repeats by a few hundredths, while unrelated sections score far lower.
+REPEAT_SECTION_MARGIN = 0.12
 MAX_HALF_LAG_DRIFT_S = 0.10
 _HALF_SEARCH_WINDOW_S = 2.0
 
@@ -527,6 +531,9 @@ def align_studio_audio(
 
     Returns `aligned=True` only when the full-clip correlation peak is strong
     and prominent and both halves of the clip agree within MAX_HALF_LAG_DRIFT_S.
+    When the clip's section repeats in the studio track (a second chorus), the
+    passing repeat nearest `hint_offset_s`, the clip's start in its source
+    video, wins over a slightly stronger repeat elsewhere.
     """
     visual_pcm = np.asarray(song_section.decode_audio_pcm(str(visual_clip)), dtype=np.float64) / 32768.0
     studio_pcm = np.asarray(song_section.decode_audio_pcm(str(studio_audio)), dtype=np.float64) / 32768.0
@@ -546,21 +553,45 @@ def align_studio_audio(
             aligned=False, method="unaligned",
         )
 
-    n_lags = len(score)
     best_idx = int(np.argmax(score))
-    peak_corr = float(score[best_idx])
+    best = _check_peak(score, s_feat, v_feat, best_idx)
+    if not best.aligned or hint_offset_s is None:
+        return best
 
-    if hint_offset_s is not None and n_lags > 1:
-        hint_idx = int(round(max(0.0, float(hint_offset_s)) * ALIGN_SAMPLE_RATE / _HOP_LEN))
-        near_max = np.flatnonzero(score >= peak_corr - 0.02)
-        if len(near_max) > 1:
-            best_idx = int(near_max[int(np.argmin(np.abs(near_max - hint_idx)))])
-            peak_corr = float(score[best_idx])
+    hint_idx = max(0.0, float(hint_offset_s)) * ALIGN_SAMPLE_RATE / _HOP_LEN
+    for idx in sorted(_repeat_section_peaks(score, v_feat.shape[1]), key=lambda i: abs(i - hint_idx)):
+        if idx == best_idx:
+            return best
+        candidate = _check_peak(score, s_feat, v_feat, idx)
+        if candidate.aligned:
+            return candidate
+    return best
+
+
+def _repeat_section_peaks(score: np.ndarray, clip_frames: int) -> list[int]:
+    """
+    Distinct peaks within REPEAT_SECTION_MARGIN of the strongest one, strongest
+    first. A peak closer than one clip length to a stronger peak is the same
+    placement shifted by a beat or bar, so it is not a separate repeat.
+    """
+    floor = max(MIN_CORRELATION, float(np.max(score)) - REPEAT_SECTION_MARGIN)
+    above = np.flatnonzero(score >= floor)
+    peaks: list[int] = []
+    for idx in above[np.argsort(-score[above], kind="stable")]:
+        if all(abs(int(idx) - p) > clip_frames for p in peaks):
+            peaks.append(int(idx))
+    return peaks
+
+
+def _check_peak(score: np.ndarray, s_feat: np.ndarray, v_feat: np.ndarray, idx: int) -> AlignmentResult:
+    """Apply the correlation, prominence, and half-clip drift gates to the lag `idx`."""
+    n_lags = len(score)
+    peak_corr = float(score[idx])
 
     # Compute peak prominence against background frames outside +/- 1.0 s of the peak.
     excl = int(round(ALIGN_SAMPLE_RATE / _HOP_LEN))
     mask = np.ones(n_lags, dtype=bool)
-    mask[max(0, best_idx - excl) : min(n_lags, best_idx + excl + 1)] = False
+    mask[max(0, idx - excl) : min(n_lags, idx + excl + 1)] = False
     bg = score[mask]
     if bg.size >= 10:
         bg_med = float(np.median(bg))
@@ -579,7 +610,7 @@ def align_studio_audio(
             method="unaligned",
         )
 
-    if not _halves_agree(s_feat, v_feat, best_idx):
+    if not _halves_agree(s_feat, v_feat, idx):
         return AlignmentResult(
             offset_s=0.0,
             confidence=peak_corr,
@@ -588,9 +619,8 @@ def align_studio_audio(
             method="drift",
         )
 
-    offset_s = best_idx * (_HOP_LEN / float(ALIGN_SAMPLE_RATE))
     return AlignmentResult(
-        offset_s=offset_s,
+        offset_s=idx * (_HOP_LEN / float(ALIGN_SAMPLE_RATE)),
         confidence=peak_corr,
         peak_z=peak_z,
         aligned=True,

@@ -361,9 +361,11 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
     def _run_paired_stage(self, rows, *, aligned_ranks, download=None):
         """Run offline with pair-destined songs whose studio pairing aligns only for `aligned_ranks`."""
         pair_calls = []
+        self.pair_hints = {}
 
         def fake_pair(song, visual_clip, out_clip, **kwargs):
             pair_calls.append((int(song["rank"]), str(visual_clip)))
+            self.pair_hints[int(song["rank"])] = kwargs.get("hint_offset_s")
             if int(song["rank"]) not in aligned_ranks:
                 return str(visual_clip)
             return _write_mp4_from_samples(_tone_segment(15.0, -10.0), str(out_clip))
@@ -444,6 +446,23 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
         self.assertIn((2, fresh_raw), pair_calls)
         self.assertEqual({rank for rank, _ in pair_calls}, {1, 2})
         self.assertTrue(list(self.raw_dir.glob(f"{cached_id}_*.mp4")))
+
+    def test_studio_pairing_hint_is_the_downloaded_clip_start(self):
+        vid = "stgh1234567"
+
+        def fake_download(rank, url, start, end, min_height=None):
+            raw = _write_mp4_from_samples(_tone_segment(15.0, -27.0), str(self.raw_dir / f"{vid}_1080p.mp4"))
+            # A leading-silence shift moves the downloaded window past the CSV start.
+            encoding.write_raw_window(raw, "143.20", "158.20")
+            return raw
+
+        self._run_paired_stage(
+            [self._stage_row(1, vid, "142.00", "157.00")],
+            aligned_ranks={1},
+            download=fake_download,
+        )
+
+        self.assertEqual(self.pair_hints, {1: 143.2})
 
     def test_stage_whose_shipped_audio_fails_is_never_rendered(self):
         vid = "stgu1234567"
