@@ -1508,8 +1508,8 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
     hairline borders plus the full-width top broadcast header strip (title,
     divider, gold accent or date, and optional right-aligned counter or date).
-    The borders hug the rows of the clip picture box `source_crop` (see
-    vertical_picture_span). Composited over every frame of both song segments
+    The borders frame the clip picture box `source_crop` just outside its
+    edges (see vertical_picture_rect). Composited over every frame of both song segments
     and transitions so the header and frame borders stay steady across song
     boundaries.
     """
@@ -1519,16 +1519,22 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
     vf = style.get("video_frame", {})
-    vf_y, vf_h = vertical_picture_span(style, source_crop)
+    px, py, pw, ph = vertical_picture_rect(style, source_crop)
     bw = int(vf.get("border_width", 2))
     border_alpha = int(vf.get("border_alpha", 145))
     if bw > 0 and border_alpha > 0:
         border_rgba = (*_rgb(vf.get("border_color", [255, 255, 255])), border_alpha)
-        line = Image.new("RGBA", (cw, bw), border_rgba)
-        if vf_y - bw >= 0:
-            img.alpha_composite(line, (0, vf_y - bw))
-        if vf_y + vf_h + bw <= ch:
-            img.alpha_composite(line, (0, vf_y + vf_h))
+        left, right = max(0, px - bw), min(cw, px + pw + bw)
+        line = Image.new("RGBA", (right - left, bw), border_rgba)
+        if py - bw >= 0:
+            img.alpha_composite(line, (left, py - bw))
+        if py + ph + bw <= ch:
+            img.alpha_composite(line, (left, py + ph))
+        side = Image.new("RGBA", (bw, ph), border_rgba)
+        if px - bw >= 0:
+            img.alpha_composite(side, (px - bw, py))
+        if px + pw + bw <= cw:
+            img.alpha_composite(side, (px + pw, py))
 
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
@@ -2778,7 +2784,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
 
 
 def _crop_prefix(source_crop):
-    if source_crop is None:
+    if source_crop is None or source_crop[:2] == (0, 0):
         return ""
     x, y, w, h = source_crop
     return f"crop={w}:{h}:{x}:{y},"
@@ -2804,26 +2810,30 @@ def picture_rect(source_crop, w, h):
 
 def landscape_source_crop(source_crop, cw, ch):
     """
-    The part of `source_crop` the black-padded landscape window uses. A box
-    that spans the whole source width and is at least as wide as the window
-    fits at the same scale and place as the whole frame, so it needs no crop.
+    The part of `source_crop` the black-padded landscape window uses. The
+    whole frame, and a box that spans the whole source width and is at least
+    as wide as the window, fit at the same scale and place as the whole frame,
+    so they need no crop.
     """
     if source_crop is None:
         return None
-    x, _, w, h = source_crop
-    return None if x == 0 and w * ch >= h * cw else source_crop
+    x, y, w, h = source_crop
+    return None if x == 0 and (y == 0 or w * ch >= h * cw) else source_crop
 
 
-def vertical_picture_span(style, source_crop=None):
-    """`(top, height)` of the picture rows on the vertical stack canvas."""
+def vertical_picture_rect(style, source_crop=None):
+    """
+    `(x, y, w, h)` of the picture on the vertical stack canvas: the whole
+    `video_frame` when the picture box is unknown.
+    """
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
     vf_h = int(vf.get("height", 608))
-    if source_crop is None:
-        return vf_y, vf_h
     cw = int(style.get("canvas", {}).get("width", 1080))
-    _, y, _, ph = picture_rect(source_crop, cw, vf_h)
-    return vf_y + y, ph
+    if source_crop is None:
+        return 0, vf_y, cw, vf_h
+    x, y, pw, ph = picture_rect(source_crop, cw, vf_h)
+    return x, vf_y + y, pw, ph
 
 
 def _vertical_stack_base_parts(
@@ -2832,9 +2842,10 @@ def _vertical_stack_base_parts(
     """
     Build the FFmpeg filter steps that compose one input clip into a 9:16
     vertical stack: center-cropped blurred darkened ambient backdrop with the
-    16:9 video inside `video_frame`. `source_crop` trims the clip's baked-in
-    black bars before both the backdrop and the video, and the trimmed picture
-    sits whole at `picture_rect` inside `video_frame` with the backdrop around it.
+    video inside `video_frame`. `source_crop` (see cinema_bars.clip_picture_box)
+    trims the clip's baked-in black bars before both the backdrop and the
+    video, and the picture sits whole at `picture_rect` inside `video_frame`
+    with the backdrop around it. Nothing pads the picture with a flat colour.
     """
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
@@ -2875,7 +2886,8 @@ def _vertical_stack_base_parts(
     bg_chain += ",setsar=1"
 
     if source_crop is None:
-        fg_chain, fg_x, fg_y = _fit_chain(cw, vf_h, tint_hex), 0, vf_y
+        fg_chain = f"scale={cw}:{vf_h}:force_original_aspect_ratio=decrease"
+        fg_x, fg_y = "(W-w)/2", f"{vf_y}+({vf_h}-h)/2"
     else:
         px, py, pw, ph = picture_rect(source_crop, cw, vf_h)
         fg_chain, fg_x, fg_y = f"scale={pw}:{ph}", px, vf_y + py

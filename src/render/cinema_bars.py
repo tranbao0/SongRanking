@@ -20,8 +20,6 @@ _CLIP_SAMPLE_MAX_WIDTH = 1280
 # Letterbox and pillarbox bars are centred, so a dark band on one edge only,
 # or two bands of clearly different sizes, is picture content.
 _MAX_BAR_IMBALANCE = 0.02
-# Sources up to 1% wider than 16:9 fit the video window as they are.
-_WIDE_ASPECT = 16 / 9 * 1.01
 
 
 def row_is_black_bar(row_values: Sequence[int]) -> bool:
@@ -156,7 +154,7 @@ def _detect_picture_box(path: str) -> tuple[int, int, int, int] | None:
     x0, x1 = _balanced_span(x0, x1, sample_w)
     y0, y1 = _balanced_span(y0, y1, sample_h)
     if (x0, y0, x1, y1) == (0, 0, sample_w, sample_h):
-        return (0, 0, src_w, src_h) if src_w > src_h * _WIDE_ASPECT else None
+        return (0, 0, src_w, src_h)
     # Map back to source pixels rounding inward, on even coordinates for 4:2:0 video.
     left = _even_up(-(-x0 * src_w // sample_w))
     top = _even_up(-(-y0 * src_h // sample_h))
@@ -176,11 +174,11 @@ _box_cache_lock = threading.Lock()
 def clip_picture_box(path: str) -> tuple[int, int, int, int] | None:
     """
     `(x, y, w, h)` of the picture in the clip at `path`, in source pixels:
-    the area inside its baked-in black bars, or the whole frame of a source
-    wider than 16:9. None when the whole frame is a 16:9 or narrower picture,
-    or the clip cannot be read. Bars are found on the brightest composite of
-    frames sampled across the whole clip, so dark fades and dark scenes never
-    widen them.
+    the area inside its baked-in black bars, or the whole frame when it has
+    none. None when the clip cannot be read. Bars are trimmed only in
+    balanced pairs, so a box at `(0, 0)` is always the whole frame. Bars are
+    found on the brightest composite of frames sampled across the whole clip,
+    so dark fades and dark scenes never widen them.
     """
     try:
         st = os.stat(path)

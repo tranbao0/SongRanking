@@ -36,7 +36,7 @@ from render.overlay import (
     build_song_filter_complex, build_transition_filter_complex,
     extract_beat_envelope, format_header_date, format_header_month_year,
     is_vertical_stack, landscape_source_crop, render_badge_animation, render_bar_animation,
-    vertical_picture_span,
+    vertical_picture_rect,
 )
 from shared import config, shutdown, ytdlp_throttle
 from shared.youtube_api import extract_video_id
@@ -1558,7 +1558,7 @@ def encode_transition(
             subtitle_kw = {"header_subtitle": header_subtitle} if header_subtitle is not None else {}
             crop_a, crop_b = cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)
             single_index = item_index_a if item_index_a is not None else item_index_b
-            if has_distinct_counters or vertical_picture_span(style, crop_a) != vertical_picture_span(style, crop_b):
+            if has_distinct_counters or vertical_picture_rect(style, crop_a) != vertical_picture_rect(style, crop_b):
                 index_a, index_b = (item_index_a, item_index_b) if has_distinct_counters else (single_index,) * 2
                 frame_overlay_png = f"{out_path}.frame_a.png"
                 frame_overlay_b_png = f"{out_path}.frame_b.png"
