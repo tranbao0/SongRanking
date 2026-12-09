@@ -1880,12 +1880,13 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
     return tf, af, display_title, norm_sep, norm_artist
 
 
-def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view_sources=None):
+def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view_sources=None, views_label=None):
     """
     Build the lower-third bar layers for ranked `vertical_stack` (9:16 Shorts):
     period-free gold rank cell at x >= 84, full-height ticked vertical divider,
     and right content block inside x <= 855 holding Row 1 (Title by ARTIST),
-    Row 2 (VIEWS total), and Row 3 (View Sources bar + inline color-keyed percentages).
+    Row 2 (views label and count), and Row 3 (View Sources bar + inline color-keyed percentages).
+    A row's own `views_label` replaces the style's Row 2 label.
     """
     fb = style["font_bold"]
     cw = style.get("canvas", {}).get("width", 1080)
@@ -1965,8 +1966,8 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
         int(t_cfg.get("artist_min_fontsize", 18)),
     )
 
-    # Row 2: VIEWS: <total>.
-    views_label = normalize_text(v_cfg.get("label", "VIEWS:")).strip()
+    # Row 2: <label> <views>.
+    views_label = normalize_text(views_label or v_cfg.get("label", "VIEWS:")).strip()
     views_value = f"{int(views):,}"
     v_gap = int(v_cfg.get("value_gap", 10))
     v_size = int(v_cfg.get("fontsize", 32))
@@ -2028,7 +2029,7 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
         _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], artist_text, artist_font, text_shadow_rgba)
         _draw_baseline(fg_draw, cx, r1_base, artist_text, artist_font, _rgba(t_cfg.get("artist_color", [220, 223, 235])))
 
-    # Row 2: VIEWS: <total>.
+    # Row 2: <label> <views>.
     r2_base = row2_center_y + (views_font.getmetrics()[0] - views_font.getmetrics()[1]) / 2.0
     _draw_baseline(sh_draw, text_x + shadow_off[0], r2_base + shadow_off[1], views_label, views_font, text_shadow_rgba)
     lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [220, 223, 235])))
@@ -2180,7 +2181,7 @@ def _allocate_bar_segment_widths(
 
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change="", ranked=True,
-                      item_index=None, total_items=None, view_sources=None, act=None):
+                      item_index=None, total_items=None, view_sources=None, act=None, views_label=None):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -2195,6 +2196,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
                 artist=artist,
                 views=views,
                 view_sources=view_sources,
+                views_label=views_label,
             )
         return _build_vertical_bar_layers(
             style,
@@ -2335,6 +2337,9 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         songs_count = act.get("songs")
         values["songs"] = f"{int(songs_count):,}" if songs_count is not None else "-"
     stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
+    row_views_label = normalize_text(views_label).strip() if ranked and views_label else ""
+    if row_views_label:
+        stat_items = [{**item, "label": row_views_label} if item["key"] == "views" else item for item in stat_items]
     avail_row_w = max(1.0, max_right_x - text_x)
     stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
         tmp_draw, fb, st, stat_items, avail_row_w, ranked=ranked,
@@ -2690,7 +2695,7 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
-                         item_index=None, total_items=None, view_sources=None, act=None):
+                         item_index=None, total_items=None, view_sources=None, act=None, views_label=None):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -2701,7 +2706,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources, act=act,
+        view_sources=view_sources, act=act, views_label=views_label,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -2721,7 +2726,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
                          header_title=None, header_date=None, header_subtitle=None,
-                         include_frame=True, view_sources=None, act=None):
+                         include_frame=True, view_sources=None, act=None, views_label=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
     canvas. Uses the shared bar layer builder so the static hold matches the
@@ -2732,7 +2737,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         release_date=release_date, months_on_chart=months_on_chart,
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
-        view_sources=view_sources, act=act,
+        view_sources=view_sources, act=act, views_label=views_label,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]

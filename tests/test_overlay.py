@@ -879,3 +879,99 @@ class GenActsBarOverlayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LandscapeRowViewsLabelTest(unittest.TestCase):
+    """A row's views_label replaces the Row 2 views label on ranked landscape bars, static and animated."""
+
+    TEMPLATES = context._SRC.parent / "assets" / "templates"
+    CASES = (
+        ("style.json", None),
+        ("style_gen_acts.json", {"name": "aespa", "featured_title": "Supernova", "debut_year": 2020, "songs": 42}),
+    )
+
+    def _kwargs(self, act):
+        return dict(
+            rank=2, title="Supernova", artist="aespa", peak=1,
+            release_date="2024.05.13", months_on_chart=8, views=2_075_887_260,
+            views_gained=None, rank_change="", ranked=True, act=act,
+        )
+
+    def _drawn_texts(self, fn):
+        drawn = []
+        real_draw = overlay._draw_baseline
+
+        def _capture(draw, x, y, text, *args, **kw):
+            drawn.append(text)
+            return real_draw(draw, x, y, text, *args, **kw)
+
+        with mock.patch.object(overlay, "_draw_baseline", side_effect=_capture):
+            fn()
+        return drawn
+
+    def _animation_frames(self, style, mode, **kwargs):
+        captured = []
+
+        def _fake_encode(frames, width, height, fps, out_path):
+            captured.extend(frame.tobytes() for frame in frames)
+            return 0, ""
+
+        with mock.patch.object(overlay, "_encode_qtrle", side_effect=_fake_encode):
+            overlay.render_bar_animation(style, mode=mode, duration=0.1, fps=30, out_path="unused.mov", **kwargs)
+        return captured
+
+    def test_static_overlay_draws_the_row_views_label(self):
+        for name, act in self.CASES:
+            with self.subTest(template=name):
+                style = overlay.load_style(self.TEMPLATES / name)
+                kwargs = self._kwargs(act)
+                plain = self._drawn_texts(lambda: overlay.build_overlay_image(style, entry_type="", **kwargs))
+                labeled = self._drawn_texts(lambda: overlay.build_overlay_image(
+                    style, entry_type="", views_label="AUDIO VIEWS:", **kwargs,
+                ))
+                self.assertIn("VIEWS:", plain)
+                self.assertNotIn("AUDIO VIEWS:", plain)
+                self.assertIn("AUDIO VIEWS:", labeled)
+                self.assertNotIn("VIEWS:", labeled)
+                self.assertIn("2,075,887,260", labeled)
+
+                # Other stat labels keep the style's text.
+                self.assertEqual(
+                    [t for t in plain if t.endswith(":") and t != "VIEWS:"],
+                    [t for t in labeled if t.endswith(":") and t != "AUDIO VIEWS:"],
+                )
+
+    def test_unset_views_label_renders_byte_identical(self):
+        for name, act in self.CASES:
+            with self.subTest(template=name):
+                style = overlay.load_style(self.TEMPLATES / name)
+                kwargs = self._kwargs(act)
+                plain = overlay.build_overlay_image(style, entry_type="", **kwargs).tobytes()
+                for unset in (None, "", "   "):
+                    self.assertEqual(
+                        overlay.build_overlay_image(style, entry_type="", views_label=unset, **kwargs).tobytes(),
+                        plain,
+                    )
+                self.assertEqual(
+                    self._animation_frames(style, "enter", views_label=None, **kwargs),
+                    self._animation_frames(style, "enter", **kwargs),
+                )
+
+    def test_enter_and_exit_animation_draw_the_row_views_label(self):
+        for name, act in self.CASES:
+            with self.subTest(template=name):
+                style = overlay.load_style(self.TEMPLATES / name)
+                kwargs = self._kwargs(act)
+                bar_only = overlay.build_overlay_image(
+                    style, entry_type="", include_frame=False, include_badge=False,
+                    views_label="PERF VIEWS:", **kwargs,
+                )
+                layers = overlay._build_bar_layers(style, views_label="PERF VIEWS:", **kwargs)
+                static_strip = bar_only.crop(
+                    (0, layers["band_top"], layers["cw"], layers["band_top"] + layers["band_h"]),
+                ).tobytes()
+                enter = self._animation_frames(style, "enter", views_label="PERF VIEWS:", **kwargs)
+                exit_ = self._animation_frames(style, "exit", views_label="PERF VIEWS:", **kwargs)
+                self.assertEqual(enter[-1], static_strip)
+                self.assertEqual(exit_[0], static_strip)
+                self.assertNotEqual(enter[-1], self._animation_frames(style, "enter", **kwargs)[-1])

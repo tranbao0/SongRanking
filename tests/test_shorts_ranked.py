@@ -194,6 +194,47 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
         self.assertEqual(f_enter_end.tobytes(), static_strip.tobytes())
         self.assertEqual(f_exit_start.tobytes(), static_strip.tobytes())
 
+    def test_row_views_label_replaces_only_the_row2_label(self):
+        kwargs = dict(
+            rank=6, title="Time of Our Life", artist="DAY6", peak=6,
+            release_date="2019.07.15", months_on_chart=1, views=195_291_594,
+            ranked=True, view_sources="AUDIO:81,MV:19",
+        )
+        drawn = []
+        real_draw = overlay._draw_baseline
+
+        def _capture(draw, x, y, text, *args, **kw):
+            drawn.append(text)
+            return real_draw(draw, x, y, text, *args, **kw)
+
+        with mock.patch.object(overlay, "_draw_baseline", side_effect=_capture):
+            plain = overlay._build_bar_layers(self.style, **kwargs)
+            plain_texts = list(drawn)
+            drawn.clear()
+            labeled = overlay._build_bar_layers(self.style, views_label="AUDIO VIEWS:", **kwargs)
+        self.assertIn("VIEWS:", plain_texts)
+        self.assertNotIn("AUDIO VIEWS:", plain_texts)
+        self.assertIn("AUDIO VIEWS:", drawn)
+        self.assertNotIn("VIEWS:", drawn)
+        self.assertIn("195,291,594", drawn)
+
+        self.assertEqual(
+            overlay._build_bar_layers(self.style, views_label=None, **kwargs)["content_plane"].tobytes(),
+            plain["content_plane"].tobytes(),
+        )
+        # Only Row 2 changes: Row 1 above it and Row 3 below it keep every pixel.
+        diff = ImageChops.difference(plain["content_plane"], labeled["content_plane"]).getbbox()
+        self.assertIsNotNone(diff)
+        row3_top = labeled["view_sources_bar_bbox"][1]
+        self.assertLess(diff[3], row3_top)
+        title_font = overlay._font(self.style["font_bold"], self.style["title"]["fontsize"])
+        self.assertGreater(diff[1], labeled["bar_top_l"] + sum(title_font.getmetrics()))
+
+        widest = overlay._build_bar_layers(
+            self.style, views_label="PERF VIEWS:", **{**kwargs, "views": 2_075_887_260},
+        )
+        self.assertLessEqual(widest["content_plane"].getbbox()[2], 855)
+
     def test_encode_song_and_transition_pass_view_sources_and_header_subtitle_on_ranked_shorts(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw_clip = os.path.join(tmp, "raw.mp4")
@@ -233,6 +274,21 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
                 self.assertEqual(captured_overlay.get("view_sources"), "MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1")
                 self.assertEqual(captured_anim.get("view_sources"), "MV:49,PERF:22,AUDIO:17,DANCE:12,LIVE:<1")
                 self.assertEqual(captured_frame[-1].get("header_subtitle"), "TOP 10")
+                self.assertNotIn("views_label", captured_overlay)
+                self.assertNotIn("views_label", captured_anim)
+
+                captured_overlay.clear()
+                captured_anim.clear()
+                encoding.encode_song(
+                    self.style, raw_clip,
+                    rank=1, title="How You Like That", artist="BLACKPINK", peak=1, entry_type="",
+                    views=2_075_887_260, release_date="2020.06.26", months_on_chart=1,
+                    clips_dir=tmp, ranked=True, max_duration=6.0,
+                    item_index=10, total_items=10, header_date="DEC 2026",
+                    view_sources="PERF:52,MV:36,AUDIO:8,LIVE:4", views_label="PERF VIEWS:",
+                )
+                self.assertEqual(captured_overlay.get("views_label"), "PERF VIEWS:")
+                self.assertEqual(captured_anim.get("views_label"), "PERF VIEWS:")
 
                 captured_frame.clear()
                 encoding.encode_transition(

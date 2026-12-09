@@ -993,6 +993,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 extra_encode_kwargs["intro_frames"] = intro_frames
         if ranked and song.get("view_sources"):
             extra_encode_kwargs["view_sources"] = song["view_sources"]
+        if ranked and song.get("views_label"):
+            extra_encode_kwargs["views_label"] = song["views_label"]
         act = None
         if song.get("act"):
             act = {

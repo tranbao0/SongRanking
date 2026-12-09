@@ -2086,6 +2086,21 @@ class PipelineActChartEncodeTest(unittest.TestCase):
         self.assertIsNone(encoded["2"]["act"]["debut_year"])
         self.assertEqual(encoded["1"]["views"], 5_000_000)
 
+    def test_offline_csv_row_views_label_and_views_reach_the_encode(self):
+        csv_path = self.clips_dir.parent / "one_off.csv"
+        csv_path.write_text(
+            "rank,title,artist,url,peak,is_new_entry,start,end,years_on_chart,release_date,last_views,last_rank,"
+            "views_baseline,views_baseline_at,title_cleaned,views_label\n"
+            "1,How You Like That,BLACKPINK,u1,,false,00:01:00,00:01:15,1,2020.06.26,2075887260,,,,,PERF VIEWS:\n"
+            "2,LILAC,IU,u2,,false,00:01:00,00:01:15,1,2021.03.25,153650855,,,,,AUDIO VIEWS:\n"
+            "3,Plain Song,Artist,u3,,false,00:01:00,00:01:15,1,2021.03.25,100,,,,,\n",
+            encoding="utf-8",
+        )
+        encoded = self._run(csv_file=str(csv_path), offline=True)
+        self.assertEqual((encoded["1"]["views_label"], encoded["1"]["views"]), ("PERF VIEWS:", 2_075_887_260))
+        self.assertEqual((encoded["2"]["views_label"], encoded["2"]["views"]), ("AUDIO VIEWS:", 153_650_855))
+        self.assertNotIn("views_label", encoded["3"])
+
     def test_song_rows_encode_without_an_act(self):
         encoded = self._run([
             {"url": "https://www.youtube.com/watch?v=song0000001", "title": "Song", "uploader": "Artist",

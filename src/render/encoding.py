@@ -1286,7 +1286,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 max_duration=None, item_index=None, total_items=None,
                 header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
-                video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False):
+                video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
+                views_label=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1301,6 +1302,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     while interior boundaries are rendered by `encode_transition`. Leaves
     `raw_clip` in `RAW_CACHE_DIR` for transition encoding and final audio assembly.
     With `use_cache`, an identical earlier encode is reused from the segment cache.
+    On a ranked chart, `views_label` replaces the style's Row 2 views label.
     """
     vertical    = is_vertical_stack(style)
     if vertical and header_date is None:
@@ -1309,6 +1311,9 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         else:
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
+    # An unset views_label stays out of the cache key, so segments cached without it still match.
+    if views_label is None:
+        del inputs["views_label"]
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
     cache_files = ("raw_clip", "intro_mov")
@@ -1332,6 +1337,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         }
     if ranked and view_sources:
         overlay_extra["view_sources"] = view_sources
+    if ranked and views_label:
+        overlay_extra["views_label"] = views_label
     img = build_overlay_image(
         style,
         rank=rank, title=title, artist=artist,
@@ -1399,6 +1406,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         )
         if ranked and view_sources:
             bar_anim_extra["view_sources"] = view_sources
+        if ranked and views_label:
+            bar_anim_extra["views_label"] = views_label
         _, bar_y = render_bar_animation(
             style, rank=rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
