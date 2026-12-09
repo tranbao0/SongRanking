@@ -136,9 +136,10 @@ _FALLBACK_FONTS = (
     "/System/Library/Fonts/AppleSDGothicNeo.ttc",
 )
 
-# Bold Latin faces covering Latin-1 Supplement and Latin Extended-A for
-# codepoints absent from the active Hangul font's cmap.
-_LATIN_FALLBACK_FONTS = (
+# Bold faces tried in order for each codepoint absent from the primary font's
+# cmap: Latin faces for Latin-1 Supplement and Latin Extended-A, then CJK faces
+# for Hanja, kanji, and kana. WSL reaches the Windows faces through /mnt/c.
+_GLYPH_FALLBACK_FONTS = (
     ("C:/Windows/Fonts/segoeuib.ttf", None),
     ("C:/Windows/Fonts/arialbd.ttf", None),
     ("/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf", "SemiBold"),
@@ -148,6 +149,13 @@ _LATIN_FALLBACK_FONTS = (
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", None),
     ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", None),
     ("/Library/Fonts/Arial Bold.ttf", None),
+    ("C:/Windows/Fonts/malgunbd.ttf", None),
+    ("/mnt/c/Windows/Fonts/malgunbd.ttf", None),
+    ("C:/Windows/Fonts/YuGothB.ttc", None),
+    ("/mnt/c/Windows/Fonts/YuGothB.ttc", None),
+    ("C:/Windows/Fonts/msyhbd.ttc", None),
+    ("/mnt/c/Windows/Fonts/msyhbd.ttc", None),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", None),
 )
 
 
@@ -271,11 +279,8 @@ def _load_variation_font(path, size, variation, layout_engine=None):
 
 
 @lru_cache(maxsize=None)
-def _resolve_latin_fallback_spec():
-    for path, variation in _LATIN_FALLBACK_FONTS:
-        if os.path.exists(path):
-            return path, variation
-    return None, None
+def _installed_glyph_fallbacks():
+    return tuple((path, variation) for path, variation in _GLYPH_FALLBACK_FONTS if os.path.exists(path))
 
 
 @lru_cache(maxsize=None)
@@ -294,27 +299,45 @@ def _cap_height_ratio(primary_path, primary_index, fallback_path, variation):
 
 
 @lru_cache(maxsize=None)
-def _cached_fallback_font(primary_path, primary_index, primary_size, layout_engine):
-    fb_path, variation = _resolve_latin_fallback_spec()
-    if not fb_path or fb_path == primary_path:
-        return None
+def _cached_fallback_font(primary_path, primary_index, primary_size, layout_engine, fb_path, variation):
     ratio = _cap_height_ratio(primary_path, primary_index, fb_path, variation)
     matched_size = max(1, int(round(primary_size * ratio)))
     return _load_variation_font(fb_path, matched_size, variation, layout_engine=layout_engine)
 
 
-def _fallback_font_for(font):
+def _fallback_font_for(font, codepoint):
+    """Return the first installed fallback face that maps `codepoint`, sized to match `font`."""
     path = getattr(font, "path", None)
     size = getattr(font, "size", None)
     if not path or not size:
         return None
-    index = getattr(font, "index", 0)
-    layout_engine = getattr(font, "layout_engine", None)
-    return _cached_fallback_font(str(path), int(index), float(size), layout_engine)
+    for fb_path, variation in _installed_glyph_fallbacks():
+        if fb_path == str(path):
+            continue
+        fb_cmap = _font_cmap(fb_path)
+        if fb_cmap is not None and codepoint in fb_cmap:
+            return _cached_fallback_font(
+                str(path), int(getattr(font, "index", 0)), float(size),
+                getattr(font, "layout_engine", None), fb_path, variation,
+            )
+    return None
+
+
+_reported_missing_glyphs = set()
+
+
+def _report_missing_glyphs(text, missing):
+    """Print each codepoint no installed font has once per process, with the first text it appeared in."""
+    new = [ch for ch in missing if ch not in _reported_missing_glyphs]
+    if not new:
+        return
+    _reported_missing_glyphs.update(new)
+    codes = ", ".join(f"{ch} U+{ord(ch):04X}" for ch in new)
+    print(f"[font] No installed font has {codes}: blank in {text!r}", file=sys.stderr)
 
 
 def _split_font_runs(text, font):
-    """Split `text` into contiguous runs using `font` or its bold Latin fallback."""
+    """Split `text` into contiguous runs, each drawn with `font` or the fallback face that has its glyphs."""
     if not text:
         return []
     path = getattr(font, "path", None)
@@ -322,21 +345,17 @@ def _split_font_runs(text, font):
     cmap = _font_cmap(str(path), int(index)) if path else None
     if cmap is None or all(ord(ch) in cmap for ch in text):
         return [(text, font)]
-    fallback = _fallback_font_for(font)
-    if fallback is None:
-        return [(text, font)]
-    fb_cmap = _font_cmap(str(fallback.path), int(getattr(fallback, "index", 0)))
     runs = []
+    missing = []
     cur_font = None
     buf = []
     for ch in text:
         cp = ord(ch)
-        if cp in cmap:
+        chosen = font if cp in cmap else _fallback_font_for(font, cp)
+        if chosen is None:
             chosen = font
-        elif fb_cmap is not None and cp in fb_cmap:
-            chosen = fallback
-        else:
-            chosen = font
+            if not ch.isspace() and ch not in missing:
+                missing.append(ch)
         if chosen is not cur_font:
             if buf:
                 runs.append(("".join(buf), cur_font))
@@ -345,6 +364,8 @@ def _split_font_runs(text, font):
         buf.append(ch)
     if buf:
         runs.append(("".join(buf), cur_font))
+    if missing:
+        _report_missing_glyphs(text, "".join(missing))
     return runs
 
 
@@ -506,7 +527,7 @@ def _fixed_stat_row_layout(draw, font_path, st_cfg, stat_items, max_width, *, ra
         total = 0.0
         for idx, item in enumerate(stat_items):
             key = item["key"]
-            total += draw.textlength(normalize_text(item["label"]), font=font) + vg
+            total += _baseline_advance(draw, font, item["label"]) + vg
             if key == "views" and ranked:
                 total += max(
                     _baseline_right_extent(draw, font, f"{d},{d * 3},{d * 3},{d * 3} (+{d * 3},{d * 3},{d * 3})")
@@ -1803,9 +1824,9 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
     def _run_extent(t_str, t_font, a_font):
         w = 0.0
         if t_str:
-            w += draw.textlength(t_str, font=t_font)
+            w += _baseline_advance(draw, t_font, t_str)
         if norm_artist:
-            w += draw.textlength(norm_sep, font=a_font)
+            w += _baseline_advance(draw, a_font, norm_sep)
             w += _baseline_right_extent(draw, a_font, norm_artist)
         elif t_str:
             w = _baseline_right_extent(draw, t_font, t_str)
@@ -1926,7 +1947,7 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
     v_floor = int(v_cfg.get("min_fontsize", 22))
     while v_size > v_floor:
         vf = _font(fb, v_size)
-        row2_w = tmp_draw.textlength(views_label, font=vf) + v_gap + _baseline_right_extent(tmp_draw, vf, views_value)
+        row2_w = _baseline_advance(tmp_draw, vf, views_label) + v_gap + _baseline_right_extent(tmp_draw, vf, views_value)
         if row2_w <= avail_w:
             break
         v_size -= 1
