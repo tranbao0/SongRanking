@@ -335,7 +335,8 @@ def _save_act_chart_without_template(songs, csv_path, definition, style_path, hi
         print("Act chart rankings:")
         for s in songs:
             change = s["_rank_change"] or "(new)"
-            print(f"  {s['rank']:>3}. {s['act']} {change} - {s['releases']} releases, "
+            print(f"  {s['rank']:>3}. {s['act']} {change} - debut {s['debut_year'] or '?'}, "
+                  f"{s['releases']} releases, "
                   f"{s['_meta']['views']:,} views, peak {s['peak']} - featuring {s['title']}")
     raise ValueError(
         f"Act chart {definition['name']!r} has no overlay template "
