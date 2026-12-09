@@ -30,11 +30,30 @@ class ViewSourcesCalculationTest(unittest.TestCase):
             ("BLACKPINK - Kiss and Make Up (BLACKPINK ARENA TOUR 2018)", "LIVE"),
             ("Coldplay X BTS - My Universe (Live on The Graham Norton Show)", "LIVE"),
             ("Coldplay X BTS - My Universe (Official Acoustic Version)", "AUDIO"),
-            ('"Your Idol" | Official Song Clip | KPop Demon Hunters | Sony Animation', "MV"),
         ]
         for title, expected in cases:
             with self.subTest(title=title):
                 self.assertEqual(mv_filter.view_source_bucket(title), expected)
+
+    def test_view_source_bucket_routes_other_uploads_by_their_format_signal(self):
+        cases = [
+            ('"Your Idol" | Official Song Clip | KPop Demon Hunters | Sony Animation', "PERF"),
+            ('"What It Sounds Like " | Official Song Clip | KPop Demon Hunters | Sony Animation', "PERF"),
+            ("HUNTR/X - Takedown | Official Song Clip | KPop Demon Hunters", "PERF"),
+            ("Saja Boys - Soda Pop (Official Film Clip)", "PERF"),
+            ("[jammin22 house LIVE PERFORMANCES AT HIS ROOM] mushroom24 - meme recorder is mine", "LIVE"),
+            ("[은영티비] [가사Lyrics] SINDY HOLIC PROJET Vol.4 'Love Hate' (vocal. 김은영)", "LYRIC"),
+            ("정국 Jung Kook (of BTS) featuring Fahad Al Kubaisi - Dreamers | FIFA World Cup 2022 Soundtrack", "MV"),
+            ("IVE 아이브 'ELEVEN' MV EXTRA CUT", "MV"),
+            ("BIGBANG - 'LOSER' M/V SOLO CLIP : T.O.P", "MV"),
+            ("LYRICINEMA(리릭시네마): Min Chae(민채) _ What Can I Do(가을하늘 아래 우리는)", "LYRIC"),
+            ("IU - Ending Scene | 2025 Remaster Soundtrack", "MV"),
+        ]
+        for title, expected in cases:
+            for kind in (None, "other"):
+                with self.subTest(title=title, video_kind=kind):
+                    self.assertEqual(mv_filter.video_kind(title), "other")
+                    self.assertEqual(mv_filter.view_source_bucket(title, video_kind=kind), expected)
 
     def test_view_source_bucket_routes_mv_performance_and_dance_editions_without_moving_song_titles(self):
         perf_mvs = [

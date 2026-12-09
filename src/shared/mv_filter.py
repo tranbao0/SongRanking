@@ -1202,7 +1202,7 @@ _MV_DANCE_EDITION_RE = re.compile(
     re.IGNORECASE,
 )
 _OTHER_LIVE_SOURCE_RE = re.compile(
-    r"(?:\bopening\s+ceremony\b|\blive\s+on\b|\bperforms\b"
+    r"(?:\bopening\s+ceremony\b|\blive\s+on\b|\bperforms\b|\blive\s+performances?\b"
     r"|\b(?:arena|world|dome|stadium|live|asia)\s+tour\b|@)",
     re.IGNORECASE,
 )
@@ -1210,6 +1210,9 @@ _OTHER_AUDIO_SOURCE_RE = re.compile(
     r"(?:\bacoustic\s+version\b|\b(?:remix|mix)\b|\bsoundtrack\s+from\s+the\b)",
     re.IGNORECASE,
 )
+_OTHER_PERF_SOURCE_RE = re.compile(r"\b(?:song|film|movie)\s+clip\b", re.IGNORECASE)
+# The leading guard admits a Hangul prefix such as "가사Lyrics".
+_OTHER_LYRIC_SOURCE_RE = re.compile(r"(?<![a-z])lyric(?:s|inema)?\b", re.IGNORECASE)
 
 
 def video_kind(title: str, *, attach_only: bool = False) -> str:
@@ -1233,10 +1236,15 @@ def view_source_bucket(title: str, video_kind: str | None = None) -> str:
     if bucket is not None:
         return bucket
     text = norm.replace("_", " ")
+    if _OTHER_PERF_SOURCE_RE.search(text):
+        return "PERF"
     if _OTHER_LIVE_SOURCE_RE.search(text):
         return "LIVE"
     if _OTHER_AUDIO_SOURCE_RE.search(text):
         return "AUDIO"
+    if _OTHER_LYRIC_SOURCE_RE.search(text):
+        return "LYRIC"
+    # A title with no non-MV format label is an unlabeled main upload or an MV extra.
     return "MV"
 
 
