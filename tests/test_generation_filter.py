@@ -275,6 +275,27 @@ class GenerationChartFilterTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "generation"):
                 charts.load_definition("bad_gen")
 
+    def test_generation_act_top20_repository_entries(self):
+        for generation in ("3rd_gen", "4th_gen", "5th_gen"):
+            for category in ("girl_group", "boy_group"):
+                name = f"kpop_{generation}_{category}_acts_top20"
+                with self.subTest(name=name):
+                    defn = charts.load_definition(name)
+                    self.assertEqual(defn["genre"], "kpop")
+                    self.assertEqual(defn["metric"], "cumulative")
+                    self.assertIsNone(defn["window_days"])
+                    self.assertEqual(defn["act_category"], category)
+                    self.assertEqual(defn["generation"], generation)
+                    self.assertEqual(defn["entity"], "act")
+                    self.assertIs(defn["ranked"], True)
+                    self.assertEqual(defn["limit"], 20)
+                    self.assertEqual(defn["clip_duration"], 15.0)
+                    self.assertEqual(defn["style"], "style_gen_acts.json")
+                    self.assertTrue(charts.resolve_style_path(defn["style"]).is_file())
+                    self.assertEqual(defn["playback_order"], "reverse")
+                    self.assertEqual(defn["thumbnail_hero"], "top")
+                    self.assertEqual(youtube_upload.default_chart_description_intro(name), "")
+
 
 if __name__ == "__main__":
     unittest.main()

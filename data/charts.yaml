@@ -44,8 +44,8 @@
 #   The chart then ranks the kept songs and takes limit.
 # entity: optional; song (default) | act. An act chart ranks credited acts by the summed
 #   views of their qualifying songs and features each act's highest-viewed song. It needs
-#   metric cumulative, ranks by act, and saves its ranking without a video until its
-#   style template exists.
+#   metric cumulative, ranks by act, and renders with its style template (or saves the
+#   ranking without a video when that template file does not exist).
 # limit: number of entries. Optional only on these charts: 10 for act charts, 50 for
 #   act_category song charts, 100 for release_year song charts.
 # thumbnail_hero: optional; dynamic | top. top shows the #1 song on the thumbnail.
@@ -191,6 +191,78 @@
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
+
+- name: kpop_3rd_gen_girl_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  generation: 3rd_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+
+- name: kpop_4th_gen_girl_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  generation: 4th_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+
+- name: kpop_5th_gen_girl_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  generation: 5th_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+
+- name: kpop_3rd_gen_boy_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  generation: 3rd_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+
+- name: kpop_4th_gen_boy_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  generation: 4th_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+
+- name: kpop_5th_gen_boy_group_acts_top20
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  generation: 5th_gen
+  entity: act
+  limit: 20
+  style: style_gen_acts.json
+  clip_duration: 15.0
+  thumbnail_hero: top
 
 - name: jpop_alltime
   genre: jpop
