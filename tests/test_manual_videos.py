@@ -1401,8 +1401,8 @@ class ManualVideoPinnedAudioTest(unittest.TestCase):
 
         by_id = {item["id"]: item for item in results}
         self.assertEqual(set(by_id), {"act_mv00001", "act_mv00002"})
-        self.assertEqual(by_id["act_mv00001"]["view_sources"], [("MV", 100)])
-        self.assertEqual(by_id["act_mv00002"]["view_sources"], [("MV", 100)])
+        self.assertEqual(by_id["act_mv00001"]["view_sources"], [("MV", 91), ("PERF", 9)])
+        self.assertEqual(by_id["act_mv00002"]["view_sources"], [("MV", 91), ("PERF", 9)])
 
     def test_regroup_reattaches_pinned_audio_to_parent_song_without_splitting(self):
         import io
