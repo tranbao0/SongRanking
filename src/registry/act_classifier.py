@@ -353,6 +353,15 @@ def _extract_credit_chunks(title: str) -> list[tuple[str, str]]:
     return chunks
 
 
+def _has_video_marker(title: str) -> bool:
+    return bool(
+        song_grouping._LEADING_BRACKET_RE.match(title)
+        or _LEADING_WIDE_BRACKET_RE.match(title)
+        or _STUDIO_TITLE_RE.search(title)
+        or _ALTERNATE_TITLE_RE.search(title)
+    )
+
+
 def _extract_named_solo_tag(title: str) -> str | None:
     """Extract '<Member>' from a parenthetical '(<Member> Solo)' tag, or None."""
     for _, _, inner in _iter_balanced_groups(_unwrap_whole_title_quotes(title)):
@@ -718,7 +727,11 @@ class ActClassifier:
         if anchor_artist and (tbl := self._anchors.get(anchor_artist.lower())):
             if hit := tbl.get(sk, ck, allow_performer_only=allow_performer_only):
                 return hit
-        if hit := (self._tracked.get(sk, ck) or self._aliases.get(sk, ck)):
+        # An exact spelling in either table wins over a punctuation-blind match, so "MAMAMOO" never resolves to "MAMAMOO+".
+        if hit := (
+            self._tracked.space.get(sk) or self._aliases.space.get(sk)
+            or self._tracked.compact.get(ck) or self._aliases.compact.get(ck)
+        ):
             return hit
         if allow_performer_only and (hit := self._perf.get(sk, ck)):
             return hit
@@ -936,13 +949,7 @@ class ActClassifier:
 
     def _parse_delimiterless_lead(self, unwrapped: str, *, anchor_artist: str | None = None) -> list[CreditedAct]:
         """Match a leading act token in delimiter-less video titles like '[M/V]SS501 LOVEYA M/V'."""
-        has_video_marker = bool(
-            song_grouping._LEADING_BRACKET_RE.match(unwrapped)
-            or _LEADING_WIDE_BRACKET_RE.match(unwrapped)
-            or _STUDIO_TITLE_RE.search(unwrapped)
-            or _ALTERNATE_TITLE_RE.search(unwrapped)
-        )
-        if not has_video_marker:
+        if not _has_video_marker(unwrapped):
             return []
         text = _strip_leading_tags(song_grouping._TRAILING_HANDLE_RE.sub("", unwrapped).strip())
         base = song_grouping._cut_top_level(text, song_grouping._INLINE_FEAT_CUT_RE).strip()
@@ -979,6 +986,28 @@ class ActClassifier:
             return [CreditedAct(hit[0], hit[1], "primary", tracked=hit[2])]
         return []
 
+    def _song_first_broadcast_acts(
+        self, lhs: str, rhs: str, pipe_parts: Sequence[str], slot_acts: Sequence[CreditedAct], anchor_artist: str,
+    ) -> list[CreditedAct] | None:
+        """
+        The channel's own act or member on the right of a broadcaster upload such as 'Boyfriend - POW(파우) [Music Bank] | KBS',
+        where the left of the dash is the song even when it matches another act.
+        A broadcast tag or a performer with a quoted song on the left ('NAYEON 'POP!' @ SBS Inkigayo - TWICE') makes the left
+        the performance and the right the channel's signature.
+        """
+        broadcast = song_grouping._PIPE_BROADCAST_CHANNEL_RE
+        if not lhs or not rhs or broadcast.search(lhs):
+            return None
+        if (quoted := song_grouping._QUOTED_SONG.search(lhs)) and lhs[:quoted.start()].strip():
+            return None
+        if not (broadcast.search(rhs) or any(broadcast.search(p) for p in pipe_parts[1:])):
+            return None
+        own_names = {anchor_artist.lower(), *self._anchor_alias_names.get(anchor_artist.lower(), ())}
+        if any(a.name.lower() in own_names for a in slot_acts):
+            return None
+        own = self._parse_slot(rhs, anchor_artist=anchor_artist)
+        return own if own and all(a.name.lower() in own_names for a in own) else None
+
     def _extract_title_acts(
         self, title: str, *, anchor_artist: str | None = None,
     ) -> tuple[list[CreditedAct], list[CreditedAct]]:
@@ -986,17 +1015,25 @@ class ActClassifier:
         unwrapped = _unwrap_whole_title_quotes(title)
         sg_primary, sg_secondary = song_grouping._extract_performer_slots(unwrapped)
         explicit_slot = _extract_explicit_performer_slot(unwrapped)
+        # A title with no separator and no video marker is a bare song name, so 'Boyfriend' or 'Jewelry (Prod. imase)'
+        # never credits the act of that name.
+        if not explicit_slot and not sg_secondary and sg_primary == [unwrapped.strip()] and not _has_video_marker(unwrapped):
+            sg_primary = []
         raw_primary = [*([] if not explicit_slot else [explicit_slot]), *(s for s in sg_primary if s != explicit_slot)]
         primary_slots = sorted(raw_primary, key=lambda s: bool(song_grouping._top_level_matches(s, song_grouping._SPACED_DASH_RE)))
 
         raw_secondary = list(sg_secondary)
         pipe_parts = [p.strip() for p in song_grouping._PIPE_SPLIT_RE.split(_strip_leading_tags(unwrapped)) if p.strip()]
+        lhs = rhs = ""
         if pipe_parts:
             first_dashes = song_grouping._top_level_matches(pipe_parts[0], song_grouping._SPACED_DASH_RE)
             if first_dashes:
+                lhs = pipe_parts[0][:first_dashes[-1].start()].strip()
                 rhs = pipe_parts[0][first_dashes[-1].end():].strip()
                 if rhs and not song_grouping._is_format_header(rhs) and rhs not in raw_secondary:
                     raw_secondary.append(rhs)
+        # A slot that opens with a quote is the song: "'BF' Live" or "Artist - 'Song'" never credits the act of that name.
+        raw_secondary = [s for s in raw_secondary if not song_grouping._QUOTED_SONG.match(s.strip())]
         secondary_slots = sorted(raw_secondary, key=lambda s: bool(song_grouping._top_level_matches(s, song_grouping._SPACED_DASH_RE)))
 
         slot_acts: list[CreditedAct] = []
@@ -1012,6 +1049,10 @@ class ActClassifier:
                 slot_acts = next((p for s in slots if (p := self._parse_slot(s, anchor_artist=anchor_artist))), [])
                 if slot_acts:
                     break
+        if anchor_artist and slot_acts and (
+            own := self._song_first_broadcast_acts(lhs, rhs, pipe_parts, slot_acts, anchor_artist)
+        ):
+            slot_acts = own
         if not slot_acts and anchor_artist is None and explicit_slot is None and len(pipe_parts) <= 1:
             slot_acts = self._parse_delimiterless_lead(unwrapped, anchor_artist=anchor_artist)
 

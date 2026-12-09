@@ -1185,8 +1185,8 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             (
                 "호시X우지 (SEVENTEEN) '동갑내기' Official MV",
                 "UC_svt", "Seventeen", "boy_group", False,
-                [("호시X우지 (SEVENTEEN)", None, "primary")],
-                frozenset({"male"}),
+                [("HOSHI X WOOZI", "boy_group", "primary")],
+                frozenset({"boy_group", "male"}),
             ),
             (
                 "MV | 승관 (SEVENTEEN) - Still You | 낭만닥터 김사부 3 OST Part.4",
@@ -1197,8 +1197,8 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             (
                 "BSS (SEVENTEEN) 부석순 (세븐틴) 'Fighting' MV",
                 "UC_1thek", "1theK", None, True,
-                None,
-                frozenset(),
+                [("BSS", "boy_group", "primary")],
+                frozenset({"boy_group", "male"}),
             ),
             (
                 "YUNA ユナ 유나 (ITZY) 'Yet, but' MV",
@@ -1693,6 +1693,206 @@ class ParentActTest(unittest.TestCase):
         path.write_text('parent_act:\n  "WayV-TEN&YANGYANG": "WayV"\n  "WayV": "NCT"\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "WayV"):
             discovery.act_parent_overrides("kpop")
+
+
+class KpopCatalogFoldTest(unittest.TestCase):
+    CHANNELS = [
+        ("UC_jyp", "JYP Entertainment", "manual", 1, None),
+        ("UC_1thek", "1theK", "manual", 1, None),
+        ("UC_smtown", "SMTOWN", "manual", 1, None),
+        ("UC_madein", "Madein", "wikidata", 0, "girl_group"),
+        ("UC_minx", "Minx", "wikidata", 0, "girl_group"),
+        ("UC_dc", "Dreamcatcher", "wikidata", 0, "girl_group"),
+        ("UC_bbgirls", "BBGIRLS", "manual", 0, "girl_group"),
+        ("UC_bb_girls", "BB Girls", "wikidata", 0, "girl_group"),
+        ("UC_mmm_plus", "MAMAMOO+", "wikidata", 0, "girl_group"),
+        ("UC_suju", "Super Junior", "wikidata", 0, "boy_group"),
+        ("UC_suju_de", "Super Junior Donghae & Eunhyuk", "wikidata", 0, "boy_group"),
+        ("UC_exid", "EXID", "wikidata", 0, "girl_group"),
+        ("UC_dasoni", "DASONI", "wikidata", 0, "girl_group"),
+        ("UC_twice", "Twice", "wikidata", 0, "girl_group"),
+        ("UC_501", "FIVE O ONE", "manual", 0, "boy_group"),
+        ("UC_skz", "Stray Kids", "wikidata", 0, "boy_group"),
+        ("UC_3racha", "3RACHA", "wikidata", 0, "boy_group"),
+        ("UC_superm", "SuperM", "wikidata", 0, "boy_group"),
+        ("UC_starship", "Starship Entertainment", "manual", 1, None),
+        ("UC_svt", "Seventeen", "wikidata", 0, "boy_group"),
+        ("UC_pristin", "Pristin", "wikidata", 0, "girl_group"),
+        ("UC_aoa", "AOA", "wikidata", 0, "girl_group"),
+        ("UC_nuest", "NU'EST", "wikidata", 0, "boy_group"),
+        ("UC_loona", "Loona", "wikidata", 0, "girl_group"),
+        ("UC_oec", "Odd Eye Circle", "wikidata", 0, "girl_group"),
+        ("UC_apink", "Apink", "wikidata", 0, "girl_group"),
+        ("UC_triples", "TripleS", "wikidata", 0, "girl_group"),
+        ("UC_vixx", "VIXX", "wikidata", 0, "boy_group"),
+        ("UC_monstax", "Monsta X", "wikidata", 0, "boy_group"),
+        ("UC_wjsn", "WJSN", "wikidata", 0, "girl_group"),
+        ("UC_crayon", "Crayon Pop", "wikidata", 0, "girl_group"),
+        ("UC_gugudan", "Gugudan", "wikidata", 0, "girl_group"),
+        ("UC_rainbow", "Rainbow", "wikidata", 0, "girl_group"),
+        ("UC_4minute", "4Minute", "wikidata", 0, "girl_group"),
+        ("UC_astro", "Astro", "wikidata", 0, "boy_group"),
+        ("UC_hybe", "HYBE LABELS", "manual", 1, None),
+        ("UC_bigbang", "BigBang", "wikidata", 0, "boy_group"),
+        ("UC_nine_muses", "Nine Muses", "wikidata", 0, "girl_group"),
+        ("UC_berry_good", "Berry Good", "wikidata", 0, "girl_group"),
+        ("UC_alice", "Alice", "wikidata", 0, "girl_group"),
+        ("UC_tfn", "TFN", "wikidata", 0, "boy_group"),
+        ("UC_bf", "BF", "wikidata", 0, "boy_group"),
+        ("UC_kandis", "Kandis", "wikidata", 0, "girl_group"),
+        ("UC_pow", "Pow", "wikidata", 0, "boy_group"),
+        ("UC_nct", "NCT", "wikidata", 0, "boy_group"),
+        ("UC_lsf", "Le Sserafim", "wikidata", 0, "girl_group"),
+        ("UC_jewelry", "Jewelry", "wikidata", 0, "girl_group"),
+        ("UC_mblaq", "MBLAQ", "wikidata", 0, "boy_group"),
+        ("UC_rain", "Rain", "wikidata", 0, "male_solo"),
+        ("UC_antenna", "Antenna", "manual", 1, None),
+        ("UC_cube", "Cube Entertainment", "manual", 1, None),
+        ("UC_p1h", "P1Harmony", "wikidata", 0, "boy_group"),
+        ("UC_bts", "BTS", "wikidata", 0, "boy_group"),
+        ("UC_ab6ix", "AB6IX", "wikidata", 0, "boy_group"),
+    ]
+    # (real title, channel, credited act, act chart act)
+    SONGS = [
+        ('VCHA "Y.O.Universe" M/V', "UC_jyp", "GIRLSET", "GIRLSET"),
+        ("GIRLSET “Little Miss” Music Video", "UC_jyp", "GIRLSET", "GIRLSET"),
+        ('LIMELIGHT - "TA-DA!" MV', "UC_madein", "Madein", "Madein"),
+        ("밍스 - 우리 집에 왜 왔니? M/V (MINX - Why Did You Come To My Home M/V)", "UC_minx", "Dreamcatcher", "Dreamcatcher"),
+        ("밍스(MINX) - Love Shake 안무 연습 영상 (Dance Practice)", "UC_minx", "Dreamcatcher", "Dreamcatcher"),
+        ("[MV] Brave Girls(브레이브걸스) _ Pool Party (Feat. E-CHAN(이찬) of DKB)", "UC_1thek", "BBGIRLS", "BBGIRLS"),
+        ("[MV] MAMAMOO+(마마무+) _ GGBB", "UC_mmm_plus", "MAMAMOO+", "MAMAMOO"),
+        ("[마마무+] ‘GGBB’ Dance Practice Video", "UC_mmm_plus", "MAMAMOO+", "MAMAMOO"),
+        ("Super Junior Donghae & Eunhyuk_Oppa, Oppa_MV by Shindong", "UC_suju_de", "Super Junior Donghae & Eunhyuk", "Super Junior"),
+        ("Dasoni(다소니) - Good Bye MV", "UC_dasoni", "DASONI", "EXID"),
+        ("MISAMO “Do not touch” M/V", "UC_twice", "Twice", "Twice"),
+        ("[MV] FIVE O ONE _ Spin me your smile", "UC_501", "FIVE O ONE", "SS501"),
+        ("Runner's High", "UC_3racha", "3RACHA", "Stray Kids"),
+        ("GOT the beat 갓 더 비트 'Stamp On It' MV", "UC_smtown", "GOT the beat", "GOT the beat"),
+        ("SuperM 슈퍼엠 ‘Jopping’ MV", "UC_superm", "SuperM", "SuperM"),
+        ('NAYEON "POP!" M/V', "UC_twice", "NAYEON", "NAYEON"),
+        ("부석순 (SEVENTEEN) '파이팅 해야지 (Feat. 이영지)' Official MV", "UC_svt", "BSS", "Seventeen"),
+        ("[MV] BSS(부석순) (SEVENTEEN) _ Just do it(거침없이)", "UC_1thek", "BSS", "Seventeen"),
+        ("도겸X승관 (SEVENTEEN) 'Blue' Official MV (Cinema Ver.)", "UC_svt", "DK X SEUNGKWAN", "Seventeen"),
+        ("호시X우지 (SEVENTEEN) ‘동갑내기' Official MV", "UC_svt", "HOSHI X WOOZI", "Seventeen"),
+        ("정한X조슈아 (SEVENTEEN) '12 o'clock' Official MV", "UC_svt", "JEONGHAN X JOSHUA", "Seventeen"),
+        ("에스쿱스X민규 (SEVENTEEN) '5, 4, 3 (Pretty woman) (feat. Lay Bankz)' Official MV", "UC_svt", "S.COUPS X MINGYU", "Seventeen"),
+        ("[MV] PRISTIN V(프리스틴 V) _ Get It(네 멋대로)", "UC_pristin", "PRISTIN V", "Pristin"),
+        ("[MV] AOA 크림(CREAM) _ 질투 나요 BABY(I’m Jelly BABY)", "UC_aoa", "AOA CREAM", "AOA"),
+        ("[M/V] NU'EST W(뉴이스트 W) - Dejavu", "UC_nuest", "NU'EST W", "NU'EST"),
+        ('[MV] 이달의 소녀 yyxy (LOONA/yyxy) "love4eva (feat. Grimes)"', "UC_loona", "yyxy", "Loona"),
+        ('[MV] 이달의 소녀 오드아이써클 (LOONA/ODD EYE CIRCLE) "Girl Front"', "UC_loona", "Odd Eye Circle", "Loona"),
+        ('[MV] LOONA/ODD EYE CIRCLE "LOONATIC (Official Lyric Video)”', "UC_loona", "Odd Eye Circle", "Loona"),
+        ('[MV] 이달의 소녀 1/3 (LOONA 1/3) "지금, 좋아해(Love&Live)"', "UC_loona", "LOONA 1/3", "Loona"),
+        ("[MV] LOONA 1/3(이달의 소녀 1/3) _ Sonatine(알 수 없는 비밀)", "UC_loona", "LOONA 1/3", "Loona"),
+        ("Apink 초봄(CHOBOM) 'Copycat' MV", "UC_apink", "Apink CHOBOM", "Apink"),
+        ("tripleS(트리플에스) NXT 'Just Do It' Performance", "UC_triples", "tripleS NXT", "TripleS"),
+        ("빅스LR(VIXX LR) - 'Whisper' Official M/V", "UC_vixx", "VIXX LR", "VIXX"),
+        ("SHOWNU X HYUNGWON 셔누X형원 'Love Me A Little' MV", "UC_starship", "SHOWNU X HYUNGWON", "Monsta X"),
+        ("SHOWNU X HYUNGWON 'Superstitious' Dance Practice (Fix ver.)", "UC_monstax", "SHOWNU X HYUNGWON", "Monsta X"),
+        ("[MV] 우주소녀 쪼꼬미 (WJSN CHOCOME) - 흥칫뿡 (Hmph!)", "UC_wjsn", "WJSN CHOCOME", "WJSN"),
+        ("[MV] 우주소녀 쪼꼬미(CHOCOME) - 슈퍼 그럼요(Super Yuppers!)", "UC_starship", "WJSN CHOCOME", "WJSN"),
+        ("[MV] 우주소녀 더 블랙 (WJSN THE BLACK) - Easy", "UC_wjsn", "WJSN THE BLACK", "WJSN"),
+        ("[Strawberry Milk] 크레용팝 유닛-딸기우유 'OK(오케이)' M/V", "UC_crayon", "Strawberry Milk", "Crayon Pop"),
+        ('MADEIN S - "BLUE" DANCE PRACTICE', "UC_madein", "MADEIN S", "Madein"),
+        ("gugudan SEMINA(구구단 세미나) - '샘이나' Official M/V", "UC_gugudan", "gugudan SEMINA", "Gugudan"),
+        ("구구단 오구오구(OGUOGU) - 'ICE CHU' Official M/V", "UC_gugudan", "gugudan OGUOGU", "Gugudan"),
+        ("[MV] Rainbow Pixie(레인보우 픽시) _ Hoi Hoi", "UC_rainbow", "Rainbow Pixie", "Rainbow"),
+        ("2YOON - '24/7' (Official Music Video)", "UC_4minute", "2YOON", "4Minute"),
+        ("SUPER JUNIOR-K.R.Y. 'Traveler' MV", "UC_suju", "Super Junior", "Super Junior"),
+        ("슈퍼주니어-K.R.Y. '너에게로' @SUPER JUNIOR-K.R.Y. THE STAGE", "UC_suju", "Super Junior", "Super Junior"),
+        ("[MV] MOONBIN(문빈)&SANHA(산하)(ASTRO) _ Ghost Town", "UC_1thek", "MOONBIN & SANHA", "Astro"),
+        ("JEONGHAN X WONWOO (SEVENTEEN) '어젯밤 (Guitar by 박주원)' Official MV", "UC_hybe", "JEONGHAN X WONWOO", "Seventeen"),
+        ("GD X TAEYANG - GOOD BOY M/V", "UC_bigbang", "GD X TAEYANG", "BigBang"),
+        ("GD&TOP -  BABY GOOD NIGHT M/V", "UC_bigbang", "GD&TOP", "BigBang"),
+        ("유아유(UAU) '2 Months' MV", "UC_dc", "UAU", "Dreamcatcher"),
+        ("WayV-KUN&XIAOJUN '这时烟火 (Back To You)' MV", "UC_smtown", "WayV-KUN&XIAOJUN", "NCT"),
+        ("나인뮤지스A [9MUSES A] -'입술에 입술(Lip 2 Lip)' Official MV.", "UC_nine_muses", "9MUSES A", "Nine Muses"),
+        ("ZOONIZINI 주니지니 - 'New world' (Official Audio)", "UC_astro", "ZOONIZINI", "Astro"),
+        ("베리굿 하트하트 - 난리가 난리가 났네 (Crazy, gone crazy) MV", "UC_berry_good", "Berry Good HEART HEART", "Berry Good"),
+        ("엘리스(ELRIS) - 'JACKPOT' dance practice video", "UC_alice", "Alice", "Alice"),
+        ("[MV] ELRIS (엘리스) - 너와 나 M/V", "UC_alice", "Alice", "Alice"),
+        ("[MV] ELRIS(엘리스) _ Pow Pow", "UC_1thek", "Alice", "Alice"),
+        ('T1419 "Dracula" M/V', "UC_tfn", "TFN", "TFN"),
+        ("[MV] BOYFRIEND(보이프렌드) _ WITCH", "UC_starship", "BOYFRIEND", "BOYFRIEND"),
+    ]
+
+    def setUp(self):
+        conn = make_db()
+        self.addCleanup(conn.close)
+        for cid, name, source, is_shared, act_type in self.CHANNELS:
+            add_channel(conn=conn, channel_id=cid, genre="kpop", display_name=name, source=source)
+            conn.execute("UPDATE channels SET is_shared = ?, act_type = ? WHERE channel_id = ?", (is_shared, act_type, cid))
+        conn.commit()
+        self.classifier = act_classifier.ActClassifier.from_connection(conn, genre="kpop")
+        self.channel_names = {cid: name for cid, name, *_ in self.CHANNELS}
+
+    def test_sub_units_and_former_names_count_as_their_group_in_act_charts(self):
+        for title, cid, credited, act_chart_act in self.SONGS:
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song)], [credited])
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song, fold_units=True)], [act_chart_act])
+
+    def test_former_names_share_the_debut_year_of_the_earliest_lineage(self):
+        for former, current, year in (
+            ("VCHA", "GIRLSET", 2024),
+            ("LIMELIGHT", "Madein", 2022),
+            ("Minx", "Dreamcatcher", 2014),
+            ("Brave Girls", "BBGIRLS", 2011),
+            ("ELRIS", "Alice", 2017),
+            ("T1419", "TFN", 2021),
+            ("BF", "BOYFRIEND", 2011),
+        ):
+            with self.subTest(act=current):
+                self.assertEqual(self.classifier.resolve_act(former)[0], current)
+                self.assertEqual(self.classifier.debut_year_for(former), year)
+                self.assertEqual(self.classifier.debut_year_for(current), year)
+
+    def test_song_names_that_match_another_act_do_not_credit_that_act(self):
+        for canonical_title, video_titles, cid, credited in (
+            ("KandiSessions | 'BF' Live in FAH", ["KandiSessions | 'BF' Live in FAH", "BF", "BF"], "UC_kandis", "Kandis"),
+            ("KandiSessions | 'BF' Live in FAH", [], "UC_kandis", "Kandis"),
+            ("POW (파우) 'Boyfriend' Dance Practice", [
+                "Boyfriend",
+                "POW (파우) 'Boyfriend' Dance Practice",
+                "Boyfriend - POW パウ 파우 [Music Bank] | KBS WORLD TV 241108",
+                "Boyfriend - POW (파우) [뮤직뱅크/Music Bank] | KBS 241108 방송",
+                "POW (파우) - Boyfriend | Show! MusicCore | MBC241109방송",
+            ], "UC_pow", "Pow"),
+            ("LE SSERAFIM (르세라핌) 'Jewelry (Prod. imase)' LIVE CLIP", [
+                "Jewelry (Prod. imase)", "LE SSERAFIM (르세라핌) 'Jewelry (Prod. imase)' LIVE CLIP",
+            ], "UC_lsf", "Le Sserafim"),
+            ("RAIN 부산여자 MV", ["RAIN 부산여자 MV"], "UC_mblaq", "Rain"),
+        ):
+            with self.subTest(title=canonical_title, video_titles=len(video_titles)):
+                song = self.classifier.classify_song(
+                    canonical_title=canonical_title, video_titles=video_titles, channel_id=cid,
+                    channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song, fold_units=True)], [credited])
+
+    def test_quoted_song_after_the_performer_never_replaces_the_performer(self):
+        for title, cid, credited in (
+            ("CHAI(이수정) - ‘Boyfriend (Feat. Khakii) (Prod. Colde)’ (Official Audio)", "UC_antenna", []),
+            ("P1Harmony (피원하모니) THEO (테오) & INTAK (인탁) - ‘Rose’ (이하이) LIVE CLIP", "UC_p1h", []),
+            ("초원(CHOWON) & 주현(JUHYEON) - 'One Kiss / Calvin Harris, Dua Lipa' (Dance Practice)", "UC_cube", []),
+            ("[BANGTAN BOMB] Jung Kook 'Standing Next to You' @ SBS Inkigayo - BTS (방탄소년단)", "UC_bts", ["Jung Kook"]),
+            ("[BANGTAN BOMB] SUGA 'Haegeum' @ SBS 가요대전 2023 - BTS (방탄소년단)", "UC_bts", ["SUGA"]),
+            ("[BANGTAN BOMB] 'ON' Stage CAM (BTS focus) @ 200308 Inkigayo - BTS (방탄소년단)", "UC_bts", ["BTS"]),
+            ("NAYEON 'POP!' @ SBS Inkigayo - TWICE", "UC_twice", ["NAYEON"]),
+            ("HOT - LE SSERAFIM (르세라핌) [뮤직뱅크/Music Bank] | KBS 250314 방송", "UC_lsf", ["Le Sserafim"]),
+            ("[🌈Color Coded Lyric] HOT - LE SSERAFIM 르세라핌 | KBS WORLD TV", "UC_lsf", ["Le Sserafim"]),
+            ("'Boyfriend' - POW (파우) [뮤직뱅크/Music Bank] | KBS 241108 방송", "UC_pow", ["Pow"]),
+            ("Boyfriend - NAYEON(TWICE) ナヨン 나연 [Music Bank] | KBS WORLD TV 240614", "UC_twice", ["NAYEON"]),
+            ("Cool & Hot (feat. 하성운) - 박우진 (AB6IX) [뮤직뱅크/Music Bank] | KBS 250502 방송", "UC_ab6ix", ["AB6IX"]),
+        ):
+            with self.subTest(title=title):
+                song = self.classifier.classify_song(
+                    canonical_title=title, channel_id=cid, channel_display_name=self.channel_names[cid],
+                )
+                self.assertEqual([a.name for a in act_classifier.chart_acts(song)], credited)
 
 
 if __name__ == "__main__":
