@@ -20,6 +20,10 @@ _CLIP_SAMPLE_MAX_WIDTH = 1280
 # Letterbox and pillarbox bars are centred, so a dark band on one edge only,
 # or two bands of clearly different sizes, is picture content.
 _MAX_BAR_IMBALANCE = 0.02
+# A logo or caption sits inside its bar, so a black band at least this share
+# of the frame lies between it and the picture. A drawn frame or a dark
+# scene leaves only stray black lines there.
+_MIN_BAND_AFTER_MARK = 0.02
 
 
 def row_is_black_bar(row_values: Sequence[int]) -> bool:
@@ -33,6 +37,56 @@ def row_is_black_bar(row_values: Sequence[int]) -> bool:
     return p95 <= 24
 
 
+def _row_is_mostly_dark(row_values: Sequence[int]) -> bool:
+    return bool(row_values) and sorted(row_values)[len(row_values) // 2] <= 24
+
+
+def _edge_bar_depth(lines: Sequence[Sequence[int]], min_band: int | None = None) -> int:
+    """
+    Number of `lines`, counted from the first, that form a black bar. With
+    `min_band`, the bar also runs through mostly dark lines (a logo or
+    caption printed inside it) when a black band of at least `min_band`
+    lines follows them, and ends at the last black line before the picture.
+    """
+    depth = 0
+    black_run = 0
+    after_mark = False
+    for index, line in enumerate(lines):
+        if row_is_black_bar(line):
+            black_run += 1
+            if not after_mark or black_run >= min_band:
+                depth = index + 1
+                after_mark = False
+        elif min_band is not None and _row_is_mostly_dark(line):
+            black_run = 0
+            after_mark = True
+        else:
+            break
+    return depth
+
+
+def _bar_depths(lines: Sequence[Sequence[int]]) -> tuple[int, int]:
+    """
+    Depths of the black bars at the start and the end of `lines`. Each bar
+    has a plain depth and a depth through a logo or caption, scanned within
+    its own half. With a plain bar of at least 4 lines on either edge, as
+    `bar_crop_box` trims, the deepest pair whose bars match, as the centred
+    bars of a letterbox or pillarbox do, and that leaves at least half of
+    `lines` as picture wins. Otherwise the plain depths stay.
+    """
+    size = len(lines)
+    tolerance = max(2, round(size * _MAX_BAR_IMBALANCE))
+    min_band = max(2, round(size * _MIN_BAND_AFTER_MARK))
+    start = _edge_bar_depth(lines)
+    end = _edge_bar_depth(lines[start:][::-1])
+    if max(start, end) < 4:
+        return start, end
+    starts = {start, _edge_bar_depth(lines[:size // 2], min_band)}
+    ends = {end, _edge_bar_depth(lines[::-1][:size // 2], min_band)}
+    pairs = [(a, b) for a in starts for b in ends if abs(a - b) <= tolerance and a + b <= size // 2]
+    return max(pairs, key=sum, default=(start, end))
+
+
 def bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
     """Return the `(x0, y0, x1, y1)` box inside `img` excluding solid black letterbox/pillarbox bars."""
     w, h = img.size
@@ -43,19 +97,9 @@ def bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
     gray_rows = img.convert("L").resize((sample_w, h), Image.Resampling.BILINEAR)
     raw_rows = gray_rows.tobytes()
 
-    top = 0
-    while top < h:
-        offset = top * sample_w
-        if not row_is_black_bar(raw_rows[offset : offset + sample_w]):
-            break
-        top += 1
-
-    bottom = h - 1
-    while bottom > top:
-        offset = bottom * sample_w
-        if not row_is_black_bar(raw_rows[offset : offset + sample_w]):
-            break
-        bottom -= 1
+    rows = [raw_rows[y * sample_w : (y + 1) * sample_w] for y in range(h)]
+    top, bottom_depth = _bar_depths(rows)
+    bottom = h - 1 - bottom_depth
 
     bar_top = top if top >= 4 else 0
     bar_bottom = (h - 1 - bottom) if (h - 1 - bottom) >= 4 else 0
@@ -76,19 +120,9 @@ def bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
     )
     raw_cols = gray_cols.tobytes()
 
-    left = 0
-    while left < cw:
-        offset = left * sample_h
-        if not row_is_black_bar(raw_cols[offset : offset + sample_h]):
-            break
-        left += 1
-
-    right = cw - 1
-    while right > left:
-        offset = right * sample_h
-        if not row_is_black_bar(raw_cols[offset : offset + sample_h]):
-            break
-        right -= 1
+    cols = [raw_cols[x * sample_h : (x + 1) * sample_h] for x in range(cw)]
+    left, right_depth = _bar_depths(cols)
+    right = cw - 1 - right_depth
 
     bar_left = left if left >= 4 else 0
     bar_right = (cw - 1 - right) if (cw - 1 - right) >= 4 else 0
