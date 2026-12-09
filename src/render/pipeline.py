@@ -1348,12 +1348,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 tail_trim=last_piece.tail_trim,
                 transition_after=trans_outro_mp4,
             )
+            # The outro audio is normalized when the outro is built.
             assembly_songs.append(SongPiece(
                 video_path=seg_outro_mp4,
                 raw_clip=outro_mp4,
                 head_trim=outro_transition_duration,
                 tail_trim=0.0,
                 transition_after=None,
+                level_audio=False,
             ))
             outro_duration_rendered = float(bookends_cfg["outro_duration"])
 
