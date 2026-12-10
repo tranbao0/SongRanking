@@ -67,7 +67,9 @@ from shared.text_norm import normalize_text
 _VIDEO_TYPE_KEYWORDS = (
     "official", "mv", "m/v", "lyric", "performance", "practice",
     "choreography", "video", "audio", "visualizer", "live",
+    *mv_filter.RELEASE_MARKERS,
 )
+_RELEASE_MARKERS_PATTERN = mv_filter.markers_pattern()
 
 # Camera-angle/take qualifiers on a Dance Practice or Performance Video -
 # "(Moving Cam ver.)", "(Fix ver.)", "(Close-up ver.)" - name which camera
@@ -199,6 +201,7 @@ _UPLOAD_TYPE_MARKERS = [
     "performance mv", "live dance practice", "special performance", "special stage",
     "stage practice", "stage video", "stage clip", "stage cam", "live performance",
     "live clip", "live stage", "choreography demo", "mv hd",
+    *(" ".join(_PUNCT_RE.sub(" ", marker).split()) for marker in mv_filter.RELEASE_MARKERS),
 ]
 _TRAILING_MARKER_RE = re.compile(
     r"(?:\s+(?:" + "|".join(sorted((re.escape(m) for m in _UPLOAD_TYPE_MARKERS), key=len, reverse=True)) + r"))+$"
@@ -212,8 +215,9 @@ _PIPE_UPLOAD_LABEL_RE = re.compile(
     r"live\s+(?:clip|stage|performance|video)|stage\s+(?:video|clip|cam)|"
     r"song\s+clip|audio(?:\s+clip)?|visualizer|special\s+stage(?:\s+performance)?|"
     r"studio\s+choom(?:\s+original)?|move\s+to\s+performance|be\s+basic|"
-    r"on\s+the\s+spot|dance\s+society|suit\s+dance|1thekillpo|gap\s+crush|special\s+clip)"
-    r"(?:\s*[-–]\s*.+)?$",
+    r"on\s+the\s+spot|dance\s+society|suit\s+dance|1thekillpo|gap\s+crush|special\s+clip|"
+    + _RELEASE_MARKERS_PATTERN
+    + r")(?:\s*[-–]\s*.+)?$",
     re.IGNORECASE,
 )
 _PIPE_BROADCAST_CHANNEL_RE = re.compile(
@@ -286,7 +290,9 @@ _QUOTED_SONG_AFTER_RE = re.compile(
     r"inst(?:rumental)?\.?|vocal|karaoke|a\s*cappella|acapella|sped|slowed|"
     r"full|short|band|piano|selfcam|fancam|focus|mirrored|feat\.?|ft\.?|"
     r"featuring|w/|with\s+(?!us\b|me\b|you\b|everyone\b|fans\b)|prod\.?|ost|"
-    r"session|original|ai\s+generated|smtown|encore|intro|outro|part|pt\.?|4k|8k|uhd|one\s+take)\b|단독샷)",
+    r"session|original|ai\s+generated|smtown|encore|intro|outro|part|pt\.?|4k|8k|uhd|one\s+take|"
+    + _RELEASE_MARKERS_PATTERN
+    + r")\b|단독샷)",
     re.IGNORECASE,
 )
 _UNBRACKETED_LIVE_TAIL_RE = re.compile(r"\s+\blive\s+(?:from|at|in|on)\s+[^_:|]+$", re.IGNORECASE)
@@ -784,6 +790,9 @@ def _normalize_feat_credit(parts: list[str]) -> str | None:
 
 
 _LISTED_SONG_BEFORE_RE = re.compile(r"\s[-–\u2014]\s+[^,]+,\s*$")
+# "Jus2 "FOCUS" TRACK FILM 01. FOCUS ON ME" and "2. NEXT YOU | TEEN TOP '4SHO'"
+# number the track, so the quote names the album.
+_NUMBERED_TRACK_RE = re.compile(r"(?<![\w.])\d{1,2}\.\s+[^\W\d_]")
 
 
 def _follows_listed_song(text: str, start: int) -> bool:
@@ -809,6 +818,8 @@ def _is_valid_quoted_song_framing(text: str, start: int, end: int) -> bool:
     before = text[:start].strip()
     after = text[end:].strip()
     if _PROMO_QUOTE_BEFORE_RE.search(before) or _follows_listed_song(text, start):
+        return False
+    if _NUMBERED_TRACK_RE.search(before) or _NUMBERED_TRACK_RE.search(after):
         return False
     if _NON_SONG_QUOTE_CONTEXT_RE.search(before) or _NON_SONG_QUOTE_CONTEXT_RE.search(after):
         return False
@@ -1048,7 +1059,9 @@ _SUBUNIT_SUFFIX_RE = re.compile(_ARTIST_SUFFIX, re.IGNORECASE)
 _LEADING_BRACKET_RE = re.compile(r"^\[([^\]]*)[\]\}]\s*")
 _LEADING_FORMAT_PAREN_RE = re.compile(
     r"^\(\s*(?:official\s+)?(?:m/?v|music\s+video|live\s+clip|special\s+clip|"
-    r"performance\s+m/?v|golden\s+stage|audio)\s*\)\s*",
+    r"performance\s+m/?v|golden\s+stage|audio|"
+    + _RELEASE_MARKERS_PATTERN
+    + r")\s*\)\s*",
     re.IGNORECASE,
 )
 _PIPE_CHAR_RE = re.compile(r"[|｜ㅣ]")
@@ -1065,13 +1078,17 @@ _FORMAT_HEADER_RE = re.compile(
     r"^(?:(?:official|special|full|4k|hd)\s+)*"
     r"(?:m\s*/\s*v|mv|music\s+video|official\s+video|live(?:\s+clip)?|"
     r"official\s+audio|audio|performance(?:\s+video)?|dance\s+practice|"
-    r"lyric(?:\s+video)?|visualizer|stage(?:\s+clip)?|clip)$",
+    r"lyric(?:\s+video)?|visualizer|stage(?:\s+clip)?|clip|"
+    + _RELEASE_MARKERS_PATTERN
+    + r")$",
     re.IGNORECASE,
 )
 _RHS_FORMAT_SUFFIX_RE = re.compile(
     r"\s+(?:official\s+)?(?:m\s*/\s*v|mv|music\s+video|video|audio|"
     r"lyric(?:s)?\s+video|live\s+clip|dance\s+practice|"
-    r"performance(?:\s+video)?|stage(?:\s+(?:clip|cam|video))?|visualizer)\b.*$",
+    r"performance(?:\s+video)?|stage(?:\s+(?:clip|cam|video))?|visualizer|"
+    + _RELEASE_MARKERS_PATTERN
+    + r")\b.*$",
     re.IGNORECASE,
 )
 _DASH_INLINE_CREDIT_RE = re.compile(

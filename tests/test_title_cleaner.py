@@ -417,6 +417,10 @@ class CleanTitlesTest(unittest.TestCase):
             ("[2027]", "[2027]"),
             ("소녀 (하슬) Let Me In", "소녀 (하슬) Let Me In"),
             ("런투유 (스테이시) RUN2U", "런투유 (스테이시) RUN2U"),
+            ("SHiVER (Track Video)", "SHiVER"),
+            ("Love is Blind (Feat. Jung Kook of BTS) (Visual Artwork)", "Love is Blind (Feat. Jung Kook of BTS)"),
+            ("[REC. FULL] Even If I Wake Up Alone", "Even If I Wake Up Alone"),
+            ("FOR.EVER [Stray Kids : SKZ-PLAYER]", "FOR.EVER"),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):

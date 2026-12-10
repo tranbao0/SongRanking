@@ -8,6 +8,31 @@ import re
 
 from shared.text_norm import normalize_text
 
+# Label-specific release words. Admission, video kind, song grouping, and
+# title cleaning all build their marker patterns from this one list.
+RELEASE_MV_MARKERS = ("track video", "track film", "skz-player", "skz-record")
+SPECIAL_RELEASE_MARKER = "special video"
+VISUAL_ARTWORK_MARKER = "visual artwork"
+STUDIO_RECORDING_MARKER = "rec. full"
+RELEASE_MARKERS = (*RELEASE_MV_MARKERS, SPECIAL_RELEASE_MARKER, VISUAL_ARTWORK_MARKER, STUDIO_RECORDING_MARKER)
+
+
+def marker_pattern(marker: str) -> str:
+    """Return a regex for a marker phrase that allows any spacing between its words."""
+    return r"\s*".join(re.escape(word) for word in marker.split())
+
+
+def markers_pattern(markers: tuple[str, ...] = RELEASE_MARKERS) -> str:
+    """Return one regex alternation for marker phrases."""
+    return "|".join(marker_pattern(marker) for marker in markers)
+
+
+_RELEASE_MV_PATTERN = rf"\b(?:{markers_pattern(RELEASE_MV_MARKERS)})\b"
+_SPECIAL_RELEASE_PATTERN = rf"\b{marker_pattern(SPECIAL_RELEASE_MARKER)}\b"
+_VISUAL_ARTWORK_PATTERN = rf"\b{marker_pattern(VISUAL_ARTWORK_MARKER)}\b"
+# The studio recording marker counts only in its bracket tag "[REC. FULL]".
+_STUDIO_RECORDING_PATTERN = rf"\[\s*{marker_pattern(STUDIO_RECORDING_MARKER)}\s*\]"
+
 # Titles matching this pattern are almost certainly compilations, playlists,
 # or aggregator videos rather than individual official MVs.
 BLOCKLIST = re.compile(
@@ -49,7 +74,8 @@ BLOCKLIST = re.compile(
     # shapes here rather than loosening the anchor. The filler between
     # anchor and "behind" allows quote marks too (e.g. "'Live Clip' Behind").
     r"|(?:mv|m/v|music\s+video|lyrics?(?:\s+video)?|stage|clip|practice|vcr|concert|shooting|bonus|encore|performance(?:\s+video)?"
-    r"|inkigayo|m\s*countdown|music\s+bank|music\s+core|gayo|cdtv\s+live!?\s*live!?|festival|tour)"
+    r"|inkigayo|m\s*countdown|music\s+bank|music\s+core|gayo|cdtv\s+live!?\s*live!?|festival|tour"
+    rf"|{_SPECIAL_RELEASE_PATTERN}|{_RELEASE_MV_PATTERN}|{_VISUAL_ARTWORK_PATTERN}|{_STUDIO_RECORDING_PATTERN})"
     r"[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
     r"|tour\s+(?:report|cam|vlog|diary|spot|announcement|highlight|recap)s?"
     r"|(?:world|dome|arena|asia|live)\s+tour\b.*\b(?:cam|vlog|diary|report|announcement)s?"
@@ -554,7 +580,7 @@ _BASE_ALLOWED_TYPES_PATTERN = (
     r"|performance|\bstage\b|live\s+clip|live\s+(?:at|from|in)\b"
     r"|visualizer"          # static/looping visual, but the song is the content
     r"|official\s+audio|\baudio\b"
-    r"|\btrack\s+(?:video|film)\b|\bvisual\s+artwork\b|\bskz-(?:player|record)\b|\[\s*rec\.\s*full\s*\]"
+    rf"|{_RELEASE_MV_PATTERN}|{_VISUAL_ARTWORK_PATTERN}|{_STUDIO_RECORDING_PATTERN}"
 )
 ALLOWED_TYPES = re.compile(
     rf"({_BASE_ALLOWED_TYPES_PATTERN}|\bdance\s+video\b|{_LIVE_FORMAT_PATTERN})",
@@ -564,7 +590,7 @@ ALLOWED_TYPES = re.compile(
 
 # "Special Video" also labels greetings, fan-club notices, and event clips,
 # so it admits a title only when the title quotes a song.
-_SPECIAL_RELEASE_RE = re.compile(r"\bspecial\s+video\b", re.IGNORECASE)
+_SPECIAL_RELEASE_RE = re.compile(_SPECIAL_RELEASE_PATTERN, re.IGNORECASE)
 _SPECIAL_NON_SONG_RE = re.compile(
     r"(?:\bgreetings?\b|\bmessages?\b|\brecruit\w*|\banniversary\b|\bevent\b|\basmr\b"
     r"|\bexhibition\b|\bpop[\s-]?up\b|\bphoto\s*book\b|\bto\.\s*\w|\bcomeback\b|\bcheck\s+it\s+out\b"
@@ -983,6 +1009,19 @@ def _has_cover_marker(text: str, *, attach_only: bool = False) -> bool:
     return bool(_COVER_MARKERS.search(text) or (attach_only and _ATTACH_ONLY_COVER_MARKERS.search(text)))
 
 
+def _mv_kind(norm: str, format_text: str, text: str, channel_name: str | None, *, attach_only: bool) -> str:
+    cover_text = _strip_self_attribution(text, channel_name, attach_only=attach_only)
+    if _has_cover_marker(cover_text, attach_only=attach_only) and not _MIRRORED_COVER_CONTEST.search(norm):
+        return "other"
+    if _MV_CAM_FOCUS_RE.search(text):
+        return "performance"
+    if _MV_DERIVED_CLIP_RE.search(text):
+        return "other"
+    if _EPISODE_NUMBER_RE.search(norm) and not _OFFICIAL_MV_RE.search(format_text):
+        return "other"
+    return "mv"
+
+
 def _classify_kind(
     norm: str,
     format_text: str,
@@ -1012,16 +1051,7 @@ def _classify_kind(
         return "stage"
     mv_text = _MV_VER_MODIFIER_RE.sub(" ", text)
     if _EXPLICIT_MV_RE.search(mv_text):
-        cover_text = _strip_self_attribution(text, channel_name, attach_only=attach_only)
-        if _has_cover_marker(cover_text, attach_only=attach_only) and not _MIRRORED_COVER_CONTEST.search(norm):
-            return "other"
-        if _MV_CAM_FOCUS_RE.search(text):
-            return "performance"
-        if _MV_DERIVED_CLIP_RE.search(text):
-            return "other"
-        if _EPISODE_NUMBER_RE.search(norm) and not _OFFICIAL_MV_RE.search(format_text):
-            return "other"
-        return "mv"
+        return _mv_kind(norm, format_text, text, channel_name, attach_only=attach_only)
     if attach_only and _K_CHOREO_RE.search(text) and _ATTACH_ONLY_BROADCAST_STAGE_RE.search(text):
         return "stage"
     if _CHOREO_RE.search(text):
@@ -1034,6 +1064,12 @@ def _classify_kind(
         return "lyric"
     if _STAGE_RE.search(text) or _matches_show_or_tour_stage(norm, attach_only=attach_only):
         return "stage"
+    # Label release words name an MV only when no format word names another kind.
+    # A release video filmed at a concert, tour, or fan meeting is a stage.
+    if _RELEASE_MV_RE.search(text) or (not attach_only and _is_special_release(norm)):
+        if _CONCERT_LIVE_RE.search(text):
+            return "stage"
+        return _mv_kind(norm, format_text, text, channel_name, attach_only=attach_only)
     return "other"
 
 
@@ -1049,7 +1085,9 @@ def is_explicitly_blocked_title(
         return True
     kind = _classify_kind(norm, format_text, channel_name=channel_name, attach_only=attach_only)
     stage_path = _matches_show_or_tour_stage(norm, attach_only=attach_only)
-    if kind != "mv" and (
+    # An MV named only by a label release word keeps the medley and episode guards.
+    named_mv = kind == "mv" and _EXPLICIT_MV_RE.search(_MV_VER_MODIFIER_RE.sub(" ", format_text.replace("_", " ")))
+    if not named_mv and (
         _has_non_broadcast_episode(norm, attach_only=attach_only)
         or _is_medley_title(norm, stage_path=stage_path, attach_only=attach_only)
     ):
@@ -1134,13 +1172,14 @@ _EXPLICIT_PERF_RE = re.compile(
     r"|\bspecial\s+performance\b|\bperformance\s+practice\b|\bdance\s+performance\b)",
     re.IGNORECASE,
 )
-_VISUALIZER_RE = re.compile(r"\bvisualizer\b", re.IGNORECASE)
+_VISUALIZER_RE = re.compile(rf"\bvisualizer\b|{_VISUAL_ARTWORK_PATTERN}", re.IGNORECASE)
 _EXPLICIT_LYRIC_RE = re.compile(
     r"(?:\blyrics?\s+(?:m\s*/\s*v|mv|music\s+video|video|ver\.?|version)\b"
     r"|\b(?:m\s*/\s*v|mv|music\s+video)\s*[\(\[\-\s]*lyrics?\b)",
     re.IGNORECASE,
 )
-_LIVE_CLIP_RE = re.compile(r"\blive\s+clip\b", re.IGNORECASE)
+_LIVE_CLIP_RE = re.compile(rf"\blive\s+clip\b|{_STUDIO_RECORDING_PATTERN}", re.IGNORECASE)
+_RELEASE_MV_RE = re.compile(_RELEASE_MV_PATTERN, re.IGNORECASE)
 _EXPLICIT_STAGE_RE = re.compile(r"(?:\brehearsal\b|\b(?:encore|showcase)\s+stage\b)", re.IGNORECASE)
 _MV_VER_MODIFIER_RE = re.compile(
     r"[\(\[]\s*(?:m\s*/\s*v|mv)\s+(?:fix\s+)?ver\.?\s*[\)\]]",

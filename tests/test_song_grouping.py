@@ -703,6 +703,21 @@ class NormalizeTitleTest(unittest.TestCase):
         self.assertTrue(self._same("Last Dance", "Last Dance (Official MV)"))
         self.assertTrue(self._same("Video Games", "Video Games Official MV"))
 
+    def test_release_markers_group_with_the_song(self):
+        for release, plain in [
+            ("온앤오프(ONF) '화이트 (White)' Special Video", "온앤오프(ONF) '화이트 (White)' MV"),
+            ("Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER]", "Seungmin \"FOR.EVER\" MV"),
+            ("Bang Chan \"Roman Empire\" | [Stray Kids : SKZ-RECORD]", "Bang Chan \"Roman Empire\" MV"),
+            ("NAYEON \"SHiVER\" TRACK VIDEO", "NAYEON \"SHiVER\" Lyric Video"),
+            ("WayV 'Good Life' Track Film", "WayV 'Good Life' MV"),
+            ("CODE KUNST - Love is Blind (Feat. Jung Kook of BTS) (Visual Artwork)",
+             "CODE KUNST - Love is Blind (Feat. Jung Kook of BTS) (Official Audio)"),
+            ("[REC. FULL] 이창섭, 솔라 (마마무) - 혼자 깨는 밤이 오면 (Even If I Wake Up Alone)",
+             "[MV] 이창섭, 솔라 (마마무) - 혼자 깨는 밤이 오면 (Even If I Wake Up Alone)"),
+        ]:
+            with self.subTest(release=release):
+                self.assertTrue(self._same(release, plain))
+
     def test_numbered_sequels_stay_distinct(self):
         self.assertFalse(self._same("Supernova", "Supernova 2"))
 
@@ -2238,6 +2253,19 @@ class StageSongCoreTest(unittest.TestCase):
         ):
             with self.subTest(title):
                 self.assertIsNone(song_grouping.event_song_core(title)[0])
+
+    def test_numbered_track_titles_do_not_take_the_quoted_album_as_the_song(self):
+        for title in (
+            'Jus2 "FOCUS" TRACK FILM 01. FOCUS ON ME *TITLE*',
+            'Jus2 "FOCUS" TRACK FILM 06. LONG BLACK',
+            "2. NEXT YOU | TEEN TOP (틴탑) '4SHO' TRACK VIDEO",
+        ):
+            with self.subTest(title):
+                self.assertIsNone(song_grouping.event_song_core(title)[0])
+        self.assertEqual(
+            song_grouping.event_song_core("NCT 127 엔시티 127 'Elevator (127F)' Track Video #1")[0],
+            song_grouping.event_song_core("NCT 127 엔시티 127 'Elevator (127F)' MV")[0],
+        )
 
     def test_credit_spellings_normalize_to_one_credit(self):
         feats = {

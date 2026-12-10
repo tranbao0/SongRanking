@@ -232,6 +232,46 @@ class BlockedTitleTest(unittest.TestCase):
                 self.assertFalse(is_blocked_title(title))
                 self.assertTrue(is_valid_mv(title, 200))
 
+    _RELEASE_MARKER_KINDS = [
+        ("온앤오프(ONF) '화이트 (White)' Special Video", "mv"),
+        ("AMBER 엠버 'Beautiful' Special Video", "mv"),
+        ("Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER]", "mv"),
+        ("Bang Chan \"Roman Empire\" | [Stray Kids : SKZ-RECORD]", "mv"),
+        ("NAYEON \"SHiVER\" TRACK VIDEO", "mv"),
+        ("IDID 아이딧 'Attent!on' Track Film #IDID #아이딧 #FLY #Attention", "mv"),
+        ("CODE KUNST - Love is Blind (Feat. Jung Kook of BTS) (Visual Artwork)", "visualizer"),
+        ("[REC. FULL] 이창섭, 솔라 (마마무) - 혼자 깨는 밤이 오면 (Even If I Wake Up Alone)", "live_clip"),
+    ]
+
+    def test_release_markers_classify_to_a_chart_kind(self):
+        for title, kind in self._RELEASE_MARKER_KINDS:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), kind)
+
+    def test_kind_restricted_charts_keep_mv_and_live_clip_release_markers(self):
+        import charts
+
+        definitions = [
+            charts.load_definition(name) for name in ("kpop_released_today", "kpop_new_week")
+        ]
+        for definition in definitions:
+            required = definition["required_video_kinds"]
+            for title, kind in self._RELEASE_MARKER_KINDS:
+                with self.subTest(chart=definition["name"], title=title):
+                    kept = charts._filter_by_video_kinds({1: [{"title": title, "video_kind": None}]}, required)
+                    self.assertEqual(bool(kept), kind in ("mv", "live_clip"))
+
+    def test_special_video_kind_follows_its_admission_gate(self):
+        for title in [
+            "온앤오프 (ONF) - 바람이 분다 (Love Effect) Special Video",
+            "[SPECIAL VIDEO] 'Happy New Year' Greeting Message",
+        ]:
+            with self.subTest(title=title):
+                self.assertNotEqual(mv_filter.video_kind(title), "mv")
+        self.assertNotEqual(
+            mv_filter.video_kind("AMBER 엠버 'Beautiful' Special Video", attach_only=True), "mv"
+        )
+
     def test_special_video_needs_a_quoted_song_and_no_non_song_marker(self):
         for title in [
             "Special Video for ZEROSE 🫴🫳",
@@ -268,6 +308,9 @@ class BlockedTitleTest(unittest.TestCase):
             "Artist 'Song' Track Video (Vocal Cover)",
             "Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER] Behind",
             "[REC. FULL] Artist - Song (Cover by Someone)",
+            "WayV 威神V 'No One But You + INVINCIBLE (极限)' Track Video",
+            "\"HARD\" Track Video BEHIND (short ver.) | #NEXZ",
+            "\"HARD\" Special Video BEHIND (Full)",
         ]:
             with self.subTest(title=title):
                 self.assertTrue(is_blocked_title(title))
