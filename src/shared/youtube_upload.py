@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 import yaml
 
 import charts
-from shared import config, shutdown
+from shared import config, render_meta, shutdown
 from shared.text_norm import format_act_display_name
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -682,6 +682,21 @@ def _read_style_overlap(style_path: Path) -> float:
     return DEFAULT_OVERLAP_SECONDS
 
 
+def _style_has_intro(style_path: Path) -> bool:
+    """
+    Mirror of render.overlay.is_vertical_stack and render.bookends.is_bookends_enabled:
+    Shorts and landscape bookends both open with an intro pre-roll.
+    """
+    try:
+        data = json.loads(style_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    bookends = data.get("bookends")
+    return data.get("layout") == "vertical_stack" or bool(isinstance(bookends, dict) and bookends.get("enabled"))
+
+
 def _validate_playback_order(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError(
@@ -795,6 +810,7 @@ def infer_chart_settings(
         "clip_duration": clip_duration,
         "overlap": overlap,
         "playback_order": resolved_playback_order,
+        "intro": _style_has_intro(chosen_style),
     }
 
 
@@ -864,28 +880,11 @@ def _tracklist_video_link(url: str | None) -> str | None:
     return None
 
 
-def read_render_intro_duration(video_path: str | Path | None) -> float:
-    """Read the persisted Song #0 intro pre-roll duration from a sibling render_meta.json."""
+def read_render_intro_duration(video_path: str | Path | None) -> float | None:
+    """Song #0 intro pre-roll the render recorded for this video; None when no source has it."""
     if video_path is None:
-        return 0.0
-    vpath = Path(video_path).expanduser()
-    meta_path = vpath.parent / "render_meta.json"
-    if not meta_path.is_file():
-        return 0.0
-    try:
-        payload = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0.0
-    if not isinstance(payload, dict):
-        return 0.0
-    raw = payload.get("intro_duration")
-    if raw is None or isinstance(raw, bool):
-        return 0.0
-    try:
-        val = float(raw)
-    except (TypeError, ValueError):
-        return 0.0
-    return val if math.isfinite(val) and val >= 0.0 else 0.0
+        return None
+    return render_meta.read_intro_duration(video_path)
 
 
 def build_tracklist_lines(
@@ -952,7 +951,14 @@ def build_tracklist_lines(
     if intro_duration is not None:
         effective_intro_duration = max(0.0, float(intro_duration))
     else:
-        effective_intro_duration = read_render_intro_duration(video_path)
+        recorded = read_render_intro_duration(video_path)
+        if recorded is None and video_path is not None and inferred["intro"]:
+            raise ValueError(
+                f"Cannot place chapters: {video_path} has no {render_meta.SIDECAR_NAME} beside it "
+                f"and no intro length in its MP4 tags, and the chart style opens with an intro. "
+                f"Upload final_compilation.mp4 from its render folder."
+            )
+        effective_intro_duration = recorded or 0.0
 
     cursor = 0.0
     lines: list[tuple[str, str | None]] = []

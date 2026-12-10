@@ -630,6 +630,15 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             self.assertEqual(lines[0][0], "0:00 2. Debut Unit - Opening Track")
             self.assertEqual(lines[1][0], "0:20 1. Star Group - Hero Chorus")
 
+            # A copy with no render_meta.json beside it reads the same timing from its MP4 tag.
+            with tempfile.TemporaryDirectory() as copy_tmp:
+                copied = Path(copy_tmp) / "kpop_new_week-20261205.mp4"
+                shutil.copyfile(final_mp4, copied)
+                copy_lines = youtube_upload.build_tracklist_lines(
+                    csv_path, ranked=True, clip_duration=15.0, overlap=0.6, video_path=copied,
+                )
+            self.assertEqual(copy_lines, lines)
+
             # Clip usage records only real song video IDs (never intro_raw_* or outro).
             usage = encoding.read_clip_usage(raw_dir)
             self.assertEqual(set(usage.keys()), {vid1, vid2})

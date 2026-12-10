@@ -31,6 +31,7 @@ class CompletedDayGuardTest(unittest.TestCase):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.video = self.root / "test.mp4"
         self.video.write_bytes(b"test")
+        (self.root / "render_meta.json").write_text('{"intro_duration": 0.0}', encoding="utf-8")
         self.csv = self.root / "kpop_released_today.csv"
         self.csv.write_text(
             "rank,title,artist,url\n"
