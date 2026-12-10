@@ -1600,14 +1600,14 @@ def sync_videos(
             channel_statuses = _prefetch_channel_statuses(youtube, status_channel_ids)
         except api_budget.QuotaExceededError as e:
             print(f"  [catalog] {e}")
-            print(f"  [catalog] Stopped before checking any channel - "
-                  f"already-synced channels will be skipped on the next `sync` run.")
+            print("  [catalog] Stopped before checking any channel - "
+                  "already-synced channels will be skipped on the next `sync` run.")
             return upserted
         except _HTTP_ERRORS as e:
             if _is_quota_error(e):
                 print(f"  [catalog] YouTube quota exhausted: {e}")
-                print(f"  [catalog] Stopped before checking any channel - "
-                      f"already-synced channels will be skipped on the next `sync` run.")
+                print("  [catalog] Stopped before checking any channel - "
+                      "already-synced channels will be skipped on the next `sync` run.")
                 return upserted
             raise
 

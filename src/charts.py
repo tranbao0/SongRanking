@@ -1518,7 +1518,6 @@ def compute_chart(
     genre                 = definition["genre"]
     metric                = definition["metric"]
     limit                 = limit if limit is not None else definition["limit"]
-    window_days           = definition.get("window_days")
     published_within_days = _validate_published_within_days(
         definition.get("published_within_days"), chart_name=name
     )
