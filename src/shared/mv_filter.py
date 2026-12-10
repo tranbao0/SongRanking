@@ -27,6 +27,70 @@ def markers_pattern(markers: tuple[str, ...] = RELEASE_MARKERS) -> str:
     return "|".join(marker_pattern(marker) for marker in markers)
 
 
+# Python's \b counts Hangul as a word letter, so a particle or compound glued to a
+# noise word ("비하인드컷", "Reaction인") hides the word edge. Block patterns mark word
+# edges against Latin letters and digits only, and keep Hangul words unbounded.
+_LATIN_WORD_EDGE = r"(?:(?<![a-z0-9])(?=[a-z0-9])|(?<=[a-z0-9])(?![a-z0-9]))"
+
+
+def _latin_edges(pattern: str) -> str:
+    return pattern.replace(r"\b", _LATIN_WORD_EDGE)
+
+
+# Videos about an MV rather than the MV itself: shoots, reviews, reactions, view
+# events, and label variety series. Admission and video kind share these lists.
+MV_WORDS = ("m/v", "mv", "music video", "official video", "뮤비", *RELEASE_MV_MARKERS, SPECIAL_RELEASE_MARKER)
+# Phrases right before an MV word ("Making M/V", "Before shooting MV").
+MV_NOISE_PREFIXES = (
+    "making", "bts:", "before shooting", "the day before the", "join our next",
+    "behind photo", "storyboards to final", "react to",
+)
+# Phrases right after an MV word, or after its bracketed tag ("MV Review", "M/V (DRAMA ver.) Making").
+MV_NOISE_SUFFIXES = (
+    "review", "리뷰", "theory", "해석", "event", "quiz", "monitoring", "bts",
+    "self cam", "셀프캠", "v-log", "filming", "찍", "현장", "속", "에피소드", "댓글",
+    "secret mission", "sketch", "making", "behind", "where is it",
+)
+# Phrases anywhere in a title that names an MV: label series tags and non-song video types.
+MV_NOISE_MARKERS = (
+    "[remember?]", "itzy? itzy!", "en-ter key", "bangtan bomb", "wayv-ehind", "the real 100%",
+    "everyday joong", "teen top on air", "비트콤", "[c-real]", "[몬채널][b]", "secret cut", "tour bts", "u10seconds",
+    "[making]", "(making)", "making film", "making flim", "behind the story", "re:action", "reacting", "engreaction",
+    "thank you message", "축하 영상", "만 뷰", "조회수", "공약", "보는 법", "가 보는", "인터뷰",
+    "까메오", "카메오", "showcase fix cam", "meet the actors", "다큐", "họp báo", "ủng hộ",
+)
+# Release markers that name a song only next to a quoted song title.
+QUOTED_SONG_RELEASE_MARKERS = ("skz-player", "skz-record")
+
+
+def _bounded_markers_pattern(markers: tuple[str, ...]) -> str:
+    """Return one alternation that keeps Latin markers whole and lets Hangul markers take particles."""
+
+    def bounded(marker: str) -> str:
+        pattern = marker_pattern(marker)
+        if re.match(r"[a-z0-9]", marker):
+            pattern = r"(?<![a-z0-9])" + pattern
+        if re.search(r"[a-z0-9]$", marker):
+            pattern += r"(?![a-z0-9])"
+        return pattern
+
+    return "|".join(bounded(marker) for marker in markers)
+
+
+_MV_WORD_PATTERN = rf"(?:{_bounded_markers_pattern(MV_WORDS)})"
+_MV_WORD_RE = re.compile(_MV_WORD_PATTERN, re.IGNORECASE)
+_MV_NOISE_RE = re.compile(
+    rf"(?:{_bounded_markers_pattern(MV_NOISE_PREFIXES)})\s*{_MV_WORD_PATTERN}"
+    rf"|{_MV_WORD_PATTERN}\s*(?:[\(\[][^\)\]]*[\)\]]\s*)?(?:{_bounded_markers_pattern(MV_NOISE_SUFFIXES)})"
+    rf"|{_bounded_markers_pattern(MV_NOISE_MARKERS)}"
+    # A member hashtag on a vertical cut marks a member cam, not the group's vertical MV.
+    rf"|#[^\s#]+\s.*{_LATIN_WORD_EDGE}vertical\s+ver",
+    re.IGNORECASE,
+)
+_QUOTED_SONG_RELEASE_RE = re.compile(
+    _latin_edges(rf"\b(?:{markers_pattern(QUOTED_SONG_RELEASE_MARKERS)})\b"), re.IGNORECASE
+)
+
 _RELEASE_MV_PATTERN = rf"\b(?:{markers_pattern(RELEASE_MV_MARKERS)})\b"
 _SPECIAL_RELEASE_PATTERN = rf"\b{marker_pattern(SPECIAL_RELEASE_MARKER)}\b"
 _VISUAL_ARTWORK_PATTERN = rf"\b{marker_pattern(VISUAL_ARTWORK_MARKER)}\b"
@@ -35,7 +99,7 @@ _STUDIO_RECORDING_PATTERN = rf"\[\s*{marker_pattern(STUDIO_RECORDING_MARKER)}\s*
 
 # Titles matching this pattern are almost certainly compilations, playlists,
 # or aggregator videos rather than individual official MVs.
-BLOCKLIST = re.compile(
+BLOCKLIST = re.compile(_latin_edges(
     r"(?:"
     r"\b("
     r"compilation|playlist|mixtape|medley"
@@ -47,7 +111,7 @@ BLOCKLIST = re.compile(
     r"|mash.?up"
     r"|collection"
     r"|ranking"
-    r"|mix"           # "kpop mix 2024" - distinct from "remix" (no word boundary match)
+    r"|mix(?![가-힣])"  # "kpop mix 2024" - distinct from "remix" (no word boundary match) and "Mix된" (mixed)
     r"|teaser"        # pre-release promo clip, not the song itself - excluded even when
                        # it clears MIN_DURATION (some run well past a typical teaser length)
 
@@ -94,7 +158,6 @@ BLOCKLIST = re.compile(
     r"|snippet|audio\s+(?:preview|teaser|trailer|spoiler|sampler|snippet)"
     r"|lyrics?\s+(?:[\w'-]+\s+){0,2}?asmr|asmr\s+(?:ver\.?|version)"
     r"|(?:point\s+)?(?:dance|choreography)\s+tutorial"
-    r"|비하인드|메이킹|촬영\s*(?:현장|비하인드|기|장)?|제작\s*(?:현장|기)|티저|패러디|번외편|오디오\s*가이드|가이드\s*영상"
 
     # Phrase-anchored on purpose: "Highlight" is itself a K-pop group, so a
     # bare word match here would reject that artist's entire catalogue.
@@ -106,8 +169,9 @@ BLOCKLIST = re.compile(
     r")\b"
     r"|#shorts\b"
     r"|한글\s*(?:자막|가사|번역)|가사\s*(?:번역|해석)"
+    r"|비하인드|메이킹|촬영|제작\s*(?:현장|기)|티저|패러디|번외편|오디오\s*가이드|가이드\s*영상"
     r"|대기실|응원\s*멘트|공식\s*예고|초대합니다"
-    r")",
+    r")"),
     re.IGNORECASE,
 )
 _TOEGUENGIL_PROMO_RE = re.compile(r"퇴근길\s*(?:직캠|영상|브이로그)")
@@ -116,7 +180,7 @@ _NON_HASH_UNDERSCORE_RE = re.compile(r"(?:^|[\s(])#\S+|_")
 
 # Format-independent non-song and promo markers evaluated against format_text
 # (quoted song titles masked), so every admitted format shares one blocklist.
-_NON_SONG_PROMO_RE = re.compile(
+_NON_SONG_PROMO_RE = re.compile(_latin_edges(
     r"(?:"
     r"\[\s*behind\s*\]"
     r"|\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage|mv|m/v|music\s+video)|scenes?|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
@@ -147,17 +211,17 @@ _NON_SONG_PROMO_RE = re.compile(
     r"|미리보기|토크|연습\s*모음|모음\.?zip|라이브\s*클립\s*모음|노래\s*모음|에서\s*만나요|많관부"
     r"|\d+회\s*선공개|맛보기|예고편|먹방|안무\s*배우기|밀착취재|결말\s*영상|99초\s*글로벌\s*차트"
     r"|긴급\s*공지|緊急告知|追加公演|開催決定|ありがとうございました"
-    r")",
+    r")"),
     re.IGNORECASE,
 )
-_ATTACH_ONLY_BLOCK_RE = re.compile(
+_ATTACH_ONLY_BLOCK_RE = re.compile(_latin_edges(
     r"(?:"
     r"인터뷰|메들리|모아\s*듣기"
     r"|(?:music\s*bank|music\s*core)[\s'\"(\[]*(?:[\w'\"]+[\s'\"]*){0,2}?behind\b"
-    r")",
+    r")"),
     re.IGNORECASE,
 )
-_ATTACH_ONLY_PROMO_RE = re.compile(
+_ATTACH_ONLY_PROMO_RE = re.compile(_latin_edges(
     r"(?:"
     r"[\(\[][^\)\]]*\bbehind\b[^\)\]]*[\)\]]|\bbehind\b(?=\s*[\)\]])"
     r"|\bface\s*cam\b|\bunfiltered\s+cam\b|\beye\s*contact\b"
@@ -178,30 +242,30 @@ _ATTACH_ONLY_PROMO_RE = re.compile(
     r"|[\w)]\s+focus(?:t|\s*cam)?\s*\["
     r"|\bkk\s*dance\b|ㅋㅋ\s*(?:dance|댄스)|\bself\s*pt\b|셀피티|\bhappy\s*stan\s*live\b|행덕\s*라이브|\bwaiting\s+live\b"
     r"|\d+\s*주\s*연속\s*1\s*위|챔피언\s*송"
-    r")",
+    r")"),
     re.IGNORECASE,
 )
-_DANCE_BREAK_PRACTICE_RE = re.compile(r"\bdance\s+break\s+practice\b", re.IGNORECASE)
+_DANCE_BREAK_PRACTICE_RE = re.compile(_latin_edges(r"\bdance\s+break\s+practice\b"), re.IGNORECASE)
 _FOCUS_ENCLOSED_RE = re.compile(
-    r"[\(\[]\s*([^\)\]]*?)\bfocus\.?(?:\s+(?:cam|ver\.?|version))?\s*[\)\]]",
+    _latin_edges(r"[\(\[]\s*([^\)\]]*?)\bfocus\.?(?:\s+(?:cam|ver\.?|version))?\s*[\)\]]"),
     re.IGNORECASE,
 )
-_FOCUS_UNENCLOSED_RE = re.compile(
+_FOCUS_UNENCLOSED_RE = re.compile(_latin_edges(
     r"(?:"
     r"#(?!full\b)\S+\s+focus\b"
     r"|\bfocus\s+on\s+ver\.?\s*#\S+"
     r"|(?:^|\|)\s*[^|\[\]]+\bfocus(?:\s*cam)?\b(?=\s*\||$)"
     r"|\b(?:m\s*countdown|inkigayo|music\s+core|music\s+bank|gayo|stage|showcase|encore)\b[^|()\[\]]*\bfocus\b(?=\s*(?:$|[|]))"
-    r")",
+    r")"),
     re.IGNORECASE,
 )
 
-_PROMOTION_TYPES = re.compile(
-    r"\b(?:commentary|코멘터리|리액션(?:\s*캠)?|응원법|fanchant"
+_PROMOTION_TYPES = re.compile(_latin_edges(
+    r"코멘터리|리액션|응원법|\b(?:m\s*/\s*v|mv)\s*(?:보기|출연)"
+    r"|\b(?:commentary|fanchant"
     r"|release\s+countdown|countdown\s+(?:clock|timer|calendar)"
     r"|poster\s+shooting|md\s*&\s*poster"
-    r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind"
-    r"|(?:m\s*/\s*v|mv)\s*(?:보기|출연))\b",
+    r"|live\s+in\s+(?:[\w'-]+\s+){1,4}?behind)\b"),
     re.IGNORECASE,
 )
 _SINGLE_QUOTED = r"(?<!\w)['‘](?:[^'’\n]|(?<=\w)['’](?=\w))+?['’](?!\w)"
@@ -287,7 +351,7 @@ _AWARD_SHOW_PRACTICE = re.compile(
     r")",
     re.IGNORECASE,
 )
-_NON_VOCAL_UNCONDITIONAL_RE = re.compile(
+_NON_VOCAL_UNCONDITIONAL_RE = re.compile(_latin_edges(
     r"\bsm\s+jazz\s+trio\b"
     r"|\binstrumental\b"
     r"|[\(\[]\s*inst\.?(?:\s+(?:ver\.?|version))?\s*[\)\]]"
@@ -295,8 +359,8 @@ _NON_VOCAL_UNCONDITIONAL_RE = re.compile(
     r"|\binst\.(?=\s|[\)\]|]|$)"
     r"|\boff[\s-]vocal\b"
     r"|\bkaraoke\s+(?:live\s+)?ver(?:sion)?\b|노래방\s*버전"
-    r"|[\(\[]\s*mr\s*[\)\]]|\bmr\s+(?:ver(?:sion)?|버전)\b|\bmr(?=\s*\||$)"
-    r"|\b(?:piano|violin|cello|flute|harp|sax(?:ophone)?|guitar|drum|bass|organ|trumpet|clarinet)\s+solo\b",
+    r"|[\(\[]\s*mr\s*[\)\]]|\bmr\s+(?:ver(?:sion)?\b|버전)|\bmr(?=\s*\||$)"
+    r"|\b(?:piano|violin|cello|flute|harp|sax(?:ophone)?|guitar|drum|bass|organ|trumpet|clarinet)\s+solo\b"),
     re.IGNORECASE,
 )
 _NON_VOCAL_TAG_RE = re.compile(
@@ -309,25 +373,25 @@ _CLASSICAL_ENSEMBLE = (
     r"|(?:piano|string|wind|brass)\s+quintet|string\s+quartet)"
 )
 _CLASSICAL_ENSEMBLE_RE = re.compile(
-    rf"\bsm\s+classics\b|서울시향|교향악단|필하모닉|\b{_CLASSICAL_ENSEMBLE}\b",
+    _latin_edges(rf"\bsm\s+classics\b|서울시향|교향악단|필하모닉|\b{_CLASSICAL_ENSEMBLE}\b"),
     re.IGNORECASE,
 )
 _ENSEMBLE_ACCOMPANIMENT_RE = re.compile(
-    rf"\bwith\s+(?:[\w'.-]+\s+){{0,3}}?(?:{_CLASSICAL_ENSEMBLE}|orchestra)\b",
+    _latin_edges(rf"\bwith\s+(?:[\w'.-]+\s+){{0,3}}?(?:{_CLASSICAL_ENSEMBLE}|orchestra)\b"),
     re.IGNORECASE,
 )
 _ORCHESTRA_VER_RE = re.compile(
-    r"\borchestra(?:l)?\s+ver(?:sion)?\b|오케스트라\s*버전",
+    _latin_edges(r"\borchestra(?:l)?\s+ver(?:sion)?\b|오케스트라\s*버전"),
     re.IGNORECASE,
 )
-_ORCHESTRA_NAME_RE = re.compile(r"\b(?:orchestra|symphony)\b|오케스트라", re.IGNORECASE)
+_ORCHESTRA_NAME_RE = re.compile(_latin_edges(r"\b(?:orchestra|symphony)\b|오케스트라"), re.IGNORECASE)
 _BILLING_END_RE = re.compile(rf"{_QUOTED_TITLE.pattern}|\s+[-–|]\s+")
 _BILLING_SEPARATOR_RE = re.compile(r"\s+x\s+|,\s+", re.IGNORECASE)
 # The Seoul Philharmonic's SM STATION releases credit Inyoung Park for orchestral arrangement.
 _ORCHESTRA_ARRANGER_BILLING_RE = re.compile(r"(?:\[station\]\s*)?서울시향\s+x\s+박인영", re.IGNORECASE)
-_AI_MUSIC_MARKER_RE = re.compile(
+_AI_MUSIC_MARKER_RE = re.compile(_latin_edges(
     r"(?:\b(?:suno|udio)\b|\bai\s+(?:m\s*/\s*v|mv|music(?:\s+video)?)\b|\b(?:m\s*/\s*v|mv)\s+ai\b"
-    r"|\bai\s*(?:뮤직비디오|뮤비|음악)|생성형\s*ai|(?<![가-힣])수노(?![가-힣]))",
+    r"|\bai\s*(?:뮤직비디오|뮤비|음악)|생성형\s*ai|(?<![가-힣])수노(?![가-힣]))"),
     re.IGNORECASE,
 )
 _AI_MUSIC_DESC_RE = re.compile(
@@ -594,7 +658,7 @@ _SPECIAL_RELEASE_RE = re.compile(_SPECIAL_RELEASE_PATTERN, re.IGNORECASE)
 _SPECIAL_NON_SONG_RE = re.compile(
     r"(?:\bgreetings?\b|\bmessages?\b|\brecruit\w*|\banniversary\b|\bevent\b|\basmr\b"
     r"|\bexhibition\b|\bpop[\s-]?up\b|\bphoto\s*book\b|\bto\.\s*\w|\bcomeback\b|\bcheck\s+it\s+out\b"
-    r"|인사|응원|모집|이벤트|기념일|사주|관상|인터뷰)",
+    r"|인사|응원|모집|이벤트|기념일|사주|관상|인터뷰|같이\s*들어요|만들기|그리다)",
     re.IGNORECASE,
 )
 # A quoted "Artist - Song" names another act's song.
@@ -996,6 +1060,8 @@ def _is_meta_title(
         or _BTS_BEHIND_RE.search(norm_spaced)
         or _PROMOTION_TYPES.search(format_spaced)
         or _NON_SONG_PROMO_RE.search(format_spaced)
+        or (_MV_WORD_RE.search(norm_spaced) and _MV_NOISE_RE.search(_QUOTED_TITLE.sub(" ", norm_spaced)))
+        or (_QUOTED_SONG_RELEASE_RE.search(norm_spaced) and not _QUOTED_TITLE.search(norm))
         or (attach_only and _ATTACH_ONLY_PROMO_RE.search(format_spaced))
         or (not _QUOTED_TITLE.search(norm) and _DANCE_BREAK_PRACTICE_RE.search(format_spaced))
         or _TOEGUENGIL_PROMO_RE.search(unquoted)
