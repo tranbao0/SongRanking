@@ -176,3 +176,11 @@
   aliases:
     - name: ADP
       performer_only: true
+- artist: Highlight
+  aliases:
+    - name: 하이라이트
+      match: ["하이라이트 (Highlight)", "하이라이트(Highlight)", "Highlight (하이라이트)", "Highlight(하이라이트)"]
+- artist: Rainbow
+  aliases:
+    - name: 레인보우
+      match: ["레인보우 (Rainbow)", "레인보우(Rainbow)", "Rainbow (레인보우)", "Rainbow(레인보우)"]

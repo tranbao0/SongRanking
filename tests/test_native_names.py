@@ -166,6 +166,11 @@ class ConfirmedArtistNativeNamesTest(unittest.TestCase):
         self.assertEqual(homes[index.match("바다 - 노래 (Official MV)")], ["UC_bada"])
         self.assertIsNone(index.match("[MV] 푸른 바다 위에서 노래해"))
 
+    def test_common_word_name_matches_only_as_a_gloss(self):
+        index, homes, _ = self._index()
+        self.assertIsNone(index.match("[하이라이트] 결승 무대 모아보기"))
+        self.assertEqual(homes[index.match("하이라이트(Highlight) - 노래 MV")], ["UC_highlight"])
+
     def test_name_claimed_by_two_artists_is_left_out(self):
         _, homes, _ = self._index()
         self.assertNotIn("레이", homes)
