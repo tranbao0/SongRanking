@@ -93,7 +93,7 @@ _NON_HASH_UNDERSCORE_RE = re.compile(r"(?:^|[\s(])#\S+|_")
 _NON_SONG_PROMO_RE = re.compile(
     r"(?:"
     r"\[\s*behind\s*\]"
-    r"|\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage|mv|m/v|music\s+video)|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
+    r"|\bbehind\b(?:\s+(?:the\s+(?:scenes?|stage|mv|m/v|music\s+video)|scenes?|story|cut|cam|video|film|clip|log|diary|sketch|making|talk|movie|ver\.?|version|with)\b"
     r"|(?=\s*(?:$|[|/),!?.#:~\-+]|[^\x00-\x7f])))"
     r"|\bfan\s*cam\b|\bfollow\s*cam\b|직캠|셀캠"
     # Single-camera angle cuts; "HomeTheaterFullCam4K" has no word boundaries.
@@ -164,7 +164,7 @@ _FOCUS_UNENCLOSED_RE = re.compile(
     r"(?:"
     r"#(?!full\b)\S+\s+focus\b"
     r"|\bfocus\s+on\s+ver\.?\s*#\S+"
-    r"|(?:^|\|)\s*[^|\[\]]+\bfocus\b(?=\s*\||$)"
+    r"|(?:^|\|)\s*[^|\[\]]+\bfocus(?:\s*cam)?\b(?=\s*\||$)"
     r"|\b(?:m\s*countdown|inkigayo|music\s+core|music\s+bank|gayo|stage|showcase|encore)\b[^|()\[\]]*\bfocus\b(?=\s*(?:$|[|]))"
     r")",
     re.IGNORECASE,
@@ -219,7 +219,7 @@ _COVER_MARKERS = re.compile(
     r"|\bcover\s+(?:ver\.?|version|visualizer|project|contest)\b"
     r"|\bcover\s*\([^)]*(?:m\s*/\s*v|mv|music\s+video)"
     r"|(?:^|[\(\)\[\]\|])\s*cover(?:\s+(?:stage|dance|performance|video|clip|mv|m/v))?(?=\s*[\)\]\|.:+\(@]|$|\s+(?:practice|video|clip|ver\.?|version)\b)"
-    r"|\bcover(?=\s*[\)\]\|.:]|$)"
+    r"|\bcover(?=\s*[\(\)\]\|.:#]|$)"
     r")",
     re.IGNORECASE,
 )
@@ -554,11 +554,35 @@ _BASE_ALLOWED_TYPES_PATTERN = (
     r"|performance|\bstage\b|live\s+clip|live\s+(?:at|from|in)\b"
     r"|visualizer"          # static/looping visual, but the song is the content
     r"|official\s+audio|\baudio\b"
+    r"|\btrack\s+(?:video|film)\b|\bvisual\s+artwork\b|\bskz-(?:player|record)\b|\[\s*rec\.\s*full\s*\]"
 )
 ALLOWED_TYPES = re.compile(
     rf"({_BASE_ALLOWED_TYPES_PATTERN}|\bdance\s+video\b|{_LIVE_FORMAT_PATTERN})",
     re.IGNORECASE,
 )
+
+
+# "Special Video" also labels greetings, fan-club notices, and event clips,
+# so it admits a title only when the title quotes a song.
+_SPECIAL_RELEASE_RE = re.compile(r"\bspecial\s+video\b", re.IGNORECASE)
+_SPECIAL_NON_SONG_RE = re.compile(
+    r"(?:\bgreetings?\b|\bmessages?\b|\brecruit\w*|\banniversary\b|\bevent\b|\basmr\b"
+    r"|\bexhibition\b|\bpop[\s-]?up\b|\bphoto\s*book\b|\bto\.\s*\w|\bcomeback\b|\bcheck\s+it\s+out\b"
+    r"|인사|응원|모집|이벤트|기념일|사주|관상|인터뷰)",
+    re.IGNORECASE,
+)
+# A quoted "Artist - Song" names another act's song.
+_QUOTED_BILLED_SONG_RE = re.compile(r"['‘\"“][^'’\"”\n]+?\s[-–]\s[^'’\"”\n]+?['’\"”]")
+
+
+def _is_special_release(norm: str) -> bool:
+    spaced = _space_underscores(norm)
+    if not _SPECIAL_RELEASE_RE.search(spaced):
+        return False
+    unquoted = _QUOTED_TITLE.sub(" ", spaced)
+    if _SPECIAL_NON_SONG_RE.search(unquoted) or _QUOTED_BILLED_SONG_RE.search(spaced):
+        return False
+    return bool(_QUOTED_TITLE.search(spaced))
 
 
 def _space_underscores(text: str) -> str:
@@ -718,7 +742,11 @@ def _has_allowed_type(norm: str, *, attach_only: bool = False) -> bool:
     if _LIVE_SESSION_SERIES_RE.search(_space_underscores(norm)):
         return True
     if not attach_only:
-        return bool(ALLOWED_TYPES.search(_space_underscores(norm)) or _matches_show_or_tour_stage(norm))
+        return bool(
+            ALLOWED_TYPES.search(_space_underscores(norm))
+            or _is_special_release(norm)
+            or _matches_show_or_tour_stage(norm)
+        )
     piped = _ATTACH_ONLY_PIPE_SEPARATOR_RE.sub(" | ", norm)
     return bool(
         ALLOWED_TYPES.search(_space_underscores(piped))
