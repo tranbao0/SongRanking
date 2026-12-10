@@ -1,7 +1,9 @@
 """
 Re-evaluation of cached rejected_videos against the current filter and
-grouping rules: attach-only, deterministic, and stamped per channel so a
-rules change re-opens every cached rejection exactly once.
+grouping rules: attach-only by default, deterministic, and stamped per
+channel so a rules change re-opens every cached rejection exactly once.
+The song-creating mode turns rejected MVs that now pass every rule into
+new songs.
 """
 
 import io
@@ -14,6 +16,7 @@ from .context import add_channel, add_video, make_db
 
 from registry import catalog, db, discovery, song_grouping
 from shared import metadata
+from shared.dates import today_kst
 
 _META_OK = {
     "views": 3_000_000,
@@ -271,6 +274,121 @@ class RulesDigestTest(unittest.TestCase):
             self.assertEqual(catalog._files_digest([lf]), catalog._files_digest([crlf]))
             crlf.write_bytes(b"A = 1\r\nB = 3\r\n")
             self.assertNotEqual(catalog._files_digest([lf]), catalog._files_digest([crlf]))
+
+
+class RecheckCreateSongsTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_db(keep_open=True)
+        self.addCleanup(self.conn.really_close)
+        self.enterContext(mock.patch.object(db, "get_connection", return_value=self.conn))
+        self.enterContext(mock.patch.object(discovery, "attach_only_channel_ids", return_value={"UC_kbs"}))
+        self.enterContext(
+            mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run"))
+        )
+
+        add_channel(self.conn, "UC_akmu", "kpop", "AKMU", "wikidata")
+        add_channel(self.conn, "UC_kiof", "kpop", "KISS OF LIFE", "wikidata")
+        add_channel(self.conn, "UC_hwasa", "kpop", "HWASA", "wikidata")
+        add_channel(self.conn, "UC_kbs", "kpop", "KBS Kpop", "manual")
+        self.conn.execute(
+            "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1 WHERE channel_id = 'UC_kbs'"
+        )
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_hwasa', 'HWASA - ''Good Goodbye'' MV', '2026-01-01')"
+        )
+        add_video(self.conn, "gg_mv", "UC_hwasa", title="HWASA - 'Good Goodbye' MV", song_id=1)
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES (?, ?, ?, '2026-12-01T00:00:00', ?)",
+            [
+                ("akmu_guest", "UC_akmu", "AKMU - '손님 (The Guest)' M/V", None),
+                ("kiof_sweat", "UC_kiof", "KISS OF LIFE (키스오브라이프) 'SWEAT' Official Music Video", "metadata"),
+                ("akmu_promo", "UC_akmu", "AKMU - 'Promo' M/V", "metadata"),
+                ("akmu_later", "UC_akmu", "AKMU - 'Later' M/V", "metadata"),
+                ("akmu_judged", "UC_akmu", "AKMU - 'Judged' M/V", "grouping"),
+                ("kbs_new_mv", "UC_kbs", "HWASA - 'Maria' Official MV", "metadata"),
+                ("hw_remv", "UC_hwasa", "HWASA - 'Good Goodbye' Official MV", "metadata"),
+                ("kbs_stage", "UC_kbs", "HWASA - Good Goodbye [Music Bank] | KBS WORLD TV 251024", "grouping"),
+            ],
+        )
+        self.conn.commit()
+        self.fetched: list[str] = []
+
+    def _fetch(self, urls, **kwargs):
+        self.fetched.extend(urls)
+        result = {}
+        for url in urls:
+            meta = {**_META_OK, "published_at": "2026-12-01T09:00:08Z", "live_broadcast": "none"}
+            if url == _url("akmu_promo"):
+                meta["duration"] = 45
+            elif url == _url("akmu_later"):
+                meta.update(duration=0, live_broadcast="upcoming",
+                            published_at=f"{today_kst().isoformat()}T09:00:08Z")
+            result[url] = meta
+        return result
+
+    def _run(self, **kwargs):
+        with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=self._fetch), \
+             redirect_stdout(io.StringIO()):
+            return catalog.recheck_rejected_videos("kpop", **kwargs)
+
+    def _rejected_ids(self):
+        return {r[0] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
+
+    def test_default_recheck_never_creates_songs(self):
+        summary = self._run()
+
+        self.assertEqual(summary["created"], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
+        self.assertEqual({item["video_id"] for item in summary["attached"]}, {"kbs_stage"})
+        self.assertIn("akmu_guest", self._rejected_ids())
+
+    def test_create_songs_turns_aired_mvs_into_songs_and_leaves_the_rest_rejected(self):
+        summary = self._run(create_songs=True)
+
+        self.assertEqual(
+            {item["video_id"] for item in summary["created_songs"]}, {"akmu_guest", "kiof_sweat"}
+        )
+        self.assertEqual(summary["created"], 2)
+        self.assertEqual({item["video_id"] for item in summary["attached"]}, {"kbs_stage", "hw_remv"})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 3)
+        songs = dict(self.conn.execute("SELECT video_id, song_id FROM videos"))
+        self.assertEqual(songs["hw_remv"], 1)
+        self.assertNotEqual(songs["akmu_guest"], songs["kiof_sweat"])
+        self.assertNotIn(1, (songs["akmu_guest"], songs["kiof_sweat"]))
+        song_channels = dict(self.conn.execute("SELECT song_id, channel_id FROM songs"))
+        self.assertEqual(song_channels[songs["akmu_guest"]], "UC_akmu")
+        self.assertEqual(song_channels[songs["kiof_sweat"]], "UC_kiof")
+        published = self.conn.execute(
+            "SELECT published_at FROM videos WHERE video_id = 'akmu_guest'"
+        ).fetchone()[0]
+        self.assertEqual(published, "2026-12-01T09:00:08Z")
+        self.assertEqual(
+            self._rejected_ids(), {"akmu_promo", "akmu_later", "akmu_judged", "kbs_new_mv"}
+        )
+        self.assertNotIn(_url("akmu_judged"), self.fetched)
+        self.assertNotIn(_url("kbs_new_mv"), self.fetched)
+        self.assertEqual(summary["by_channel"]["AKMU"], {"create": 1, "invalid": 1, "scheduled": 1})
+        snaps = dict(self.conn.execute("SELECT video_id, views FROM view_snapshots"))
+        self.assertEqual(snaps["akmu_guest"], 3_000_000)
+
+        repeat = self._run(create_songs=True)
+        self.assertEqual(repeat["created"], 0)
+
+    def test_create_songs_dry_run_reports_and_writes_nothing(self):
+        before = {
+            table: [tuple(r) for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+            for table in ("channels", "songs", "videos", "rejected_videos", "view_snapshots")
+        }
+        summary = self._run(create_songs=True, dry_run=True)
+
+        self.assertEqual(summary["created"], 2)
+        after = {
+            table: [tuple(r) for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+            for table in before
+        }
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":

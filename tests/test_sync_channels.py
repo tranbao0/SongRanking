@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +24,7 @@ from .context import add_channel, add_video, make_db
 
 from registry import catalog, db, discovery, song_grouping
 from shared import api_budget, metadata, shutdown, youtube_api
+from shared.dates import today_kst
 
 
 class SyncChannelsResilienceTest(unittest.TestCase):
@@ -915,15 +917,17 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
         self.assertEqual(fetched_retry, ["vid_jk_seven", "vid_jhope_cns"])
         self.assertEqual(self._stored_digest(), self._current_kpop_digest())
 
-    def _api_video_item(self, video_id, duration_iso="PT3M20S"):
+    def _api_video_item(self, video_id, duration_iso="PT3M20S", live_broadcast="none",
+                        published_at="2024-01-01T00:00:00Z"):
         return {
             "id": video_id,
             "statistics": {"viewCount": "1000"},
             "contentDetails": {"duration": duration_iso},
             "snippet": {
-                "publishedAt": "2024-01-01T00:00:00Z",
+                "publishedAt": published_at,
                 "tags": [],
                 "description": "",
+                "liveBroadcastContent": live_broadcast,
             },
             "status": {"containsSyntheticMedia": False},
         }
@@ -1360,6 +1364,203 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row_after_clean["last_known_video_count"], 101)
         self.assertEqual(row_after_clean["confirmed_artist_digest"], self._current_kpop_digest())
+
+    def _channel_state(self):
+        return self.conn.execute(
+            "SELECT last_known_video_count, confirmed_artist_digest FROM channels WHERE channel_id = ?",
+            (self.HYBE_ID,),
+        ).fetchone()
+
+    def _stored_ids(self, table):
+        return {r["video_id"] for r in self.conn.execute(f"SELECT video_id FROM {table}")}
+
+    def _premiere_pages(self):
+        return {
+            ("PL_hybe", None): {
+                "items": [
+                    _playlist_item("Teaser00009", "BTS 'Fake Love' Official Teaser", "2026-12-07T00:00:00Z"),
+                    _playlist_item("Premiere001", "BTS 'Fake Love' Official MV", "2026-12-06T00:00:00Z"),
+                    _playlist_item("OlderMv0009", "BTS 'DNA' Official MV", "2026-12-02T00:00:00Z"),
+                    _playlist_item("vid_known_mv", "BTS 'Butter' Official MV", "2026-12-01T00:00:00Z"),
+                ],
+            },
+        }
+
+    def _premiere_details(self, state, published_at=None, duration_iso=None):
+        published_at = published_at or f"{today_kst().isoformat()}T00:00:00Z"
+        if duration_iso is None:
+            duration_iso = "P0D" if state == "upcoming" else "PT3M"
+
+        def _videos(ids):
+            items = []
+            for vid in ids:
+                if vid == "Premiere001" and (state != "none" or duration_iso == "P0D"):
+                    items.append(self._api_video_item(vid, duration_iso=duration_iso,
+                                                      live_broadcast=state, published_at=published_at))
+                else:
+                    items.append(self._api_video_item(vid))
+            return {"items": items}
+        return _videos
+
+    def test_scheduled_premiere_is_held_back_until_it_airs_at_an_unchanged_video_count(self):
+        current_digest = self._current_kpop_digest()
+        self.conn.execute(
+            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            (current_digest, self.HYBE_ID),
+        )
+        self.conn.commit()
+
+        for state in ("upcoming", "live"):
+            with self.subTest(state=state):
+                added, calls, _, _ = self._sync_hybe_real_details(
+                    self._premiere_pages(), video_count=103,
+                    videos_list_side_effect=self._premiere_details(state),
+                )
+                self.assertEqual(calls, [("PL_hybe", None)])
+                self.assertIn("OlderMv0009", self._stored_ids("videos"))
+                for held in ("Teaser00009", "Premiere001"):
+                    self.assertNotIn(held, self._stored_ids("videos"))
+                    self.assertNotIn(held, self._stored_ids("rejected_videos"))
+                row = self._channel_state()
+                self.assertIsNone(row["last_known_video_count"])
+                self.assertEqual(row["confirmed_artist_digest"], current_digest)
+
+        added, calls, api_calls, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=103,
+            videos_list_side_effect=self._premiere_details("none"),
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(calls, [("PL_hybe", None)])
+        self.assertEqual(api_calls, [["Premiere001"]])
+        premiere = self.conn.execute(
+            "SELECT song_id FROM videos WHERE video_id = 'Premiere001'"
+        ).fetchone()
+        self.assertIsNotNone(premiere["song_id"])
+        self.assertIn("Teaser00009", self._stored_ids("rejected_videos"))
+        self.assertNotIn("Premiere001", self._stored_ids("rejected_videos"))
+        self.assertEqual(self._channel_state()["last_known_video_count"], 103)
+
+        added, calls, _, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=103,
+            videos_list_side_effect=self._premiere_details("none"),
+        )
+        self.assertEqual((added, calls), (0, []))
+
+    def test_backfill_stamps_digest_and_holds_a_scheduled_premiere_for_the_next_incremental_walk(self):
+        self.conn.execute(
+            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            ("0" * 64, self.HYBE_ID),
+        )
+        self.conn.commit()
+
+        added, calls, _, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=100,
+            videos_list_side_effect=self._premiere_details("upcoming"),
+        )
+        self.assertEqual(added, 1)
+        self.assertIn("OlderMv0009", self._stored_ids("videos"))
+        for held in ("Teaser00009", "Premiere001"):
+            self.assertNotIn(held, self._stored_ids("videos") | self._stored_ids("rejected_videos"))
+        row = self._channel_state()
+        self.assertIsNone(row["last_known_video_count"])
+        self.assertEqual(row["confirmed_artist_digest"], self._current_kpop_digest())
+
+        added, calls, _, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=100,
+            videos_list_side_effect=self._premiere_details("none"),
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(calls, [("PL_hybe", None)])
+        self.assertIn("Premiere001", self._stored_ids("videos"))
+        self.assertIn("Teaser00009", self._stored_ids("rejected_videos"))
+        self.assertEqual(self._channel_state()["last_known_video_count"], 100)
+
+    def test_old_pending_or_zero_duration_upload_never_holds_the_channel(self):
+        old = (today_kst() - timedelta(days=30)).isoformat() + "T00:00:00Z"
+        yesterday = (today_kst() - timedelta(days=1)).isoformat() + "T00:00:00Z"
+        three_days_ago = (today_kst() - timedelta(days=3)).isoformat() + "T00:00:00Z"
+        cases = [
+            ("upcoming", old, "P0D", False),
+            ("live", old, "P0D", False),
+            ("none", three_days_ago, "P0D", False),
+            ("none", yesterday, "P0D", True),
+        ]
+        for state, published_at, duration_iso, held in cases:
+            with self.subTest(state=state, published_at=published_at):
+                self.conn.execute("DELETE FROM videos WHERE video_id IN ('Premiere001', 'OlderMv0009')")
+                self.conn.execute("DELETE FROM rejected_videos")
+                self.conn.execute(
+                    "UPDATE channels SET confirmed_artist_digest = ?, last_known_video_count = NULL "
+                    "WHERE channel_id = ?",
+                    ("0" * 64, self.HYBE_ID),
+                )
+                self.conn.commit()
+
+                self._sync_hybe_real_details(
+                    self._premiere_pages(), video_count=100,
+                    videos_list_side_effect=self._premiere_details(
+                        state, published_at=published_at, duration_iso=duration_iso,
+                    ),
+                )
+                self.assertIn("OlderMv0009", self._stored_ids("videos"))
+                self.assertNotIn("Premiere001", self._stored_ids("videos"))
+                if held:
+                    self.assertNotIn("Premiere001", self._stored_ids("rejected_videos"))
+                    self.assertIsNone(self._channel_state()["last_known_video_count"])
+                else:
+                    self.assertIn("Premiere001", self._stored_ids("rejected_videos"))
+                    self.assertIn("Teaser00009", self._stored_ids("rejected_videos"))
+                    self.assertEqual(self._channel_state()["last_known_video_count"], 100)
+
+    def test_ytdlp_fallback_holds_a_scheduled_premiere_until_it_airs(self):
+        self.conn.execute(
+            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            (self._current_kpop_digest(), self.HYBE_ID),
+        )
+        self.conn.commit()
+
+        def _quota_blocked(ids):
+            raise api_budget.QuotaExceededError("budget exhausted")
+
+        def _ytdlp(url):
+            if url.endswith("Premiere001"):
+                raise subprocess.CalledProcessError(
+                    1, ["yt-dlp"], stderr="ERROR: [youtube] Premiere001: Premieres in 3 hours",
+                )
+            return self._ytdlp_json()
+
+        added, _, _, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=103,
+            videos_list_side_effect=_quota_blocked, ytdlp_side_effect=_ytdlp,
+        )
+        self.assertEqual(added, 1)
+        self.assertIn("OlderMv0009", self._stored_ids("videos"))
+        for held in ("Teaser00009", "Premiere001"):
+            self.assertNotIn(held, self._stored_ids("videos") | self._stored_ids("rejected_videos"))
+        self.assertNotEqual(self._channel_state()["last_known_video_count"], 103)
+
+        added, _, _, _ = self._sync_hybe_real_details(
+            self._premiere_pages(), video_count=103,
+            videos_list_side_effect=self._premiere_details("none"),
+        )
+        self.assertEqual(added, 1)
+        self.assertIn("Premiere001", self._stored_ids("videos"))
+        self.assertIn("Teaser00009", self._stored_ids("rejected_videos"))
+        self.assertEqual(self._channel_state()["last_known_video_count"], 103)
+
+    def test_innertube_zero_length_is_not_read_as_a_duration(self):
+        page = {"contents": [
+            {"playlistVideoRenderer": {
+                "videoId": "Premiere002", "title": {"simpleText": "BTS 'Jump' Official MV"}, "lengthSeconds": "0",
+            }},
+            {"playlistVideoRenderer": {
+                "videoId": "Aired000002", "title": {"simpleText": "BTS 'Run' Official MV"}, "lengthSeconds": "200",
+            }},
+        ]}
+        items, _, recognized = catalog._extract_innertube_playlist_page(page)
+        self.assertTrue(recognized)
+        self.assertNotIn("duration", items[0])
+        self.assertEqual(items[1]["duration"], 200)
 
 
 if __name__ == "__main__":

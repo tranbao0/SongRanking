@@ -40,6 +40,7 @@ Usage:
   python run.py discover-performances     # discover official US/global TV, award, radio, and session performances
   python run.py recheck-rejected          # attach rejected uploads that now pass the rules to existing songs
   python run.py recheck-rejected --dry-run  # show what a re-check attaches without saving it
+  python run.py recheck-rejected --create-songs  # also make new songs from rejected MVs that now pass the rules
 
   python run.py audit                     # force a grouping-quality audit on the local working DB
   python run.py audit --prompt "..."      # same, with extra one-off instructions appended to the audit prompt
@@ -103,10 +104,12 @@ def _print_recheck_summary(summary: dict, *, dry_run: bool) -> None:
         return ", ".join(f"{outcome} {bucket[outcome]}" for outcome in sorted(bucket))
 
     verb = "would attach" if dry_run else "attached"
+    create_verb = "would create" if dry_run else "created"
+    created_note = f", {summary['created']} new song(s) {create_verb}" if summary["created"] else ""
     print(
         f"  [recheck] {summary['channels_checked']} channel(s) checked, "
         f"{summary['rows_checked']} upload(s) checked, {summary['candidates']} passed the title rules, "
-        f"{summary['rescued']} {verb}."
+        f"{summary['rescued']} {verb}{created_note}."
     )
     for reason, bucket in sorted(summary["by_reason"].items()):
         print(f"    rejected for {reason}: {counts(bucket)}")
@@ -114,6 +117,11 @@ def _print_recheck_summary(summary: dict, *, dry_run: bool) -> None:
         print(f"    {channel}: {counts(bucket)}")
     for item in summary["attached"]:
         print(f"    {verb} {item['video_id']} to song {item['song_id']} ({item['channel']}): {item['title']}")
+    for item in summary["created_songs"]:
+        print(
+            f"    {create_verb} song {item['song_id']} from {item['video_id']} "
+            f"({item['channel']}, {item['views']:,} views): {item['title']}"
+        )
 
 
 def _release_parts(version: str) -> tuple[int, ...]:
@@ -272,6 +280,8 @@ def main():
                                     help="Use free grouping only (default)")
     recheck_rejected.add_argument("--dry-run", action="store_true",
                                   help="Show what the re-check attaches without saving it")
+    recheck_rejected.add_argument("--create-songs", action="store_true",
+                                  help="Also make new songs from rejected MVs that now pass the rules")
 
     discover_performances = commands.add_parser("discover-performances")
     discover_performances.add_argument(
@@ -666,11 +676,11 @@ def main():
         from registry import catalog
 
         summary = catalog.recheck_rejected_videos(
-            args.genre, channel_ids=args.channel, dry_run=args.dry_run,
+            args.genre, channel_ids=args.channel, dry_run=args.dry_run, create_songs=args.create_songs,
         )
         _print_recheck_summary(summary, dry_run=args.dry_run)
         if not args.dry_run:
-            _print_push_reminder(bool(summary["rescued"]))
+            _print_push_reminder(bool(summary["rescued"] or summary["created"]))
         return
 
     if args.command == "audit":

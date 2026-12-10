@@ -16,8 +16,10 @@ from shared import api_budget, youtube_api
 
 def _video(video_id, views=1000, published="2024-03-05T00:00:00Z",
            title="Artist - Song (Official MV)", duration="PT3M30S",
-           tags=None, synthetic_media=None, description=None):
+           tags=None, synthetic_media=None, description=None, live_broadcast=None):
     snippet = {"publishedAt": published, "title": title, "channelTitle": "Artist"}
+    if live_broadcast is not None:
+        snippet["liveBroadcastContent"] = live_broadcast
     if tags is not None:
         snippet["tags"] = tags
     if description is not None:
@@ -64,6 +66,14 @@ class ParsingTest(unittest.TestCase):
         meta = youtube_api._meta_from_item(_video("x", published=""))
         self.assertEqual(meta["release_year"], date.today().year)
 
+    def test_live_broadcast_state_rides_along_and_defaults_to_none(self):
+        upcoming = youtube_api._meta_from_item(_video("u", duration="P0D", live_broadcast="upcoming"))
+        self.assertEqual(upcoming["live_broadcast"], "upcoming")
+        self.assertEqual(upcoming["duration"], 0)
+        self.assertEqual(youtube_api._meta_from_item(_video("l", live_broadcast="live"))["live_broadcast"], "live")
+        self.assertEqual(youtube_api._meta_from_item(_video("n", live_broadcast="none"))["live_broadcast"], "none")
+        self.assertEqual(youtube_api._meta_from_item(_video("m"))["live_broadcast"], "none")
+
     def test_contains_synthetic_media_flag_and_yt_dlp_parity(self):
         from shared import metadata
 
@@ -88,6 +98,28 @@ class ParsingTest(unittest.TestCase):
             yt_meta = metadata.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
         self.assertIs(yt_meta["contains_synthetic_media"], False)
         self.assertEqual(yt_meta["description"], "Official MV description")
+
+
+    def test_live_broadcast_parity_with_yt_dlp(self):
+        from shared import metadata
+
+        cases = [
+            ("upcoming", {"live_status": "is_upcoming", "duration": 30}),
+            ("live", {"live_status": "is_live", "duration": 200}),
+            ("live", {"is_live": True}),
+            ("none", {"live_status": "was_live", "duration": 200}),
+            ("none", {"live_status": "post_live", "duration": 200}),
+            ("none", {"live_status": "not_live", "duration": 200}),
+            ("none", {"duration": 200}),
+        ]
+        for expected, fields in cases:
+            with self.subTest(fields=fields):
+                api_meta = youtube_api._meta_from_item(_video("v", live_broadcast=expected))
+                fake_proc = mock.Mock(stdout=json.dumps({"upload_date": "20260102", **fields}))
+                with mock.patch.object(metadata, "run_ytdlp", return_value=fake_proc):
+                    yt_meta = metadata.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+                self.assertEqual(yt_meta["live_broadcast"], api_meta["live_broadcast"])
+                self.assertEqual(youtube_api.broadcast_pending(yt_meta), expected != "none")
 
 
 class BatchFetchMetadataTest(unittest.TestCase):

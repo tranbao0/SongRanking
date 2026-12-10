@@ -31,9 +31,10 @@ _TERMINAL_MESSAGES = (
     "this video has been removed", "removed by the uploader",
     "account associated with this video has been terminated", "copyright claim",
     "members-only", "not available in your country", "not made this video available in your country",
-    "premieres in", "live event will begin", "ffmpeg is not installed",
-    "ffprobe and ffmpeg not found", "incomplete youtube id",
+    "ffmpeg is not installed", "ffprobe and ffmpeg not found", "incomplete youtube id",
 )
+# A scheduled Premiere or live event has no media yet, but it will once it airs.
+_NOT_AIRED_MESSAGES = ("premieres in", "live event will begin")
 _RATE_LIMIT_MESSAGES = (
     "http error 429", "too many requests", "try again later", "rate limit", "rate-limited",
 )
@@ -41,6 +42,10 @@ _RATE_LIMIT_MESSAGES = (
 
 def is_bot_wall(message: str) -> bool:
     return any(pattern in message.lower().replace("’", "'") for pattern in _BOT_WALL_MESSAGES)
+
+
+def is_not_aired(message: str) -> bool:
+    return any(pattern in message.lower() for pattern in _NOT_AIRED_MESSAGES)
 
 
 def classify_ytdlp_error(
@@ -53,7 +58,7 @@ def classify_ytdlp_error(
         return YtdlpErrorKind.RATE_LIMIT
     if is_bot_wall(message) or "confirm your age" in message:
         return YtdlpErrorKind.BOT_OR_CLIENT
-    if any(pattern in message for pattern in _TERMINAL_MESSAGES):
+    if any(pattern in message for pattern in _TERMINAL_MESSAGES) or is_not_aired(message):
         return YtdlpErrorKind.TERMINAL
     if "video unavailable" in message and not any(
         marker in message for marker in ("sabr", "only images are available", "requested format is not available")

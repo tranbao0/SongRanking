@@ -1336,22 +1336,47 @@ class RecheckRejectedAndCliTest(unittest.TestCase):
              mock.patch.object(
                  catalog, "recheck_rejected_videos",
                  return_value={
-                     "channels_checked": 1, "rows_checked": 3, "candidates": 2, "rescued": 1,
+                     "channels_checked": 1, "rows_checked": 3, "candidates": 2, "rescued": 1, "created": 0,
                      "by_reason": {"grouping": {"attach": 1, "no_match": 1}},
                      "by_channel": {"KBS Kpop": {"attach": 1, "no_match": 1}},
                      "attached": [{
                          "video_id": "kbs_stage", "song_id": 7, "channel": "KBS Kpop",
                          "title": "HWASA - Good Goodbye [Music Bank]", "views": 10, "reason": "grouping",
                      }],
+                     "created_songs": [],
                  },
              ) as recheck_fn, \
              redirect_stdout(io.StringIO()) as out2:
             run.main()
 
-        recheck_fn.assert_called_once_with("kpop", channel_ids=["UC_a"], dry_run=True)
+        recheck_fn.assert_called_once_with("kpop", channel_ids=["UC_a"], dry_run=True, create_songs=False)
         self.assertIn("would attach kbs_stage to song 7 (KBS Kpop)", out2.getvalue())
         self.assertIn("rejected for grouping: attach 1, no_match 1", out2.getvalue())
         self.assertNotIn(run._PUSH_REMINDER, out2.getvalue())
+
+        with mock.patch("sys.argv", ["run.py", "recheck-rejected", "--create-songs"]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(
+                 catalog, "recheck_rejected_videos",
+                 return_value={
+                     "channels_checked": 1, "rows_checked": 1, "candidates": 1, "rescued": 0, "created": 1,
+                     "by_reason": {"metadata": {"create": 1}},
+                     "by_channel": {"AKMU": {"create": 1}},
+                     "attached": [],
+                     "created_songs": [{
+                         "video_id": "akmu_guest", "song_id": 9, "channel": "AKMU",
+                         "title": "AKMU - 'The Guest' M/V", "views": 2990011, "reason": "metadata",
+                     }],
+                 },
+             ) as create_fn, \
+             redirect_stdout(io.StringIO()) as out3:
+            run.main()
+
+        create_fn.assert_called_once_with("kpop", channel_ids=None, dry_run=False, create_songs=True)
+        self.assertIn("1 new song(s) created", out3.getvalue())
+        self.assertIn("created song 9 from akmu_guest (AKMU, 2,990,011 views)", out3.getvalue())
+        self.assertIn(run._PUSH_REMINDER, out3.getvalue())
 
 
 if __name__ == "__main__":

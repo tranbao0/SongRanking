@@ -352,6 +352,57 @@ class ReleasedTodayEdgeCasesTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Live verification"):
                 charts.compute_chart("kpop_released_today", verify_live=True, target_date="2026-12-06")
 
+    def test_target_date_only_verify_live_drops_a_premiere_that_has_not_aired(self):
+        conn = make_db(keep_open=True)
+        self.addCleanup(conn.really_close)
+        add_channel(conn, "UC_k", genre="kpop", display_name="K-Pop Label")
+        add_video(
+            conn, "dec06prem01", "UC_k", title="Late Release (Official MV)",
+            published_at="2026-12-06T09:00:00Z", song_id=1,
+        )
+        add_snapshot(conn, "dec06prem01", "2026-12-06", 200_000)
+        conn.commit()
+
+        premiere_err = subprocess.CalledProcessError(
+            1, ["yt-dlp"], stderr="ERROR: [youtube] dec06prem01: Premieres in 3 hours",
+        )
+        with mock.patch.object(charts.db, "get_connection", return_value=conn), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch.object(config, "youtube_api_key", return_value=""), \
+             mock.patch("shared.metadata.fetch_metadata", side_effect=premiere_err), \
+             contextlib.redirect_stdout(io.StringIO()):
+            entries = charts.compute_chart("kpop_released_today", verify_live=True, target_date="2026-12-06")
+        self.assertEqual(entries, [])
+
+    def test_target_date_only_verify_live_drops_upcoming_and_live_premieres_on_the_api_path(self):
+        conn = make_db(keep_open=True)
+        self.addCleanup(conn.really_close)
+        add_channel(conn, "UC_k", genre="kpop", display_name="K-Pop Label")
+        states = {"dec06upcom1": "upcoming", "dec06onair1": "live", "dec06aired1": "none"}
+        for song_id, video_id in enumerate(states, start=1):
+            add_video(
+                conn, video_id, "UC_k", title=f"{video_id} (Official MV)",
+                published_at="2026-12-06T09:00:00Z", song_id=song_id,
+            )
+            add_snapshot(conn, video_id, "2026-12-06", 100_000 * song_id)
+        conn.commit()
+
+        def _fetch(urls):
+            return {
+                url: {
+                    "views": 1000, "contains_synthetic_media": False, "tags": [], "description": "",
+                    "live_broadcast": states[url.rsplit("=", 1)[1]],
+                }
+                for url in urls
+            }
+
+        with mock.patch.object(charts.db, "get_connection", return_value=conn), \
+             mock.patch.object(charts.snapshot, "take_snapshot"), \
+             mock.patch("charts.youtube_api.batch_fetch_metadata", side_effect=_fetch), \
+             contextlib.redirect_stdout(io.StringIO()):
+            entries = charts.compute_chart("kpop_released_today", verify_live=True, target_date="2026-12-06")
+        self.assertEqual([e["id"] for e in entries], ["dec06aired1"])
+
     def test_pipeline_offline_and_fallback_filter_stale_prior_date_csv(self):
         charts_dir = self.root / "charts"
         clips_dir = self.root / "clips"

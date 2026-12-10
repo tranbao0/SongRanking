@@ -1674,7 +1674,7 @@ def discover_performances(
                 cid = source_cfg["channel_id"]
                 meta = fetched.get(url_by_id[vid])
                 actual_cid = (meta.get("channel_id") or "").strip() if meta is not None else ""
-                if meta is None or (actual_cid and actual_cid != cid):
+                if meta is None or youtube_api.broadcast_pending(meta) or (actual_cid and actual_cid != cid):
                     by_channel[cid]["blocked"] += 1
                     continue
                 verified_title = normalize_text(meta.get("title") or hit["title"])
