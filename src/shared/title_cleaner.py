@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from shared import config, gemini_client
+from shared import config, gemini_client, mv_filter
 from shared.gemini_client import MIN_SPLIT_SIZE, ResponseCutOff, call_gemini, chunked
 from shared.text_norm import normalize_text
 
@@ -1102,7 +1102,9 @@ _EDITION_TAG_RE = re.compile(
     r"|(?:dance\s+|exclusive\s+|special\s+)?performance(?:\s+(?:video|ver\.?|version)(?:\s*\d+)?)?"
     r"|moving\s+ver\.?|halloween\s+ver\.?"
     r"|dance\s+practice(?:\s+video)?|choreography(?:\s+(?:video|ver\.?|version))?"
-    r"|stage\s+(?:video|cam|clip)|special\s+(?:video|clip)"
+    r"|stage\s+(?:video|cam|clip)|special\s+clip"
+    # "[Stray Kids : SKZ-PLAYER]" names the series before the colon.
+    r"|(?:[^:]*:\s*)?(?:official\s+)?(?:" + mv_filter.markers_pattern() + r")"
     r"|live\s+(?:at|in|from|on)\b.*"
     r"|live\s+(?:clip|video|stage|performance|ver\.?|version)\b.*"
     r"|.*\b(?:arena\s+tour|world\s+tour|dome\s+tour|kyocera\s+dome|tokyo\s+dome|coachella)\b.*"

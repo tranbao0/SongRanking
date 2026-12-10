@@ -210,12 +210,119 @@ class BlockedTitleTest(unittest.TestCase):
         bare "Artist - Song" and numbered album-track uploads. Pinned so
         the tradeoff can't be reversed unknowingly.
         """
-        for title in ["(G)I-DLE - Queencard", "BTS - Dynamite", "01. REBEL HEART",
-                      "[Real 2PM] Fun Photo Shoot Spot Together",
-                      "AMBER 엠버 'Beautiful' Special Video"]:
+        for title in ["(G)I-DLE - Queencard", "BTS - Dynamite", "iKON - Have a Little", "01. REBEL HEART",
+                      "[Real 2PM] Fun Photo Shoot Spot Together"]:
             with self.subTest(title=title):
                 self.assertTrue(is_blocked_title(title))
                 self.assertFalse(is_valid_mv(title, 200))
+
+    def test_official_release_markers_are_admitted(self):
+        for title in [
+            "온앤오프(ONF) '화이트 (White)' Special Video",
+            "AMBER 엠버 'Beautiful' Special Video",
+            "NAYEON \"SHiVER\" TRACK VIDEO",
+            "IDID 아이딧 'Attent!on' Track Film #IDID #아이딧 #FLY #Attention",
+            "P1Harmony (피원하모니) - [HARMONY : ZERO IN] P-SIDE TRACK VIDEO #3 Swagger",
+            "Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER]",
+            "Bang Chan \"Roman Empire\" | [Stray Kids : SKZ-RECORD]",
+            "CODE KUNST - Love is Blind (Feat. Jung Kook of BTS) (Visual Artwork)",
+            "[REC. FULL] 이창섭, 솔라 (마마무) - 혼자 깨는 밤이 오면 (Even If I Wake Up Alone)",
+        ]:
+            with self.subTest(title=title):
+                self.assertFalse(is_blocked_title(title))
+                self.assertTrue(is_valid_mv(title, 200))
+
+    _RELEASE_MARKER_KINDS = [
+        ("온앤오프(ONF) '화이트 (White)' Special Video", "mv"),
+        ("AMBER 엠버 'Beautiful' Special Video", "mv"),
+        ("Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER]", "mv"),
+        ("Bang Chan \"Roman Empire\" | [Stray Kids : SKZ-RECORD]", "mv"),
+        ("NAYEON \"SHiVER\" TRACK VIDEO", "mv"),
+        ("IDID 아이딧 'Attent!on' Track Film #IDID #아이딧 #FLY #Attention", "mv"),
+        ("CODE KUNST - Love is Blind (Feat. Jung Kook of BTS) (Visual Artwork)", "visualizer"),
+        ("[REC. FULL] 이창섭, 솔라 (마마무) - 혼자 깨는 밤이 오면 (Even If I Wake Up Alone)", "live_clip"),
+    ]
+
+    def test_release_markers_classify_to_a_chart_kind(self):
+        for title, kind in self._RELEASE_MARKER_KINDS:
+            with self.subTest(title=title):
+                self.assertEqual(mv_filter.video_kind(title), kind)
+
+    def test_kind_restricted_charts_keep_mv_and_live_clip_release_markers(self):
+        import charts
+
+        definitions = [
+            charts.load_definition(name) for name in ("kpop_released_today", "kpop_new_week")
+        ]
+        for definition in definitions:
+            required = definition["required_video_kinds"]
+            for title, kind in self._RELEASE_MARKER_KINDS:
+                with self.subTest(chart=definition["name"], title=title):
+                    kept = charts._filter_by_video_kinds({1: [{"title": title, "video_kind": None}]}, required)
+                    self.assertEqual(bool(kept), kind in ("mv", "live_clip"))
+
+    def test_special_video_kind_follows_its_admission_gate(self):
+        for title in [
+            "온앤오프 (ONF) - 바람이 분다 (Love Effect) Special Video",
+            "[SPECIAL VIDEO] 'Happy New Year' Greeting Message",
+        ]:
+            with self.subTest(title=title):
+                self.assertNotEqual(mv_filter.video_kind(title), "mv")
+        self.assertNotEqual(
+            mv_filter.video_kind("AMBER 엠버 'Beautiful' Special Video", attach_only=True), "mv"
+        )
+
+    def test_special_video_needs_a_quoted_song_and_no_non_song_marker(self):
+        for title in [
+            "Special Video for ZEROSE 🫴🫳",
+            "온앤오프 (ONF) - 바람이 분다 (Love Effect) Special Video",
+            "[Special Video] 윤두준(YOON DU JUN) - HAPPY DUJUN DAY 💙 윤두준의 ASMR",
+            "Celebrating My Day's 6th Anniversary🎉 DAY6 Photo Frame Event Special Video💝",
+            "SNUPER(스누퍼) 4th Mini Album 'I Wanna?' COMEBACK SPECIAL VIDEO Ⅱ",
+            "[SPECIAL VIDEO] 'Happy New Year' Greeting Message",
+            "[SPECIAL VIDEO] TEAM 'Song' 추석 인사",
+            "[SPECIAL VIDEO] NU'EST W (뉴이스트W) - NU'EST W FANMEETING 'L.O.ㅅ.E & DREAM' BEHIND SCENE",
+            "[SPECIAL VIDEO] ATEEZ(에이티즈) 성화 'Troye Sivan - Angel Baby'",
+            "SOLO 'Song' Special Video Teaser",
+            "SOLO 'Song' Special Video Making Film",
+            "SOLO 'Song' Special Video (Dance Cover)",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+
+    def test_special_clip_is_not_a_release_marker_on_artist_channels(self):
+        for title in [
+            "IVE 아이브 'NOT YOUR GIRL' Special Clip",
+            "[Special Clip] IVE 2023 Christmas Message",
+            "[Special Clip] Dreamcatcher(드림캐쳐) 지유 '그댄 달라요' Cover #드림캐쳐",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+
+    def test_release_markers_keep_promo_and_cover_guards(self):
+        for title in [
+            "NAYEON \"SHiVER\" Track Video Teaser",
+            "WayV 'Good Life' Track Video Behind The Scenes",
+            "WayV 'Good Life' Track Video Making Film",
+            "Artist 'Song' Track Video (Vocal Cover)",
+            "Seungmin \"FOR.EVER\" | [Stray Kids : SKZ-PLAYER] Behind",
+            "[REC. FULL] Artist - Song (Cover by Someone)",
+            "WayV 威神V 'No One But You + INVINCIBLE (极限)' Track Video",
+            "\"HARD\" Track Video BEHIND (short ver.) | #NEXZ",
+            "\"HARD\" Special Video BEHIND (Full)",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+
+    def test_focus_cams_hashtag_covers_and_behind_scenes_are_blocked_on_every_format(self):
+        for title in [
+            "TWS (투어스) 'SODA SODA' Performance Video | VISUAL FOCUS CAM",
+            "Dreamcatcher(드림캐쳐) 지유 '그댄 달라요' Special Video Cover #드림캐쳐",
+            "[MV] NU'EST W - 'Dejavu' BEHIND SCENE",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
 
     def test_promotional_formats_are_rejected(self):
         for title in ["ENHYPEN 'THE SIN' Trailer vol.1 Film",
