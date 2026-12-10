@@ -393,7 +393,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                   chart_name=None, csv_file=None, offline=False,
                   style_path=None, clip_duration=None, header_title=None,
                   target_date=None, bookends=None, *, allow_incomplete_date: bool = False,
-                  segment_cache=True, release_year=None, render_backend="auto", debut=False):
+                  segment_cache=True, release_year=None, render_backend="auto", debut=False,
+                  intro_title=None):
     """
     K-pop song ranking video generator. Programmatic entry point - the CLI
     (run.py) parses args and calls this directly. `render_backend` is "auto",
@@ -401,7 +402,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     sizes the encode pool from the chosen backend and CPU cores. `debut`
     renders a first episode: the saved CSV's comparison fields are ignored, so
     the chart has no movement, view gains, or badges, each peak is its rank, and
-    each song has 1 month on charts.
+    each song has 1 month on charts. `intro_title` replaces the chart's
+    intro_title for 9:16 Shorts, as one string to wrap or a list of lines.
     """
     if clean_titles:
         clean_csv_titles(DATA_FILE)
@@ -592,6 +594,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         else (definition.get("header_title") if definition else None)
     )
     resolved_header_subtitle = definition.get("header_subtitle") if definition else None
+    resolved_intro_title = (
+        intro_title
+        if intro_title is not None
+        else (definition.get("intro_title") if definition else None)
+    )
 
     # Segments, transitions, and the final compilation for this run all land
     # in their own subfolder, named after the CSV they're tied to (a chart's
@@ -1027,7 +1034,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     intro_date=intro_date,
                     header_title=resolved_header_title,
                     header_subtitle=resolved_header_subtitle,
-                    intro_title=definition.get("intro_title") if definition else None,
+                    intro_title=resolved_intro_title,
                 )
         else:
             if intro_mov:

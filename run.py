@@ -243,6 +243,9 @@ def main():
                             help="Target clip duration in seconds")
         render.add_argument("--header-title", metavar="TEXT",
                             help="Header title for vertical layouts")
+        render.add_argument("--intro-title", action="append", metavar="TEXT",
+                            help="9:16 Shorts intro title. One value wraps to fit. "
+                                 "Repeat the option to set each line")
         render.add_argument("--download-workers", type=int,
                             help=f"Concurrent yt-dlp downloads (default: {config.DEFAULT_DOWNLOAD_WORKERS})")
         render.add_argument("--encode-workers", type=int,
@@ -754,6 +757,9 @@ def main():
         render_overrides["clip_duration"] = args.clip_duration
     if args.header_title is not None:
         render_overrides["header_title"] = args.header_title
+    if args.intro_title is not None:
+        lines = args.intro_title
+        render_overrides["intro_title"] = lines[0] if len(lines) == 1 else lines
     if getattr(args, "no_bookends", False):
         render_overrides["bookends"] = False
     if getattr(args, "no_segment_cache", False):
