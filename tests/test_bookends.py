@@ -643,7 +643,7 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             usage = encoding.read_clip_usage(raw_dir)
             self.assertEqual(set(usage.keys()), {vid1, vid2})
 
-    def test_offline_reuses_cached_clip_without_network_and_bookends_opt_out(self):
+    def test_offline_lead_in_failure_falls_back_to_cached_clip_and_bookends_opt_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             raw_dir = root / "raw"
@@ -700,7 +700,9 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
                 stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
                 stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
                 stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
-                stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=AssertionError("offline must not download extended clip")))
+                extended = stack.enter_context(mock.patch.object(
+                    encoding, "download_extended_clip", side_effect=RuntimeError("EXTENDED DOWNLOAD failed"),
+                ))
                 stack.enter_context(mock.patch("shared.ytdlp_throttle.run_with_fallback", side_effect=AssertionError("offline must not hit network")))
                 with contextlib.redirect_stdout(io.StringIO()):
                     pipeline.run_pipeline(
@@ -709,6 +711,8 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
                         download_workers=1,
                         encode_workers=1,
                     )
+            # Offline keeps the saved CSV values but still asks for the lead-in.
+            self.assertEqual(extended.call_count, 1)
 
             run_dir = clips_dir / "offline_chart"
             final_mp4 = run_dir / "final_compilation.mp4"
@@ -718,7 +722,7 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             self.assertAlmostEqual(dur, 19.0, delta=0.6)
             meta = json.loads((run_dir / "render_meta.json").read_text(encoding="utf-8"))
             self.assertTrue(meta["bookends_enabled"])
-            # Cached 15s clip was not extended, so chapter offset stays 0.0.
+            # The lead-in download failed, so the cached 15s clip is not extended and the chapter offset stays 0.0.
             self.assertEqual(meta["intro_duration"], 0.0)
             self.assertGreater(meta["intro_overlay_duration"], 4.0)
 

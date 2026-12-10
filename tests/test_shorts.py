@@ -747,6 +747,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state", side_effect=fake_save))
+            stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=RuntimeError("no lead-in")))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
                     csv_file=str(csv_path),
@@ -827,6 +828,34 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             encoding.write_raw_window(path, start, end)
             return path
 
+        def download_section(url, dest, window_start, window_end, extra_args, **_kwargs):
+            _write_mp4_from_samples(
+                _tone_segment(float(window_end) - float(window_start), -10.0), dest,
+            )
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        def assert_encodes(clip_duration):
+            # Clip 1 (rank 3) plays over its pre-chorus lead-in, a run-folder
+            # download from before its shared raw clip's start to that start
+            # plus the clip length.
+            encoded = {c.args[1]: c.kwargs["max_duration"] for c in encode.call_args_list}
+            lead_in = os.path.join(self.clips_dir, "songs", "intro_raw_rank3.mp4")
+            self.assertEqual(set(encoded), {paths["fresh000001"], paths["legacy00001"], lead_in})
+            self.assertEqual(encoded[paths["fresh000001"]], clip_duration)
+            self.assertEqual(encoded[paths["legacy00001"]], clip_duration)
+            self.assertGreater(encoded[lead_in], clip_duration)
+            url, _dest, window_start, window_end, _args = section.call_args.args
+            self.assertEqual(url, "https://youtu.be/pause000001")
+            self.assertLess(float(window_start), 60.0)
+            self.assertEqual(window_end, f"{60.0 + clip_duration:.2f}")
+
+        def shared_cache_removals():
+            raw_root = os.path.realpath(self.raw_dir)
+            return [
+                c.args[0] for c in remove.call_args_list
+                if os.path.commonpath([raw_root, os.path.realpath(c.args[0])]) == raw_root
+            ]
+
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(self.raw_dir)))
             stack.enter_context(mock.patch.object(encoding, "probe_height", return_value=64))
@@ -839,6 +868,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             encode = stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=lambda style, raw, **kw: raw))
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="transition.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            section = stack.enter_context(mock.patch.object(encoding, "_download_section", side_effect=download_section))
             remove = stack.enter_context(mock.patch.object(encoding, "_remove_raw_variant", wraps=encoding._remove_raw_variant))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -857,18 +887,25 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                 self.assertEqual(fetch.call_args.kwargs["end"], "57.00")
                 self.assertEqual(encoding.read_raw_window(paths["fresh000001"]), ("42.00", "57.00"))
                 self.assertEqual(encoding.read_raw_window(paths["legacy00001"]), ("60.00", "80.00"))
-                remove.assert_not_called()
-                self.assertEqual({c.args[1] for c in encode.call_args_list}, set(paths.values()))
-                self.assertEqual({c.kwargs["max_duration"] for c in encode.call_args_list}, {9})
+                self.assertEqual(encoding.read_raw_window(paths["pause000001"]), ("60.00", "75.00"))
+                self.assertTrue(section.called)
+                self.assertTrue(remove.called)
+                self.assertEqual(shared_cache_removals(), [])
+                for path in paths.values():
+                    self.assertTrue(os.path.isfile(path))
+                assert_encodes(9)
 
             encode.reset_mock()
             pipeline.run_pipeline(**options)
             with self.subTest("Landscape reuses all raw clips"):
                 self.assertEqual(fetch.call_count, 1)
-                remove.assert_not_called()
+                self.assertEqual(shared_cache_removals(), [])
+                for path in paths.values():
+                    self.assertTrue(os.path.isfile(path))
+                self.assertEqual(encoding.read_raw_window(paths["fresh000001"]), ("42.00", "57.00"))
                 self.assertEqual(encoding.read_raw_window(paths["legacy00001"]), ("60.00", "80.00"))
-                self.assertEqual({c.args[1] for c in encode.call_args_list}, set(paths.values()))
-                self.assertEqual({c.kwargs["max_duration"] for c in encode.call_args_list}, {15})
+                self.assertEqual(encoding.read_raw_window(paths["pause000001"]), ("60.00", "75.00"))
+                assert_encodes(15)
 
     def test_vertical_stack_repairs_counters_when_song_fails(self):
         csv_path = self.charts_dir / "kpop_released_today.csv"
@@ -925,6 +962,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=RuntimeError("no lead-in")))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
                     csv_file=str(csv_path),

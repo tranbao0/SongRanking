@@ -101,7 +101,7 @@ python run.py upload assets/clips/kpop_alltime/final_compilation.mp4 --title "To
 ```bash
 python run.py csv                                                 # rank and render data/songs.csv
 python run.py csv --limit 10                                      # render the top 10 rows
-python run.py csv --file data/charts/kpop_alltime.csv --offline   # rebuild a chart video from its saved CSV with zero network calls
+python run.py csv --file data/charts/kpop_alltime.csv --offline   # rebuild a chart video from its saved CSV values with no live metadata requests
 
 python run.py search --q "blackpink songs" --limit 10             # search YouTube and render results
 python run.py clean                                               # clean titles in data/songs.csv in place

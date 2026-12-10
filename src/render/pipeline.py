@@ -893,8 +893,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     def _prepare_first_song_intro(song, cached_raw_clip, tail_trim, *, fallback_raw=None):
         """
-        Extend Song #0 with its pre-chorus lead-in (online) or safely fit the
-        cold-open intro onto the cached clip (offline/fallback), snap its exit
+        Extend Song #0 with its pre-chorus lead-in, or fit the cold-open intro
+        onto the cached clip when the lead-in download fails, snap its exit
         to the local beat drop, and render the transparent RGBA intro overlay.
         Returns `(active_raw, intro_mov, intro_frames, pre_roll, song_max_dur, chapter_extra_dur)`.
         """
@@ -906,19 +906,18 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         start_chorus = _clip_start_seconds(song, cached_raw_clip)
         active_raw = fallback_raw or cached_raw_clip
         extended_downloaded = False
-        if not offline:
-            if start_chorus >= min_pre_roll:
-                intro_start = max(0.0, start_chorus - intro_target)
-                ext_end = start_chorus + effective_clip_duration
-            else:
-                intro_start = 0.0
-                ext_end = max(
-                    start_chorus + effective_clip_duration,
-                    min_pre_roll + effective_clip_duration,
-                )
-            extended = _download_lead_in(song, intro_start, ext_end)
-            if extended:
-                active_raw, extended_downloaded = extended, True
+        if start_chorus >= min_pre_roll:
+            intro_start = max(0.0, start_chorus - intro_target)
+            ext_end = start_chorus + effective_clip_duration
+        else:
+            intro_start = 0.0
+            ext_end = max(
+                start_chorus + effective_clip_duration,
+                min_pre_roll + effective_clip_duration,
+            )
+        extended = _download_lead_in(song, intro_start, ext_end)
+        if extended:
+            active_raw, extended_downloaded = extended, True
 
         actual_dur = encoding._cached_duration(active_raw)
         if actual_dur is None:
@@ -990,16 +989,25 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         budget = shorts_intro.pre_roll_budget(song_count, effective_clip_duration, transition_duration)
         start_chorus = _clip_start_seconds(song, cached_raw_clip)
         lead_start = max(0.0, start_chorus - budget)
-        if offline or start_chorus - lead_start < 1.0 / fps:
+
+        def _no_lead_in(reason):
+            _log(f"  WARNING: Rank {song['rank']} has no intro lead-in ({reason}); the intro plays over the chorus.")
             return active_raw, 0.0, effective_clip_duration
+
+        if budget < 1.0 / fps:
+            return _no_lead_in("the Short has no runtime left for it")
+        if start_chorus - lead_start < 1.0 / fps:
+            return _no_lead_in("its clip starts at the start of the video")
         extended = _download_lead_in(song, lead_start, start_chorus + effective_clip_duration)
-        actual_dur = encoding._cached_duration(extended) if extended else None
+        if not extended:
+            return _no_lead_in("the lead-in download failed")
+        actual_dur = encoding._cached_duration(extended)
         if actual_dur is None:
-            return active_raw, 0.0, effective_clip_duration
+            return _no_lead_in("the lead-in clip has no readable duration")
         pre = min(start_chorus - lead_start, actual_dur - effective_clip_duration)
         pre = math.floor(pre * fps + 1e-6) / fps
         if pre <= 0.0:
-            return active_raw, 0.0, effective_clip_duration
+            return _no_lead_in("the lead-in clip is no longer than the chorus clip")
         return extended, pre, effective_clip_duration + pre
 
     def _shorts_intro_state(pre_roll):
@@ -1444,10 +1452,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             "outro_duration": round(float(outro_duration_rendered), 4),
             "first_song_rank": first_rank,
         }
+        concat_kwargs = {}
+        try:
+            frame_counts = encoding.assembly_frame_counts(assembly_songs)
+        except RuntimeError as err:
+            print(f"WARNING - Could not measure song start times: {err}")
+        else:
+            concat_kwargs["frame_counts"] = frame_counts
+            song_starts = encoding.song_start_times(*frame_counts, fps)
+            meta_payload["song_starts"] = render_meta.song_starts_field(
+                [s["rank"] for s in surviving], song_starts,
+            )
 
         t0 = time.monotonic()
         compilation_path = f"{clips_dir}/final_compilation.mp4"
-        concat_kwargs = {"metadata": render_meta.container_tags(meta_payload)}
+        concat_kwargs["metadata"] = render_meta.container_tags(meta_payload)
         if edge_audio_fade_in > 0.0:
             concat_kwargs["fade_in_duration"] = edge_audio_fade_in
         if edge_audio_fade_out > 0.0:
