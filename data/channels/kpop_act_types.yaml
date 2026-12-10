@@ -408,6 +408,9 @@ aliases:
   "Agust D": {anchor: "BTS", act_type: male_solo}
   "V": {anchor: "BTS", act_type: male_solo, performer_only: true, match: ["V", "뷔"]}
   "Gyeongree": {anchor: "Nine Muses", act_type: female_solo, match: ["Gyeongree", "경리"]}
+  "CHANGSUB": {anchor: "BtoB", act_type: male_solo, match: ["CHANGSUB", "이창섭"]}
+  "DINO": {anchor: "Seventeen", act_type: male_solo, performer_only: true, match: ["DINO", "디노"]}
+  "SEUNGMIN": {anchor: "Stray Kids", act_type: male_solo, performer_only: true, match: ["SEUNGMIN", "승민"]}
 
   # Official sub-units releasing on group channels
   "BSS": {anchor: "Seventeen", act_type: boy_group, match: ["BSS", "부석순"]}

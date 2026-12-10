@@ -609,6 +609,8 @@ class ActClassifier:
                 if len(reg_name) >= catalog._MIN_ARTIST_NAME_LENGTH:
                     target_tbl.add(reg_name, entry, overwrite=bool(existing))
 
+        hangul_owner: dict[str, _ResolvedAct] = {}
+
         def _register_alias(
             alias_name: str,
             target_key: str,
@@ -640,20 +642,42 @@ class ActClassifier:
                 global_tbl.add(phrase, entry, overwrite=True, performer_only=performer_only)
                 if performer_only:
                     self._aliases.remove(phrase)
-            if entry[1] in _GROUP_ACT_TYPES:
-                korean_set = self._group_korean_compact.setdefault(entry[0].lower(), set())
-                for phrase in phrases:
-                    if _HANGUL_ONLY_RE.match(phrase) and (ck := song_grouping._compact_key(phrase)):
-                        korean_set.add(ck)
+            for phrase in phrases:
+                if _HANGUL_ONLY_RE.match(phrase) and (ck := song_grouping._compact_key(phrase)):
+                    hangul_owner[ck] = entry
 
-        # 3a. Grouping aliases from <genre>_aliases.yaml.
+        # Acts declared with their own act type in <genre>_act_types.yaml (members, sub-units), by every form.
+        declared_acts: dict[str, tuple[str, str, str]] = {}
+        for raw_entry in classifier_aliases:
+            raw_canon, raw_anchor, raw_terms = raw_entry[:3]
+            alias_act_type = raw_entry[4] if len(raw_entry) > 4 else None
+            if raw_anchor and alias_act_type:
+                canon = normalize_text(raw_canon).strip()
+                for form in (canon, *raw_terms):
+                    if ck := song_grouping._compact_key(normalize_text(form).strip()):
+                        declared_acts.setdefault(ck, (canon, normalize_text(raw_anchor).strip().lower(), alias_act_type))
+
+        # 3a. Grouping aliases from <genre>_aliases.yaml. A form of a declared member or sub-unit
+        # routes every phrase of its alias to that act, so a member never resolves as the group.
         for raw_entry in aliases:
             raw_alias, raw_target, raw_terms = raw_entry[:3]
             performer_only = bool(raw_entry[3]) if len(raw_entry) > 3 else False
             alias_act_type = raw_entry[4] if len(raw_entry) > 4 else None
+            alias_name = normalize_text(raw_alias).strip()
+            target_key = normalize_text(raw_target).strip().lower()
+            declared = next(
+                (
+                    declared_acts[ck]
+                    for form in (alias_name, *raw_terms)
+                    if (ck := song_grouping._compact_key(normalize_text(form).strip())) in declared_acts
+                ),
+                None,
+            )
+            if declared:
+                alias_name, target_key, alias_act_type = declared
             _register_alias(
-                normalize_text(raw_alias).strip(),
-                normalize_text(raw_target).strip().lower(),
+                alias_name,
+                target_key,
                 raw_terms,
                 performer_only=performer_only,
                 alias_act_type=alias_act_type,
@@ -673,6 +697,11 @@ class ActClassifier:
                 performer_only=performer_only,
                 alias_act_type=alias_act_type,
             )
+
+        # A Hangul phrase names its group only if the group is the phrase's final owner.
+        for ck, entry in hangul_owner.items():
+            if entry[1] in _GROUP_ACT_TYPES:
+                self._group_korean_compact.setdefault(entry[0].lower(), set()).add(ck)
 
         # 4. Known Korean group names from title_cleaner.
         for tbl in (self._tracked, self._aliases, self._perf):

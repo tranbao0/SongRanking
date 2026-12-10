@@ -187,6 +187,61 @@ class ArtistAliasesActTypeParsingTest(unittest.TestCase):
                 discovery.act_classifier_aliases("testgenre")
 
 
+class KpopAliasActIdentityTest(unittest.TestCase):
+    # kpop_aliases.yaml entries that name the target act itself: other spellings,
+    # sub-units charted as the group, and a soloist's other names. Every other
+    # alias is a member or sub-unit with its own act in kpop_act_types.yaml.
+    SAME_ACT_ALIASES = {
+        "MISAMO", "BAEKHYUN", "D.O.", "NCT U", "NCT 2018", "NCT 2020", "NCT 2021", "NCT 2023",
+        "NCT DOJAEJUNG", "NCT NEW TEAM", "NCT JNJM", "SISTAR19", "Jus2", "JJ Project",
+        "INFINITE H", "INFINITE F", "BTOB 4U", "tripleS AAA", "tripleS Acid Eyes",
+        "OH MY GIRL BANHANA", "TXT", "ACE", "SVT", "정서주", "지코", "ADP", "하이라이트", "레인보우",
+    }
+
+    def setUp(self):
+        self.conn = make_db()
+        self.addCleanup(self.conn.close)
+        self.aliases = discovery.artist_aliases("kpop")
+        targets = sorted({target for _, target, _, _ in self.aliases} | {"MAMAMOO"})
+        for i, name in enumerate(targets):
+            add_channel(conn=self.conn, channel_id=f"UC_{i}", genre="kpop", display_name=name, source="wikidata")
+        self.conn.execute("UPDATE channels SET act_type = 'boy_group' WHERE act_type IS NULL")
+        add_channel(conn=self.conn, channel_id="UC_1thek", genre="kpop", display_name="1theK", source="manual")
+        self.conn.execute("UPDATE channels SET is_shared = 1, act_type = NULL WHERE channel_id = 'UC_1thek'")
+        self.conn.commit()
+        self.classifier = act_classifier.ActClassifier.from_connection(self.conn, genre="kpop")
+
+    def test_every_alias_phrase_resolves_to_the_declared_act(self):
+        for name, target, terms, _ in self.aliases:
+            for phrase in terms:
+                with self.subTest(alias=name, phrase=phrase):
+                    act = self.classifier.resolve_act(phrase)
+                    self.assertIsNotNone(act)
+                    if name in self.SAME_ACT_ALIASES:
+                        self.assertEqual(act[0].lower(), target.lower())
+                    else:
+                        self.assertNotEqual(act[0].lower(), target.lower())
+                        self.assertTrue(act[1] in act_classifier._SOLO_ACT_TYPES or act[0] == name, act)
+
+    def test_member_releases_classify_as_the_soloist(self):
+        cases = [
+            ("디노 (DINO) 'Wait' Official MV", None, "DINO"),
+            ('Seungmin "FOR.EVER" | [Stray Kids : SKZ-PLAYER]', "Stray Kids", "SEUNGMIN"),
+            ("승민 - 노래 MV", None, "SEUNGMIN"),
+            ("[MV] 이창섭, 솔라 (마마무) - 혼자 깨어나도", "1theK", "CHANGSUB"),
+            ("이창섭(LEE CHANGSUB) - 'Gone' Official Music Video", "BtoB", "CHANGSUB"),
+        ]
+        channel_ids = dict(self.conn.execute("SELECT display_name, channel_id FROM channels").fetchall())
+        for title, channel, member in cases:
+            with self.subTest(title=title):
+                result = self.classifier.classify_song(
+                    canonical_title=title, video_titles=[title], channel_id=channel_ids.get(channel),
+                )
+                self.assertEqual(result.acts[0].name, member)
+                self.assertEqual(result.acts[0].act_type, "male_solo")
+                self.assertNotIn("boy_group", result.categories)
+
+
 class ActClassifierRealPatternsTest(unittest.TestCase):
     def setUp(self):
         self.conn = make_db()
