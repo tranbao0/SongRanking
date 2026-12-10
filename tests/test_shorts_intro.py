@@ -17,7 +17,7 @@ from PIL import ImageChops
 from tests.test_song_section import _tone_segment, _write_mp4_from_samples
 
 from render import encoding, overlay, pipeline, shorts_intro
-from shared import config
+from shared import config, render_meta
 
 
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -346,6 +346,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         clip1_raw = next(raw for raw, kw in encode_calls if kw.get("shorts_intro") is not None)
         self.assertEqual(Path(clip1_raw).parent.parent, self.clips_dir)
         meta = json.loads(next(self.clips_dir.rglob("render_meta.json")).read_text())
+        self.assertEqual(concat.call_args.kwargs["metadata"], render_meta.container_tags(meta))
         return encode_calls, transition_calls, ext_calls[0], intro_calls[0], meta
 
     def test_full_lead_in_keeps_a_ten_song_short_under_a_minute(self):

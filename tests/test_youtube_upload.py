@@ -720,7 +720,9 @@ class TracklistAndInferenceTest(unittest.TestCase):
             default_style = templates_dir / "style.json"
             default_style.write_text(json.dumps({"transition": {"duration": 0.6}}), encoding="utf-8")
             shorts_style = templates_dir / "style_shorts.json"
-            shorts_style.write_text(json.dumps({"transition": {"duration": 0.4}}), encoding="utf-8")
+            shorts_style.write_text(
+                json.dumps({"layout": "vertical_stack", "transition": {"duration": 0.4}}), encoding="utf-8",
+            )
 
             charts_yaml = root / "charts.yaml"
             charts_yaml.write_text(
@@ -750,6 +752,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "clip_duration": 15.0,
                 "overlap": 0.6,
                 "playback_order": "reverse",
+                "intro": False,
             })
 
             explicit = youtube_upload.infer_chart_settings(
@@ -767,6 +770,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "clip_duration": 12.5,
                 "overlap": 0.4,
                 "playback_order": "reverse",
+                "intro": True,
             })
 
             # Unknown CSV outside CHARTS_DIR falls back gracefully.
@@ -784,6 +788,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "clip_duration": 15.0,
                 "overlap": 0.6,
                 "playback_order": "reverse",
+                "intro": False,
             })
 
             # Explicit unknown chart_name raises ValueError.
@@ -1165,6 +1170,7 @@ class ResumableUploadAndRetryTest(unittest.TestCase):
             cfg_dir = base / "empty_cfg"
             cfg_dir.mkdir()
             video = self._make_video(base)
+            (base / "render_meta.json").write_text('{"intro_duration": 0.0}', encoding="utf-8")
             csv_path = base / "tracklist.csv"
             csv_path.write_text(
                 "rank,title,artist,start,end\n"

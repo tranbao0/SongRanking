@@ -1840,8 +1840,10 @@ def _reduce_audio_batches_to_wav(songs, seg_frames, trans_frames, fps, output_pa
     return inputs[0]
 
 
-def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_script, fps, output_path):
+def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_script, fps, output_path,
+                             metadata=None):
     video_args = _encode_args(codec)
+    metadata_args = [arg for key, value in (metadata or {}).items() for arg in ("-metadata", f"{key}={value}")]
     return [
         "ffmpeg", "-f", "concat", "-safe", "0", "-i", vconcat_list_path,
         "-i", audio_input_path,
@@ -1850,19 +1852,21 @@ def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_
         *video_args,
         "-r", str(fps), "-fps_mode", "cfr",
         *_FINAL_AUDIO_ARGS,
+        *metadata_args,
         "-y", output_path,
     ]
 
 
 def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30,
-                      fade_in_duration=0.0, fade_out_duration=0.0,
+                      fade_in_duration=0.0, fade_out_duration=0.0, metadata=None,
                       _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
     """
     Assemble video pieces and crossfade frame-aligned audio slices from the
     raw clips, each slice leveled to the loudness target first. When the AAC
     encode of the mix lifts a song's true peak over the ceiling, that song's
     limiter ceiling drops below its mixed peak by the overshoot plus a margin
-    and the audio is mixed again, up to _TRUE_PEAK_PASSES mixes.
+    and the audio is mixed again, up to _TRUE_PEAK_PASSES mixes. `metadata`
+    tags are written into the output container.
     """
     seg_frames = []
     trans_frames = []
@@ -1913,7 +1917,7 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
         _log(f"  Concatenating {len(video_pieces)} segment(s) -> {output_path}...")
         _run_ffmpeg(
             _build_concat_filter_cmd, codec,
-            (vconcat_list, audio_input, filter_script, fps, output_path),
+            (vconcat_list, audio_input, filter_script, fps, output_path, metadata),
             f"CONCAT[{os.path.basename(output_path)}]",
         )
     finally:

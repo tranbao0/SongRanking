@@ -21,7 +21,7 @@ from render.chart_state import (
     determine_badges, save_run_state, load_songs, clean_csv_titles, without_baseline,
     songs_from_csv, load_thumbnail_hero,
 )
-from shared import config, shutdown
+from shared import config, render_meta, shutdown
 from shared.cache_cleanup import is_render_intermediate_name
 from shared.title_cleaner import (
     format_bilingual_name,
@@ -72,17 +72,6 @@ def _fmt_secs(s):
 
 def _avg(times):
     return sum(times) / len(times) if times else 0.0
-
-
-def _write_render_meta(clips_dir: str, payload: dict) -> Path:
-    meta_path = Path(clips_dir) / "render_meta.json"
-    tmp_path = meta_path.parent / f".{meta_path.name}.{os.getpid()}.tmp"
-    try:
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp_path, meta_path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    return meta_path
 
 
 def _cleanup_render_intermediates(clips_dir: str, assembly_songs: list[SongPiece]) -> tuple[int, int]:
@@ -1439,9 +1428,19 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
             return
 
+        first_rank = surviving[0]["rank"]
+        _, intro_overlay_s, chapter_extra_s = intro_state_by_rank.get(first_rank, (0, 0.0, 0.0))
+        meta_payload = {
+            "bookends_enabled": bookends_enabled,
+            "intro_duration": round(float(chapter_extra_s), 4),
+            "intro_overlay_duration": round(float(intro_overlay_s), 4),
+            "outro_duration": round(float(outro_duration_rendered), 4),
+            "first_song_rank": first_rank,
+        }
+
         t0 = time.monotonic()
         compilation_path = f"{clips_dir}/final_compilation.mp4"
-        concat_kwargs = {}
+        concat_kwargs = {"metadata": render_meta.container_tags(meta_payload)}
         if edge_audio_fade_in > 0.0:
             concat_kwargs["fade_in_duration"] = edge_audio_fade_in
         if edge_audio_fade_out > 0.0:
@@ -1473,21 +1472,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         concat_time = time.monotonic() - t0
         print(f"Compilation saved -> {compilation_path}\n")
 
-        first_rank = surviving[0]["rank"]
-        _, intro_overlay_s, chapter_extra_s = intro_state_by_rank.get(first_rank, (0, 0.0, 0.0))
-        meta_path = Path(clips_dir) / "render_meta.json"
+        meta_path = Path(clips_dir) / render_meta.SIDECAR_NAME
         if bookends_enabled or vertical_stack or meta_path.is_file():
             try:
-                _write_render_meta(
-                    clips_dir,
-                    {
-                        "bookends_enabled": bookends_enabled,
-                        "intro_duration": round(float(chapter_extra_s), 4),
-                        "intro_overlay_duration": round(float(intro_overlay_s), 4),
-                        "outro_duration": round(float(outro_duration_rendered), 4),
-                        "first_song_rank": first_rank,
-                    },
-                )
+                render_meta.write_sidecar(clips_dir, meta_payload)
             except OSError as err:
                 print(f"WARNING - Could not write render metadata: {err}")
 
