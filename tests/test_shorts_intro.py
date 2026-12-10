@@ -16,6 +16,7 @@ from PIL import ImageChops
 
 from tests.test_song_section import _tone_segment, _write_mp4_from_samples
 
+import run
 from render import encoding, overlay, pipeline, shorts_intro
 from shared import config, render_meta
 
@@ -214,6 +215,16 @@ class IntroLayoutTest(unittest.TestCase):
             (),
         )
 
+    def test_two_line_viral_short_titles_fit_the_safe_zone(self):
+        for lines in (["K-POP SONGS WITH", "NO OFFICIAL MV"], ["K-POP SONGS WHERE", "NON-MV BEAT THE MV"]):
+            with self.subTest(lines=lines):
+                copy = shorts_intro.intro_copy(
+                    ranked=True, total_items=10, header_title="NO OFFICIAL MV", intro_title=lines,
+                )
+                self.assertEqual(copy, shorts_intro.IntroCopy("TOP 10", tuple(lines), explicit_lines=True))
+                layout = self._assert_lines_centered_and_safe(copy)
+                self.assertEqual(layout.hero_lines, lines)
+
     def test_title_is_gone_before_the_header_shows(self):
         layout = self._layout(
             shorts_intro.IntroCopy("TOP 10", ("K-POP SONGS WITH NO OFFICIAL MV",)),
@@ -268,7 +279,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         for folder in (self.raw_dir, self.clips_dir, self.charts_dir):
             folder.mkdir()
 
-    def _run(self, clip_start):
+    def _run(self, clip_start, intro_title=None):
         """Render a 10-song ranked Short online with mocked encoders; every clip starts at `clip_start`."""
         rows = []
         for rank in range(1, 11):
@@ -333,6 +344,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
                 pipeline.run_pipeline(
                     csv_file=str(csv_path), style_path="style_shorts_ranked.json", clip_duration=6,
                     header_title="4TH GEN GIRL GROUPS", offline=False, download_workers=1, encode_workers=1,
+                    intro_title=intro_title,
                 )
 
         # The shared raw clips and their .window sidecars stay byte-identical.
@@ -340,7 +352,11 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         intro_calls = [kw for _, kw in encode_calls if kw.get("shorts_intro") is not None]
         self.assertEqual(len(intro_calls), 1)
         self.assertEqual(concat.call_args.args[0][0].video_path, f"seg_{intro_calls[0]['rank']}.mp4")
-        self.assertEqual(intro_calls[0]["shorts_intro"], shorts_intro.IntroCopy("TOP 10", ("4TH GEN GIRL GROUPS",)))
+        expected_intro = (
+            shorts_intro.IntroCopy("TOP 10", ("4TH GEN GIRL GROUPS",)) if intro_title is None
+            else shorts_intro.IntroCopy("TOP 10", tuple(intro_title), explicit_lines=True)
+        )
+        self.assertEqual(intro_calls[0]["shorts_intro"], expected_intro)
         self.assertEqual(len(ext_calls), 1)
         self.assertEqual(Path(ext_calls[0][3]).parent.parent, self.clips_dir)
         clip1_raw = next(raw for raw, kw in encode_calls if kw.get("shorts_intro") is not None)
@@ -367,11 +383,44 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         self.assertAlmostEqual(clip1["max_duration"], 7.5, places=6)
         self.assertAlmostEqual(meta["intro_duration"], 1.5, places=6)
 
+    def test_intro_title_lines_reach_the_intro_of_a_csv_short(self):
+        lines = ["K-POP SONGS WHERE", "NON-MV BEAT THE MV"]
+        _, _, _, clip1, _ = self._run(clip_start=60.0, intro_title=lines)
+        self.assertEqual(clip1["header_title"], "4TH GEN GIRL GROUPS")
+
     def test_runtime_budget_shrinks_the_lead_in(self):
         self.assertEqual(shorts_intro.pre_roll_budget(10, 6.0, 0.4), 2.6)
         self.assertEqual(shorts_intro.pre_roll_budget(1, 9.0, 0.4), 2.6)
         self.assertAlmostEqual(shorts_intro.pre_roll_budget(10, 6.2, 0.4), 1.1, places=6)
         self.assertEqual(shorts_intro.pre_roll_budget(10, 6.5, 0.4), 0.0)
+
+
+class IntroTitleOptionTest(unittest.TestCase):
+    """`run.py csv|search|chart --intro-title` reaches run_pipeline as the chart's intro_title shape."""
+
+    def _pipeline_kwargs(self, *args):
+        argv = ["run.py", "csv", "--file", "short.csv", "--offline", *args]
+        with mock.patch("sys.argv", argv), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(run, "ensure_yt_dlp_up_to_date"), \
+             mock.patch.object(run, "run_pipeline") as run_pipeline:
+            run.main()
+        return run_pipeline.call_args.kwargs
+
+    def test_repeated_option_sets_each_line(self):
+        kwargs = self._pipeline_kwargs(
+            "--header-title", "NO OFFICIAL MV",
+            "--intro-title", "K-POP SONGS WITH", "--intro-title", "NO OFFICIAL MV",
+        )
+        self.assertEqual(kwargs["intro_title"], ["K-POP SONGS WITH", "NO OFFICIAL MV"])
+        self.assertEqual(kwargs["header_title"], "NO OFFICIAL MV")
+
+    def test_single_value_wraps_and_unset_keeps_the_chart_title(self):
+        self.assertEqual(
+            self._pipeline_kwargs("--intro-title", "K-POP SONGS WITH NO OFFICIAL MV")["intro_title"],
+            "K-POP SONGS WITH NO OFFICIAL MV",
+        )
+        self.assertNotIn("intro_title", self._pipeline_kwargs("--header-title", "NO OFFICIAL MV"))
 
 
 if __name__ == "__main__":
