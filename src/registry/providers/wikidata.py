@@ -68,6 +68,13 @@ _GENRE_ANCHORS = {
     "jpop": {"country_qid": "Q17", "lang_qid": "Q5287", "wiki_prefix": "ja"},
 }
 
+# Title script of each genre's native-language names. Uploads on shared
+# channels often credit an artist only in this script (정서주, not Jung Seo Joo).
+_NATIVE_NAME_LANGS = {
+    "kpop": ("ko", re.compile(r"^[가-힣0-9]+(?: [가-힣0-9]+)*$")),
+}
+_NATIVE_NAMES_BATCH_SIZE = 150
+
 _QID_RE = re.compile(r"Q\d+$")
 _EXACT_QID_RE = re.compile(r"^Q\d+$")
 _TIME_YEAR_RE = re.compile(r"^\+(\d{4})-")
@@ -161,7 +168,43 @@ def discover_channels(genre: str) -> list[dict]:
             "source_ref":   qid_match.group(0) if qid_match else None,
             "added_date":   date.today().isoformat(),
         })
+    if genre in _NATIVE_NAME_LANGS:
+        try:
+            names = fetch_native_names(genre, [c["source_ref"] for c in channels if c["source_ref"]])
+        except requests.RequestException as e:
+            print(f"  [wikidata] Native-name lookup failed ({e}), keeping stored names")
+        else:
+            for channel in channels:
+                channel["native_names"] = names.get(channel["source_ref"], [])
     return channels
+
+
+def fetch_native_names(genre: str, qids: Iterable[str]) -> dict[str, list[str]]:
+    """
+    Return each QID's labels and aliases in the genre's native language,
+    keeping only names written fully in that language's script. Whitespace
+    runs (including ideographic spaces) collapse to one space.
+    """
+    lang, script = _NATIVE_NAME_LANGS[genre]
+    clean_qids = list(dict.fromkeys(
+        q.strip() for q in qids if isinstance(q, str) and _EXACT_QID_RE.match(q.strip())
+    ))
+    names: dict[str, list[str]] = {}
+    for start in range(0, len(clean_qids), _NATIVE_NAMES_BATCH_SIZE):
+        values = " ".join(f"wd:{q}" for q in clean_qids[start:start + _NATIVE_NAMES_BATCH_SIZE])
+        query = (
+            f"SELECT ?artist ?name WHERE {{ VALUES ?artist {{ {values} }} "
+            "{ ?artist rdfs:label ?name } UNION { ?artist skos:altLabel ?name } "
+            f'FILTER(LANG(?name) = "{lang}") }}'
+        )
+        for row in _query_bindings(query):
+            qid_match = _QID_RE.search(row.get("artist", {}).get("value", ""))
+            name = " ".join(row.get("name", {}).get("value", "").split())
+            if qid_match and script.match(name):
+                found = names.setdefault(qid_match.group(0), [])
+                if name not in found:
+                    found.append(name)
+    return {qid: sorted(found) for qid, found in names.items()}
 
 
 def _claim_entity_ids(entity: dict, prop: str) -> list[str]:

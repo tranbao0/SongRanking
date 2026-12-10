@@ -68,6 +68,10 @@ _PAGE_LOG_INTERVAL = 10
 # artists' own uploads are lost from shared channels as a result, which is
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
+# Wikidata native-script names below this many characters are mostly common
+# words or given names (바다, 하나, 승민), so they match only as a whole
+# performer credit and never inside a longer title.
+_NATIVE_NAME_FULL_SCAN_LENGTH = 3
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _INNERTUBE_BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
 _INNERTUBE_CLIENT_CONTEXT = {
@@ -567,18 +571,22 @@ def _existing_db_video_ids(conn, video_ids: list[str]) -> set[str]:
 def _confirmed_artists(conn):
     """Build genre-specific artist patterns and rank each artist's channels."""
     rows = conn.execute("""
-        SELECT genre, display_name, channel_id
+        SELECT genre, display_name, channel_id, native_names
         FROM channels c
         WHERE is_shared = 0 AND source IN ('wikidata', 'manual')
         ORDER BY (SELECT COUNT(*) FROM videos v WHERE v.channel_id = c.channel_id) DESC,
                  channel_id ASC
     """)
     channels_by_genre = {}
+    native_targets_by_genre = {}
     for row in rows:
         name = normalize_text(row["display_name"]).strip()
         if len(name) >= _MIN_ARTIST_NAME_LENGTH:
             artists = channels_by_genre.setdefault(row["genre"], {})
             artists.setdefault(name, []).append(row["channel_id"])
+            native_targets = native_targets_by_genre.setdefault(row["genre"], {})
+            for native in json.loads(row["native_names"] or "[]"):
+                native_targets.setdefault(normalize_text(native).strip(), set()).add(name.lower())
     aliases_by_genre = {}
     match_terms_by_genre = {}
     performer_only_by_genre = {}
@@ -603,6 +611,17 @@ def _confirmed_artists(conn):
                 genre_terms[alias] = terms
                 if performer_only:
                     genre_performer_only.add(alias)
+        for native, targets in native_targets_by_genre.get(genre, {}).items():
+            # A name claimed by two artists would resolve by load order, so it is left out.
+            if len(native) < _MIN_ARTIST_NAME_LENGTH or len(targets) != 1 or native.lower() in by_lower:
+                continue
+            homes = by_lower[next(iter(targets))]
+            artists[native] = homes
+            by_lower[native.lower()] = homes
+            genre_aliases.add(native)
+            genre_terms[native] = (native,)
+            if len(native.replace(" ", "")) < _NATIVE_NAME_FULL_SCAN_LENGTH:
+                genre_performer_only.add(native)
         aliases_by_genre[genre] = genre_aliases
         match_terms_by_genre[genre] = genre_terms
         performer_only_by_genre[genre] = genre_performer_only

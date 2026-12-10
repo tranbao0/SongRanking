@@ -161,6 +161,9 @@ _MIGRATIONS = [
     # Digest of the filter and grouping rules this channel's rejected
     # uploads were last re-checked against (see catalog.recheck_rejected_videos).
     "ALTER TABLE channels ADD COLUMN rejected_rules_digest TEXT",
+    # JSON-encoded list of the artist's native-script names from Wikidata
+    # (see wikidata.fetch_native_names), NULL when never fetched.
+    "ALTER TABLE channels ADD COLUMN native_names TEXT",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
