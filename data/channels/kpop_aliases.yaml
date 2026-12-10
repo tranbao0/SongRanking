@@ -6,6 +6,8 @@
 # phrases (such as bilingual glosses) so they never match ordinary words.
 # Single-character or ambiguous-substring stage names set `performer_only: true`
 # so they match only in performer slots and stay out of full-title scans.
+# Short Hangul stage names (디노, 승민) are common given names, so they are
+# performer-only too.
 
 - artist: Twice
   aliases:
@@ -97,6 +99,8 @@
 - artist: BtoB
   aliases:
     - BTOB 4U
+    - name: CHANGSUB
+      match: ["CHANGSUB", "이창섭"]
 - artist: TripleS
   aliases:
     - tripleS AAA
@@ -114,6 +118,19 @@
 - artist: Seventeen
   aliases:
     - SVT
+    - name: DINO
+      match: ["디노 (DINO)", "디노(DINO)", "DINO (디노)", "DINO(디노)"]
+    - name: 디노
+      performer_only: true
+- artist: Stray Kids
+  aliases:
+    - name: SEUNGMIN
+      match: ["SEUNGMIN", "승민 (SEUNGMIN)", "승민(SEUNGMIN)", "SEUNGMIN (승민)", "SEUNGMIN(승민)"]
+    - name: 승민
+      performer_only: true
+- artist: Jung Seo Joo
+  aliases:
+    - 정서주
 - artist: ZICO
   aliases:
     - 지코
@@ -121,3 +138,11 @@
   aliases:
     - name: ADP
       performer_only: true
+- artist: Highlight
+  aliases:
+    - name: 하이라이트
+      match: ["하이라이트 (Highlight)", "하이라이트(Highlight)", "Highlight (하이라이트)", "Highlight(하이라이트)"]
+- artist: Rainbow
+  aliases:
+    - name: 레인보우
+      match: ["레인보우 (Rainbow)", "레인보우(Rainbow)", "Rainbow (레인보우)", "Rainbow(레인보우)"]

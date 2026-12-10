@@ -22,6 +22,7 @@ source and fetches only the pinned video ID(s) for it, never that
 channel's upload history.
 """
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -518,7 +519,10 @@ def discover_genre(genre: str) -> list[dict]:
             "open_distributor": 0,
         }
     for entry in _manual_channels(genre):
+        native_names = merged.get(entry["channel_id"], {}).get("native_names")
         merged[entry["channel_id"]] = entry  # manual overrides everything
+        if native_names is not None:
+            entry["native_names"] = native_names
 
     for channel_id in _excluded_channel_ids(genre):
         merged.pop(channel_id, None)
@@ -614,6 +618,10 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                     "is_shared": int(bool(channel.get("is_shared"))),
                     "require_confirmed_artist": int(bool(channel.get("require_confirmed_artist"))),
                     "open_distributor": int(bool(channel.get("open_distributor"))),
+                    "native_names": (
+                        json.dumps(channel["native_names"], ensure_ascii=False)
+                        if channel.get("native_names") is not None else None
+                    ),
                 }
                 for channel in channels
             ]
@@ -621,11 +629,11 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                 """
                 INSERT INTO channels (
                     channel_id, genre, display_name, source, source_ref, added_date,
-                    is_shared, require_confirmed_artist, open_distributor
+                    is_shared, require_confirmed_artist, open_distributor, native_names
                 )
                 VALUES (
                     :channel_id, :genre, :display_name, :source, :source_ref, :added_date,
-                    :is_shared, :require_confirmed_artist, :open_distributor
+                    :is_shared, :require_confirmed_artist, :open_distributor, :native_names
                 )
                 ON CONFLICT(channel_id) DO UPDATE SET
                     genre=excluded.genre,
@@ -634,7 +642,8 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                     source_ref=excluded.source_ref,
                     is_shared=excluded.is_shared,
                     require_confirmed_artist=excluded.require_confirmed_artist,
-                    open_distributor=excluded.open_distributor
+                    open_distributor=excluded.open_distributor,
+                    native_names=COALESCE(excluded.native_names, channels.native_names)
                 """,
                 rows,
             )
