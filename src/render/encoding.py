@@ -32,6 +32,7 @@ except ImportError:
     msvcrt = None
 
 from render import cinema_bars, loudness, segment_cache, song_section
+from render import shorts_intro as shorts_intro_mod
 from render.overlay import (
     badge_geometry, build_frame_overlay_image, build_overlay_image,
     build_song_filter_complex, build_transition_filter_complex,
@@ -1294,7 +1295,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
-                views_label=None):
+                views_label=None, shorts_intro=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1310,6 +1311,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     `raw_clip` in `RAW_CACHE_DIR` for transition encoding and final audio assembly.
     With `use_cache`, an identical earlier encode is reused from the segment cache.
     On a ranked chart, `views_label` replaces the style's Row 2 views label.
+    On a vertical stack, `shorts_intro` (a shorts_intro.IntroCopy) opens the
+    segment with the Shorts cold-open intro and delays the bar entrance to it.
     """
     vertical    = is_vertical_stack(style)
     if vertical and header_date is None:
@@ -1318,9 +1321,10 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         else:
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
-    # An unset views_label stays out of the cache key, so segments cached without it still match.
-    if views_label is None:
-        del inputs["views_label"]
+    # Unset optional inputs stay out of the cache key, so segments cached without them still match.
+    for optional in ("views_label", "shorts_intro"):
+        if inputs[optional] is None:
+            del inputs[optional]
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
     cache_files = ("raw_clip", "intro_mov")
@@ -1333,6 +1337,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     has_badge   = bool(not vertical and ranked and entry_type and entry_type in style.get("badge_types", {}))
     badge_mov   = None
     frame_overlay_png = None
+    shorts_intro_mov = None
 
     _log(f"  [rank {rank}] Rendering overlay...")
     overlay_extra = {}
@@ -1371,20 +1376,6 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     boundary_duration   = transition_cfg.get("duration", 1.0)
 
     try:
-        if vertical:
-            frame_overlay_png = f"{clips_dir}/frame_{slug}_rank{rank}.png"
-            frame_kwargs = {
-                "header_title": header_title,
-                "header_date": header_date,
-                "item_index": item_index,
-                "total_items": total_items,
-            }
-            if header_subtitle is not None:
-                frame_kwargs["header_subtitle"] = header_subtitle
-            build_frame_overlay_image(
-                style, source_crop=cinema_bars.clip_picture_box(raw_clip), **frame_kwargs,
-            ).save(frame_overlay_png)
-
         full_dur = _effective_clip_duration(raw_clip, max_duration=max_duration)
         if full_dur is None:
             raise RuntimeError(f"OVERLAY failed: rank {rank} raw clip has no readable duration (corrupt/empty download).")
@@ -1397,17 +1388,46 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         # Derive every timeline boundary from whole integer frame numbers.
         total_frames    = max(1, round(window_dur * fps))
         use_intro       = bool(not vertical and intro_mov and int(intro_frames) > 0)
-        in_start_frame  = int(intro_frames) if use_intro else round(lead_bare * fps)
         in_frames       = max(1, round(overlay_duration * fps))
-        in_end_frame    = in_start_frame + in_frames
         out_frames      = max(1, round(overlay_exit_dur * fps))
         out_end_frame   = total_frames - round(trail_bare * fps)
         out_start_frame = out_end_frame - out_frames
+        if vertical and shorts_intro is not None:
+            if out_start_frame > shorts_intro_mod.bar_enter_frame(fps) + in_frames:
+                use_intro = True
+            else:
+                _log(f"  [rank {rank}] Clip too short for the Shorts intro; rendering it without one.")
+        if use_intro:
+            in_start_frame = int(intro_frames) if not vertical else shorts_intro_mod.bar_enter_frame(fps)
+        else:
+            in_start_frame = round(lead_bare * fps)
+        in_end_frame    = in_start_frame + in_frames
         if out_start_frame <= in_end_frame:
             raise RuntimeError(
                 f"OVERLAY failed: clip for rank {rank} ({full_dur:.2f}s) is too short "
                 f"to fit a {overlay_duration}s overlay transition on each side."
             )
+
+        if vertical:
+            frame_overlay_png = f"{clips_dir}/frame_{slug}_rank{rank}.png"
+            frame_kwargs = {
+                "header_title": header_title,
+                "header_date": header_date,
+                "item_index": item_index,
+                "total_items": total_items,
+                "source_crop": cinema_bars.clip_picture_box(raw_clip),
+            }
+            if header_subtitle is not None:
+                frame_kwargs["header_subtitle"] = header_subtitle
+            build_frame_overlay_image(style, include_header=not use_intro, **frame_kwargs).save(frame_overlay_png)
+            if use_intro:
+                layout = shorts_intro_mod.build_intro_layout(
+                    shorts_intro, cw=cw, ch=ch, font_path=style["font_bold"],
+                    header_layer=build_frame_overlay_image(style, include_borders=False, **frame_kwargs),
+                )
+                shorts_intro_mov = f"{clips_dir}/intro_{slug}_rank{rank}.mov"
+                intro_frames = shorts_intro_mod.render_chrome_animation(layout, shorts_intro_mov, fps)
+                intro_mov = shorts_intro_mov
 
         bar_anim_extra = (
             {"item_index": item_index, "total_items": total_items}
@@ -1486,7 +1506,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         if use_cache:
             segment_cache.store(_piece_key("song", inputs, used_codec, cache_files), final_clip)
     finally:
-        for tmp_path in (overlay_png, frame_overlay_png, badge_mov, bar_in_mov, bar_out_mov):
+        for tmp_path in (overlay_png, frame_overlay_png, badge_mov, bar_in_mov, bar_out_mov, shorts_intro_mov):
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
 

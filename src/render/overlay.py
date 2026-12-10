@@ -52,11 +52,11 @@ def _parse_release_date(value) -> date | None:
         return None
 
 
-def format_header_date(release_dates=None, fallback_date: date | None = None) -> str:
+def format_header_date(release_dates=None, fallback_date: date | None = None, *, with_year=False) -> str:
     """
     Format the latest valid date from `release_dates` (a single date/string or
-    an iterable of them) as uppercase `MON D` (e.g. `DEC 5`), falling back to
-    `fallback_date` or the KST date today.
+    an iterable of them) as uppercase `MON D` (e.g. `DEC 5`), or `MON D, YYYY`
+    with `with_year`, falling back to `fallback_date` or the KST date today.
     """
     candidates = []
     if isinstance(release_dates, (str, date, datetime)):
@@ -69,7 +69,8 @@ def format_header_date(release_dates=None, fallback_date: date | None = None) ->
             if parsed is not None:
                 candidates.append(parsed)
     chosen = max(candidates) if candidates else (fallback_date or today_kst())
-    return f"{_MONTH_ABBR[chosen.month - 1]} {chosen.day}"
+    label = f"{_MONTH_ABBR[chosen.month - 1]} {chosen.day}"
+    return f"{label}, {chosen.year}" if with_year else label
 
 
 def format_header_month_year(reference_date=None) -> str:
@@ -1503,7 +1504,8 @@ def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha
 
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
                               item_index=None, total_items=None,
-                              header_subtitle=None, source_crop=None):
+                              header_subtitle=None, source_crop=None,
+                              include_borders=True, include_header=True):
     """
     Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
     hairline borders plus the full-width top broadcast header strip (title,
@@ -1511,7 +1513,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     The borders frame the clip picture box `source_crop` just outside its
     edges (see vertical_picture_rect). Composited over every frame of both song segments
     and transitions so the header and frame borders stay steady across song
-    boundaries.
+    boundaries. `include_borders` and `include_header` select the parts drawn.
     """
     cw = style.get("canvas", {}).get("width", 1080)
     ch = style.get("canvas", {}).get("height", 1920)
@@ -1522,7 +1524,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     px, py, pw, ph = vertical_picture_rect(style, source_crop)
     bw = int(vf.get("border_width", 2))
     border_alpha = int(vf.get("border_alpha", 145))
-    if bw > 0 and border_alpha > 0:
+    if include_borders and bw > 0 and border_alpha > 0:
         border_rgba = (*_rgb(vf.get("border_color", [255, 255, 255])), border_alpha)
         left, right = max(0, px - bw), min(cw, px + pw + bw)
         line = Image.new("RGBA", (right - left, bw), border_rgba)
@@ -1554,7 +1556,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             right_str = f"{int(item_index)} / {int(total_items)}"
         else:
             right_str = ""
-    if not header or (not title_str and not left_accent_str and not right_str):
+    if not include_header or not header or (not title_str and not left_accent_str and not right_str):
         return img
 
     hy = int(header.get("y", 402))
@@ -2830,8 +2832,29 @@ def vertical_picture_rect(style, source_crop=None):
     return x, vf_y + y, pw, ph
 
 
+def _backdrop_chain(cw, ch, blur_sigma, tint_rgb, tint_alpha):
+    """Filter chain that center-crops a clip to fill cw x ch, blurs it, and darkens it with a flat tint."""
+    tint_hex = f"0x{tint_rgb[0]:02x}{tint_rgb[1]:02x}{tint_rgb[2]:02x}"
+    if blur_sigma > 0 and cw >= 540 and ch >= 960 and blur_sigma >= 12:
+        # Quarter-resolution Gaussian blur followed by bicubic upscale matches
+        # full-resolution blur closely at heavy radii while cutting CPU cost.
+        bw = max(2, (cw // 4) & ~1)
+        bh = max(2, (ch // 4) & ~1)
+        chain = (
+            f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+            f"gblur=sigma={blur_sigma / 4.0:.2f},scale={cw}:{ch}:flags=bicubic"
+        )
+    else:
+        blur_step = f",gblur=sigma={blur_sigma:g}" if blur_sigma > 0 else ""
+        chain = f"scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch}{blur_step}"
+    if tint_alpha > 0:
+        chain += f",drawbox=x=0:y=0:w=iw:h=ih:color={tint_hex}@{tint_alpha:.3g}:t=fill"
+    return chain + ",setsar=1"
+
+
 def _vertical_stack_base_parts(
     in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v", source_crop=None,
+    intro_src_tag=None,
 ):
     """
     Build the FFmpeg filter steps that compose one input clip into a 9:16
@@ -2840,6 +2863,7 @@ def _vertical_stack_base_parts(
     trims the clip's baked-in black bars before both the backdrop and the
     video, and the picture sits whole at `picture_rect` inside `video_frame`
     with the backdrop around it. Nothing pads the picture with a flat colour.
+    `intro_src_tag` also outputs the trimmed source frames under that tag.
     """
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
@@ -2847,7 +2871,6 @@ def _vertical_stack_base_parts(
     blur_sigma = float(vf.get("blur_sigma", 36))
     tint_rgb = _rgb(vf.get("backdrop_tint_color", [8, 9, 18]))
     tint_alpha = float(vf.get("backdrop_tint_alpha", 0.67))
-    tint_hex = f"0x{tint_rgb[0]:02x}{tint_rgb[1]:02x}{tint_rgb[2]:02x}"
 
     src_filters = [f"{_crop_prefix(source_crop)}fps={fps}"]
     if total_frames is not None:
@@ -2862,22 +2885,7 @@ def _vertical_stack_base_parts(
     bg_tag = f"{prefix}_bg"
     fg_tag = f"{prefix}_fg"
 
-    if blur_sigma > 0 and cw >= 540 and ch >= 960 and blur_sigma >= 12:
-        # Quarter-resolution Gaussian blur followed by bicubic upscale matches
-        # full-resolution blur closely at heavy radii while cutting CPU cost.
-        bw = max(2, (cw // 4) & ~1)
-        bh = max(2, (ch // 4) & ~1)
-        bg_chain = (
-            f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
-            f"gblur=sigma={blur_sigma / 4.0:.2f},scale={cw}:{ch}:flags=bicubic"
-        )
-    else:
-        blur_step = f",gblur=sigma={blur_sigma:g}" if blur_sigma > 0 else ""
-        bg_chain = f"scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch}{blur_step}"
-
-    if tint_alpha > 0:
-        bg_chain += f",drawbox=x=0:y=0:w=iw:h=ih:color={tint_hex}@{tint_alpha:.3g}:t=fill"
-    bg_chain += ",setsar=1"
+    bg_chain = _backdrop_chain(cw, ch, blur_sigma, tint_rgb, tint_alpha)
 
     if source_crop is None:
         fg_chain = f"scale={cw}:{vf_h}:force_original_aspect_ratio=decrease"
@@ -2886,8 +2894,9 @@ def _vertical_stack_base_parts(
         px, py, pw, ph = picture_rect(source_crop, cw, vf_h)
         fg_chain, fg_x, fg_y = f"scale={pw}:{ph}", px, vf_y + py
 
+    split = f"split=3[{bg_src}][{fg_src}][{intro_src_tag}]" if intro_src_tag else f"split=2[{bg_src}][{fg_src}]"
     return [
-        f"[{in_idx}:v]{','.join(src_filters)},split=2[{bg_src}][{fg_src}]",
+        f"[{in_idx}:v]{','.join(src_filters)},{split}",
         f"[{bg_src}]{bg_chain}[{bg_tag}]",
         f"[{fg_src}]{fg_chain},setsar=1[{fg_tag}]",
         f"[{bg_tag}][{fg_tag}]overlay=x={fg_x}:y={fg_y}:format=auto,format=yuv420p[{out_tag}]",
@@ -2915,6 +2924,11 @@ def build_song_filter_complex(
       next    = optional static frame overlay PNG (vertical_stack header + borders)
       next    = optional cold-open intro RGBA clip [0, intro_frames)
 
+    On a vertical stack, the intro clip is the Shorts intro chrome (see
+    render.shorts_intro): the frame overlay then holds only the picture
+    hairlines, a blurred full-frame copy of `[0:v]` crossfades into the layout
+    on top of it, and the chrome sits above that, its last frame held.
+
     `video_scale` replaces the landscape CPU scale and letterbox of `[0:v]`
     with a chain that outputs CPU frames of exactly cw x ch (a GPU scale).
     `source_crop` `(x, y, w, h)` trims baked-in black bars from `[0:v]`.
@@ -2928,16 +2942,19 @@ def build_song_filter_complex(
     if has_frame_overlay:
         frame_idx = next_idx
         next_idx += 1
-    intro_idx = next_idx if (has_intro_overlay and not is_vertical_stack(style)) else None
+    intro_idx = next_idx if has_intro_overlay else None
 
     if is_vertical_stack(style):
-        base_tag = "vbase" if frame_idx is not None else "v0"
+        framed_tag = "vframed" if intro_idx is not None else "v0"
+        base_tag = "vbase" if frame_idx is not None else framed_tag
         parts = _vertical_stack_base_parts(
             0, base_tag, style, cw, ch, fps, total_frames=total_frames, prefix="s",
-            source_crop=source_crop,
+            source_crop=source_crop, intro_src_tag="s_introsrc" if intro_idx is not None else None,
         )
         if frame_idx is not None:
-            parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[v0]")
+            parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[{framed_tag}]")
+        if intro_idx is not None:
+            parts.extend(_shorts_intro_parts(framed_tag, intro_idx, "v0", cw, ch, fps))
     else:
         fade_step = (
             f",fade=t=in:st=0:d={float(video_fade_in_duration):.3f}"
@@ -2992,6 +3009,29 @@ def build_song_filter_complex(
         parts.append(f"[{badge_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
         parts.append(f"[vbar][bdg]overlay=x={bx}:y={by}:eof_action=pass:format=auto[vout]")
     return ";\n".join(parts)
+
+
+def _shorts_intro_parts(in_tag, intro_idx, out_tag, cw, ch, fps):
+    """Blur-to-sharp focus pull and intro chrome over the composed Shorts frames `in_tag`."""
+    from render import shorts_intro
+
+    n_blur = shorts_intro.blur_frames(fps)
+    blur_chain = _backdrop_chain(
+        cw, ch, shorts_intro.BLUR_SIGMA, shorts_intro.SCRIM_RGB, shorts_intro.SCRIM_ALPHA / 255.0,
+    )
+    # A uniform gray mask per frame carries the eased blur weight into the alpha plane.
+    return [
+        f"[s_introsrc]trim=end_frame={n_blur},{blur_chain},format=yuva420p[s_introblur]",
+        (
+            f"color=c=black:s=16x16:r={fps},format=gray,trim=end_frame={n_blur},"
+            f"settb=1/{fps},setpts=PTS-STARTPTS,"
+            f"geq=lum='{shorts_intro.blur_weight_expr()}',scale={cw}:{ch}[s_intromask]"
+        ),
+        "[s_introblur][s_intromask]alphamerge[s_introalpha]",
+        f"[{in_tag}][s_introalpha]overlay=x=0:y=0:eof_action=pass:format=auto[s_introbg]",
+        f"[{intro_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS[introov]",
+        f"[s_introbg][introov]overlay=x=0:y=0:eof_action=repeat:format=auto[{out_tag}]",
+    ]
 
 
 def build_transition_filter_complex(
