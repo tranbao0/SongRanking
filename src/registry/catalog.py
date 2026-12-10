@@ -68,6 +68,7 @@ _PAGE_LOG_INTERVAL = 10
 # artists' own uploads are lost from shared channels as a result, which is
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z]")
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _INNERTUBE_BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
 _INNERTUBE_CLIENT_CONTEXT = {
@@ -586,11 +587,13 @@ def _confirmed_artists(conn):
     aliases_by_genre = {}
     match_terms_by_genre = {}
     performer_only_by_genre = {}
+    native_latin_by_genre = {}
     for genre, artists in channels_by_genre.items():
         by_lower = {name.lower(): homes for name, homes in artists.items()}
         genre_aliases = set()
         genre_terms = {}
         genre_performer_only = set()
+        act_names = [(name, homes[0]) for name, homes in artists.items()]
         for entry in discovery.artist_aliases(genre):
             raw_alias, raw_target, raw_terms = entry[:3]
             performer_only = bool(entry[3]) if len(entry) > 3 else False
@@ -607,9 +610,19 @@ def _confirmed_artists(conn):
                 genre_terms[alias] = terms
                 if performer_only:
                     genre_performer_only.add(alias)
-        for native, targets in native_targets_by_genre.get(genre, {}).items():
-            # A name claimed by two artists would resolve by load order, so it is left out.
-            if len(native) < _MIN_ARTIST_NAME_LENGTH or len(targets) != 1 or native.lower() in by_lower:
+                act_names.extend((name, homes[0]) for name in (alias, *(terms or ())))
+        native_targets = native_targets_by_genre.get(genre, {})
+        claims, names_by_act = _act_name_claims(genre, act_names, native_targets, by_lower)
+        genre_native_latin = {}
+        for native, targets in native_targets.items():
+            # A name several acts use (one Wikidata label, another act's alias or member
+            # spelling, an excluded artist) would resolve by load order, so it is left out.
+            if (
+                len(native) < _MIN_ARTIST_NAME_LENGTH
+                or len(targets) != 1
+                or native.lower() in by_lower
+                or len(claims.get(song_grouping.name_key(native), ())) != 1
+            ):
                 continue
             # Wikidata labels include common words (아이들, 여자친구, 하이라이트), so a native
             # name matches only as the performer credit, alone or as a gloss ("ENHYPEN (엔하이픈)").
@@ -619,9 +632,13 @@ def _confirmed_artists(conn):
             genre_aliases.add(native)
             genre_terms[native] = (native,)
             genre_performer_only.add(native)
+            genre_native_latin[native] = tuple(sorted(
+                name for name in names_by_act.get(homes[0], ()) if _LATIN_LETTER_RE.search(name)
+            ))
         aliases_by_genre[genre] = genre_aliases
         match_terms_by_genre[genre] = genre_terms
         performer_only_by_genre[genre] = genre_performer_only
+        native_latin_by_genre[genre] = genre_native_latin
     patterns = {
         genre: song_grouping.ArtistPatterns(
             [
@@ -631,16 +648,69 @@ def _confirmed_artists(conn):
             aliases=aliases_by_genre.get(genre, ()),
             match_terms=match_terms_by_genre.get(genre, {}),
             performer_only_aliases=performer_only_by_genre.get(genre, ()),
+            native_latin=native_latin_by_genre.get(genre, {}),
         )
         for genre, artists in channels_by_genre.items()
     }
     return patterns, channels_by_genre
 
 
+def _act_name_claims(genre, act_names, native_targets, by_lower):
+    """
+    Which acts use each name, by name key, and every name of each act.
+
+    An act is its first home channel, or the canonical name of an act_types
+    entry or excluded artist that names no tracked act. Tracked names, curated
+    aliases and Wikidata native names claim for their own act; act_types
+    spellings, member acts and excluded artists claim for the tracked act one
+    of their names belongs to, else for themselves.
+    """
+    claims: dict[str, set] = {}
+    names_by_act: dict[object, set[str]] = {}
+    tracked: dict[str, set] = {}
+
+    def claim(name, act):
+        key = song_grouping.name_key(name)
+        if key:
+            claims.setdefault(key, set()).add(act)
+            names_by_act.setdefault(act, set()).add(name)
+
+    for name, act in act_names:
+        key = song_grouping.name_key(name)
+        if key:
+            tracked.setdefault(key, set()).add(act)
+        claim(name, act)
+    for native, targets in native_targets.items():
+        for target in targets:
+            claim(native, by_lower[target][0])
+
+    def own_act(names, fallback):
+        for name in names:
+            acts = tracked.get(song_grouping.name_key(name), ())
+            if len(acts) == 1:
+                return next(iter(acts))
+        return fallback
+
+    outside = [
+        ((canon, *terms), ("act", canon.lower()))
+        for canon, _anchor, terms, _performer_only, _act_type in discovery.act_classifier_aliases(genre)
+    ] + [
+        ((name, *terms), ("excluded", name.lower()))
+        for name, terms in discovery.excluded_artists(genre)
+    ]
+    for raw_names, fallback in outside:
+        names = [normalize_text(name).strip() for name in raw_names]
+        act = own_act(names, fallback)
+        for name in names:
+            claim(name, act)
+    return claims, names_by_act
+
+
 def _confirmed_artist_digest(patterns) -> str:
     aliases = getattr(patterns, "aliases", frozenset())
     performer_only = getattr(patterns, "performer_only_aliases", frozenset())
     match_terms = getattr(patterns, "match_terms", {})
+    native_latin = getattr(patterns, "native_latin", {})
     by_name = {}
     for name, _ in patterns:
         terms = match_terms.get(name)
@@ -650,6 +720,8 @@ def _confirmed_artist_digest(patterns) -> str:
             name in performer_only,
             list(terms) if terms else None,
         )
+        if name in native_latin:
+            by_name[name] += (list(native_latin[name]),)
     entries = [by_name[name] for name in sorted(by_name)]
     payload = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
