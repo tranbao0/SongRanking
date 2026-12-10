@@ -279,8 +279,8 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         for folder in (self.raw_dir, self.clips_dir, self.charts_dir):
             folder.mkdir()
 
-    def _run(self, clip_start, intro_title=None):
-        """Render a 10-song ranked Short online with mocked encoders; every clip starts at `clip_start`."""
+    def _run(self, clip_start, intro_title=None, offline=False):
+        """Render a 10-song ranked Short with mocked encoders; every clip starts at `clip_start`."""
         rows = []
         for rank in range(1, 11):
             video_id = f"vid{rank:08d}"
@@ -343,7 +343,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
                     csv_file=str(csv_path), style_path="style_shorts_ranked.json", clip_duration=6,
-                    header_title="4TH GEN GIRL GROUPS", offline=False, download_workers=1, encode_workers=1,
+                    header_title="4TH GEN GIRL GROUPS", offline=offline, download_workers=1, encode_workers=1,
                     intro_title=intro_title,
                 )
 
@@ -376,6 +376,12 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         runtime = clip1["max_duration"] + sum(others) - 9 * 0.4
         self.assertAlmostEqual(runtime, 59.0, places=6)
         self.assertLess(runtime, 60.0)
+
+    def test_offline_csv_short_keeps_the_lead_in(self):
+        _, _, ext, clip1, meta = self._run(clip_start=60.0, offline=True)
+        self.assertEqual((ext[1], ext[2]), ("57.40", "66.00"))
+        self.assertAlmostEqual(clip1["max_duration"], 8.6, places=6)
+        self.assertAlmostEqual(meta["intro_duration"], 2.6, places=6)
 
     def test_lead_in_clamps_at_the_start_of_the_video(self):
         _, _, ext, clip1, meta = self._run(clip_start=1.5)

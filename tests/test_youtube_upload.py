@@ -1170,7 +1170,9 @@ class ResumableUploadAndRetryTest(unittest.TestCase):
             cfg_dir = base / "empty_cfg"
             cfg_dir.mkdir()
             video = self._make_video(base)
-            (base / "render_meta.json").write_text('{"intro_duration": 0.0}', encoding="utf-8")
+            (base / "render_meta.json").write_text(
+                '{"intro_duration": 0.0, "song_starts": {"2": 0.0, "1": 14.0}}', encoding="utf-8",
+            )
             csv_path = base / "tracklist.csv"
             csv_path.write_text(
                 "rank,title,artist,start,end\n"

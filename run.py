@@ -4,7 +4,7 @@ Command runner for the SongRanking pipeline.
 Usage:
   python run.py csv
   python run.py csv --limit 10
-  python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart's video from its saved CSV with no network/API calls (keeps chart order and rules)
+  python run.py csv --file data/charts/kpop_alltime.csv --offline  # rebuild a chart's video from its saved CSV values with no live metadata requests (keeps chart order and rules)
   python run.py search
   python run.py search --q "blackpink songs"
   python run.py search --q "blackpink songs" --limit 10

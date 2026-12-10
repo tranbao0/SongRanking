@@ -910,6 +910,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                     stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
                     stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
                     stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+                    stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=RuntimeError("no lead-in")))
                     if thumb_side_effect is not None:
                         stack.enter_context(mock.patch.object(thumbnail, "generate_chart_thumbnail", side_effect=thumb_side_effect))
                     with contextlib.redirect_stdout(out_buf):

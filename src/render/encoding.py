@@ -1857,16 +1857,11 @@ def _build_concat_filter_cmd(codec, vconcat_list_path, audio_input_path, filter_
     ]
 
 
-def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30,
-                      fade_in_duration=0.0, fade_out_duration=0.0, metadata=None,
-                      _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
+def assembly_frame_counts(songs):
     """
-    Assemble video pieces and crossfade frame-aligned audio slices from the
-    raw clips, each slice leveled to the loudness target first. When the AAC
-    encode of the mix lifts a song's true peak over the ceiling, that song's
-    limiter ceiling drops below its mixed peak by the overshoot plus a margin
-    and the audio is mixed again, up to _TRUE_PEAK_PASSES mixes. `metadata`
-    tags are written into the output container.
+    `(seg_frames, trans_frames)` of the pieces `concatenate_clips` joins, where
+    `trans_frames[i]` is the transition after song `i` (0 when there is none).
+    Raises RuntimeError when a piece has no readable frame count.
     """
     seg_frames = []
     trans_frames = []
@@ -1882,6 +1877,38 @@ def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw
             trans_frames.append(t_frames)
         else:
             trans_frames.append(0)
+    return seg_frames, trans_frames
+
+
+def song_start_times(seg_frames, trans_frames, fps):
+    """
+    Seconds where each song starts in the assembled video: the first frame of
+    the transition into it, or the first frame of its own piece after a cut.
+    """
+    starts = []
+    frame = 0
+    for i, seg in enumerate(seg_frames):
+        if i == 0:
+            starts.append(0.0)
+        else:
+            starts.append((frame - trans_frames[i - 1]) / float(fps))
+        frame += seg + trans_frames[i]
+    return starts
+
+
+def concatenate_clips(songs, output_path="final_compilation.mp4", codec=None, cw=1920, ch=1080, fps=30,
+                      fade_in_duration=0.0, fade_out_duration=0.0, metadata=None, frame_counts=None,
+                      _audio_batch_size=_CONCAT_AUDIO_BATCH_SIZE):
+    """
+    Assemble video pieces and crossfade frame-aligned audio slices from the
+    raw clips, each slice leveled to the loudness target first. When the AAC
+    encode of the mix lifts a song's true peak over the ceiling, that song's
+    limiter ceiling drops below its mixed peak by the overshoot plus a margin
+    and the audio is mixed again, up to _TRUE_PEAK_PASSES mixes. `metadata`
+    tags are written into the output container. `frame_counts` is
+    `assembly_frame_counts(songs)` when the caller already has it.
+    """
+    seg_frames, trans_frames = frame_counts if frame_counts is not None else assembly_frame_counts(songs)
 
     plan = _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps)
     measured = _measure_audio_loudness(songs, plan)

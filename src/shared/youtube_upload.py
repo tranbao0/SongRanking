@@ -887,6 +887,24 @@ def read_render_intro_duration(video_path: str | Path | None) -> float | None:
     return render_meta.read_intro_duration(video_path)
 
 
+def _computed_chapter_starts(rows, clip_duration: float, overlap: float, intro_duration: float) -> list[float]:
+    """Chapter start seconds rebuilt from clip length and crossfade, for videos with no recorded song start times."""
+    cursor = 0.0
+    starts = []
+    for idx, row in enumerate(rows):
+        start_s = _parse_secs(row.get("start"))
+        end_s = _parse_secs(row.get("end"))
+        if start_s is not None and end_s is not None and end_s > start_s:
+            clip_len = min(end_s - start_s, clip_duration)
+        else:
+            clip_len = clip_duration
+        if idx == 0 and intro_duration > 0.0:
+            clip_len += intro_duration
+        starts.append(cursor)
+        cursor += max(0.0, clip_len - overlap)
+    return starts
+
+
 def build_tracklist_lines(
     csv_path: str | Path,
     *,
@@ -948,31 +966,46 @@ def build_tracklist_lines(
         reverse=(effective_playback_order != "forward"),
     )
 
-    if intro_duration is not None:
-        effective_intro_duration = max(0.0, float(intro_duration))
-    else:
-        recorded = read_render_intro_duration(video_path)
-        if recorded is None and video_path is not None and inferred["intro"]:
+    explicit_timing = clip_duration is not None or overlap is not None or intro_duration is not None
+    song_starts = None
+    if video_path is not None and not explicit_timing:
+        song_starts = render_meta.read_song_starts(video_path)
+    if song_starts is not None:
+        missing = sorted(set(song_starts) - {rank_num for rank_num, _ in active_rows})
+        if missing:
             raise ValueError(
-                f"Cannot place chapters: {video_path} has no {render_meta.SIDECAR_NAME} beside it "
-                f"and no intro length in its MP4 tags, and the chart style opens with an intro. "
-                f"Upload final_compilation.mp4 from its render folder."
+                f"Cannot place chapters: {video_path} has ranks {missing} that are not active in {path}. "
+                f"Use the CSV the render saved."
             )
-        effective_intro_duration = recorded or 0.0
-
-    cursor = 0.0
-    lines: list[tuple[str, str | None]] = []
-    for idx, (rank_num, row) in enumerate(active_rows):
-        start_s = _parse_secs(row.get("start"))
-        end_s = _parse_secs(row.get("end"))
-        if start_s is not None and end_s is not None and end_s > start_s:
-            clip_len = min(end_s - start_s, effective_clip_duration)
+        # A song that failed to render stays in the saved CSV but has no chapter.
+        active_rows = [item for item in active_rows if item[0] in song_starts]
+        active_rows.sort(key=lambda item: song_starts[item[0]])
+        chapter_starts = [song_starts[rank_num] for rank_num, _ in active_rows]
+    else:
+        if video_path is not None and not explicit_timing and inferred["chart_name"] is None:
+            raise ValueError(
+                f"Cannot place chapters: {video_path} has no song start times in {render_meta.SIDECAR_NAME} "
+                f"or its MP4 tags, and {path} is not a chart in {config.CHARTS_FILE.name}, so its clip "
+                f"length and crossfade are unknown. Render the video again and upload that render."
+            )
+        if intro_duration is not None:
+            effective_intro_duration = max(0.0, float(intro_duration))
         else:
-            clip_len = effective_clip_duration
-        if idx == 0 and effective_intro_duration > 0.0:
-            clip_len += effective_intro_duration
+            recorded = read_render_intro_duration(video_path)
+            if recorded is None and video_path is not None and inferred["intro"]:
+                raise ValueError(
+                    f"Cannot place chapters: {video_path} has no {render_meta.SIDECAR_NAME} beside it "
+                    f"and no intro length in its MP4 tags, and the chart style opens with an intro. "
+                    f"Upload final_compilation.mp4 from its render folder."
+                )
+            effective_intro_duration = recorded or 0.0
+        chapter_starts = _computed_chapter_starts(
+            [row for _, row in active_rows], effective_clip_duration, effective_overlap, effective_intro_duration,
+        )
 
-        ts = format_chapter_timestamp(cursor)
+    lines: list[tuple[str, str | None]] = []
+    for (rank_num, row), chapter_start in zip(active_rows, chapter_starts):
+        ts = format_chapter_timestamp(chapter_start)
         raw_act = (row.get("act") or "").strip()
         if raw_act:
             artist = _sanitize_tracklist_field(format_act_display_name(raw_act))
@@ -990,7 +1023,6 @@ def build_tracklist_lines(
             line = f"{ts} {label}" if label else ts
         link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
         lines.append((line, link))
-        cursor += max(0.0, clip_len - effective_overlap)
 
     return lines
 
