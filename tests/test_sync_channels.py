@@ -216,6 +216,10 @@ class ManualChannelFlagsTest(unittest.TestCase):
             "UCe52oeb7Xv_KaJsEzcKXJJg": "MBCkpop",
             "UCeLPm9yH_a_QH8n6445G-Ow": "KBS Kpop",
             "UCTQVIXvcHrR9jYoJ6qaBAow": "M2",
+            "UC3Ea2-Ut3navgOlTfoq790g": "fantagio",
+            "UCn-SYb1TUz-1itK_uz4imUA": "A2O WORLD",
+            "UC7F_AKQ44cowz9q5WXJPoLA": "AT AREA",
+            "UCve0b6qhfxTpKeqzZ4u0MjQ": "TOON STUDIO",
         }
         for cid, name in gated_curated.items():
             self.assertEqual(rows.get(cid), (name, 1, 1, 0), cid)

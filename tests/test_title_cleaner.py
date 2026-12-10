@@ -508,7 +508,7 @@ class CleanTitlesTest(unittest.TestCase):
             ("투모로우바이투게더 Tomorrow X Together", "Tomorrow X Together"),
             ("몬스타엑스 Monsta X", "Monsta X"),
             ("투엑스 Two X", "Two X (투엑스)"),
-            ("오메가엑스 OMEGA X", "OMEGA X (오메가엑스)"),
+            ("오메가엑스 OMEGA X", "OMEGA X"),
             ("김 & 이 Kim & Lee", "Kim & Lee (김 & 이)"),
             ("박재범 & 기린 (Jay Park & Kirin)", "Jay Park & Kirin (박재범 & 기린)"),
             ("Super Junior Donghae & Eunhyuk (슈퍼주니어 동해 & 은혁)", "Super Junior Donghae & Eunhyuk (슈퍼주니어 동해 & 은혁)"),

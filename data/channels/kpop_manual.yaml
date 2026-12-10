@@ -190,8 +190,66 @@
 - channel_id: UCTk7wEWFxDGd1p1BUnUBINg
   display_name: KOZ Entertainment
   shared: true
+- channel_id: UCvQbGSje3uXeTTFmZDHMZ_Q
+  display_name: duover
+  shared: true
+- channel_id: UClk_1loCNqgudEXoi20xykQ
+  display_name: WITHUS
+  shared: true
+- channel_id: UCfumf9FhUDSHY4T9VJE6v_g
+  display_name: WAY BETTER
+  shared: true
+- channel_id: UCeIobpWq72YzVuyHhz3M-3g
+  display_name: AP Alchemy
+  shared: true
+- channel_id: UCRWGQOAkKWzoHJCVGSXy4Lw
+  display_name: aeightslabel
+  shared: true
+- channel_id: UCkR_4hIKdUTWz9wMPB-du8Q
+  display_name: MORE VISION
+  shared: true
+- channel_id: UC25zpcVUx2H4ZewY7SVUIgA
+  display_name: GRID Entertainment
+  shared: true
+- channel_id: UCTItOHr70Tq_GAOACSGawPw
+  display_name: iNKODE Official
+  shared: true
+- channel_id: UC36pAgTYO6M-xFXVhp5paPA
+  display_name: TOP MEDIA
+  shared: true
+- channel_id: UC35n5Z6waD62xc-JBwmeS0w
+  display_name: BTOB COMPANY
+  shared: true
+- channel_id: UCfgQ89uNxtCTjMX96kuyOQA
+  display_name: PAIX PER MIL
+  shared: true
+- channel_id: UC6TJkBRLMFJ-9c7pXehoZwg
+  display_name: H1GHR MUSIC
+  shared: true
+- channel_id: UCmxa958roOolzfmfKOBJgkg
+  display_name: STANDARD FRIENDS
+  shared: true
+- channel_id: UCnmF6Fy8t1aIDl5jlLqSAqw
+  display_name: MAGIC STRAWBERRY SOUND
+  shared: true
 - channel_id: UCZECMCJJJE47ei170XCXgdA
   display_name: FNCEnt
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UC3Ea2-Ut3navgOlTfoq790g
+  display_name: fantagio
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCn-SYb1TUz-1itK_uz4imUA
+  display_name: A2O WORLD
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UC7F_AKQ44cowz9q5WXJPoLA
+  display_name: AT AREA
+  shared: true
+  require_confirmed_artist: true
+- channel_id: UCve0b6qhfxTpKeqzZ4u0MjQ
+  display_name: TOON STUDIO
   shared: true
   require_confirmed_artist: true
 - channel_id: UCLvhr40dgoBcV4XBlOhauNw
@@ -214,14 +272,22 @@
   shared: true
   require_confirmed_artist: true
   open_distributor: true
+- channel_id: UCoE7w2oR9kh2vt57YqpYlTg
+  display_name: 1VERSE
 - channel_id: UC7VgaZyvs5a-6-HuvT-1s7A
   display_name: 2F
+- channel_id: UCAdLPETtxpZeRVqsq_QTneA
+  display_name: A2O SOUL
 - channel_id: UCV8LP6-H0jouKE8a1AHwm-w
   display_name: Ahn suzie
 - channel_id: UCk2YAB5jZjE5FZT6Lvjj6Zg
   display_name: ALEPH
+- channel_id: UCMWmoc_0mQYQRNVQIg7ihlA
+  display_name: Alice Syndrome
 - channel_id: UC_t3vpzlRoRaXeitDw3UaqA
   display_name: Alice U
+- channel_id: UC1buRciG8QIL9kRtHxI_tpw
+  display_name: ALL(H)OURS
 - channel_id: UCKOY4n0sv1pAPs5E4LxtSXQ
   display_name: ALLDAY PROJECT
 - channel_id: UCC4wzWbk_zdQNZstCwcfFLA
@@ -230,6 +296,14 @@
   display_name: An Sol Hee
 - channel_id: UChXC6ok0LaZIpf-50SIFf0Q
   display_name: ARTMS
+- channel_id: UCVLAG6m7fWINBLJxNQNTdBQ
+  display_name: ASC2NT
+- channel_id: UCgSDdHK0MNXOHv7oBC2dHXA
+  display_name: AtHeart
+- channel_id: UC8caKDwgP2a51iuGEb4b3yA
+  display_name: AxMxP
+- channel_id: UCRjREQVSiThsjfgEGXnEBpw
+  display_name: Baby DONT Cry
 - channel_id: UCn1guX8C5ApB_7i2QyEpKCw
   display_name: BAE JIN RYEOL
 - channel_id: UCYofk1TxHnC9Ip45n9252sw
@@ -266,6 +340,8 @@
   display_name: DINDIN
 - channel_id: UCNf1JFLCOec-SUhREgZaR6w
   display_name: DRIPPIN
+- channel_id: UCrhNp7bqMHOjVfMcyjk_J9Q
+  display_name: DXMON
 - channel_id: UCjPONj_B_v0iH1bPMAulToQ
   display_name: Ecobridge
 - channel_id: UC1tye6jspCFToSnV37LAVSg
@@ -282,8 +358,14 @@
   display_name: Ha Yea Song
 - channel_id: UCGCdG69Z-kLQeqPxBd2BwoQ
   display_name: Han Dong Geun
+- channel_id: UCA5QjCSDDRk5R7ma4qQIqFQ
+  display_name: hanhee
+- channel_id: UCPUcv2Zv9WhH6y8H1A9uWfg
+  display_name: Hebi
 - channel_id: UCL6nUUVFOmLV8WMZxlGktrw
   display_name: Heo Hoy Kyung
+- channel_id: UCgiJf4Qcigccr9lAXAA9hFQ
+  display_name: HITGS
 - channel_id: UCwboqX3h8-dRFuwXyUM9hkA
   display_name: Hong Dae kwang
 - channel_id: UCnXuSso6ypX2NVrl8_2TwfQ
@@ -296,8 +378,12 @@
   display_name: HWANG MIN HYUN
 - channel_id: UCYqrMvzivB3xHHe2eoVrORw
   display_name: HYNN
+- channel_id: UCmnuDfK6fqL2hIWKjAmXJ-Q
+  display_name: idntt
 - channel_id: UCzIVg9e2EfA5ZQ2rjbuRr8w
   display_name: Im Se Jun
+- channel_id: UCmblbE_WxTaFWcMEGFJ_97w
+  display_name: ISEGYE IDOL
 - channel_id: UCJzd6hPg7Iz35SkBNzAjjWQ
   display_name: J.Y.Park
 - channel_id: UCyMjrgPz7uQvvinqsNZPwuQ
@@ -348,6 +434,8 @@
   display_name: JOO YEIN
 - channel_id: UCK6NvK8fHhdaSa4XF4SPuSQ
   display_name: JOONIL JUNG
+- channel_id: UCVY7_uCXiQ-QzNjVV2D9mzg
+  display_name: Jun S
 - channel_id: UCV2TOu7op1DgW_i1X2o5zsA
   display_name: June One Kim
 - channel_id: UCCOOQW9ldHBOSSBOYHOaILg
@@ -356,8 +444,12 @@
   display_name: Jung Seung Hwan
 - channel_id: UC71zV77DxMMt-yTIW_R0fVQ
   display_name: JUNG SOO MIN
+- channel_id: UCY4PV-GIjrOJotGCks7b2ag
+  display_name: KANTO
 - channel_id: UCfxrNQQDxLhBoOeOZeUolbQ
   display_name: Kassy
+- channel_id: UCW8rNB6E9ykg1atcYZzozpg
+  display_name: KIIRAS
 - channel_id: UCuMDyivNwE2Hnn8Jin3fgaA
   display_name: Kim Boa
 - channel_id: UCpVAQ0XOruoDl64x97LHAHA
@@ -366,6 +458,8 @@
   display_name: Kim Hyun Chul
 - channel_id: UCGmhljrNpnueQ96szX8ec4A
   display_name: Kim Hyun Jung
+- channel_id: UCV1FSWbKdq5ehmvAhBAfmJw
+  display_name: KIM JONGHYEON
 - channel_id: UCOkO1UY2xmHrqwHR8yOh2zg
   display_name: Kim Jung Yeon
 - channel_id: UCa869mu2W9UvO1jYNnDyjqw
@@ -410,6 +504,8 @@
   display_name: Lim Kim
 - channel_id: UC6-BgjsBa5R3PZQ_kZ8hKPg
   display_name: Lisa
+- channel_id: UC6LDN3o8NfeDnDFtwFLLprA
+  display_name: Loco
 - channel_id: UCI_33dy48k18Jsw9-fpZzwg
   display_name: Loopy
 - channel_id: UCZAdaUPmqlFfS0i29X9UAoA
@@ -444,6 +540,8 @@
   display_name: Oak Joo Hyun
 - channel_id: UC7ycmiUxxWu156tT8OE8_Tg
   display_name: OH YERI
+- channel_id: UCHJsN50Lr5fyzokVnjhvZ8g
+  display_name: OMEGA X
 - channel_id: UCb7q-fXh21T-pq02dC9H3xg
   display_name: ONE PACT
 - channel_id: UC6hto2nFc2_91x2htWqoSGw
@@ -492,6 +590,8 @@
   display_name: SURAN
 - channel_id: UC3OStY3Y0k8gVcbGdpj7zww
   display_name: SWEET SORROW
+- channel_id: UCOBBj_0VJ3oOT3g79DRYP5g
+  display_name: TNAGR
 - channel_id: UCDWOT_EW7s5Q1C7Z8MMOB7g
   display_name: Uniqnote
 - channel_id: UCqqOWfMOiLuxn5MZVCWQTVw
@@ -524,6 +624,8 @@
   display_name: YONGYONG
 - channel_id: UCRnoBo60_joBvIQCoAiNCqg
   display_name: Yoon Jong Shin
+- channel_id: UCYvGSZPvQj09LgpcziCszyA
+  display_name: YOUNG POSSE
 - channel_id: UCGQ4H0nHkbQEi_xSBAu1pGQ
   display_name: YULEUM
 - channel_id: UCCIzIDF82D27jbmhKxPxORg
