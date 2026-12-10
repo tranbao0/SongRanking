@@ -103,6 +103,12 @@ class WikidataRetryTest(unittest.TestCase):
 
 
 class WikidataLabelTest(unittest.TestCase):
+    def setUp(self):
+        from registry.providers import wikidata
+        patcher = mock.patch.object(wikidata, "fetch_native_names", return_value={})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _response(self, bindings):
         response = mock.Mock()
         response.raise_for_status.return_value = None
