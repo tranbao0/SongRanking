@@ -1115,6 +1115,14 @@ _PAREN_HANGUL_GLOSS_RE = re.compile(r"[A-Za-z0-9][^()]*?\s?\(\s*([가-힣]+(?: [
 _KANA_HANGUL_GLOSS_RE = re.compile(r"[A-Za-z0-9].*?\s[ぁ-んァ-ヶー・一-龥]+\s+([가-힣]+(?: [가-힣]+)*)")
 _HASHTAG_MARK_RE = re.compile(r"(?<![^\s(])#")
 _LATIN_OR_DIGIT_RE = re.compile(r"[A-Za-z0-9]")
+_KANA_RUN_RE = re.compile(r"[ぁ-んァ-ヶー・]+")
+_HANGUL_BRACKET_RE = re.compile(r"\([^()]*[가-힣][^()]*\)")
+_LATIN_CREDIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.'’:!&+*\-\u2010\u2011\s]*")
+_CREDIT_PART_SPLIT_RE = re.compile(
+    r"\s+[-–\u2014]\s+|,|(?<!\w)(?:feat|ft|prod|with|of)\.?(?!\w)", re.IGNORECASE
+)
+_CREDIT_PAIR_SPLIT_RE = re.compile(r"\s+[xX×&]\s+")
+_CREDIT_TAG_RE = re.compile(r"(?<!\w)official(?!\w)", re.IGNORECASE)
 _COLLAB_SPLIT_RE = re.compile(
     r",|\s+[xX×&]\s+|(?<=\))\s*[xX×&]\s*|(?<=[가-힣])\s*[xX×]\s*(?=[가-힣A-Za-z])"
 )
@@ -1371,6 +1379,50 @@ def _compact_key(text: str) -> str:
     return _NAME_PUNCTUATION.sub("", normalize_text(text)).lower()
 
 
+def name_key(text: str) -> str:
+    """Case-, space- and punctuation-free form of an artist name."""
+    return _compact_key(text)
+
+
+def _name_keys(name: str, every_tail: bool = False) -> set[str]:
+    # The full name and the given name alone: "Choi Ye-na" also answers to "YENA". A credit
+    # also gives every shorter tail, for the words before a name ("LE SSERAFIM SAKURA").
+    tokens = name.split()
+    tails = range(len(tokens)) if every_tail else range(min(len(tokens), 2))
+    keys = {_compact_key(" ".join(tokens[start:])) for start in tails}
+    keys.discard("")
+    return keys
+
+
+def _latin_credits(text: str) -> list[set[str]]:
+    """
+    Name keys of each Latin credit in a performer unit, read around its
+    Hangul and kana names: "CHAI (이수정)" gives CHAI, "이수정(Crystal Lee)"
+    Crystal Lee, "YENA チェイェナ 최예나" YENA. Hangul brackets ("(of 마마무)")
+    and tags are not credits.
+    """
+    text = _TRAILING_BRACKET_RE.sub("", text)
+    text = _RELEASE_SUFFIX_RE.sub("", text)
+    text = _KANA_RUN_RE.sub(" ", _CREDIT_TAG_RE.sub(" ", text.replace("#", " ")))
+    previous = None
+    while previous != text:
+        previous = text
+        text = _HANGUL_BRACKET_RE.sub(" ", text)
+    credits = []
+    for run in _LATIN_CREDIT_RE.findall(text):
+        if not re.search(r"[A-Za-z]", run):
+            continue
+        # A run can hold several names ("DAYOUNG X Jay Park", "SOMIN of KARD"); any of them may be the act.
+        keys = _name_keys(run.strip(), every_tail=True)
+        for part in _CREDIT_PART_SPLIT_RE.split(run):
+            keys |= _name_keys(part.strip(" .'’:!&+*-"), every_tail=True)
+            for pair in _CREDIT_PAIR_SPLIT_RE.split(part):
+                keys |= _name_keys(pair.strip(" .'’:!&+*-"), every_tail=True)
+        if len(_compact_key(run)) > 1:
+            credits.append(keys)
+    return credits
+
+
 def _strip_balanced_parens(text: str) -> tuple[str, list[str]]:
     outer: list[str] = []
     parens: list[str] = []
@@ -1618,11 +1670,13 @@ def _first_tracked(hits) -> tuple[bool, str] | None:
 class ArtistPatterns(list):
     """List of (name, pattern) pairs carrying member aliases and explicit match phrases."""
 
-    def __init__(self, items, aliases=(), match_terms=None, performer_only_aliases=()):
+    def __init__(self, items, aliases=(), match_terms=None, performer_only_aliases=(), native_latin=None):
         super().__init__(items)
         self.aliases = frozenset(aliases)
         self.match_terms = dict(match_terms or {})
         self.performer_only_aliases = frozenset(performer_only_aliases)
+        # Native name -> the act's own Latin names, which a Latin credit next to it must match.
+        self.native_latin = dict(native_latin or {})
 
 
 class _ArtistIndex:
@@ -1651,6 +1705,10 @@ class _ArtistIndex:
         self._performer_only_aliases = frozenset(getattr(patterns, "performer_only_aliases", ()))
         self._aliases = frozenset(resolved_aliases) | self._performer_only_aliases
         self._match_terms = dict(getattr(patterns, "match_terms", None) or {})
+        self._native_latin = {
+            native: set().union(*(_name_keys(name) for name in names))
+            for native, names in (getattr(patterns, "native_latin", None) or {}).items()
+        }
         self._any_memo: dict[str, str | None] = {}
         self._performer_memo: dict[str | tuple[str, bool], str | None] = {}
         self._tracked_space: dict[str, str] = {}
@@ -1728,12 +1786,35 @@ class _ArtistIndex:
             return True, self._alias_compact[ck]
         return None
 
+    def _match_unit_form(
+        self, unit: str, form: str, strict: bool = False, whole: str | None = None,
+    ) -> tuple[bool, str] | None:
+        """
+        _match_whole_form, where a native name read next to a Latin credit
+        counts only when the credit is one of the act's own names: "CHAI (이수정)"
+        is not Baby Soul (이수정), "SOOBIN (수빈)" is not Subin. A unit with an
+        unclosed parenthesis is cut ("프로미스나인 (fromis" from "fromis_9"), so
+        its credit is not read. A collab unit with a credit is checked against
+        every credit of the whole collab, since a split can cut a name
+        ("TOMORROW X TOGETHER").
+        """
+        hit = self._match_whole_form(form, strict)
+        if hit is not None and hit[1] in self._native_latin and unit.count("(") == unit.count(")"):
+            credits = _latin_credits(unit)
+            if credits and whole is not None:
+                credits = _latin_credits(whole)
+            own = self._native_latin[hit[1]]
+            if credits and not any(keys & own for keys in credits):
+                return None
+        return hit
+
     def _match_collab(self, text: str) -> tuple[bool, str] | None:
         units = _split_top_level_collab(text)
         if len(units) <= 1:
             return None
         return _first_tracked(
-            self._match_whole_form(form) for unit in units for form in _unit_candidate_forms(unit)
+            self._match_unit_form(unit, form, whole=text)
+            for unit in units for form in _unit_candidate_forms(unit)
         )
 
     def _match_slot(self, slot: str, strict: bool = False) -> tuple[bool, str] | None:
@@ -1745,7 +1826,7 @@ class _ArtistIndex:
             for candidate in (slot, no_feat, cleaned):
                 if candidate:
                     for form in unit_forms(candidate):
-                        yield self._match_whole_form(form, strict)
+                        yield self._match_unit_form(candidate, form, strict)
             if not cleaned:
                 return
             yield self._match_collab(cleaned)

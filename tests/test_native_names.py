@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import requests
@@ -236,6 +237,177 @@ class ConfirmedArtistNativeNamesTest(unittest.TestCase):
         self.assertNotEqual(
             catalog._confirmed_artist_digest(before), catalog._confirmed_artist_digest(after),
         )
+
+
+class GlossedNativeNameTest(unittest.TestCase):
+    """A Hangul name next to a Latin credit names the act only when the credit is the act's own name."""
+
+    def setUp(self):
+        self.conn = make_db()
+        for channel_id, name, native_names in (
+            ("UC_babysoul", "Baby Soul", ["베이비소울", "이수정"]),
+            ("UC_leo", "Leo", ["리오", "리오 리"]),
+            ("UC_subin", "Subin", ["박수빈", "수빈"]),
+            ("UC_soojin", "Soojin", ["서수진", "서탱", "수진"]),
+            ("UC_kyuhyun", "Cho Kyuhyun", ["규현"]),
+            ("UC_chuu", "Chuu", ["김지우", "츄"]),
+            ("UC_uee", "Uee", ["김유진", "유이"]),
+            ("UC_enhypen", "Enhypens", ["엔하이픈"]),
+            ("UC_yena", "Choi Ye-na", ["최예나"]),
+            ("UC_wheein", "Wheein", ["휘인"]),
+            ("UC_fromis", "Fromis 9", ["프로미스나인"]),
+            ("UC_txt", "Tomorrow X Together", ["투모로우바이투게더"]),
+            ("UC_jaypark", "Jay Park", ["박재범"]),
+            ("UC_kwoneunbi", "Kwon Eun-bi", ["권은비"]),
+            ("UC_jsw", "Jeong Sewoon", ["정세운"]),
+        ):
+            add_channel(self.conn, channel_id, display_name=name)
+            self.conn.execute(
+                "UPDATE channels SET native_names = ? WHERE channel_id = ?",
+                (json.dumps(native_names, ensure_ascii=False), channel_id),
+            )
+        patterns, homes = catalog._confirmed_artists(self.conn)
+        self.homes = homes["kpop"]
+        self.index = song_grouping.build_artist_index(patterns["kpop"])
+
+    def test_a_different_latin_credit_is_not_the_act(self):
+        for title in (
+            "[Official Audio] CHAI (이수정) - Bloom",
+            "CHAI(이수정) - ‘Alright’ (Official Audio)",
+            "[Official Audio] 이수정(Crystal Lee) - 첫이별",
+            "[MV] 리오 (RIO) - Ivy / Official Lyric Video",
+            "수빈 (SOOBIN) 'Sunday Driver' Official MV",
+            "[Official Audio] SUBEEN(수빈) - Dear. Love (사랑아, 나는 널)",
+            "[Official Audio] 로닌 (Ronin), 수빈 (svbin) - Answer me",
+            "[M/V] Sujin (수진) - Spring (봄)",
+            "[Audio] Soojin Suh (서수진) - Colorist L - On The Hill (For Andrew Hill)",
+            "[Official Audio] 규현 (Kyou Hyun) - 가야테마파크송",
+            "[MV] Kim Jiwoo (김지우) - Journey (여행)",
+            "[MV] 김유진 (YUJIN KIM) - Blank / Official Lyric Video",
+        ):
+            with self.subTest(title=title):
+                self.assertIsNone(self.index.match(title))
+
+    def test_the_act_own_latin_name_or_no_latin_credit_keeps_the_match(self):
+        for title, home in (
+            ("ENHYPEN (엔하이픈) 'FEVER' Official Teaser 2", "UC_enhypen"),
+            ("YENA チェイェナ 최예나 - 착하다는 말이 제일 싫어 [Music Bank] | KBS WORLD TV 251026", "UC_yena"),
+            ("[MV] 휘인 (Whee In) - water color", "UC_wheein"),
+            ("[MV] 프로미스나인 (fromis_9) - FUN!", "UC_fromis"),
+            ("Deja Vu - TOMORROW X TOGETHER(투모로우바이투게더) [뮤직뱅크 글로벌페스티벌 IN JAPAN]", "UC_txt"),
+            ("다영 X 박재범 (DAYOUNG X Jay Park) - FLIRTY [더 시즌즈] | KBS 260821 방송", "UC_jaypark"),
+            ("권은비 - 'Underwater' MV", "UC_kwoneunbi"),
+            ("[MV] 정세운 - 노래", "UC_jsw"),
+            ("[MV] 이수정 - 노래", "UC_babysoul"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(self.homes[self.index.match(title)], [home])
+
+
+class LiveNativeNameOwnershipTest(unittest.TestCase):
+    """
+    Every native name the catalog accepts from the stored K-pop Wikidata
+    names belongs to one act: no other channel, curated alias, act_types
+    spelling or member act, or excluded artist uses the same name.
+    """
+
+    FIXTURE = Path(__file__).parent / "data" / "kpop_native_names.json"
+
+    def setUp(self):
+        self.conn = make_db()
+        self.rows = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        for row in self.rows:
+            add_channel(self.conn, row["channel_id"], display_name=row["display_name"], source=row["source"])
+            if row["native_names"] is not None:
+                self.conn.execute(
+                    "UPDATE channels SET native_names = ? WHERE channel_id = ?",
+                    (json.dumps(row["native_names"], ensure_ascii=False), row["channel_id"]),
+                )
+
+    def _owners_by_name(self):
+        """
+        Who uses each name key, read from the fixture and the yaml files: the
+        act of a tracked channel, a curated alias, an act_types entry or an
+        excluded artist. Groups maps every act to its group: the spellings of
+        one act_types entry without an anchor are one act with the tracked acts
+        they name; a member act or an excluded artist is its own act.
+        """
+        key = song_grouping.name_key
+        tracked = {key(row["display_name"]) for row in self.rows}
+        users: dict[str, set] = {}
+        for row in self.rows:
+            act = ("tracked", key(row["display_name"]))
+            for name in (row["display_name"], *(row["native_names"] or ())):
+                users.setdefault(key(name), set()).add(act)
+        for alias, target, terms, _performer_only in discovery.artist_aliases("kpop"):
+            if key(target) in tracked:
+                for name in (alias, *terms):
+                    users.setdefault(key(name), set()).add(("tracked", key(target)))
+        groups: dict[tuple, tuple] = {}
+
+        def group(act):
+            while groups.get(act, act) != act:
+                act = groups[act]
+            return act
+
+        for canon, anchor, terms, _performer_only, _act_type in discovery.act_classifier_aliases("kpop"):
+            names = (canon, *terms)
+            own = ("act_types", canon) if anchor is None else ("member", canon)
+            if anchor is None:
+                for name in names:
+                    if key(name) in tracked:
+                        groups[group(("tracked", key(name)))] = group(own)
+            for name in names:
+                users.setdefault(key(name), set()).add(own)
+        for canon, terms in discovery.excluded_artists("kpop"):
+            for name in (canon, *terms):
+                users.setdefault(key(name), set()).add(("excluded", canon))
+        return users, group
+
+    def _assert_one_act_per_accepted_name(self):
+        patterns, homes = catalog._confirmed_artists(self.conn)
+        patterns, homes = patterns["kpop"], homes["kpop"]
+        key = song_grouping.name_key
+        users, group = self._owners_by_name()
+        act_of_channel = {row["channel_id"]: ("tracked", key(row["display_name"])) for row in self.rows}
+        accepted = sorted(patterns.native_latin)
+        self.assertGreater(len(accepted), 300)
+        for name in accepted:
+            owners = {group(act) for act in users.get(key(name), ())}
+            with self.subTest(name=name):
+                self.assertEqual(owners, {group(act_of_channel[homes[name][0]])}, sorted(users.get(key(name), ())))
+        return accepted
+
+    def test_accepted_native_names_belong_to_one_act(self):
+        self._assert_one_act_per_accepted_name()
+
+    def test_a_member_act_does_not_join_a_tracked_act_of_the_same_name(self):
+        patterns, _ = catalog._confirmed_artists(self.conn)
+        self.assertEqual(patterns["kpop"].native_latin["박명은"], ("JIN",))
+
+    def test_a_name_another_act_also_uses_is_left_out(self):
+        real_members = discovery.act_classifier_aliases("kpop")
+        real_excluded = discovery.excluded_artists("kpop")
+        cases = (
+            ("member", ("LEE SU JEONG", "Twice", ("이수정",), False, "female_solo"), None,
+             "이수정", "[MV] 이수정 - 노래"),
+            ("excluded", None, ("CHAI", ("CHAI", "이수정")), "이수정", "[MV] 이수정 - 노래"),
+            ("homonym member", ("Subin", "Victon", ("Subin", "수빈", "SOOBIN"), False, "male_solo"), None,
+             "수빈", "수빈 (SOOBIN) 'Sunday Driver' Official MV"),
+            ("homonym excluded", None, ("Subin", ("Subin", "수빈", "SOOBIN")),
+             "수빈", "수빈 (SOOBIN) 'Sunday Driver' Official MV"),
+        )
+        for label, member, excluded, native, title in cases:
+            with self.subTest(label), mock.patch.object(
+                discovery, "act_classifier_aliases", return_value=[*real_members, *([member] if member else [])],
+            ), mock.patch.object(
+                discovery, "excluded_artists", return_value=[*real_excluded, *([excluded] if excluded else [])],
+            ):
+                accepted = self._assert_one_act_per_accepted_name()
+                self.assertNotIn(native, accepted)
+                patterns, _ = catalog._confirmed_artists(self.conn)
+                index = song_grouping.build_artist_index(patterns["kpop"])
+                self.assertIsNone(index.match(title))
 
 
 if __name__ == "__main__":
