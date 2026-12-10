@@ -6,7 +6,7 @@ import threading
 from datetime import date
 
 from shared import shutdown
-from shared.ytdlp_throttle import YtdlpErrorKind, classify_ytdlp_error, run_ytdlp
+from shared.ytdlp_throttle import YtdlpErrorKind, classify_ytdlp_error, is_not_aired, run_ytdlp
 
 _lookup_state = threading.local()
 
@@ -69,7 +69,16 @@ def fetch_metadata(url):
         "tags": data.get("tags") or [],
         "description": data.get("description") or "",
         "contains_synthetic_media": bool(data.get("contains_synthetic_media")),
+        "live_broadcast": _live_broadcast(data),
     }
+
+
+def _live_broadcast(data: dict) -> str:
+    """yt-dlp's live_status in the API's liveBroadcastContent values."""
+    status = data.get("live_status")
+    if status is None:
+        return "live" if data.get("is_live") else "none"
+    return {"is_upcoming": "upcoming", "is_live": "live"}.get(status, "none")
 
 
 def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
@@ -120,7 +129,8 @@ def batch_fetch_metadata(urls, max_workers: int = 8, on_result=None) -> dict:
                 reason = (_error_reason(error) if isinstance(error, subprocess.CalledProcessError)
                           else str(error))
                 failures[reason] = failures.get(reason, 0) + 1
-                if classify_ytdlp_error(reason) is not YtdlpErrorKind.TERMINAL:
+                # A Premiere that has not aired is unresolved, so callers retry it later.
+                if is_not_aired(reason) or classify_ytdlp_error(reason) is not YtdlpErrorKind.TERMINAL:
                     lookup_errors.append(reason)
             else:
                 results[url] = meta

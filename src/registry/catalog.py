@@ -44,6 +44,7 @@ import requests
 
 from registry import db, discovery, song_grouping
 from shared import api_budget, metadata, mv_filter, shutdown, text_norm, youtube_api
+from shared.dates import to_kst_date, today_kst
 from shared.mv_filter import (
     MAX_DURATION,
     MIN_DURATION,
@@ -280,7 +281,8 @@ def _extract_innertube_playlist_page(data: dict) -> tuple[list[dict], str | None
                 continue
             entry = {"video_id": vid, "title": title, "published_at": ""}
             raw_len = renderer.get("lengthSeconds")
-            if raw_len is not None and str(raw_len).isdigit():
+            # A scheduled Premiere lists a zero length until it airs.
+            if raw_len is not None and str(raw_len).isdigit() and int(raw_len) > 0:
                 entry["duration"] = int(raw_len)
             items.append(entry)
 
@@ -407,14 +409,15 @@ def _list_uploads_innertube(
 def _fetch_video_details(youtube, video_ids: list[str]) -> dict[str, dict]:
     """
     {video_id: {"duration": seconds, "tags": [...], "contains_synthetic_media": bool,
-    "description": str, "published_at": str}} via youtube_api.batch_fetch_metadata -
+    "description": str, "live_broadcast": str, "published_at": str}} via youtube_api.batch_fetch_metadata -
     the same chunked, concurrently-fetched call snapshot.py uses for view counts.
     Sharing it means a chunk turned away by the quota guard falls back to yt-dlp
     (bot-detection-paced - see metadata.py's _throttle) instead of this step
     ending the whole channel loop the moment quota runs out. `youtube` is
     unused because batch_fetch_metadata builds its own per-thread client.
-    Duration, tags, description, published_at, and synthetic-media status ride
-    along on the same metadata fetch at no extra quota cost.
+    Duration, tags, description, published_at, live-broadcast state, and
+    synthetic-media status ride along on the same metadata fetch at no extra
+    quota cost.
     """
     if not video_ids:
         return {}
@@ -430,11 +433,37 @@ def _fetch_video_details(youtube, video_ids: list[str]) -> dict[str, dict]:
             "tags": item.get("tags", []),
             "contains_synthetic_media": bool(item.get("contains_synthetic_media")),
             "description": item.get("description") or "",
+            "live_broadcast": item.get("live_broadcast") or "none",
         }
         if item.get("published_at"):
             entry["published_at"] = item["published_at"]
         result[vid] = entry
     return result
+
+
+# Holds are bounded by upload age so a cancelled Premiere, a standing
+# stream or a finished upload stuck at zero duration never stalls a
+# channel: a Premiere or stream holds for two weeks after its watch page
+# goes up, and a zero duration only while YouTube may still be processing
+# a new upload. Anything older is judged as it is.
+_PENDING_HOLD_DAYS = 14
+_ZERO_DURATION_HOLD_DAYS = 1
+
+
+def _is_scheduled(detail: dict) -> bool:
+    """
+    True for a recent upload that has not aired yet or is airing now. A
+    scheduled Premiere sits in the uploads playlist with a zero duration
+    until it airs, so judging it before then would reject a real MV for
+    being too short.
+    """
+    try:
+        age_days = (today_kst() - to_kst_date(detail.get("published_at") or "")).days
+    except ValueError:
+        return False
+    if youtube_api.broadcast_pending(detail):
+        return age_days <= _PENDING_HOLD_DAYS
+    return not detail.get("duration") and age_days <= _ZERO_DURATION_HOLD_DAYS
 
 
 # A song is recorded against its artist's own channel when one is known,
@@ -1032,7 +1061,7 @@ def sync_manual_video_audios(
     fetched_rows = []
     for item in to_fetch:
         meta = fetched.get(item["url"])
-        if meta is None:
+        if meta is None or youtube_api.broadcast_pending(meta):
             continue
         fetched_rows.append({
             "video_id": item["audio_id"],
@@ -1108,7 +1137,9 @@ def _sync_manual_video_channel(
                 vid, normalize_text(details[vid]["title"]), details[vid]["publishedAt"],
                 date.today().isoformat(), details[vid].get("tags", []),
             )
-            for vid in new_ids if vid in details
+            for vid in new_ids
+            if vid in details
+            and details[vid].get("liveBroadcastContent") not in youtube_api.PENDING_BROADCASTS
         ]
         if new_video_dicts:
             if artist_index is None or artist_channels is None:
@@ -1307,6 +1338,7 @@ def _sync_channel(
         rejected = []
         details: dict[str, dict] = {}
         details_complete = True
+        scheduled_ids: set[str] = set()
         if new_uploads:
             # Every rejection that needs only the title runs before
             # any duration is fetched. Durations cost a quota unit
@@ -1350,7 +1382,14 @@ def _sync_channel(
                 if lookup_incomplete else set()
             )
             details_complete = not lookup_incomplete
-            resolved_candidates = [v for v in candidates if v["video_id"] not in unresolved_ids]
+            scheduled_ids = {
+                v["video_id"] for v in candidates
+                if v["video_id"] in details and _is_scheduled(details[v["video_id"]])
+            }
+            resolved_candidates = [
+                v for v in candidates
+                if v["video_id"] not in unresolved_ids and v["video_id"] not in scheduled_ids
+            ]
             new_mvs = [
                 v for v in resolved_candidates
                 if not details.get(v["video_id"], {}).get("contains_synthetic_media")
@@ -1370,14 +1409,19 @@ def _sync_channel(
 
             # Recording rejected IDs makes them pagination markers for the next sync.
             rejected = blocked + duration_rejected
-            if not details_complete and stop_on_known and unresolved_ids:
-                # Hold back uploads at or newer than the oldest unresolved upload so
+            # Scheduled uploads anchor a hold-back in every walk mode: once the
+            # newer uploads are held too, the next incremental walk reaches them.
+            hold_anchor_ids = set(scheduled_ids)
+            if not details_complete and stop_on_known:
+                hold_anchor_ids |= unresolved_ids
+            if hold_anchor_ids:
+                # Hold back uploads at or newer than the oldest held upload so
                 # incremental pagination reaches it on the next sync.
-                oldest_unresolved_idx = max(
+                oldest_held_idx = max(
                     i for i, upload in enumerate(new_uploads)
-                    if upload["video_id"] in unresolved_ids
+                    if upload["video_id"] in hold_anchor_ids
                 )
-                held_back_ids = {u["video_id"] for u in new_uploads[:oldest_unresolved_idx + 1]}
+                held_back_ids = {u["video_id"] for u in new_uploads[:oldest_held_idx + 1]}
                 new_mvs = [v for v in new_mvs if v["video_id"] not in held_back_ids]
                 rejected = [v for v in rejected if v["video_id"] not in held_back_ids]
 
@@ -1413,7 +1457,11 @@ def _sync_channel(
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
-        if details_complete and not shutdown.requested():
+        if details_complete and not shutdown.requested() and scheduled_ids:
+            # A Premiere airing need not change the video count, so the count
+            # is cleared to make the next sync walk this channel again.
+            _mark_synced(conn, channel_id, last_known_video_count=None, **digest_update)
+        elif details_complete and not shutdown.requested():
             _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update)
         else:
             _mark_synced(conn, channel_id)
@@ -1425,7 +1473,13 @@ def _sync_channel(
             if unassigned else ""
         )
         pinned_note = f", {pinned_added} pinned upserted" if pinned_added else ""
-        print(f"    done - {upserted} new video(s) upserted{pinned_note}{rejected_note}{unassigned_note}")
+        scheduled_note = (
+            f", held {len(scheduled_ids)} scheduled upload(s) until they air" if scheduled_ids else ""
+        )
+        print(
+            f"    done - {upserted} new video(s) upserted"
+            f"{pinned_note}{rejected_note}{unassigned_note}{scheduled_note}"
+        )
         return upserted + pinned_added
 
     except _HTTP_ERRORS as e:

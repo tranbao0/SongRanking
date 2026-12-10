@@ -113,6 +113,14 @@ def _published_date(item: dict) -> date:
     return to_kst_date(published)
 
 
+PENDING_BROADCASTS = ("upcoming", "live")
+
+
+def broadcast_pending(meta: dict) -> bool:
+    """True while a Premiere or stream has not aired or is still airing."""
+    return meta.get("live_broadcast") in PENDING_BROADCASTS
+
+
 def _meta_from_item(item: dict) -> dict:
     """
     The metadata shape shared with the yt-dlp backend. `duration` is 0 for
@@ -127,6 +135,10 @@ def _meta_from_item(item: dict) -> dict:
     tags are unstructured and inconsistent across channels, so only the
     tier that applies judgment (not the free deterministic tiers) reads
     them - see song_grouping's module docstring.
+
+    `live_broadcast` is the snippet's liveBroadcastContent: "upcoming" for a
+    scheduled Premiere or stream, "live" while it airs, "none" otherwise.
+    A scheduled Premiere reports a zero duration until it airs.
     """
     release_date = _published_date(item)
     snippet = item.get("snippet", {})
@@ -142,6 +154,7 @@ def _meta_from_item(item: dict) -> dict:
         "tags":                     snippet.get("tags", []),
         "description":              snippet.get("description", ""),
         "contains_synthetic_media": bool(item.get("status", {}).get("containsSyntheticMedia")),
+        "live_broadcast":           snippet.get("liveBroadcastContent") or "none",
     }
 
 

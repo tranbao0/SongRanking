@@ -31,7 +31,7 @@ class FetchVideoDetailsTest(unittest.TestCase):
             {
                 "https://www.youtube.com/watch?v=v1": {
                     "duration": 210, "tags": ["a", "b"], "contains_synthetic_media": True,
-                    "description": "Official MV description",
+                    "description": "Official MV description", "live_broadcast": "live",
                 },
                 "https://www.youtube.com/watch?v=v2": {"duration": 95, "tags": []},
             },
@@ -41,11 +41,11 @@ class FetchVideoDetailsTest(unittest.TestCase):
             {
                 "v1": {
                     "duration": 210, "tags": ["a", "b"], "contains_synthetic_media": True,
-                    "description": "Official MV description",
+                    "description": "Official MV description", "live_broadcast": "live",
                 },
                 "v2": {
                     "duration": 95, "tags": [], "contains_synthetic_media": False,
-                    "description": "",
+                    "description": "", "live_broadcast": "none",
                 },
             },
         )
@@ -62,7 +62,10 @@ class FetchVideoDetailsTest(unittest.TestCase):
         details, _ = self._fetch(["v1"], {"https://www.youtube.com/watch?v=v1": {"duration": 210}})
         self.assertEqual(
             details,
-            {"v1": {"duration": 210, "tags": [], "contains_synthetic_media": False, "description": ""}},
+            {"v1": {
+                "duration": 210, "tags": [], "contains_synthetic_media": False,
+                "description": "", "live_broadcast": "none",
+            }},
         )
 
     def test_a_video_missing_from_the_fetch_is_omitted_not_defaulted(self):
@@ -77,7 +80,10 @@ class FetchVideoDetailsTest(unittest.TestCase):
         )
         self.assertEqual(
             details,
-            {"v1": {"duration": 210, "tags": [], "contains_synthetic_media": False, "description": ""}},
+            {"v1": {
+                "duration": 210, "tags": [], "contains_synthetic_media": False,
+                "description": "", "live_broadcast": "none",
+            }},
         )
         self.assertNotIn("v2", details)
 

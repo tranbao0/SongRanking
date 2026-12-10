@@ -29,7 +29,7 @@ from pathlib import Path
 import yaml
 
 from registry import act_classifier, catalog, db, discovery, snapshot, song_grouping
-from shared import config, metadata, mv_filter, shutdown, youtube_api
+from shared import config, metadata, mv_filter, shutdown, youtube_api, ytdlp_throttle
 from shared.dates import to_kst_date, today_kst
 
 CHARTS_FILE = config.CHARTS_FILE
@@ -656,6 +656,11 @@ def _group_view_sources(members: list, views_by_id: dict) -> list[tuple[str, int
     return mv_filter.compute_view_source_percentages(bucket_views)
 
 
+def _verification_lookup_errors() -> list[str]:
+    # An upload that has not aired yet is not live, which is not a failed lookup.
+    return [e for e in metadata.get_last_lookup_errors() if not ytdlp_throttle.is_not_aired(e)]
+
+
 def _validate_required_video_kinds(
     required_video_kinds: list[str] | set[str] | frozenset[str] | None,
 ) -> frozenset[str] | None:
@@ -1061,12 +1066,13 @@ def _verify_live_entries(
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
         if raise_on_lookup_failure:
-            lookup_errors = metadata.get_last_lookup_errors()
+            lookup_errors = _verification_lookup_errors()
             if lookup_errors:
                 raise RuntimeError(f"Live verification lookup failed: {lookup_errors[0]}")
         for url in pending:
             live_by_url[url] = (
                 (url in fetched)
+                and not youtube_api.broadcast_pending(fetched[url])
                 and not bool(fetched[url].get("contains_synthetic_media"))
                 and not mv_filter.contains_ai_music_marker(
                     "",
@@ -1573,7 +1579,7 @@ def compute_chart(
         if target_date_only and verify_live and candidate_ids:
             if shutdown.requested():
                 raise RuntimeError("stopped by user (Ctrl+C)")
-            snapshot_errors = metadata.get_last_lookup_errors()
+            snapshot_errors = _verification_lookup_errors()
             if snapshot_errors:
                 raise RuntimeError(f"Live verification lookup failed: {snapshot_errors[0]}")
 

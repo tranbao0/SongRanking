@@ -7,7 +7,7 @@ from unittest import mock
 from . import context
 import run
 from render import pipeline
-from shared import config, ytdlp_throttle
+from shared import config, metadata, ytdlp_throttle
 
 
 class CommandTest(unittest.TestCase):
@@ -90,6 +90,27 @@ class FallbackTest(unittest.TestCase):
             for _ in range(10):
                 ytdlp_throttle.note_success()
             self.assertEqual(ytdlp_throttle._backoff_interval, 0)
+
+    def test_not_aired_premiere_stays_terminal_for_downloads_but_unresolved_for_metadata(self):
+        kind = ytdlp_throttle.YtdlpErrorKind
+        messages = {
+            "https://www.youtube.com/watch?v=Premiere001": "Premieres in 3 hours",
+            "https://www.youtube.com/watch?v=LiveEvent01": "This live event will begin in 2 days.",
+            "https://www.youtube.com/watch?v=Private0001": "Private video. Sign in if you've been granted access",
+        }
+        for message in messages.values():
+            self.assertIs(ytdlp_throttle.classify_ytdlp_error(message), kind.TERMINAL)
+
+        def _fail(url):
+            raise subprocess.CalledProcessError(1, ["yt-dlp"], stderr=f"ERROR: [youtube] x: {messages[url]}")
+
+        with mock.patch.object(metadata, "fetch_metadata", side_effect=_fail), \
+             mock.patch("builtins.print"):
+            self.assertEqual(metadata.batch_fetch_metadata(list(messages)), {})
+        self.assertEqual(
+            sorted(metadata.get_last_lookup_errors()),
+            ["Premieres in 3 hours", "This live event will begin in 2 days."],
+        )
 
     def test_recoverable_client_messages_can_include_video_unavailable(self):
         classify = ytdlp_throttle.classify_ytdlp_error
