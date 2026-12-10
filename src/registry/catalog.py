@@ -612,7 +612,7 @@ def _confirmed_artists(conn):
                     genre_performer_only.add(alias)
                 act_names.extend((name, homes[0]) for name in (alias, *(terms or ())))
         native_targets = native_targets_by_genre.get(genre, {})
-        claims, names_by_act = _act_name_claims(genre, act_names, native_targets, by_lower)
+        claims, names_by_act, act_of = _act_name_claims(genre, act_names, native_targets, by_lower)
         genre_native_latin = {}
         for native, targets in native_targets.items():
             # A name several acts use (one Wikidata label, another act's alias or member
@@ -633,7 +633,7 @@ def _confirmed_artists(conn):
             genre_terms[native] = (native,)
             genre_performer_only.add(native)
             genre_native_latin[native] = tuple(sorted(
-                name for name in names_by_act.get(homes[0], ()) if _LATIN_LETTER_RE.search(name)
+                name for name in names_by_act.get(act_of[homes[0]], ()) if _LATIN_LETTER_RE.search(name)
             ))
         aliases_by_genre[genre] = genre_aliases
         match_terms_by_genre[genre] = genre_terms
@@ -657,53 +657,57 @@ def _confirmed_artists(conn):
 
 def _act_name_claims(genre, act_names, native_targets, by_lower):
     """
-    Which acts use each name, by name key, and every name of each act.
+    Which acts use each name, by name key, every name of each act, and the
+    act each home channel belongs to.
 
     An act is its first home channel, or the canonical name of an act_types
-    entry or excluded artist that names no tracked act. Tracked names, curated
-    aliases and Wikidata native names claim for their own act; act_types
-    spellings, member acts and excluded artists claim for the tracked act one
-    of their names belongs to, else for themselves.
+    entry or excluded artist. Tracked names, curated aliases and Wikidata
+    native names claim for their own act. The spellings of one act_types
+    entry without an anchor are one act, so an entry that names tracked acts
+    joins them ("BBGIRLS": BB Girls, Brave Girls). A member act or an excluded
+    artist is its own act even when it shares a stage name with a tracked act
+    (BTS member "Jin" is not the tracked "JIN" of Lovelyz).
     """
-    claims: dict[str, set] = {}
-    names_by_act: dict[object, set[str]] = {}
+    parent: dict[object, object] = {}
+
+    def find(act):
+        while parent.get(act, act) != act:
+            act = parent[act]
+        return act
+
+    entries = [[(name, act)] for name, act in act_names]
+    entries += [
+        [(native, by_lower[target][0]) for target in targets]
+        for native, targets in native_targets.items()
+    ]
     tracked: dict[str, set] = {}
-
-    def claim(name, act):
-        key = song_grouping.name_key(name)
-        if key:
-            claims.setdefault(key, set()).add(act)
-            names_by_act.setdefault(act, set()).add(name)
-
     for name, act in act_names:
-        key = song_grouping.name_key(name)
-        if key:
-            tracked.setdefault(key, set()).add(act)
-        claim(name, act)
-    for native, targets in native_targets.items():
-        for target in targets:
-            claim(native, by_lower[target][0])
-
-    def own_act(names, fallback):
-        for name in names:
-            acts = tracked.get(song_grouping.name_key(name), ())
-            if len(acts) == 1:
-                return next(iter(acts))
-        return fallback
-
+        tracked.setdefault(song_grouping.name_key(name), set()).add(act)
     outside = [
-        ((canon, *terms), ("act", canon.lower()))
-        for canon, _anchor, terms, _performer_only, _act_type in discovery.act_classifier_aliases(genre)
+        ((canon, *terms), ("act", canon.lower()), anchor is None)
+        for canon, anchor, terms, _performer_only, _act_type in discovery.act_classifier_aliases(genre)
     ] + [
-        ((name, *terms), ("excluded", name.lower()))
+        ((name, *terms), ("excluded", name.lower()), False)
         for name, terms in discovery.excluded_artists(genre)
     ]
-    for raw_names, fallback in outside:
+    for raw_names, own, joins_tracked in outside:
         names = [normalize_text(name).strip() for name in raw_names]
-        act = own_act(names, fallback)
-        for name in names:
-            claim(name, act)
-    return claims, names_by_act
+        if joins_tracked:
+            for name in names:
+                for act in tracked.get(song_grouping.name_key(name), ()):
+                    parent[find(act)] = find(own)
+        entries.append([(name, own) for name in names])
+
+    claims: dict[str, set] = {}
+    names_by_act: dict[object, set[str]] = {}
+    for entry in entries:
+        for name, act in entry:
+            key = song_grouping.name_key(name)
+            if key:
+                claims.setdefault(key, set()).add(find(act))
+                names_by_act.setdefault(find(act), set()).add(name)
+    act_of = {act: find(act) for _, act in act_names}
+    return claims, names_by_act, act_of
 
 
 def _confirmed_artist_digest(patterns) -> str:
