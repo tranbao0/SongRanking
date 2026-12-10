@@ -6,7 +6,7 @@
 # phrases (such as bilingual glosses) so they never match ordinary words.
 # Single-character or ambiguous-substring stage names set `performer_only: true`
 # so they match only in performer slots and stay out of full-title scans.
-# Short Hangul stage names (나연, 승민) are common given names, so they are
+# Short Hangul stage names (디노, 승민) are common given names, so they are
 # performer-only too.
 
 - artist: Twice
@@ -16,26 +16,12 @@
     - TZUYU
     - CHAEYOUNG
     - MISAMO
-    - name: 나연
-      performer_only: true
-    - name: 지효
-      performer_only: true
-    - name: 쯔위
-      performer_only: true
-    - name: 채영
-      performer_only: true
-    - name: 미사모
-      performer_only: true
 - artist: Itzy
   aliases:
     - YUNA
     - YEJI
     - RYUJIN
     - CHAERYEONG
-    - name: 류진
-      performer_only: true
-    - name: 채령
-      performer_only: true
 - artist: Byun Baek-hyun
   aliases:
     - BAEKHYUN
@@ -48,12 +34,6 @@
     - SEHUN
     - SUHO
     - XIUMIN
-    - name: 세훈
-      performer_only: true
-    - name: 수호
-      performer_only: true
-    - name: 시우민
-      performer_only: true
 - artist: SHINee
   aliases:
     - TAEMIN
@@ -62,14 +42,6 @@
     - MINHO
     - ONEW
     - JONGHYUN
-    - name: 태민
-      performer_only: true
-    - name: 민호
-      performer_only: true
-    - name: 온유
-      performer_only: true
-    - name: 종현
-      performer_only: true
 - artist: Red Velvet
   aliases:
     - SEULGI
@@ -94,16 +66,6 @@
       match: ["TEN 텐", "TEN テン"]
     - HAECHAN
     - YUTA
-    - name: 태용
-      performer_only: true
-    - name: 도영
-      performer_only: true
-    - name: 재현
-      performer_only: true
-    - name: 해찬
-      performer_only: true
-    - name: 유타
-      performer_only: true
 - artist: BTS
   aliases:
     - RM
