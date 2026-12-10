@@ -21,7 +21,7 @@ from tests.test_song_section import _tone_segment, _write_mp4_from_samples
 
 import charts
 from registry import db
-from render import encoding, overlay, pipeline
+from render import encoding, overlay, pipeline, shorts_intro
 from shared import config
 
 
@@ -80,6 +80,10 @@ class VerticalStackOverlayTest(unittest.TestCase):
         self.assertEqual(
             overlay.format_header_date(["not-a-date"], fallback_date=date(2026, 10, 14)),
             "OCT 14",
+        )
+        self.assertEqual(
+            overlay.format_header_date(["2026.12.01", "2026.12.09"], with_year=True),
+            "DEC 9, 2026",
         )
 
     def test_overlay_dimensions_frame_borders_and_header(self):
@@ -780,6 +784,12 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
             self.assertEqual(kw["max_duration"], 9.0)
             self.assertEqual(kw["header_title"], "NEW K-POP TODAY")
             self.assertEqual(kw["header_date"], "DEC 4")
+        # Only Clip 1 opens with the cold-open intro; offline it keeps the cached chorus window.
+        self.assertEqual(
+            by_enc_title["Latest Hit"][1]["shorts_intro"],
+            shorts_intro.IntroCopy("DEC 4, 2026", ("NEW K-POP TODAY",)),
+        )
+        self.assertNotIn("shorts_intro", by_enc_title["Cached Hit"][1])
 
         self.assertEqual(len(transition_calls), 1)
         t_kw = transition_calls[0][1]
@@ -882,6 +892,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
                 })
 
         final_counters = {}
+        final_intros = {}
         transition_counters = []
 
         def fake_download(rank, url, start, end, min_height=None):
@@ -891,6 +902,7 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
 
         def fake_encode(style, raw_clip, **kwargs):
             final_counters[str(kwargs["rank"])] = (kwargs["item_index"], kwargs["total_items"])
+            final_intros[str(kwargs["rank"])] = kwargs.get("shorts_intro")
             return f"seg_{kwargs['rank']}.mp4"
 
         def fake_transition(*args, **kwargs):
@@ -924,6 +936,9 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
         # Forward playback order is rank 1 then rank 3; surviving counters re-number to 1/2 and 2/2.
         self.assertEqual(final_counters, {"1": (1, 2), "3": (2, 2)})
         self.assertEqual(transition_counters, [(1, 2, 2)])
+        # Counter repairs keep the cold-open intro on Clip 1 only.
+        self.assertIsNotNone(final_intros["1"])
+        self.assertIsNone(final_intros["3"])
 
     def test_real_ffmpeg_vertical_shorts_compilation_is_9x16_steady_and_sample_aligned(self):
         base_style = copy.deepcopy(overlay.load_style(config.TEMPLATES_DIR / "style_shorts.json"))
