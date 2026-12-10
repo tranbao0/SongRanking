@@ -26,6 +26,9 @@
 # clip_duration: optional per-song clip length in seconds; defaults to 15.0.
 # header_title: optional static broadcast header label for layouts that display one.
 # header_subtitle: optional gold header accent label (e.g. "TOP 10") next to header_title.
+# intro_title: optional 9:16 Shorts intro title, as one string to wrap or a list of lines
+#   (e.g. ["K-POP SONGS WITH", "NO OFFICIAL MV"]). Defaults to header_title. The intro
+#   shows header_subtitle (or TOP N) above it on ranked Shorts, and the date on others.
 # playback_order: optional; reverse (default, countdown N -> 1) | forward (1 -> N).
 # description_links: optional; true adds song video links to the upload description.
 # release_year: optional; current (this KST year) or a four-digit year. Keeps only songs
