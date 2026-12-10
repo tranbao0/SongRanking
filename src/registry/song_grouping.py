@@ -1070,7 +1070,8 @@ _SPACED_SLASH_RE = re.compile(r"\s+/\s+")
 _STANDALONE_M_END_RE = re.compile(r"(?<![A-Za-z0-9])[Mm]$")
 _STANDALONE_V_START_RE = re.compile(r"^[Vv](?![A-Za-z0-9])")
 _SPACED_DASH_RE = re.compile(r"\s+[-–\u2014]\s+")
-_SONG_DELIM_RE = re.compile(r"\s+_|_\s+|(?<=[\w\)])_(?=\S)|[♬♪]|(?<![A-Za-z0-9])['‘’\"“”「『]")
+# "fromis_9": an underscore before a one- or two-digit word ends a name, not a song slot.
+_SONG_DELIM_RE = re.compile(r"\s+_|_\s+|(?<=[\w\)])_(?=\S)(?!\d{1,2}(?:\s|$))|[♬♪]|(?<![A-Za-z0-9])['‘’\"“”「『]")
 _TRAILING_BRACKET_RE = re.compile(r"(?:\s*\[[^\]]*\])+\s*$")
 _INLINE_FEAT_CUT_RE = re.compile(r"(?<!\w)(?:feat|ft|prod|with)\.?(?!\w).*$", re.IGNORECASE)
 _INLINE_OF_CUT_RE = re.compile(r"(?<!\w)of(?!\w).*$", re.IGNORECASE)
@@ -1098,7 +1099,8 @@ _DASH_INLINE_CREDIT_RE = re.compile(
 _RELEASE_SUFFIX_RE = re.compile(
     r"\s+(?:(?:1st|2nd|3rd|\d+th|debut|digital|special|pre-?release|mini|full|repackage)\s+)*"
     r"(?:single|album|ep|track|song|unit|video|performance\s+video|special\s+video|"
-    r"dance\s+practice|lyric\s+video|music\s+video|live(?:\s+clip)?|official\s+m/?v|m/?v)\b.*$",
+    r"dance\s+practice|lyric\s+video|music\s+video|live(?:\s+clip)?|official\s+m/?v|m/?v)\b.*$"
+    r"|\s+(?:(?:디지털|미니|정규|스페셜|리패키지|싱글|새|첫)\s*)*(?:싱글|앨범|\d+집)(?![가-힣]).*$",
     re.IGNORECASE,
 )
 _TRAILING_NATIVE_GLOSS_RE = re.compile(
@@ -1107,6 +1109,11 @@ _TRAILING_NATIVE_GLOSS_RE = re.compile(
 _LEADING_NATIVE_GLOSS_RE = re.compile(
     r"^[가-힣一-龥ぁ-んァ-ン]+\s+([A-Za-z0-9(][A-Za-z0-9()&*.!'’+\-\s]*)$"
 )
+# Hangul glosses of a Latin credit: "ENHYPEN (엔하이픈)", and "KWON EUNBI クォン・ウンビ 권은비",
+# where a Japanese reading between the two marks the Hangul as a name.
+_PAREN_HANGUL_GLOSS_RE = re.compile(r"[A-Za-z0-9][^()]*?\s?\(\s*([가-힣]+(?: [가-힣]+)*)\s*\)")
+_KANA_HANGUL_GLOSS_RE = re.compile(r"[A-Za-z0-9].*?\s[ぁ-んァ-ヶー・一-龥]+\s+([가-힣]+(?: [가-힣]+)*)")
+_HASHTAG_MARK_RE = re.compile(r"(?<![^\s(])#")
 _LATIN_OR_DIGIT_RE = re.compile(r"[A-Za-z0-9]")
 _COLLAB_SPLIT_RE = re.compile(
     r",|\s+[xX×&]\s+|(?<=\))\s*[xX×&]\s*|(?<=[가-힣])\s*[xX×]\s*(?=[가-힣A-Za-z])"
@@ -1464,6 +1471,12 @@ def _unit_candidate_forms(unit: str) -> list[str]:
             inner_outer, _ = _strip_balanced_parens(inner)
             add(inner_outer)
             add_glosses(inner, inner_outer)
+    glossed = _HASHTAG_MARK_RE.sub("", no_release)
+    if not _SPACED_DASH_RE.search(glossed):
+        for gloss_re in (_PAREN_HANGUL_GLOSS_RE, _KANA_HANGUL_GLOSS_RE):
+            m = gloss_re.fullmatch(glossed)
+            if m:
+                add(m.group(1))
     return forms
 
 
@@ -1648,6 +1661,7 @@ class _ArtistIndex:
         self._regex_patterns = [
             item for item in self._patterns if item[0] not in self._performer_only_aliases
         ]
+        self._pattern_by_name = dict(self._regex_patterns)
         self._prefilter = (
             re.compile(
                 _ARTIST_PREFIX
@@ -1767,9 +1781,14 @@ class _ArtistIndex:
                     result = name
                 if mention is _Mention.MAIN and not is_alias and position == first_hit.start():
                     break
-        if self._performer_only_aliases and (best is None or best[0]):
+        if best is None or best[0]:
+            # A performer credit the scan cannot see ("휘인 (Whee In)" for Wheein) still
+            # counts; a name the scan saw and ruled out stays out.
             performer = self.match_performer(title)
-            if performer in self._performer_only_aliases:
+            if performer is not None and (
+                performer in self._performer_only_aliases
+                or not self._pattern_by_name[performer].search(title)
+            ):
                 result = performer
         self._any_memo[title] = result
         return result

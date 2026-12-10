@@ -121,11 +121,19 @@ class ConfirmedArtistNativeNamesTest(unittest.TestCase):
         self._artist("UC_solar", "Solar", ["솔라", "김용선"])
         self._artist("UC_bada", "Bada", ["바다"])
         self._artist("UC_highlight", "Highlight", ["하이라이트"])
+        self._artist("UC_idle", "I-dle", ["아이들"])
+        self._artist("UC_csr", "CSR", ["첫사랑"])
         self._artist("UC_lay", "Lay", ["레이"])
         self._artist("UC_rei", "Rei", ["레이"])
         self._artist("UC_btob", "BtoB", ["비투비"])
         self._artist("UC_jsj", "Jung Seo Joo", None, source="manual")
         self._artist("UC_svt", "Seventeen", ["세븐틴"])
+        self._artist("UC_enhypen", "Enhypens", ["엔하이픈"])
+        self._artist("UC_bf", "BF", ["보이프렌드"])
+        self._artist("UC_yena", "Choi Ye-na", ["최예나"])
+        self._artist("UC_bravegirls", "Brave Girls", ["브레이브걸스"])
+        self._artist("UC_fromis", "Fromis 9", ["프로미스나인"])
+        self._artist("UC_wheein", "Wheein", ["휘인"])
 
     def _artist(self, channel_id, name, native_names, source="wikidata"):
         add_channel(self.conn, channel_id, display_name=name, source=source)
@@ -170,6 +178,38 @@ class ConfirmedArtistNativeNamesTest(unittest.TestCase):
         index, homes, _ = self._index()
         self.assertIsNone(index.match("[하이라이트] 결승 무대 모아보기"))
         self.assertEqual(homes[index.match("하이라이트(Highlight) - 노래 MV")], ["UC_highlight"])
+
+    def test_wikidata_names_match_only_as_the_performer_credit(self):
+        index, homes, patterns = self._index()
+        self.assertIn("아이들", patterns.performer_only_aliases)
+        for title in (
+            "[MV] 어떤가수 - 아이들",
+            "슈퍼맨이 돌아왔다 아이들의 하루",
+            "[MV] 어떤가수 - 첫사랑",
+            "[MV] Someone - First Love (첫사랑)",
+            "KBS Entertain 아이들",
+        ):
+            with self.subTest(title=title):
+                self.assertIsNone(index.match(title))
+        self.assertEqual(homes[index.match("아이들 - 노래 MV")], ["UC_idle"])
+
+    def test_hangul_gloss_of_a_latin_credit_names_the_artist(self):
+        index, homes, _ = self._index()
+        for title, home in (
+            ("ENHYPEN (엔하이픈) 'FEVER' Official Teaser 2", "UC_enhypen"),
+            ("[골든 웨이브] ENHYPEN (엔하이픈) - 'Bite Me' ♪ | JTBC 240504 방송", "UC_enhypen"),
+            ("BOYFRIEND(보이프렌드) - 너와 나", "UC_bf"),
+            ("#ENHYPEN (#엔하이픈) 'Knife' Official MV", "UC_enhypen"),
+            ("YENA チェイェナ 최예나 - 착하다는 말이 제일 싫어 [Music Bank] | KBS WORLD TV 251026", "UC_yena"),
+            ("브레이브걸스 디지털 싱글 '치맛바람' MV", "UC_bravegirls"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(homes[index.match(title)], [home])
+
+    def test_performer_credit_the_title_scan_cannot_see_still_counts(self):
+        index, _, _ = self._index()
+        self.assertEqual(index.match("[MV] Whee In - water color"), "Wheein")
+        self.assertEqual(index.match("[🔊8D Bank] fromis_9 - Vitamin ME | KBS WORLD TV 260731"), "Fromis 9")
 
     def test_name_claimed_by_two_artists_is_left_out(self):
         _, homes, _ = self._index()

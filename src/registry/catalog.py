@@ -68,10 +68,6 @@ _PAGE_LOG_INTERVAL = 10
 # artists' own uploads are lost from shared channels as a result, which is
 # the accepted cost of not mislabelling everything else as theirs.
 _MIN_ARTIST_NAME_LENGTH = 2
-# Wikidata native-script names below this many characters are mostly common
-# words or given names (바다, 하나, 승민), so they match only as a whole
-# performer credit and never inside a longer title.
-_NATIVE_NAME_FULL_SCAN_LENGTH = 3
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _INNERTUBE_BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
 _INNERTUBE_CLIENT_CONTEXT = {
@@ -615,13 +611,14 @@ def _confirmed_artists(conn):
             # A name claimed by two artists would resolve by load order, so it is left out.
             if len(native) < _MIN_ARTIST_NAME_LENGTH or len(targets) != 1 or native.lower() in by_lower:
                 continue
+            # Wikidata labels include common words (아이들, 여자친구, 하이라이트), so a native
+            # name matches only as the performer credit, alone or as a gloss ("ENHYPEN (엔하이픈)").
             homes = by_lower[next(iter(targets))]
             artists[native] = homes
             by_lower[native.lower()] = homes
             genre_aliases.add(native)
             genre_terms[native] = (native,)
-            if len(native.replace(" ", "")) < _NATIVE_NAME_FULL_SCAN_LENGTH:
-                genre_performer_only.add(native)
+            genre_performer_only.add(native)
         aliases_by_genre[genre] = genre_aliases
         match_terms_by_genre[genre] = genre_terms
         performer_only_by_genre[genre] = genre_performer_only
