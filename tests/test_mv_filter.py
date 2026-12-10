@@ -6,7 +6,9 @@ unit learning their duration, so any title is_blocked_title rejects must
 also be rejected by is_valid_mv at every possible duration.
 """
 
+import json
 import unittest
+from pathlib import Path
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
@@ -577,7 +579,6 @@ class BlockedTitleTest(unittest.TestCase):
         song_non_mvs = (
             ("LEE JIN HYUK (이진혁) '5K' 안무 영상 (MV ver.)", "dance_practice"),
             ("82MAJOR(82메이저) ‘뭘 봐 (TAKEOVER)’ MV CHOREOGRAPHY", "dance_practice"),
-            ("[Special] ONEUS(원어스) - '태양이 떨어진다 (Twilight)' MV 공약 스페셜 안무 영상", "dance_practice"),
             ("EVERGLOW - 'SLAY' M/V Performance", "performance"),
             ("포레스텔라(FORESTELLA) - 'Save our lives' M/V Bae Doohoon BEAT Cam (Moonlight/Fixed ver.)", "performance"),
             ("[CHEN-LOG] ‘우리 어떻게 할까요’ MV – Close Up Cam", "performance"),
@@ -594,9 +595,7 @@ class BlockedTitleTest(unittest.TestCase):
             ("Jackson Wang - Cruel (MV Demo)", "other"),
             ("BIGBANG - 'LOSER' M/V SOLO CLIP : T.O.P", "other"),
             ('DAY6 "Beautiful Feeling" M/V Spin-off (Studio ver.)', "other"),
-            ("TWICE「STAY BY MY SIDE」Making Music Video", "other"),
             ("이예준 - 약속 (Photo Music Video)", "other"),
-            ("TRI.BE(트라이비) 둠둠타(DOOM DOOM TA) MV 500만뷰 달성🎉", "other"),
         )
         for title, expected in song_non_mvs:
             with self.subTest(title=title):
@@ -623,6 +622,9 @@ class BlockedTitleTest(unittest.TestCase):
             "14년을 함께한 반려견과 MV 출연  (오래있어줘-조정민X아크)",
             "[OMG MV-번외편] SoYou(소유), Kwon Soonil(권순일), Park Yongin(박용인)(Urban Zakapa) _ The Space Between(틈)",
             "VERIVERY - 반할 수밖에 (DIY M/V 상영회 직캠 ver.)",
+            "TWICE「STAY BY MY SIDE」Making Music Video",
+            "TRI.BE(트라이비) 둠둠타(DOOM DOOM TA) MV 500만뷰 달성🎉",
+            "[Special] ONEUS(원어스) - '태양이 떨어진다 (Twilight)' MV 공약 스페셜 안무 영상",
         )
         for title in meta_or_cover:
             with self.subTest(title=title):
@@ -1180,6 +1182,86 @@ class AnchoredBroadcastStageTest(unittest.TestCase):
                     mv_filter.is_blocked_title(title, channel_name=channel_name, attach_only=attach_only)
                 )
                 self.assertEqual(mv_filter.video_kind(title, attach_only=attach_only), kind)
+
+
+class MvNoiseTitleTest(unittest.TestCase):
+    """Videos about an MV stay out; label release videos and real MVs stay in."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parent / "data" / "mv_noise_titles.json"
+        cls.titles = json.loads(path.read_text(encoding="utf-8"))
+
+    def test_videos_about_an_mv_are_blocked(self):
+        for title in self.titles["blocked"]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+
+    def test_release_videos_and_mvs_stay_admitted_as_mv(self):
+        for title in self.titles["admitted"]:
+            with self.subTest(title=title):
+                self.assertFalse(is_blocked_title(title))
+                self.assertEqual(mv_filter.video_kind(title), "mv")
+
+    def test_song_titles_and_alternate_cuts_that_share_noise_words_stay_admitted(self):
+        for title in [
+            'GOT7 "I WON\'T LET YOU GO" M/V (Vertical Ver.)',
+            "BTS (방탄소년단) 'Make It Right' Official MV (Vertical ver.)",
+            "[MV] Hur Joung Joo(허정주) _ Creating Love(사랑 만들기) (Feat.Mighty Mouth(마이티 마우스))",
+            "[MV] Urban Zakapa(어반자카파) _ One Spring Day(봄을 그리다)",
+            "[MV] tripleS(트리플에스) _ Cameo Love",
+            "잔나비(JANNABI) - Wish (unofficial M/V)",
+            "[몬채널][S] Perfect Girl Self-cam MV",
+            "ONEUS(원어스) 'Grenade' Dance Practice (Fix Cam Ver.)",
+            "[BANGTAN BOMB] 'Dynamite' Stage CAM (BTS focus) @ 2020 MTV VMAs - BTS (방탄소년단)",
+            "[EN-TER key] 'Not For Sale' Stage CAM @ 2021 BOF #HYCAM - ENHYPEN (엔하이픈)",
+            "[MV] BTS(방탄소년단) _ DNA",
+            "BTS (방탄소년단) 'DNA' Official MV",
+        ]:
+            with self.subTest(title=title):
+                self.assertFalse(is_blocked_title(title))
+
+    def test_noise_words_glued_to_other_words_are_blocked(self):
+        for title in [
+            "[살리고]MV 비하인드컷",
+            "통편집된 아이폰 셀피컷 비하인드Unseen iPhone Selfie Cut from the MV",
+            "xikers(싸이커스) - '도깨비집 (TRICKY HOUSE)' MV Reaction인 줄 알았지?",
+            "TEEN TOP ON AIR - 2015 NATURAL BORN TEEN TOP LIVE IN SEOUL 비하인드1",
+            "빅스(VIXX) 미공개영상 - 전광판 티저뜬날(Unofficial Video-Electronic Display open day)",
+            "항해(이상운focus) Live at ’HAVE A NICE TRIP 2023‘",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+        self.assertFalse(
+            is_blocked_title(
+                "우진영 데뷔? 소년+101+Mix된 이 시대의 아이돌 보러가기! | 디원스 _ 깨워 | D1CE _ Wake Up | 수트댄스 | Suit Dance",
+                attach_only=True,
+            )
+        )
+
+    def test_comment_view_count_pledge_and_reaction_videos_about_an_mv_are_blocked(self):
+        for title in [
+            "우기 ((여자)아이들), 하이퍼타임 - Not Cinderella MV 댓글 모음📁",
+            "[이벤트당첨발표LIVE]브로콜리너마저 '속물들' M/V 댓글 이벤트, 그 결과는?",
+            "DUDUDU MV 100만 조회수를 앞두고..",
+            "'DU DU DU' MV 100만 조회수 공약, Dance Part Change",
+            "[M/V 조회수 1000만 돌파 SPECIAL VIDEO] LEE JIN HYUK (이진혁) '난장판 (Bedlam)' 안무영상 (N배속 ver.)",
+            "SORN & Hong Seok React to 'crazy stupid lovers' Music Video",
+            "[MV] GAIN(가인) _ Set Me Free (Making) (VIP OST Pt.2)",
+            "[Heize] #이진욱 인터뷰 I 입술(Feat. 10CM) MV Benind I The 8th Mini Album [Last Winter]",
+            "U10SECONDS 115sec - 오늘이 딱이야 M/V 엔딩에 숨겨진 비밀",
+            "U10SECONDS 79sec - 옹기종기 '나한테만 집중해'' M/V 확인하러 가요",
+        ]:
+            with self.subTest(title=title):
+                self.assertTrue(is_blocked_title(title))
+                self.assertFalse(is_valid_mv(title, 200))
+
+    def test_skz_release_rows_need_a_quoted_song(self):
+        self.assertTrue(is_blocked_title("Bang Chan X Changbin X HAN | [Stray Kids : SKZ-PLAYER]"))
+        self.assertTrue(is_blocked_title("Lee Know X Hyunjin X Felix | [Stray Kids : SKZ-RECORD]"))
+        self.assertFalse(is_blocked_title('HAN "Close" | [Stray Kids : SKZ-PLAYER]'))
 
 
 if __name__ == "__main__":
