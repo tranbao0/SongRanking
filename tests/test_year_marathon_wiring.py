@@ -1,0 +1,174 @@
+import contextlib
+import copy
+import csv
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from . import context  # noqa: F401  (puts src/ on sys.path)
+
+from render import bookends, encoding, overlay, pipeline
+from shared import config, render_meta, youtube_upload
+from tests.test_render_meta import _color_clip, _measured_song_starts, _sampled_colors
+
+_HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+_YEARS = (2006, 2007, 2008)
+_COLORS = ((230, 30, 30), (30, 200, 40), (40, 60, 230), (230, 220, 30), (220, 40, 220), (30, 210, 220))
+_CLIP_DUR = 4.0
+_CHORUS_AT = 20.0
+
+
+def _style():
+    style = copy.deepcopy(overlay.load_style(config.TEMPLATES_DIR / "style.json"))
+    style["canvas"] = {"width": 320, "height": 180, "fps": 30}
+    style["bookends"]["outro_duration"] = 3.0
+    style["bookends"]["outro_audio_cache_path"] = str(Path(tempfile.gettempdir()) / "missing_outro_audio.m4a")
+    return style
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required to render and read the compilation")
+class YearCardRenderTest(unittest.TestCase):
+    """Two songs a year for three years, rendered like the 2006-2026 chart."""
+
+    def _render(self, *, fail_rank=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        raw_dir, clips_dir = root / "raw", root / "clips"
+        raw_dir.mkdir()
+        clips_dir.mkdir()
+        colors_by_url = {}
+        csv_path = root / "year_chart.csv"
+        with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([
+                "rank", "title", "artist", "url", "start", "end", "last_views", "release_date",
+                "chart_year", "year_rank",
+            ])
+            rank = 0
+            for year in reversed(_YEARS):
+                for year_rank in (1, 2):
+                    rank += 1
+                    vid = f"yearvid000{rank}"
+                    url = f"https://www.youtube.com/watch?v={vid}"
+                    colors_by_url[url] = _COLORS[rank - 1]
+                    raw = _color_clip(raw_dir / f"{vid}_360p.mp4", _COLORS[rank - 1], _CLIP_DUR, 320, 180)
+                    self.addCleanup(encoding._forget_duration, raw)
+                    end = f"{_CHORUS_AT + _CLIP_DUR:.2f}"
+                    with mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)):
+                        encoding.write_raw_window(raw, f"{_CHORUS_AT:.2f}", end)
+                    writer.writerow([
+                        rank, f"Song {year}-{year_rank}", "Artist", url, f"{_CHORUS_AT:.2f}", end,
+                        1_000_000 - rank, f"{year}.03.01", year, year_rank,
+                    ])
+
+        self.lead_ins = {}
+        self.card_years = []
+        self.encodes = {}
+
+        def fake_extended(rank, url, start, end, out_path, min_height=None):
+            self.lead_ins[int(rank)] = (float(start), float(end))
+            return _color_clip(Path(out_path), colors_by_url[url], float(end) - float(start), 320, 180)
+
+        real_card = bookends.render_year_card_animation
+        real_encode = pipeline.encode_song
+        failed_once = []
+
+        def card(year, *args, **kwargs):
+            self.card_years.append(str(year))
+            return real_card(year, *args, **kwargs)
+
+        def encode(style, raw_clip, **kwargs):
+            rank = int(kwargs["rank"])
+            if rank == fail_rank and not failed_once:
+                failed_once.append(rank)
+                raise RuntimeError("encode failed")
+            self.encodes[rank] = dict(kwargs, raw_clip=raw_clip)
+            return real_encode(style, raw_clip, **kwargs)
+
+        style = _style()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "load_style", return_value=style))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
+            stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=fake_extended))
+            stack.enter_context(mock.patch.object(bookends, "render_year_card_animation", side_effect=card))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=encode))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(csv_path), offline=True, clip_duration=_CLIP_DUR, bookends=True,
+                    download_workers=1, encode_workers=1,
+                )
+        return style, csv_path, clips_dir / csv_path.stem / "final_compilation.mp4"
+
+    def _assert_chapters_on_song_starts(self, style, csv_path, final, chapter_ranks):
+        fps = style["canvas"]["fps"]
+        surviving = [rank for rank in range(6, 0, -1) if rank in self.encodes]
+        measured = _measured_song_starts(
+            final, 250, 30, fps, [_COLORS[rank - 1] for rank in surviving], style["transition"]["duration"],
+        )
+        recorded = render_meta.read_song_starts(final)
+        self.assertEqual(sorted(recorded), sorted(surviving))
+        for rank, seconds in zip(surviving, measured):
+            self.assertAlmostEqual(recorded[rank], seconds, delta=2.0 / fps)
+        lines = youtube_upload.build_tracklist_lines(csv_path, video_path=final)
+        self.assertEqual(
+            [line for line, _ in lines],
+            [
+                f"{youtube_upload.format_chapter_timestamp(recorded[rank])} {year}"
+                for rank, year in zip(chapter_ranks, _YEARS)
+            ],
+        )
+        return recorded
+
+    def test_year_cards_open_each_later_year_and_chapters_match_the_file(self):
+        style, csv_path, final = self._render()
+        fps = style["canvas"]["fps"]
+        transition = style["transition"]["duration"]
+        card_frames = round(bookends.DEFAULT_YEAR_CARD_DURATION * fps)
+        lead = (round(transition * fps) + card_frames) / fps
+
+        self.assertEqual(self.card_years, ["2007", "2008"])
+        self.assertEqual(sorted(self.lead_ins), [2, 4, 6])
+        for rank in (2, 4):
+            start, end = self.lead_ins[rank]
+            self.assertAlmostEqual(_CHORUS_AT - start, lead, places=6)
+            self.assertAlmostEqual(end, _CHORUS_AT + _CLIP_DUR, places=6)
+            opener = self.encodes[rank]
+            self.assertTrue(opener["intro_mov"].endswith(f"intro_year_rank{rank}.mov"))
+            self.assertEqual(opener["intro_frames"], card_frames)
+            self.assertAlmostEqual(opener["max_duration"], _CLIP_DUR + lead, places=6)
+        self.assertTrue(self.encodes[6]["intro_mov"].endswith("intro_rank6.mov"))
+        for rank in (1, 3, 5):
+            self.assertNotIn("intro_mov", self.encodes[rank])
+            self.assertEqual(self.encodes[rank]["max_duration"], _CLIP_DUR)
+        for rank, encoded in self.encodes.items():
+            self.assertEqual(encoded["chart_year"], str(_YEARS[(6 - rank) // 2]))
+            self.assertEqual(encoded["year_rank"], str(2 - rank % 2))
+
+        recorded = self._assert_chapters_on_song_starts(style, csv_path, final, (6, 4, 2))
+        # Each year opener runs its lead-in longer than the plain song after it.
+        plain_gap = recorded[2] - recorded[3]
+        for opener, after in ((4, 3), (2, 1)):
+            self.assertAlmostEqual(recorded[after] - recorded[opener] - plain_gap, lead, delta=1.0 / fps)
+
+    def test_card_moves_to_the_next_song_when_a_year_opener_fails(self):
+        style, csv_path, final = self._render(fail_rank=4)
+        self.assertNotIn(4, self.encodes)
+        self.assertEqual(self.card_years, ["2007", "2008", "2007"])
+        self.assertTrue(self.encodes[3]["intro_mov"].endswith("intro_year_rank3.mov"))
+        self.assertEqual(json.loads((final.parent / render_meta.SIDECAR_NAME).read_text())["first_song_rank"], "6")
+        self._assert_chapters_on_song_starts(style, csv_path, final, (6, 3, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1295,7 +1295,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
-                views_label=None, shorts_intro=None):
+                views_label=None, shorts_intro=None, chart_year=None, year_rank=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1313,6 +1313,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     On a ranked chart, `views_label` replaces the style's Row 2 views label.
     On a vertical stack, `shorts_intro` (a shorts_intro.IntroCopy) opens the
     segment with the Shorts cold-open intro and delays the bar entrance to it.
+    `chart_year` puts the year tag in the bar, which then shows `year_rank`
+    and the view sources.
     """
     vertical    = is_vertical_stack(style)
     if vertical and header_date is None:
@@ -1322,7 +1324,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
     # Unset optional inputs stay out of the cache key, so segments cached without them still match.
-    for optional in ("views_label", "shorts_intro"):
+    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank"):
         if inputs[optional] is None:
             del inputs[optional]
     slug        = safe_filename(title)
@@ -1347,13 +1349,17 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             "total_items": total_items,
             "include_frame": False,
         }
-    if ranked and view_sources:
+    show_sources = bool(view_sources) and (ranked or chart_year is not None)
+    bar_rank = rank if year_rank is None else int(year_rank)
+    if show_sources:
         overlay_extra["view_sources"] = view_sources
     if ranked and views_label:
         overlay_extra["views_label"] = views_label
+    if chart_year is not None:
+        overlay_extra["chart_year"] = chart_year
     img = build_overlay_image(
         style,
-        rank=rank, title=title, artist=artist,
+        rank=bar_rank, title=title, artist=artist,
         peak=peak, release_date=release_date, months_on_chart=months_on_chart,
         views=views, entry_type=entry_type,
         views_gained=views_gained,
@@ -1433,19 +1439,21 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             {"item_index": item_index, "total_items": total_items}
             if vertical else {}
         )
-        if ranked and view_sources:
+        if show_sources:
             bar_anim_extra["view_sources"] = view_sources
         if ranked and views_label:
             bar_anim_extra["views_label"] = views_label
+        if chart_year is not None:
+            bar_anim_extra["chart_year"] = chart_year
         _, bar_y = render_bar_animation(
-            style, rank=rank, title=title, artist=artist, peak=peak,
+            style, rank=bar_rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
             ranked=ranked, act=act, **bar_anim_extra,
         )
         render_bar_animation(
-            style, rank=rank, title=title, artist=artist, peak=peak,
+            style, rank=bar_rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
