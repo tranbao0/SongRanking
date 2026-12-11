@@ -12,7 +12,9 @@ from unittest import mock
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
-from render import bookends, encoding, overlay, pipeline
+from PIL import Image
+
+from render import bookends, encoding, overlay, pipeline, thumbnail
 from shared import config, render_meta, youtube_upload
 from tests.test_render_meta import _color_clip, _measured_song_starts, _sampled_colors
 
@@ -44,7 +46,7 @@ class YearCardRenderTest(unittest.TestCase):
         raw_dir.mkdir()
         clips_dir.mkdir()
         colors_by_url = {}
-        csv_path = root / "year_chart.csv"
+        csv_path = root / "kpop_top10_by_year_2006_2026.csv"
         with open(csv_path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.writer(handle)
             writer.writerow([
@@ -71,6 +73,7 @@ class YearCardRenderTest(unittest.TestCase):
         self.lead_ins = {}
         self.card_years = []
         self.encodes = {}
+        self.thumbnail_copies = []
 
         def fake_extended(rank, url, start, end, out_path, min_height=None):
             self.lead_ins[int(rank)] = (float(start), float(end))
@@ -79,6 +82,12 @@ class YearCardRenderTest(unittest.TestCase):
         real_card = bookends.render_year_card_animation
         real_encode = pipeline.encode_song
         failed_once = []
+
+        real_thumbnail_image = thumbnail.render_thumbnail_image
+
+        def thumbnail_image(copy, *args, **kwargs):
+            self.thumbnail_copies.append(copy)
+            return real_thumbnail_image(copy, *args, **kwargs)
 
         def card(year, *args, **kwargs):
             self.card_years.append(str(year))
@@ -104,6 +113,7 @@ class YearCardRenderTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=fake_extended))
             stack.enter_context(mock.patch.object(bookends, "render_year_card_animation", side_effect=card))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=encode))
+            stack.enter_context(mock.patch.object(thumbnail, "render_thumbnail_image", side_effect=thumbnail_image))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
                     csv_file=str(csv_path), offline=True, clip_duration=_CLIP_DUR, bookends=True,
@@ -162,6 +172,17 @@ class YearCardRenderTest(unittest.TestCase):
         plain_gap = recorded[2] - recorded[3]
         for opener, after in ((4, 3), (2, 1)):
             self.assertAlmostEqual(recorded[after] - recorded[opener] - plain_gap, lead, delta=1.0 / fps)
+
+        # The render saves the multi-year thumbnail beside the video, and the upload attaches it.
+        self.assertEqual(len(self.thumbnail_copies), 1)
+        copy = self.thumbnail_copies[0]
+        self.assertEqual(copy.title_lines, ("TOP 10", "K-POP SONGS", "EVERY YEAR"))
+        self.assertEqual(copy.date_label, "2006 - 2026")
+        saved = final.parent / "thumbnail.jpg"
+        with Image.open(saved) as image:
+            self.assertEqual(image.size, (1280, 720))
+        preview = youtube_upload.upload_video(final, title="Top 10", tracklist_csv=csv_path, dry_run=True)
+        self.assertEqual(preview["thumbnail_path"], str(saved))
 
     def test_card_moves_to_the_next_song_when_a_year_opener_fails(self):
         style, csv_path, final = self._render(fail_rank=4)
