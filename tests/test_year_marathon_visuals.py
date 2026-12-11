@@ -5,14 +5,16 @@ Tests for the 2006-2026 Top 10 by year 16:9 visuals:
 - 16:9 multi-year marathon thumbnail copy, layout, and JPEG ceiling.
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 from . import context
-from render import bookends, overlay
+from render import bookends, overlay, thumbnail
 from shared import config
 
 _TEST_CONTEXT = context
@@ -333,6 +335,77 @@ class YearTagLowerThirdBarTest(unittest.TestCase):
         exit_start = overlay._render_bar_transition_frame(layers, 0.0, mode="exit")
         self.assertEqual(enter_end.tobytes(), hold.tobytes())
         self.assertEqual(exit_start.tobytes(), hold.tobytes())
+
+
+class MarathonThumbnailTest(unittest.TestCase):
+    def test_resolve_chart_copy_for_2006_2026_marathon_and_general_multi_year(self):
+        rows_210 = [
+            {"rank": str(i + 1), "url": f"https://youtu.be/vid{i:08d}", "last_views": str(10_000 - i)}
+            for i in range(210)
+        ]
+        copy_obj = thumbnail.resolve_chart_copy("kpop_top10_by_year_2006_2026", rows_210)
+        self.assertEqual(copy_obj.kicker, "ALL-TIME CHART")
+        self.assertEqual(copy_obj.title_lines, ("TOP 10", "K-POP SONGS", "EVERY YEAR"))
+        self.assertEqual(copy_obj.date_label, "2006 - 2026")
+        self.assertEqual(copy_obj.subtitle, "210 SONGS")
+        self.assertNotIn("\u2014", copy_obj.date_label)
+
+        # Empty rows fall back to the full year-range * limit song count.
+        empty_copy = thumbnail.resolve_chart_copy("kpop_top10_by_year_2006_2026", [])
+        self.assertEqual(empty_copy.subtitle, "210 SONGS")
+        self.assertEqual(empty_copy.date_label, "2006 - 2026")
+
+        # General release_years chart definitions inherit the same layout copy rules.
+        custom_def = {"name": "jpop_yearly_comp", "genre": "jpop", "release_years": (2010, 2020), "limit": 5}
+        with mock.patch.object(thumbnail.charts, "load_definition", return_value=custom_def):
+            jpop_copy = thumbnail.resolve_chart_copy("jpop_yearly_comp", [])
+        self.assertEqual(
+            jpop_copy,
+            thumbnail.ThumbnailCopy("ALL-TIME CHART", ("TOP 5", "J-POP SONGS", "EVERY YEAR"), "2010 - 2020", "55 SONGS"),
+        )
+
+    def test_rendered_marathon_thumbnail_dimensions_margins_uniform_titles_and_size_cap(self):
+        rows_210 = [{"rank": str(i + 1), "url": f"https://youtu.be/vid{i:08d}"} for i in range(210)]
+        copy_obj = thumbnail.resolve_chart_copy("kpop_top10_by_year_2006_2026", rows_210)
+        hero = Image.new("RGB", (1280, 720), (195, 95, 70))
+
+        img, boxes = thumbnail.render_thumbnail_image(copy_obj, hero)
+        self.assertEqual(img.size, (1280, 720))
+
+        # Every slab element stays cleanly between the gold left spine and cyan diagonal edge.
+        for key in ("kicker", "rule", "title_0", "title_1", "title_2", "date_badge", "subtitle"):
+            self.assertIn(key, boxes)
+            x0, y0, x1, y1 = boxes[key]
+            inner_cyan_x = thumbnail.slab_right_x(y1) - (thumbnail.CYAN_EDGE_WIDTH / 2.0)
+            self.assertGreaterEqual(x0, thumbnail.GOLD_SPINE_WIDTH + 20, key)
+            self.assertLessEqual(x1, inner_cyan_x - 20, key)
+
+        # All three title lines share uniform cap height (allowing normal round-glyph overshoot).
+        heights = [boxes[f"title_{i}"][3] - boxes[f"title_{i}"][1] for i in range(3)]
+        self.assertLessEqual(max(heights) - min(heights), 4, f"Uneven title heights: {heights}")
+
+        # Gold date strip text sits dead-centered inside its flat gold box.
+        arr = np.array(img)
+        gx0, gy0, gx1, gy1 = boxes["date_badge"]
+        patch = arr[gy0:gy1, gx0:gx1]
+        dark_ink = (patch[:, :, 0] < 60) & (patch[:, :, 1] < 60) & (patch[:, :, 2] < 80)
+        dys, dxs = np.where(dark_ink)
+        self.assertGreater(len(dxs), 50)
+        self.assertLessEqual(abs((int(dxs.min()) + int(dxs.max())) / 2.0 - (gx1 - gx0) / 2.0), 2.5)
+        self.assertLessEqual(abs((int(dys.min()) + int(dys.max())) / 2.0 - (gy1 - gy0) / 2.0), 2.5)
+
+        # Single hero panel right of the diagonal cyan edge displays the hero footage cleanly.
+        for sx in (680, 920, 1140):
+            r, g, b = img.getpixel((sx, 360))
+            self.assertGreater(r, 175)
+
+        # Encoded JPEG stays well under the 2 MB YouTube ceiling.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "thumb.jpg"
+            thumbnail.save_thumbnail_jpeg(img, out)
+            size_bytes = out.stat().st_size
+            self.assertGreater(size_bytes, 10_000)
+            self.assertLessEqual(size_bytes, thumbnail.MAX_THUMBNAIL_BYTES)
 
 
 if __name__ == "__main__":

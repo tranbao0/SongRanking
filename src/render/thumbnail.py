@@ -69,6 +69,7 @@ _GEN_ACT_NAME_RE = re.compile(
     r"(?:^|_)(?P<gen>[1-9](?:st|nd|rd|th)_gen)_(?P<cat>girl_group|boy_group)_acts(?:_top(?P<top>\d+))?(?:_|$)"
 )
 _GEN_TOKEN_RE = re.compile(r"^([1-9](?:st|nd|rd|th))_gen$")
+_MULTI_YEAR_NAME_RE = re.compile(r"(?:^|_)top(?P<top>\d+)_by_year_(?P<first>\d{4})_(?P<last>\d{4})(?:_|$)")
 _GROUP_CATEGORY_WORDS = {"girl_group": "GIRL", "boy_group": "BOY"}
 _YOUTUBE_THUMB_VARIANTS = ("maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg")
 
@@ -256,6 +257,33 @@ def _parse_generation_act_chart(name: str, definition: Mapping) -> tuple[str, st
     return f"{gen_match.group(1).upper()} GEN", cat_word, limit
 
 
+def _parse_multi_year_chart(name: str, definition: Mapping) -> tuple[str, int, int, int] | None:
+    raw_years = definition.get("release_years")
+    first_year = last_year = None
+    if isinstance(raw_years, (list, tuple)) and len(raw_years) == 2:
+        try:
+            first_year, last_year = int(raw_years[0]), int(raw_years[1])
+        except (TypeError, ValueError):
+            first_year = last_year = None
+    match = _MULTI_YEAR_NAME_RE.search(name)
+    if first_year is None or last_year is None:
+        if match is None:
+            return None
+        first_year, last_year = int(match.group("first")), int(match.group("last"))
+    if first_year > last_year:
+        return None
+    raw_limit = definition.get("limit")
+    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0:
+        limit = raw_limit
+    elif match is not None:
+        limit = max(1, int(match.group("top")))
+    else:
+        limit = 10
+    genre = str(definition.get("genre") or "").strip().lower()
+    genre_label = "J-POP" if (genre == "jpop" or name.startswith("jpop")) else "K-POP"
+    return genre_label, limit, first_year, last_year
+
+
 def resolve_chart_copy(
     chart_name: str | None,
     rows: Sequence[Mapping],
@@ -316,6 +344,14 @@ def resolve_chart_copy(
             default_date = _format_month_year(ref_day)
         noun = "OFFICIAL RELEASE" if count == 1 else "OFFICIAL RELEASES"
         default_subtitle = f"{count} {noun}" if count > 0 else "OFFICIAL RELEASES"
+    elif (multi_year := _parse_multi_year_chart(name, definition)) is not None:
+        genre_label, limit, first_year, last_year = multi_year
+        default_kicker = "ALL-TIME CHART"
+        default_lines = (f"TOP {limit}", f"{genre_label} SONGS", "EVERY YEAR")
+        default_date = f"{first_year} - {last_year}"
+        total_songs = count if count > 0 else (last_year - first_year + 1) * limit
+        noun = "SONG" if total_songs == 1 else "SONGS"
+        default_subtitle = f"{total_songs} {noun}"
     elif (gen_act := _parse_generation_act_chart(name, definition)) is not None:
         gen_label, cat_word, limit = gen_act
         top_n = (count if 0 < count < limit else limit) if limit else count
@@ -1431,7 +1467,7 @@ def _draw_slab_typography(
     uniform_size = 104
     for i, text in non_empty:
         _, _, fitted_sz = _fit_text(
-            draw, text, line_max_ws[i], start_size=104, min_size=68, font_path=font_path,
+            draw, text, line_max_ws[i], start_size=104, min_size=56, font_path=font_path,
         )
         uniform_size = min(uniform_size, fitted_sz)
 
