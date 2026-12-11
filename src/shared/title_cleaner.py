@@ -125,6 +125,11 @@ _TITLE_TAG = re.compile(
 )
 
 _PAREN_SPACE_RE = re.compile(r"(?<=[^\s(\['\"‘“])\(")
+# A "(" inside a Latin name token is part of the name: a Latin-letter group with a Latin letter
+# glued after ")" and no other-script letter before "(" (ALL(H)OURS, +(KR)ystal), or one-letter
+# function notation (f(x)).
+_GLUED_GROUP_RE = re.compile(r"(?<![^\W\d_A-Za-z])\([A-Za-z]+\)[A-Za-z]")
+_FUNCTION_NOTATION_RE = re.compile(r"(?<!\w)[A-Za-z]\([A-Za-z]\)")
 _SPACE_CONNECTORS = frozenset({"&", "+", "/", "-", "–", "|"})
 _COLLAB_CONNECTOR_WORDS = frozenset({"feat", "feat.", "ft", "ft.", "with", "prod", "prod.", "vs", "vs."})
 _TRAILING_CONNECTOR_WORDS = _COLLAB_CONNECTOR_WORDS | frozenset({"x"})
@@ -705,8 +710,15 @@ def _normalize_paren_spacing(text: str) -> str:
     cleaned = normalize_text(text or "").strip()
     if not cleaned:
         return ""
-    cleaned = _PAREN_SPACE_RE.sub(" (", cleaned)
+    cleaned = _PAREN_SPACE_RE.sub(_space_paren, cleaned)
     return re.sub(r" {2,}", " ", cleaned)
+
+
+def _space_paren(match: re.Match) -> str:
+    text, index = match.string, match.start()
+    if _GLUED_GROUP_RE.match(text, index) or _FUNCTION_NOTATION_RE.match(text, index - 1):
+        return "("
+    return " ("
 
 
 @functools.cache

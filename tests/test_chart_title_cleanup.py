@@ -540,6 +540,21 @@ class ChartTitleCleanupTest(unittest.TestCase):
             ],
         )
 
+    def test_cached_names_with_inner_parentheses_display_unchanged(self):
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "Electric Shock", "f(x)", self.results[0]["url"], "1", "true"))
+            writer.writerow(("2", "FRI(END)S", "ALL(H)OURS", self.results[1]["url"], "2", "true"))
+
+        rows, _ = self.run_chart()
+        offline = pipeline._load_offline(self.csv_path, limit=None, label="songs")
+
+        self.gemini.assert_not_called()
+        expected = [("Electric Shock", "f(x)"), ("FRI(END)S", "ALL(H)OURS")]
+        self.assertEqual([row[:2] for row in rows], expected)
+        self.assertEqual([(s["title"], s["artist"]) for s in offline], expected)
+
     def test_cached_mid_string_title_tags_normalize_without_gemini_calls(self):
         with self.csv_path.open("w", newline="", encoding="utf-8") as state:
             writer = csv.writer(state)

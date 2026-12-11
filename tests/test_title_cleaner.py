@@ -534,6 +534,38 @@ class CleanTitlesTest(unittest.TestCase):
                         self.assertEqual(formatted, expected)
                         self.assertEqual(title_cleaner.format_bilingual_name(formatted, is_title=False), expected)
 
+    def test_parentheses_inside_a_name_keep_their_spacing(self):
+        names = (
+            "f(x)",
+            "F(X)",
+            "ALL(H)OURS",
+            "(G)I-DLE",
+            "tripleS +(KR)ystal Eyes",
+            "FRI(END)S",
+        )
+        for name in names:
+            for is_title in (True, False):
+                with self.subTest(name=name, is_title=is_title):
+                    formatted = title_cleaner.format_bilingual_name(name, is_title=is_title)
+                    self.assertEqual(formatted, name)
+                    self.assertFalse(title_cleaner.needs_latin_name(formatted, is_title=is_title))
+        spaced = (
+            ("f(x) & EXO", False, "f(x) & EXO"),
+            ("SOYEON((G)I-DLE)", True, "SOYEON ((G)I-DLE)"),
+            ("(G)I-DLE((여자)아이들)", True, "(G)I-DLE ((여자)아이들)"),
+            ("KIM MYUNG SOO(L)", True, "KIM MYUNG SOO (L)"),
+            ("V(뷔)", True, "V (뷔)"),
+            ("Love(사랑)", True, "Love (사랑)"),
+            ("Electric Shock(일렉트릭 쇼크)", True, "Electric Shock (일렉트릭 쇼크)"),
+            ("효린(HYOLYN)X창모(CHANGMO)", False, "효린 (HYOLYN)X창모 (CHANGMO)"),
+            ("ONEUS(원어스)가 전하는 인사", True, "ONEUS (원어스)가 전하는 인사"),
+            ("레인보우(Rainbow)Full HD", True, "레인보우 (Rainbow)Full HD"),
+            ("My Hero(마이 히어로)M/V", True, "My Hero (마이 히어로)M/V"),
+        )
+        for raw, is_title, expected in spaced:
+            with self.subTest(raw=raw):
+                self.assertEqual(title_cleaner.format_bilingual_name(raw, is_title=is_title), expected)
+
     def test_needs_latin_name_handles_group_affiliation_and_year_tags(self):
         artist_cases = (
             ("서다현 (tripleS)", True),
