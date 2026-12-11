@@ -91,12 +91,17 @@ _EXTRACT_MAX_WIDTH = 1280
 _HERO_FOCUS_WINDOW_FRAC = 0.50
 
 
+DEFAULT_TITLE_MIN_SIZE = 68
+MULTI_YEAR_TITLE_MIN_SIZE = 56
+
+
 @dataclass(frozen=True)
 class ThumbnailCopy:
     kicker: str
     title_lines: tuple[str, str, str]
     date_label: str
     subtitle: str
+    title_min_size: int = DEFAULT_TITLE_MIN_SIZE
 
 
 def slab_right_x(y: float) -> float:
@@ -305,6 +310,7 @@ def resolve_chart_copy(
         definition, reference_date, allow_incomplete_date=allow_incomplete_date,
     ) or charts.parse_target_date()
 
+    default_title_min_size = DEFAULT_TITLE_MIN_SIZE
     if name == "kpop_new_week":
         default_kicker = "WEEKLY CHART"
         default_lines = ("NEW", "K-POP", "SONGS")
@@ -346,12 +352,13 @@ def resolve_chart_copy(
         default_subtitle = f"{count} {noun}" if count > 0 else "OFFICIAL RELEASES"
     elif (multi_year := _parse_multi_year_chart(name, definition)) is not None:
         genre_label, limit, first_year, last_year = multi_year
-        default_kicker = "ALL-TIME CHART"
+        default_kicker = ""
         default_lines = (f"TOP {limit}", f"{genre_label} SONGS", "EVERY YEAR")
         default_date = f"{first_year} - {last_year}"
         total_songs = count if count > 0 else (last_year - first_year + 1) * limit
         noun = "SONG" if total_songs == 1 else "SONGS"
         default_subtitle = f"{total_songs} {noun}"
+        default_title_min_size = MULTI_YEAR_TITLE_MIN_SIZE
     elif (gen_act := _parse_generation_act_chart(name, definition)) is not None:
         gen_label, cat_word, limit = gen_act
         top_n = (count if 0 < count < limit else limit) if limit else count
@@ -392,6 +399,7 @@ def resolve_chart_copy(
         title_lines=resolved_lines,
         date_label=(date_label if date_label is not None else default_date).strip(),
         subtitle=(subtitle if subtitle is not None else default_subtitle).strip(),
+        title_min_size=default_title_min_size,
     )
 
 
@@ -1426,6 +1434,7 @@ def _draw_slab_typography(
     copy: ThumbnailCopy,
     *,
     font_path: str = DEFAULT_FONT_PATH,
+    title_min_size: int | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
     """
     Draw kicker, cyan rule, 3-line stacked title, flat gold date badge, and count
@@ -1464,10 +1473,11 @@ def _draw_slab_typography(
         for i, t in enumerate(copy.title_lines)
         if normalize_text(t).strip()
     ]
+    effective_title_min = copy.title_min_size if title_min_size is None else int(title_min_size)
     uniform_size = 104
     for i, text in non_empty:
         _, _, fitted_sz = _fit_text(
-            draw, text, line_max_ws[i], start_size=104, min_size=56, font_path=font_path,
+            draw, text, line_max_ws[i], start_size=104, min_size=effective_title_min, font_path=font_path,
         )
         uniform_size = min(uniform_size, fitted_sz)
 
@@ -1542,13 +1552,14 @@ def render_thumbnail_image(
     hero_image: Image.Image | None = None,
     *,
     font_path: str = DEFAULT_FONT_PATH,
+    title_min_size: int | None = None,
 ) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
     """Compose a 1280 x 720 RGB thumbnail image and return `(image, layout_boxes)`."""
     canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), COBALT_GROUND)
     _compose_hero_panel(canvas, hero_image)
     slab = _render_slab_overlay()
     canvas = Image.alpha_composite(canvas.convert("RGBA"), slab).convert("RGB")
-    boxes = _draw_slab_typography(canvas, copy, font_path=font_path)
+    boxes = _draw_slab_typography(canvas, copy, font_path=font_path, title_min_size=title_min_size)
     return canvas, boxes
 
 
