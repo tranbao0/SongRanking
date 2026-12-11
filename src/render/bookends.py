@@ -41,7 +41,7 @@ from render.thumbnail import (
     SUBTITLE_SHADOW_RGBA,
     ThumbnailCopy,
     WHITE,
-    _ink_box,
+    _ink_box as _layout_ink_box,
     _load_font,
 )
 from shared import config
@@ -146,6 +146,48 @@ def get_bookends_config(style: dict | None) -> dict:
     }
 
 
+def _measured_ink_box(
+    draw: ImageDraw.ImageDraw,
+    font: ImageFont.FreeTypeFont,
+    text: str,
+) -> tuple[int, int, int, int]:
+    """
+    Measure the rasterized ink bounding box `(l, t, r, b)` for `text` drawn at `(0, 0)`.
+
+    Reads the rendered glyph mask so alignment compensates leading and trailing
+    side bearings across every font and size.
+    """
+    cleaned = normalize_text(text)
+    if not cleaned:
+        return (0, 0, 0, 0)
+    runs = overlay._split_font_runs(cleaned, font)
+    if len(runs) == 1 and runs[0][1] is font and hasattr(font, "getmask2"):
+        mask, (ox, oy) = font.getmask2(cleaned)
+        mbb = mask.getbbox()
+        if mbb is None:
+            return (0, 0, 0, 0)
+        return (int(ox + mbb[0]), int(oy + mbb[1]), int(ox + mbb[2]), int(oy + mbb[3]))
+
+    # Multi-run fallback text renders into a tight scratch mask matching `_draw_at_origin`.
+    l, t, r, b = overlay._text_bbox(draw, font, cleaned)
+    pad = max(16, int(getattr(font, "size", 32)) // 2)
+    w = max(1, (r - l) + pad * 2)
+    h = max(1, (b - t) + pad * 2)
+    origin_x = pad - l
+    origin_y = pad - t
+    scratch = Image.new("L", (w, h), 0)
+    overlay._draw_at_origin(ImageDraw.Draw(scratch), origin_x, origin_y, cleaned, font, 255)
+    mbb = scratch.getbbox()
+    if mbb is None:
+        return (0, 0, 0, 0)
+    return (
+        int(mbb[0] - origin_x),
+        int(mbb[1] - origin_y),
+        int(mbb[2] - origin_x),
+        int(mbb[3] - origin_y),
+    )
+
+
 def _fit_text(
     draw: ImageDraw.ImageDraw,
     text: str,
@@ -163,18 +205,18 @@ def _fit_text(
     size = max(floor, int(round(start_size)))
     while size > floor:
         font = _load_font(size, font_path)
-        x0, _, x1, _ = _ink_box(draw, font, cleaned)
+        x0, _, x1, _ = _layout_ink_box(draw, font, cleaned)
         if (x1 - x0) <= max_width:
             return font, cleaned, size
         size -= 1
 
     font = _load_font(floor, font_path)
-    x0, _, x1, _ = _ink_box(draw, font, cleaned)
+    x0, _, x1, _ = _layout_ink_box(draw, font, cleaned)
     if (x1 - x0) <= max_width:
         return font, cleaned, floor
 
     def fits(candidate):
-        x0, _, x1, _ = _ink_box(draw, font, candidate)
+        x0, _, x1, _ = _layout_ink_box(draw, font, candidate)
         return (x1 - x0) <= max_width
 
     return font, overlay.ellipsize_to_fit(cleaned, fits, "..."), floor
@@ -190,17 +232,18 @@ def _draw_shadowed_text(
     *,
     shadow_offset: tuple[int, int] = (0, 4),
     shadow_fill: tuple[int, int, int, int] = SHADOW_RGBA,
+    ref_top: int | None = None,
 ) -> tuple[int, int, int, int]:
     cleaned = normalize_text(text)
     if not cleaned:
         return (x, y, x, y)
-    bx0, by0, bx1, by1 = _ink_box(draw, font, cleaned)
+    bx0, by0, bx1, by1 = _measured_ink_box(draw, font, cleaned)
     dx = x - bx0
-    dy = y - by0
+    dy = y - (by0 if ref_top is None else ref_top)
     ox, oy = shadow_offset
     overlay._draw_at_origin(draw, dx + ox, dy + oy, cleaned, font, shadow_fill)
     overlay._draw_at_origin(draw, dx, dy, cleaned, font, fill)
-    return (x, y, x + (bx1 - bx0), y + (by1 - by0))
+    return (x, dy + by0, x + (bx1 - bx0), dy + by1)
 
 
 def _scale_layer_alpha(img: Image.Image, alpha_mult: float) -> Image.Image:
@@ -704,7 +747,7 @@ def build_intro_layers(
                 start_size=uniform_size, min_size=int(round(36 * s)),
                 font_path=font_path,
             )
-            _, by0, _, by1 = _ink_box(td, font, text)
+            _, by0, _, by1 = _measured_ink_box(td, font, text)
             ink_h = by1 - by0
             slot_h = int(round(98 * s))
             target_y = slot_y + max(0, (slot_h - ink_h) // 2)
@@ -728,7 +771,7 @@ def build_intro_layers(
         font_path=font_path,
     )
     if date_text:
-        dbx0, dby0, dbx1, dby1 = _ink_box(dd, date_font, date_text)
+        dbx0, dby0, dbx1, dby1 = _measured_ink_box(dd, date_font, date_text)
         ink_w = dbx1 - dbx0
         ink_h = dby1 - dby0
         min_badge_w = min(badge_max_w, int(round(0.225 * cw)))
@@ -1057,7 +1100,7 @@ def build_year_card_layers(
         )
         year_size = min(year_size, fitted)
     year_font = _load_font(year_size, font_path)
-    if _ink_box(tmp_draw, year_font, year_text)[2] - _ink_box(tmp_draw, year_font, year_text)[0] > year_max_w:
+    if _layout_ink_box(tmp_draw, year_font, year_text)[2] - _layout_ink_box(tmp_draw, year_font, year_text)[0] > year_max_w:
         year_font, year_text, year_size = _fit_text(
             tmp_draw, year_text, year_max_w,
             start_size=year_size, min_size=max(24, int(round(48 * s))), font_path=font_path,
@@ -1069,9 +1112,9 @@ def build_year_card_layers(
         start_size=int(round(52 * s)), min_size=int(round(22 * s)), font_path=font_path,
     )
 
-    ref_year_box = _ink_box(tmp_draw, year_font, "0000" if year_text.isdigit() else year_text)
+    ref_year_box = _measured_ink_box(tmp_draw, year_font, "0000" if year_text.isdigit() else year_text)
     year_ref_h = max(1, ref_year_box[3] - ref_year_box[1])
-    kicker_ref_box = _ink_box(tmp_draw, kicker_font, kicker_text or "TOP 10")
+    kicker_ref_box = _measured_ink_box(tmp_draw, kicker_font, kicker_text or "TOP 10")
     kicker_ref_h = max(1, kicker_ref_box[3] - kicker_ref_box[1])
 
     rule_h = max(3, int(round(5 * s)))
@@ -1105,13 +1148,12 @@ def build_year_card_layers(
     year_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
     yd = ImageDraw.Draw(year_layer)
     sh_off_lg = (0, max(3, int(round(6 * s))))
-    ybx0, yby0, ybx1, yby1 = _ink_box(yd, year_font, year_text)
     # Anchor vertically to the fixed digit reference box so baselines never drift between years.
-    dy = year_y - ref_year_box[1]
-    dx = left_x - ybx0
-    overlay._draw_at_origin(yd, dx + sh_off_lg[0], dy + sh_off_lg[1], year_text, year_font, SHADOW_RGBA)
-    overlay._draw_at_origin(yd, dx, dy, year_text, year_font, (*WHITE, 255))
-    boxes["year"] = (left_x, dy + yby0, left_x + (ybx1 - ybx0), dy + yby1)
+    boxes["year"] = _draw_shadowed_text(
+        yd, left_x, year_y, year_text, year_font, (*WHITE, 255),
+        shadow_offset=sh_off_lg, shadow_fill=SHADOW_RGBA,
+        ref_top=ref_year_box[1],
+    )
 
     hold_patch = slab_patch.copy()
     hold_patch.alpha_composite(kicker_layer, (0, 0))
@@ -1517,7 +1559,7 @@ def build_outro_layers(
         draw, int(round(0.052 * cw)), hdr_y, channel_name, hdr_font, (*MINT, 255),
         shadow_offset=sh_off, shadow_fill=SUBTITLE_SHADOW_RGBA,
     )
-    rx0, _, rx1, _ = _ink_box(draw, hdr_font, right_label)
+    rx0, _, rx1, _ = _measured_ink_box(draw, hdr_font, right_label)
     right_w = rx1 - rx0
     _draw_shadowed_text(
         draw, int(round(0.948 * cw)) - right_w, hdr_y, right_label, hdr_font, (*GOLD, 255),
@@ -1534,7 +1576,7 @@ def build_outro_layers(
     seal_core_cache = build_k_seal_core_cache(seal_diameter, seal_box, scale=4)
 
     sub_font = _load_font(int(round(24 * s)), font_path)
-    sbx0, sby0, sbx1, sby1 = _ink_box(draw, sub_font, subscribe_label)
+    sbx0, sby0, sbx1, sby1 = _measured_ink_box(draw, sub_font, subscribe_label)
     sub_w = sbx1 - sbx0
     sub_h = sby1 - sby0
     sub_y = min(bottom_rail_y - sub_h - max(10, int(round(18 * s))), int(round(0.828 * ch)))
@@ -1554,7 +1596,7 @@ def build_outro_layers(
         cx0, cy0, _, _ = card_box
         lbl_y = cy0 - tick_h - max(6, int(round(12 * s)))
         cld.rectangle([cx0, lbl_y, cx0 + tick_w - 1, lbl_y + tick_h - 1], fill=(*GOLD, 255))
-        _, lby0, _, lby1 = _ink_box(cld, lbl_font, label_text)
+        _, lby0, _, lby1 = _measured_ink_box(cld, lbl_font, label_text)
         lh = lby1 - lby0
         _draw_shadowed_text(
             cld, cx0 + tick_w + tick_gap, lbl_y + max(0, (tick_h - lh) // 2),

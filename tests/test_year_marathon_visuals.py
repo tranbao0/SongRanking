@@ -185,6 +185,130 @@ class YearChapterCardTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bookends.build_year_card_layers("   ")
 
+    @staticmethod
+    def _ink_left_x(layer: Image.Image, mask: np.ndarray | None = None) -> int:
+        arr = np.array(layer)
+        sel = (arr[:, :, 3] > 0) if mask is None else mask
+        xs = np.where(sel)[1]
+        if len(xs) == 0:
+            raise AssertionError("Expected non-empty ink pixels")
+        return int(xs.min())
+
+    def test_year_card_ink_left_edges_align_across_years_and_digit_shapes(self):
+        fonts: list[str] = []
+        for candidate in (bookends.DEFAULT_FONT_PATH, str(config.BUNDLED_FONT_BOLD)):
+            resolved = overlay._resolve_font_path(candidate)
+            if resolved not in fonts:
+                fonts.append(resolved)
+
+        years = list(range(2006, 2027)) + [1999, 1000, 4444, 7777]
+        for font_path in fonts:
+            for yr in years:
+                with self.subTest(font=Path(font_path).name, size="1280x720", year=yr):
+                    layers = bookends.build_year_card_layers(yr, cw=1280, ch=720, font_path=font_path)
+                    kl = np.array(layers["kicker_layer"])
+                    yl = np.array(layers["year_layer"])
+                    kicker_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] > 150) & (kl[:, :, 2] < 100)
+                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] < 50) & (kl[:, :, 1] > 200) & (kl[:, :, 2] > 200)
+                    year_mask = (yl[:, :, 3] > 64) & (yl[:, :, 0] > 200) & (yl[:, :, 1] > 200) & (yl[:, :, 2] > 200)
+
+                    kx0 = self._ink_left_x(layers["kicker_layer"], kicker_mask)
+                    rx0 = self._ink_left_x(layers["kicker_layer"], rule_mask)
+                    yx0 = self._ink_left_x(layers["year_layer"], year_mask)
+                    k_any = self._ink_left_x(layers["kicker_layer"])
+                    y_any = self._ink_left_x(layers["year_layer"])
+
+                    self.assertLessEqual(abs(yx0 - kx0), 1)
+                    self.assertLessEqual(abs(yx0 - rx0), 1)
+                    self.assertLessEqual(abs(kx0 - rx0), 1)
+                    self.assertLessEqual(abs(y_any - k_any), 1)
+
+            for yr in (2012, 2020, 1999):
+                with self.subTest(font=Path(font_path).name, size="2560x1440", year=yr):
+                    layers = bookends.build_year_card_layers(yr, cw=2560, ch=1440, font_path=font_path)
+                    kl = np.array(layers["kicker_layer"])
+                    yl = np.array(layers["year_layer"])
+                    kicker_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] > 150) & (kl[:, :, 2] < 100)
+                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] < 50) & (kl[:, :, 1] > 200) & (kl[:, :, 2] > 200)
+                    year_mask = (yl[:, :, 3] > 64) & (yl[:, :, 0] > 200) & (yl[:, :, 1] > 200) & (yl[:, :, 2] > 200)
+
+                    kx0 = self._ink_left_x(layers["kicker_layer"], kicker_mask)
+                    rx0 = self._ink_left_x(layers["kicker_layer"], rule_mask)
+                    yx0 = self._ink_left_x(layers["year_layer"], year_mask)
+                    self.assertLessEqual(abs(yx0 - kx0), 1)
+                    self.assertLessEqual(abs(yx0 - rx0), 1)
+
+    def test_cold_open_intro_slab_text_and_strip_share_measured_left_ink_edge(self):
+        fonts: list[str] = []
+        for candidate in (bookends.DEFAULT_FONT_PATH, str(config.BUNDLED_FONT_BOLD)):
+            resolved = overlay._resolve_font_path(candidate)
+            if resolved not in fonts:
+                fonts.append(resolved)
+
+        marathon_copy = thumbnail.resolve_chart_copy("kpop_top10_by_year_2006_2026", [])
+        alltime_copy = thumbnail.resolve_chart_copy(
+            "kpop_top_200_all_time",
+            [{"rank": str(i + 1), "url": f"https://youtu.be/vid{i:08d}"} for i in range(200)],
+            reference_date=date(2026, 12, 11),
+            allow_incomplete_date=True,
+        )
+        accented_copy = thumbnail.ThumbnailCopy(
+            kicker="ÉLITE CHART",
+            title_lines=("ÉVÉNEMENT", "ROSÉ", "100 SONGS"),
+            date_label="2006 - 2026",
+            subtitle="210 SONGS",
+        )
+
+        for font_path in fonts:
+            for label, copy_obj, has_kicker in (
+                ("marathon", marathon_copy, False),
+                ("alltime", alltime_copy, True),
+                ("accented", accented_copy, True),
+            ):
+                with self.subTest(font=Path(font_path).name, case=label):
+                    layers = bookends.build_intro_layers(copy_obj, cw=2560, ch=1440, font_path=font_path)
+                    date_arr = np.array(layers["date_layer"])
+                    strip_x0 = self._ink_left_x(layers["date_layer"], date_arr[:, :, 3] > 64)
+
+                    left_edges = [strip_x0]
+                    for tl in layers["title_layers"]:
+                        arr = np.array(tl)
+                        ink = (arr[:, :, 3] > 64) & (
+                            (arr[:, :, 0] > 150) | (arr[:, :, 1] > 150) | (arr[:, :, 2] > 150)
+                        )
+                        left_edges.append(self._ink_left_x(tl, ink))
+
+                    sub_arr = np.array(layers["subtitle_layer"])
+                    sub_ink = (sub_arr[:, :, 3] > 64) & (sub_arr[:, :, 0] > 150)
+                    left_edges.append(self._ink_left_x(layers["subtitle_layer"], sub_ink))
+
+                    self.assertLessEqual(
+                        max(left_edges) - min(left_edges),
+                        1,
+                        f"Intro slab left edges drifted: {left_edges}",
+                    )
+
+                    hl = np.array(layers["header_layer"])
+                    h_cyan = (hl[:, :, 3] > 64) & (hl[:, :, 0] < 50) & (hl[:, :, 1] > 200) & (hl[:, :, 2] > 200)
+                    h_ch = (hl[:, :, 3] > 64) & (hl[:, :, 0] > 180)
+                    header_edges = [
+                        self._ink_left_x(layers["header_layer"], h_cyan),
+                        self._ink_left_x(layers["header_layer"], h_ch),
+                    ]
+                    if has_kicker:
+                        h_mint = (
+                            (hl[:, :, 3] > 64)
+                            & (hl[:, :, 1] > 200)
+                            & (hl[:, :, 0] > 80)
+                            & (hl[:, :, 0] < 160)
+                        )
+                        header_edges.append(self._ink_left_x(layers["header_layer"], h_mint))
+                    self.assertLessEqual(
+                        max(header_edges) - min(header_edges),
+                        1,
+                        f"Intro header left edges drifted: {header_edges}",
+                    )
+
 
 class YearTagLowerThirdBarTest(unittest.TestCase):
     def setUp(self):
