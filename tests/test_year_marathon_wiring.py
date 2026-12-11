@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -168,6 +169,48 @@ class YearCardRenderTest(unittest.TestCase):
         self.assertTrue(self.encodes[3]["intro_mov"].endswith("intro_year_rank3.mov"))
         self.assertEqual(json.loads((final.parent / render_meta.SIDECAR_NAME).read_text())["first_song_rank"], "6")
         self._assert_chapters_on_song_starts(style, csv_path, final, (6, 3, 2))
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required to encode and read clips")
+class NarrowClipBackdropTest(unittest.TestCase):
+    """A 4:3 clip, alone or inside a 16:9 file with black side bars, fills the 16:9 canvas sides with its blur."""
+
+    def _clips(self, root):
+        yellow = (230, 220, 30)
+        narrow = _color_clip(root / "narrow_4x3.mp4", yellow, 4.5, 240, 180)
+        wide = _color_clip(root / "wide_16x9.mp4", yellow, 4.5, 320, 180)
+        pillared = root / "pillared_16x9.mp4"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-i", narrow, "-vf", "pad=320:180:40:0:black",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", str(pillared),
+        ], check=True)
+        for clip in (narrow, str(pillared), wide):
+            self.addCleanup(encoding._forget_duration, clip)
+        return yellow, (narrow, str(pillared)), wide
+
+    def _assert_sides_blurred(self, video, yellow, expected_frames):
+        side, middle = _sampled_colors(video, 4, 20), _sampled_colors(video, 158, 20)
+        self.assertEqual(len(side), expected_frames)
+        for left, centre in zip(side, middle):
+            self.assertGreater(sum(left), 120)
+            self.assertLess(sum(left), sum(yellow) // 2)
+            self.assertLess(max(abs(c - y) for c, y in zip(centre, yellow)), 24)
+
+    def test_segment_and_transition_fill_the_sides(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        yellow, clips, wide = self._clips(root)
+        style = _style()
+        for clip in clips:
+            with self.subTest(clip=Path(clip).name):
+                seg = encoding.encode_song(
+                    style, clip, rank=1, title=Path(clip).stem, artist="Artist", peak=1, entry_type="",
+                    views=1000, release_date="2006.03.01", months_on_chart="", ranked=False,
+                    head_trim=0.6, tail_trim=0.6, clips_dir=str(root),
+                )
+                self._assert_sides_blurred(seg, yellow, 99)
+        trans = encoding.encode_transition(*clips, 320, 180, 30, str(root / "trans.mp4"), duration=0.6)
+        plain = encoding.encode_transition(wide, wide, 320, 180, 30, str(root / "plain.mp4"), duration=0.6)
+        self._assert_sides_blurred(trans, yellow, encoding._probe_frame_count(plain))
 
 
 if __name__ == "__main__":

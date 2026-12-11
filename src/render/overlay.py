@@ -2917,6 +2917,11 @@ def _crop_prefix(source_crop):
     return f"crop={w}:{h}:{x}:{y},"
 
 
+_BACKDROP_BLUR_SIGMA = 36.0
+_BACKDROP_TINT_RGB = (8, 9, 18)
+_BACKDROP_TINT_ALPHA = 0.67
+
+
 def _fit_chain(w, h, pad_color):
     return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={pad_color}"
 
@@ -2983,6 +2988,25 @@ def _backdrop_chain(cw, ch, blur_sigma, tint_rgb, tint_alpha):
     return chain + ",setsar=1"
 
 
+def _landscape_fit(in_pad, source_crop, cw, ch, prefix):
+    """
+    Filters from `in_pad` that fit a clip to the cw x ch landscape canvas. A
+    picture narrower than the canvas sits whole and centred over a blurred,
+    darkened copy of itself; any other picture fits with black bars. The
+    text ends open, ready for more filters.
+    """
+    if source_crop is not None and source_crop[2] * ch < source_crop[3] * cw:
+        px, py, pw, ph = picture_rect(source_crop, cw, ch)
+        backdrop = _backdrop_chain(cw, ch, _BACKDROP_BLUR_SIGMA, _BACKDROP_TINT_RGB, _BACKDROP_TINT_ALPHA)
+        return (
+            f"{in_pad}{_crop_prefix(source_crop)}split[{prefix}_bgsrc][{prefix}_fgsrc];"
+            f"[{prefix}_bgsrc]{backdrop}[{prefix}_bg];"
+            f"[{prefix}_fgsrc]scale={pw}:{ph},setsar=1[{prefix}_fg];"
+            f"[{prefix}_bg][{prefix}_fg]overlay=x={px}:y={py}:format=auto"
+        )
+    return f"{in_pad}{_crop_prefix(landscape_source_crop(source_crop, cw, ch))}{_fit_chain(cw, ch, 'black')}"
+
+
 def _vertical_stack_base_parts(
     in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v", source_crop=None,
     intro_src_tag=None,
@@ -2999,9 +3023,9 @@ def _vertical_stack_base_parts(
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
     vf_h = int(vf.get("height", 608))
-    blur_sigma = float(vf.get("blur_sigma", 36))
-    tint_rgb = _rgb(vf.get("backdrop_tint_color", [8, 9, 18]))
-    tint_alpha = float(vf.get("backdrop_tint_alpha", 0.67))
+    blur_sigma = float(vf.get("blur_sigma", _BACKDROP_BLUR_SIGMA))
+    tint_rgb = _rgb(vf.get("backdrop_tint_color", _BACKDROP_TINT_RGB))
+    tint_alpha = float(vf.get("backdrop_tint_alpha", _BACKDROP_TINT_ALPHA))
 
     src_filters = [f"{_crop_prefix(source_crop)}fps={fps}"]
     if total_frames is not None:
@@ -3093,11 +3117,10 @@ def build_song_filter_complex(
             else ""
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
-        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
-        scale = video_scale or f"{crop}{_fit_chain(cw, ch, 'black')}"
+        fitted = f"[0:v]{video_scale}" if video_scale else _landscape_fit("[0:v]", source_crop, cw, ch, "s")
         parts = [
             (
-                f"[0:v]{scale},"
+                f"{fitted},"
                 f"fps={fps},trim=end_frame={total_frames},"
                 f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1{fade_step}[{base_tag}]"
             ),
@@ -3224,8 +3247,7 @@ def build_transition_filter_complex(
     def _bg(idx, tag, source_crop):
         # Match frame rate before xfade so clips with different source frame
         # rates blend evenly.
-        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
-        return f"[{idx}:v]{crop}{_fit_chain(cw, ch, 'black')},fps={fps}[{tag}]"
+        return f"{_landscape_fit(f'[{idx}:v]', source_crop, cw, ch, tag)},fps={fps}[{tag}]"
 
     return (
         f"{_bg(0, 'bgA', crop_a)};"
