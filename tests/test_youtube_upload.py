@@ -224,9 +224,7 @@ class OAuthLifecycleTest(unittest.TestCase):
                 )
 
             self.assertIs(svc, fake_service)
-            from_info.assert_called_once_with(
-                {"token": "cached-secret-value"}, youtube_upload.SCOPES,
-            )
+            from_info.assert_called_once_with({"token": "cached-secret-value"})
             flow_cls.assert_not_called()
             build_fn.assert_called_once_with("youtube", "v3", credentials=fake_creds)
             if os.name == "posix":

@@ -22,6 +22,7 @@ docstring) - it doesn't belong in a chart until it's grouped.
 """
 
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -223,6 +224,25 @@ def _validate_chart_kind(out: dict) -> None:
             raise ValueError(f"Chart {name!r} needs a limit")
 
 
+def _validate_playlist_fields(out: dict) -> None:
+    """Validate the optional YouTube playlist title and its upload title pattern."""
+    name = out["name"]
+    playlist = out.get("playlist")
+    if playlist is not None and (not isinstance(playlist, str) or not playlist.strip()):
+        raise ValueError(f"Chart {name!r} playlist must be a non-empty string: {playlist!r}")
+    pattern = out.get("upload_title_pattern")
+    if pattern is None:
+        return
+    if playlist is None:
+        raise ValueError(f"Chart {name!r} upload_title_pattern needs a playlist")
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError(f"Chart {name!r} upload_title_pattern must be a non-empty string: {pattern!r}")
+    try:
+        re.compile(pattern)
+    except re.error as err:
+        raise ValueError(f"Chart {name!r} upload_title_pattern is not a valid pattern: {err}") from err
+
+
 def chart_csv_path(name: str, definition: dict) -> Path:
     """State CSV for a chart; a release-year chart keeps one CSV per year."""
     year = definition.get("release_year")
@@ -275,6 +295,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                 raise ValueError(
                     f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
+            _validate_playlist_fields(out)
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)
             out["thumbnail_hero"] = _thumbnail_hero(out)

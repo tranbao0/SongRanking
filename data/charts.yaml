@@ -56,12 +56,19 @@
 #   highest new entry or re-entry, or newest release in the Top 25, and it skips
 #   the previous episode's song. Defaults to dynamic on ranked cumulative charts
 #   without release_year or published_within_days, and to top on other charts.
+# playlist: optional YouTube playlist title. `run.py upload` adds the uploaded video to it,
+#   and creates the playlist when the channel does not have it.
+# upload_title_pattern: optional regular expression (case-insensitive) that matches the
+#   YouTube titles of this chart's videos. `run.py playlists` uses it to file earlier
+#   uploads in the chart's playlist. It needs playlist.
 - name: kpop_alltime
   genre: kpop
   metric: cumulative
   window_days: null
   views_delta_days: 30
   limit: 200
+  playlist: "K-Pop Song Rankings"
+  upload_title_pattern: '^The ACTUAL Top \d+ Most Viewed K-Pop Songs of All Time\b'
 
 - name: kpop_weekly_gainers
   genre: kpop
@@ -69,6 +76,7 @@
   window_days: 7
   completed_days_only: true
   limit: 50
+  playlist: "K-Pop Song Rankings"
 
 - name: kpop_newest
   genre: kpop
@@ -88,6 +96,8 @@
   required_video_kinds: [mv, live_clip]
   min_unconfirmed_distributor_views: 5000
   limit: 100
+  playlist: "Weekly New K-Pop Releases"
+  upload_title_pattern: '^New K-Pop Releases This Week \('
 
 - name: kpop_released_today
   genre: kpop
@@ -104,6 +114,8 @@
   clip_duration: 9.0
   header_title: "NEW K-POP TODAY"
   playback_order: forward
+  playlist: "Daily New K-Pop Releases"
+  upload_title_pattern: '^New K-Pop Releases \([A-Z][a-z]{2} \d{1,2}, \d{4}\)'
 
 - name: kpop_top_year
   genre: kpop
@@ -111,6 +123,7 @@
   window_days: null
   published_within_days: 365
   limit: 100
+  playlist: "K-Pop Song Rankings"
 
 - name: kpop_songs_of_year
   genre: kpop
@@ -118,6 +131,7 @@
   window_days: null
   release_year: current
   views_delta_days: 30
+  playlist: "K-Pop Song Rankings"
 
 - name: kpop_girl_group_songs_of_year
   genre: kpop
@@ -126,6 +140,7 @@
   release_year: current
   act_category: girl_group
   views_delta_days: 30
+  playlist: "K-Pop Song Rankings"
 
 - name: kpop_girl_group_acts_of_year
   genre: kpop
@@ -136,6 +151,7 @@
   entity: act
   views_delta_days: 30
   style: style_acts.json
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_4th_gen_girl_group_top10
   genre: kpop
@@ -150,6 +166,8 @@
   header_title: "4TH GEN GIRL GROUPS"
   header_subtitle: "TOP 10"
   playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: &ranked_short_titles '^Top \d+ .*#shorts\b'
 
 - name: kpop_4th_gen_girl_group_top_song_each
   genre: kpop
@@ -165,6 +183,8 @@
   header_title: "4TH GEN GIRL GROUPS"
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
 
 - name: kpop_4th_gen_boy_group_top10
   genre: kpop
@@ -179,6 +199,8 @@
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP 10"
   playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
 
 - name: kpop_4th_gen_boy_group_top_song_each
   genre: kpop
@@ -194,6 +216,8 @@
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
 
 - name: kpop_3rd_gen_girl_group_acts_top20
   genre: kpop
@@ -206,6 +230,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_4th_gen_girl_group_acts_top20
   genre: kpop
@@ -218,6 +243,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_5th_gen_girl_group_acts_top20
   genre: kpop
@@ -230,6 +256,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_3rd_gen_boy_group_acts_top20
   genre: kpop
@@ -242,6 +269,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_4th_gen_boy_group_acts_top20
   genre: kpop
@@ -254,6 +282,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: kpop_5th_gen_boy_group_acts_top20
   genre: kpop
@@ -266,6 +295,7 @@
   style: style_gen_acts.json
   clip_duration: 15.0
   thumbnail_hero: top
+  playlist: "Top K-Pop Acts"
 
 - name: jpop_alltime
   genre: jpop
