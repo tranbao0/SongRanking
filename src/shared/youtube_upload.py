@@ -265,6 +265,7 @@ def default_chart_description_intro(
         return ""
     if (
         definition.get("release_year") is not None
+        or definition.get("release_years") is not None
         or definition.get("act_category") is not None
         or definition.get("generation") is not None
         or definition.get("entity") == "act"
@@ -1037,6 +1038,9 @@ def build_tracklist_lines(
             [row for _, row in active_rows], effective_clip_duration, effective_overlap, effective_intro_duration,
         )
 
+    if all((row.get("chart_year") or "").strip() for _, row in active_rows):
+        return _year_chapter_lines(active_rows, chapter_starts)
+
     lines: list[tuple[str, str | None]] = []
     for (rank_num, row), chapter_start in zip(active_rows, chapter_starts):
         ts = format_chapter_timestamp(chapter_start)
@@ -1058,6 +1062,21 @@ def build_tracklist_lines(
         link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
         lines.append((line, link))
 
+    return lines
+
+
+def _year_chapter_lines(
+    active_rows: list[tuple[int, dict]],
+    chapter_starts: list[float],
+) -> list[tuple[str, str | None]]:
+    """One `ts <year>` chapter per chart year, at the first song of that year in playback order."""
+    lines: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
+    for (_, row), chapter_start in zip(active_rows, chapter_starts):
+        year = row["chart_year"].strip()
+        if year not in seen:
+            seen.add(year)
+            lines.append((f"{format_chapter_timestamp(chapter_start)} {year}", None))
     return lines
 
 

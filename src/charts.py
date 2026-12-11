@@ -24,16 +24,110 @@ docstring) - it doesn't belong in a chart until it's grouped.
 import json
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 import yaml
 
 from registry import act_classifier, catalog, db, discovery, snapshot, song_grouping
 from shared import config, metadata, mv_filter, shutdown, youtube_api, ytdlp_throttle
-from shared.dates import to_kst_date, today_kst
+from shared.dates import KST, to_kst_date, today_kst
 
 CHARTS_FILE = config.CHARTS_FILE
+OVERRIDES_FILE = config.DATA_DIR / "release_date_overrides.yaml"
+_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+@dataclass(frozen=True)
+class SongOverrides:
+    """Song corrections a chart applies when it ranks songs; every entry names a video of the song."""
+    release_dates: dict[str, str]
+    merges: tuple[tuple[str, ...], ...]
+    representatives: frozenset[str]
+
+
+def _override_video_id(value, where: str) -> str:
+    if not isinstance(value, str) or not _VIDEO_ID.fullmatch(value):
+        raise ValueError(f"{where}: not a video id: {value!r}")
+    return value
+
+
+def load_song_overrides(path: Path | None = None) -> SongOverrides:
+    """Read and validate the song override file (data/release_date_overrides.yaml)."""
+    path = Path(path or OVERRIDES_FILE)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    release_dates = {}
+    for video_id, entry in (raw.get("release_dates") or {}).items():
+        _override_video_id(video_id, f"{path.name} release_dates")
+        value = entry.get("date") if isinstance(entry, dict) else None
+        try:
+            release_dates[video_id] = date.fromisoformat(str(value)).isoformat()
+        except ValueError as err:
+            raise ValueError(f"{path.name} release_dates {video_id}: bad date {value!r}") from err
+    merges = []
+    merged = set()
+    for entry in raw.get("merges") or ():
+        videos = tuple(_override_video_id(v, f"{path.name} merges") for v in entry.get("videos") or ())
+        if len(set(videos)) < 2:
+            raise ValueError(f"{path.name} merges: a merge needs at least two videos: {videos!r}")
+        if merged & set(videos):
+            raise ValueError(f"{path.name} merges: a video is in more than one merge: {sorted(merged & set(videos))}")
+        merged.update(videos)
+        merges.append(videos)
+    representatives = frozenset(
+        _override_video_id(entry.get("video"), f"{path.name} representatives")
+        for entry in raw.get("representatives") or ()
+    )
+    return SongOverrides(release_dates, tuple(merges), representatives)
+
+
+# Keys `_apply_song_overrides` adds to the video rows of a corrected song.
+_RELEASE_OVERRIDE = "release_override"
+_CLIP_OVERRIDE = "clip_override"
+
+
+def _apply_song_overrides(rows: list, overrides: SongOverrides | None) -> list:
+    """
+    Apply merges, release dates, and clip picks to video rows. A merged video's
+    rows move to the first listed video's song. Rows of a corrected song become
+    dicts that carry the song's release timestamp and whether the row is its clip.
+    """
+    if overrides is None:
+        return rows
+    song_of = {r["video_id"]: r["song_id"] for r in rows}
+    merged_into = {}
+    for videos in overrides.merges:
+        songs = [song_of[v] for v in videos if v in song_of]
+        merged_into.update({sid: songs[0] for sid in songs[1:] if sid != songs[0]})
+    release = {}
+    clips = {}
+    for r in rows:
+        sid = merged_into.get(r["song_id"], r["song_id"])
+        day = overrides.release_dates.get(r["video_id"])
+        if day is not None and release.setdefault(sid, day) != day:
+            raise ValueError(f"Song {sid} has two override release dates: {release[sid]} and {day}")
+        if r["video_id"] in overrides.representatives:
+            clips[sid] = r["video_id"]
+    targets = set(merged_into.values()) | release.keys() | clips.keys()
+    out = []
+    for r in rows:
+        sid = merged_into.get(r["song_id"], r["song_id"])
+        if sid not in targets:
+            out.append(r)
+            continue
+        row = dict(r)
+        row["song_id"] = sid
+        day = release.get(sid)
+        # KST midnight in the registry's UTC timestamp format, so the KST release day is `day`.
+        row[_RELEASE_OVERRIDE] = (
+            datetime.combine(date.fromisoformat(day), time(), KST)
+            .astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if day else None
+        )
+        row[_CLIP_OVERRIDE] = clips.get(sid) == r["video_id"]
+        out.append(row)
+    return out
 
 
 def _open_snapshot_connection():
@@ -165,6 +259,25 @@ def _apply_release_year(definition: dict, release_year: int | None = None) -> di
     return {**definition, "release_year": _validate_release_year(value, chart_name=name)}
 
 
+def _validate_release_years(out: dict) -> None:
+    """Resolve release_years [first, last] to a tuple and check the fields it rules out."""
+    name = out["name"]
+    value = out.get("release_years")
+    if value is None:
+        return
+    if (
+        not isinstance(value, (list, tuple)) or len(value) != 2
+        or any(isinstance(y, bool) or not isinstance(y, int) or not 1900 <= y <= 9999 for y in value)
+        or value[0] > value[1]
+    ):
+        raise ValueError(f"Chart {name!r} release_years must be [first, last] four-digit years: {value!r}")
+    if out.get("release_year") is not None:
+        raise ValueError(f"Chart {name!r} cannot set both release_year and release_years")
+    if out.get("entity") not in (None, "song"):
+        raise ValueError(f"Chart {name!r} release_years only applies to song charts")
+    out["release_years"] = tuple(value)
+
+
 def _thumbnail_hero(definition: dict) -> str:
     """Resolve thumbnail_hero: dynamic on ranked all-time cumulative charts, top otherwise."""
     value = definition.get("thumbnail_hero")
@@ -287,7 +400,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                 out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
                     out["min_unconfirmed_distributor_views"], chart_name=name
                 )
-            for flag in ("target_date_only", "latest_release_date_only"):
+            for flag in ("target_date_only", "latest_release_date_only", "overrides"):
                 if out.get(flag) is not None and not isinstance(out[flag], bool):
                     raise ValueError(f"Chart {name!r} {flag} must be a boolean: {out[flag]!r}")
             _completed_days_only(out)
@@ -296,6 +409,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                     f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
             _validate_playlist_fields(out)
+            _validate_release_years(out)
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)
             out["thumbnail_hero"] = _thumbnail_hero(out)
@@ -423,13 +537,21 @@ def _group_videos(videos: list) -> dict[int, list]:
 
 
 def _group_published_at(members: list) -> str:
-    """Release timestamp of a song group: its earliest upload's published_at."""
+    """Release timestamp of a song group: its override release date, else its earliest upload's published_at."""
+    first = members[0]
+    if _RELEASE_OVERRIDE in first.keys() and first[_RELEASE_OVERRIDE]:
+        return first[_RELEASE_OVERRIDE]
     return min(v["published_at"] for v in members)
 
 
 def _release_day(published_at: str) -> str:
     """KST release date (YYYY-MM-DD) of a UTC published_at timestamp."""
     return to_kst_date(published_at).isoformat()
+
+
+def _release_year(members: list) -> int:
+    """KST release year of a song group."""
+    return to_kst_date(_group_published_at(members)).year
 
 
 def _filter_by_published_within(
@@ -465,6 +587,7 @@ def _eligible_groups(
     enforce_upper_bound: bool = False,
     completed_days_only: bool = False,
     release_year: int | None = None,
+    release_years: tuple[int, int] | None = None,
 ) -> dict[int, list]:
     if completed_days_only:
         end_iso = target_date.isoformat()
@@ -484,6 +607,12 @@ def _eligible_groups(
             sid: members
             for sid, members in groups.items()
             if _release_day(_group_published_at(members)).startswith(year_prefix)
+        }
+    if release_years is not None:
+        groups = {
+            sid: members
+            for sid, members in groups.items()
+            if release_years[0] <= _release_year(members) <= release_years[1]
         }
     if target_date_iso is not None:
         groups = {
@@ -874,6 +1003,8 @@ def _candidate_video_ids(
     generation: str | None = None,
     entity: str = "song",
     max_per_act: int | None = None,
+    release_years: tuple[int, int] | None = None,
+    overrides: SongOverrides | None = None,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -894,13 +1025,14 @@ def _candidate_video_ids(
         recent snapshot on file says, even if stale) - the only songs
         actually close enough to the cutoff to matter. An act chart sums
         every qualifying song, and a max_per_act chart can reach far below the
-        cutoff, so for both all of them qualify.
+        cutoff, so for both all of them qualify. A release_years chart takes
+        that many songs from each year.
 
     Every member of a qualifying song is included, not just the one that
     triggered it, so the group's cumulative total is refreshed
     consistently rather than mixing one fresh member with stale ones.
     """
-    rows = conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall()
+    rows = _apply_song_overrides(conn.execute(_CANDIDATE_ROWS_SQL, (genre,)).fetchall(), overrides)
     target_date_iso = target_date.isoformat() if (target_date_only and target_date is not None) else None
     groups = _eligible_groups(
         rows,
@@ -912,6 +1044,7 @@ def _candidate_video_ids(
         enforce_upper_bound=enforce_upper_bound,
         completed_days_only=completed_days_only,
         release_year=release_year,
+        release_years=release_years,
     )
     groups = {
         sid: members
@@ -959,7 +1092,16 @@ def _candidate_video_ids(
         reverse=True,
     )
     whole_pool = entity == "act" or max_per_act is not None
-    for members in (ranked_groups if whole_pool else ranked_groups[:limit * _CANDIDATE_BUFFER]):
+    if whole_pool:
+        contenders = ranked_groups
+    elif release_years is not None:
+        by_year: dict[int, list] = {}
+        for members in ranked_groups:
+            by_year.setdefault(_release_year(members), []).append(members)
+        contenders = [m for year_groups in by_year.values() for m in year_groups[:limit * _CANDIDATE_BUFFER]]
+    else:
+        contenders = ranked_groups[:limit * _CANDIDATE_BUFFER]
+    for members in contenders:
         candidates.update(r["video_id"] for r in members)
 
     return list(candidates)
@@ -979,7 +1121,8 @@ def _ordered_representatives(
     by latest views descending, followed by static members ordered by latest
     views descending. Equal-view ties preserve member iteration order. In a
     group with no MV, a pinned lyric video (from `<genre>_manual_videos.yaml`)
-    counts as visual because each pin is a deliberate official pick.
+    counts as visual because each pin is a deliberate official pick. A
+    clip override from the song override file comes first when it qualifies.
     """
     eligible = []
     for v in members:
@@ -1001,10 +1144,11 @@ def _ordered_representatives(
             fallback.append(v)
 
     primary.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
-    if required is not None:
-        return primary
-    fallback.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
-    return primary + fallback
+    if required is None:
+        fallback.sort(key=lambda v: views_by_id[v["video_id"]]["latest"], reverse=True)
+        primary += fallback
+    primary.sort(key=lambda v: _CLIP_OVERRIDE in v.keys() and v[_CLIP_OVERRIDE], reverse=True)
+    return primary
 
 
 def _is_pinned_video(row) -> bool:
@@ -1207,6 +1351,7 @@ def _rank_chart_entries(
     max_per_act = _validate_max_per_act(definition.get("max_per_act"), chart_name=chart_name)
 
     rows = _video_rows(conn, genre) if video_rows is None else video_rows
+    rows = _apply_song_overrides(rows, load_song_overrides() if definition.get("overrides") else None)
     groups = _eligible_groups(
         rows,
         published_within_days,
@@ -1217,6 +1362,7 @@ def _rank_chart_entries(
         enforce_upper_bound=enforce_upper_bound,
         completed_days_only=completed_days_only,
         release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
+        release_years=definition.get("release_years"),
     )
     groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
 
@@ -1533,7 +1679,10 @@ def compute_chart(
     When the chart sets `target_date_only`, eligible songs are restricted
     strictly to the resolved target date. `release_year` replaces the chart's
     own release_year. An act chart returns one entry per act, featuring its
-    highest-viewed live song.
+    highest-viewed live song. A release_years chart returns the top `limit`
+    songs of each year, newest year first and each year from its #1, with
+    the year and the rank in it on every entry, so reverse playback runs
+    from the first year's last rank to the last year's #1.
     """
     definition = _apply_release_year(_load_definition(name), release_year)
     genre                 = definition["genre"]
@@ -1558,6 +1707,7 @@ def compute_chart(
     generation = act_classifier.validate_generation(definition.get("generation"))
     entity = definition.get("entity") or "song"
     max_per_act = _validate_max_per_act(definition.get("max_per_act"), chart_name=name)
+    release_years = definition.get("release_years")
 
     # Reads the local working copy, like every registry command - the data
     # repo itself is files in git, not a queryable database (see db.py's
@@ -1591,6 +1741,8 @@ def compute_chart(
             generation=generation,
             entity=entity,
             max_per_act=max_per_act,
+            release_years=release_years,
+            overrides=load_song_overrides() if definition.get("overrides") else None,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")
@@ -1634,17 +1786,30 @@ def compute_chart(
                 latest_date = max(_release_day(e["published_at"]) for e in entries)
                 entries = [e for e in entries if _release_day(e["published_at"]) == latest_date]
             entries = _sort_chart_entries(entries, metric)
-            selected = (
-                _verify_live_entries(
-                    entries,
-                    limit,
-                    views_by_id,
-                    required_video_kinds,
-                    raise_on_lookup_failure=target_date_only,
-                )
-                if verify_live
-                else (entries[:limit] if limit > 0 else [])
+            blocks = (
+                [
+                    (year, [e for e in entries if to_kst_date(e["published_at"]).year == year])
+                    for year in range(release_years[1], release_years[0] - 1, -1)
+                ]
+                if release_years is not None
+                else [(None, entries)]
             )
+            selected = []
+            for year, block in blocks:
+                picked = (
+                    _verify_live_entries(
+                        block,
+                        limit,
+                        views_by_id,
+                        required_video_kinds,
+                        raise_on_lookup_failure=target_date_only,
+                    )
+                    if verify_live
+                    else (block[:limit] if limit > 0 else [])
+                )
+                if year is not None:
+                    picked = [{**e, "chart_year": year, "year_rank": i} for i, e in enumerate(picked, 1)]
+                selected.extend(picked)
 
         manual_audio_by_id = {
             entry["video_id"]: entry["audio_url"]
@@ -1696,6 +1861,8 @@ def compute_chart(
             if "act" in entry:
                 item.update(act=entry["act"], act_type=entry["act_type"], releases=len(entry["songs"]),
                             debut_year=entry["debut_year"])
+            if "chart_year" in entry:
+                item.update(chart_year=entry["chart_year"], year_rank=entry["year_rank"])
             results.append(item)
         return results
     finally:
