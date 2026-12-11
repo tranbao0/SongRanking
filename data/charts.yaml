@@ -34,6 +34,13 @@
 # release_year: optional; current (this KST year) or a four-digit year. Keeps only songs
 #   released in that KST calendar year; --year picks another year. Each year keeps its
 #   own state CSV, data/charts/<name>-<year>.csv.
+# release_years: optional [first, last]; song charts only. Ranks each KST release year in that
+#   range on its own and keeps limit songs per year. The chart lists the newest year first,
+#   each year from its #1, so reverse playback goes from the first year to the last and counts
+#   down inside each year. Rows record their year and their rank in it (chart_year, year_rank),
+#   and the upload description gets one chapter per year.
+# overrides: optional boolean; true applies data/release_date_overrides.yaml: release dates,
+#   song merges, and clip picks.
 # act_category: optional; keeps only songs credited to an act of this category
 #   (girl_group, boy_group, female, male, female_solo, male_solo). Collaborations
 #   across genders count only for female and male.
@@ -123,6 +130,16 @@
   window_days: null
   published_within_days: 365
   limit: 100
+  playlist: "K-Pop Song Rankings"
+
+- name: kpop_top10_by_year_2006_2026
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_years: [2006, 2026]
+  overrides: true
+  ranked: false
+  limit: 10
   playlist: "K-Pop Song Rankings"
 
 - name: kpop_songs_of_year
