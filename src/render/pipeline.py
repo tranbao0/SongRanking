@@ -655,6 +655,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     countdown = list(songs) if playback_order == "forward" else list(reversed(songs))
     n = len(countdown)
+    # The year chart's early clips are often 4:3, so their sides get a blurred backdrop.
+    narrow_kwargs = (
+        {"narrow_backdrop": True}
+        if not vertical_stack and any(song.get("chart_year") for song in countdown) else {}
+    )
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     t_pipeline_start = time.monotonic()
 
@@ -1095,6 +1100,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         if song.get("chart_year"):
             extra_encode_kwargs["chart_year"] = song["chart_year"]
             extra_encode_kwargs["year_rank"] = song["year_rank"]
+        extra_encode_kwargs.update(narrow_kwargs)
         if ranked and song.get("views_label"):
             extra_encode_kwargs["views_label"] = song["views_label"]
         act = None
@@ -1399,7 +1405,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
             max_duration=song_max_duration_by_rank.get(rank_a, effective_clip_duration),
-            use_cache=segment_cache, **extra_trans_kwargs,
+            use_cache=segment_cache, **extra_trans_kwargs, **narrow_kwargs,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
         return result
@@ -1498,6 +1504,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 duration=outro_transition_duration,
                 max_duration=song_max_duration_by_rank.get(last_rank, effective_clip_duration),
                 use_cache=segment_cache,
+                **narrow_kwargs,
             )
             last_piece = assembly_songs[-1]
             assembly_songs[-1] = SongPiece(

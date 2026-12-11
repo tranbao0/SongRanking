@@ -155,6 +155,7 @@ class YearCardRenderTest(unittest.TestCase):
         for rank, encoded in self.encodes.items():
             self.assertEqual(encoded["chart_year"], str(_YEARS[(6 - rank) // 2]))
             self.assertEqual(encoded["year_rank"], str(2 - rank % 2))
+            self.assertIs(encoded["narrow_backdrop"], True)
 
         recorded = self._assert_chapters_on_song_starts(style, csv_path, final, (6, 4, 2))
         # Each year opener runs its lead-in longer than the plain song after it.
@@ -173,7 +174,11 @@ class YearCardRenderTest(unittest.TestCase):
 
 @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required to encode and read clips")
 class NarrowClipBackdropTest(unittest.TestCase):
-    """A 4:3 clip, alone or inside a 16:9 file with black side bars, fills the 16:9 canvas sides with its blur."""
+    """
+    With narrow_backdrop, a 4:3 clip, alone or inside a 16:9 file with black
+    side bars, fills the 16:9 canvas sides with its blur and keeps the frame
+    count of the black-bar fit. Without it the sides stay black.
+    """
 
     def _clips(self, root):
         yellow = (230, 220, 30)
@@ -188,12 +193,16 @@ class NarrowClipBackdropTest(unittest.TestCase):
             self.addCleanup(encoding._forget_duration, clip)
         return yellow, (narrow, str(pillared)), wide
 
-    def _assert_sides_blurred(self, video, yellow, expected_frames):
-        side, middle = _sampled_colors(video, 4, 20), _sampled_colors(video, 158, 20)
+    def _assert_sides(self, video, yellow, expected_frames, blurred):
+        # Row 120 is below the info bar, so both points show the footage.
+        side, middle = _sampled_colors(video, 4, 120), _sampled_colors(video, 158, 120)
         self.assertEqual(len(side), expected_frames)
         for left, centre in zip(side, middle):
-            self.assertGreater(sum(left), 120)
-            self.assertLess(sum(left), sum(yellow) // 2)
+            if blurred:
+                self.assertGreater(sum(left), 120)
+                self.assertLess(sum(left), sum(yellow) // 2)
+            else:
+                self.assertLess(sum(left), 30)
             self.assertLess(max(abs(c - y) for c, y in zip(centre, yellow)), 24)
 
     def test_segment_and_transition_fill_the_sides(self):
@@ -201,16 +210,70 @@ class NarrowClipBackdropTest(unittest.TestCase):
         yellow, clips, wide = self._clips(root)
         style = _style()
         for clip in clips:
-            with self.subTest(clip=Path(clip).name):
-                seg = encoding.encode_song(
-                    style, clip, rank=1, title=Path(clip).stem, artist="Artist", peak=1, entry_type="",
-                    views=1000, release_date="2006.03.01", months_on_chart="", ranked=False,
-                    head_trim=0.6, tail_trim=0.6, clips_dir=str(root),
-                )
-                self._assert_sides_blurred(seg, yellow, 99)
-        trans = encoding.encode_transition(*clips, 320, 180, 30, str(root / "trans.mp4"), duration=0.6)
+            for blurred in (False, True):
+                with self.subTest(clip=Path(clip).name, blurred=blurred):
+                    out_dir = root / f"{Path(clip).stem}_{blurred}"
+                    out_dir.mkdir()
+                    seg = encoding.encode_song(
+                        style, clip, rank=1, title=Path(clip).stem, artist="Artist", peak=1, entry_type="",
+                        views=1000, release_date="2006.03.01", months_on_chart="", ranked=False,
+                        head_trim=0.6, tail_trim=0.6, clips_dir=str(out_dir), narrow_backdrop=blurred,
+                    )
+                    self._assert_sides(seg, yellow, 99, blurred)
         plain = encoding.encode_transition(wide, wide, 320, 180, 30, str(root / "plain.mp4"), duration=0.6)
-        self._assert_sides_blurred(trans, yellow, encoding._probe_frame_count(plain))
+        for blurred in (False, True):
+            with self.subTest(transition=True, blurred=blurred):
+                trans = encoding.encode_transition(
+                    *clips, 320, 180, 30, str(root / f"trans_{blurred}.mp4"), duration=0.6, narrow_backdrop=blurred,
+                )
+                self._assert_sides(trans, yellow, encoding._probe_frame_count(plain), blurred)
+
+
+class LandscapeGraphPinTest(unittest.TestCase):
+    """Without narrow_backdrop the landscape graphs match the black-bar fit of every other chart."""
+
+    def test_song_graph(self):
+        self.assertEqual(
+            overlay.build_song_filter_complex(1920, 1080, 30, 300, 800, 10, 28, 260, 278),
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "fps=30,trim=end_frame=300,settb=1/30,setpts=PTS-STARTPTS,setsar=1[v0];\n"
+            "[1:v]fps=30,settb=1/30,setpts=PTS-STARTPTS[ovhold];\n"
+            "[2:v]fps=30,settb=1/30,setpts=PTS-STARTPTS+10[barin];\n"
+            "[3:v]fps=30,settb=1/30,setpts=PTS-STARTPTS+260[barout];\n"
+            "[v0][barin]overlay=x=0:y=800:eof_action=pass:format=auto[v1];\n"
+            "[v1][ovhold]overlay=x=0:y=0:enable='between(n,28,259)':eof_action=pass:format=auto[v2];\n"
+            "[v2][barout]overlay=x=0:y=800:eof_action=pass:format=auto[vout]",
+        )
+
+    def test_narrow_song_graph_with_intro(self):
+        self.assertEqual(
+            overlay.build_song_filter_complex(
+                1920, 1080, 30, 300, 800, 10, 28, 260, 278, has_intro_overlay=True, intro_frames=75,
+                video_fade_in_duration=0.5, source_crop=(240, 0, 1440, 1080),
+            ),
+            "[0:v]crop=1440:1080:240:0,scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,fps=30,trim=end_frame=300,settb=1/30,"
+            "setpts=PTS-STARTPTS,setsar=1,fade=t=in:st=0:d=0.500[vbase];\n"
+            "[4:v]fps=30,settb=1/30,setpts=PTS-STARTPTS[introov];\n"
+            "[vbase][introov]overlay=x=0:y=0:enable='between(n,0,74)':eof_action=pass:format=auto[v0];\n"
+            "[1:v]fps=30,settb=1/30,setpts=PTS-STARTPTS[ovhold];\n"
+            "[2:v]fps=30,settb=1/30,setpts=PTS-STARTPTS+10[barin];\n"
+            "[3:v]fps=30,settb=1/30,setpts=PTS-STARTPTS+260[barout];\n"
+            "[v0][barin]overlay=x=0:y=800:eof_action=pass:format=auto[v1];\n"
+            "[v1][ovhold]overlay=x=0:y=0:enable='between(n,28,259)':eof_action=pass:format=auto[v2];\n"
+            "[v2][barout]overlay=x=0:y=800:eof_action=pass:format=auto[vout]",
+        )
+
+    def test_transition_graph(self):
+        self.assertEqual(
+            overlay.build_transition_filter_complex(
+                1920, 1080, "fade", 0.6, 30, source_crops=((0, 140, 1920, 800), (240, 0, 1440, 1080)),
+            ),
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "fps=30[bgA];[1:v]crop=1440:1080:240:0,scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,fps=30[bgB];"
+            "[bgA][bgB]xfade=transition=fade:duration=0.6:offset=0,trim=duration=0.6,setpts=PTS-STARTPTS[vout]",
+        )
 
 
 if __name__ == "__main__":
