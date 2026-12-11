@@ -1,0 +1,1035 @@
+# Song corrections that charts with `overrides: true` apply when they rank songs.
+# Each entry names a video; it applies to the whole song that video belongs to.
+# release_dates: the song's original release date (KST), which sets its release year.
+#   Rule: earliest Korean commercial release (single, EP, album or soundtrack).
+# merges: the songs of the listed videos count as one song, under the first video's song.
+# representatives: the video that a song shows as its clip.
+release_dates:
+  rdTVb64pfMs:
+    date: '2006-09-29'
+    song: "TVXQ - Balloons (풍선)"
+    source: "https://en.wikipedia.org/wiki/%22O%22-Jung.Ban.Hap."
+  yrLHPdZf-t8:
+    date: '2006-05-25'
+    song: "SUPER JUNIOR - U"
+    source: "https://en.wikipedia.org/wiki/U_(song)"
+  JYmKVTutkVk:
+    date: '2006-09-28'
+    song: "BIGBANG - LA-LA-LA"
+    source: "https://en.wikipedia.org/wiki/Big_Bang_Is_V.I.P"
+  MVetyA1KfG0:
+    date: '2006-08-28'
+    song: "BIGBANG - A Fool of Tears (눈물뿐인 바보)"
+    source: "https://en.wikipedia.org/wiki/Big_Bang_(single_album)"
+  zT2XfTcmjOs:
+    date: '2006-01-05'
+    song: "Fly to the Sky - Like a Man (남자답게)"
+    source: "https://musicbrainz.org/release/dc66bb08-2793-4447-b090-1b86c8be1f65"
+  NWkS9S8QWm8:
+    date: '2006-09-29'
+    song: "TVXQ - \"O\"-Jung.Ban.Hap. (\"O\"-正.反.合.)"
+    source: "https://en.wikipedia.org/wiki/%22O%22-Jung.Ban.Hap."
+  VOud7M_qzGk:
+    date: '2006-07-24'
+    song: "PSY - We Are the One"
+    source: "https://ko.wikipedia.org/wiki/%EC%8B%B8%EC%A7%91"
+  CAQIvr-rjBk:
+    date: '2006-12-22'
+    song: "BIGBANG - Dirty Cash"
+    source: "https://en.wikipedia.org/wiki/Big_Bang_Vol.1"
+  G5Tn0e1RloQ:
+    date: '2006-01-05'
+    song: "Fly to the Sky - 피 (避)"
+    source: "https://ko.wikipedia.org/wiki/Transition"
+  zlm6jZcGFbc:
+    date: '2006-08-28'
+    song: "BIGBANG - This Love"
+    source: "https://en.wikipedia.org/wiki/Big_Bang_(single_album)"
+  BlHv3BbBv6A:
+    date: '2007-09-13'
+    song: "Wonder Girls - Tell Me"
+    source: "https://en.wikipedia.org/wiki/Tell_Me_(Wonder_Girls_song)"
+  ScorpVvqLwo:
+    date: '2007-11-22'
+    song: "BIGBANG - Last Farewell (마지막 인사)"
+    source: "https://en.wikipedia.org/wiki/Hot_Issue_(EP)"
+  0k2Zzkw_-0I:
+    date: '2007-08-02'
+    song: "Girls' Generation - Into The New World (다시 만난 세계)"
+    source: "https://en.wikipedia.org/wiki/Into_the_New_World"
+  r3yxxe66LXs:
+    date: '2007-11-01'
+    song: "Girls' Generation - Kissing You"
+    source: "https://en.wikipedia.org/wiki/Girls%27_Generation_(2007_album)"
+  IbLh4i40I4E:
+    date: '2007-11-01'
+    song: "Girls' Generation - Girls' Generation (소녀시대)"
+    source: "https://en.wikipedia.org/wiki/Girls%27_Generation_(2007_album)"
+  NeDeZUqNiVo:
+    date: '2007-08-16'
+    song: "BIGBANG - Lies (거짓말)"
+    source: "https://en.wikipedia.org/wiki/Lies_(BigBang_song)"
+  J0OGl8WzpXM:
+    date: '2007-11-01'
+    song: "Girls' Generation - Baby Baby"
+    source: "https://en.wikipedia.org/wiki/Girls%27_Generation_(2007_album)"
+  QcsdA-oGrkQ:
+    date: '2007-07-05'
+    song: "SUPER JUNIOR - Full of Happiness (행복)"
+    source: "https://en.wikipedia.org/wiki/SM_Town"
+  gnLwCb8Cz7I:
+    date: '2007-06-05'
+    song: "FT Island - Love Sick (사랑앓이)"
+    source: "https://en.wikipedia.org/wiki/Cheerful_Sensibility"
+  uxFxoLxmcdg:
+    date: '2007-02-06'
+    song: "Wonder Girls - Irony"
+    source: "https://en.wikipedia.org/wiki/The_Wonder_Begins"
+  BA7fdSkp8ds:
+    date: '2008-09-22'
+    song: "Wonder Girls - Nobody"
+    source: "https://en.wikipedia.org/wiki/Nobody_(Wonder_Girls_song)"
+  HtJS32n6LNQ:
+    date: '2008-09-19'
+    song: "TVXQ - MIROTIC (주문)"
+    source: "https://en.wikipedia.org/wiki/Mirotic_(song)"
+  VTASffPQGhY:
+    date: '2008-05-22'
+    song: "SHINee - Replay (누난 너무 예뻐)"
+    source: "https://en.wikipedia.org/wiki/Replay_(Shinee_song)"
+  8OAQ6RuYFGE:
+    date: '2008-08-08'
+    song: "BIGBANG - Haru Haru (하루하루)"
+    source: "https://en.wikipedia.org/wiki/Haru_Haru"
+  3bRrGsNymUI:
+    date: '2008-05-22'
+    song: "TAEYANG - Only Look at Me (나만 바라봐)"
+    source: "https://en.wikipedia.org/wiki/Hot_(Taeyang_EP)"
+  B8UUcXAxaDM:
+    date: '2008-08-08'
+    song: "BIGBANG - My Heaven"
+    source: "https://en.wikipedia.org/wiki/Stand_Up_(EP)"
+  zu0O4MgfeVg:
+    date: '2008-11-21'
+    song: "SS501 - U R Man"
+    source: "https://en.wikipedia.org/wiki/U_R_Man"
+  lmun5PO54VE:
+    date: '2008-05-22'
+    song: "Wonder Girls - So Hot"
+    source: "https://ko.wikipedia.org/wiki/So_Hot"
+  7_pyar0I3Rc:
+    date: '2008-08-25'
+    song: "SHINee - Love Like Oxygen (산소 같은 너)"
+    source: "https://en.wikipedia.org/wiki/Show_the_World#Sanso_Gateun_Neo_(Love_Like_Oxygen)"
+  YEmRoYV8vMs:
+    date: '2008-08-29'
+    song: "2PM - 10 Out of 10 (10점 만점에 10점)"
+    source: "https://en.wikipedia.org/wiki/10_Out_of_10_(2PM_song)"
+  U7mPqycQ0tQ:
+    date: '2009-01-05'
+    song: "Girls' Generation - Gee"
+    source: "https://en.wikipedia.org/wiki/Gee_(Girls%27_Generation_song)"
+  x6QA3m58DQw:
+    date: '2009-03-09'
+    song: "SUPER JUNIOR - Sorry, Sorry"
+    source: "https://en.wikipedia.org/wiki/Sorry,_Sorry_(Super_Junior_song)"
+  roughtzsCDI:
+    date: '2009-10-14'
+    song: "SHINee - Ring Ding Dong"
+    source: "https://en.wikipedia.org/wiki/Ring_Ding_Dong"
+  6SwiSpudKWI:
+    date: '2009-06-22'
+    song: "Girls' Generation - Genie (소원을 말해봐)"
+    source: "https://en.wikipedia.org/wiki/Genie_(Girls%27_Generation_song)"
+  64VZUNTmGQM:
+    date: '2009-10-28'
+    song: "PARK BOM - You and I"
+    source: "https://ko.wikipedia.org/wiki/You_and_I_(%EB%B0%95%EB%B4%84%EC%9D%98_%EB%85%B8%EB%9E%98)"
+  49AfuuRbgGo:
+    date: '2009-05-06'
+    song: "2NE1 - Fire"
+    source: "https://en.wikipedia.org/wiki/Fire_(2NE1_song)"
+  o4wJGWcHzVA:
+    date: '2009-07-20'
+    song: "Brown Eyed Girls - Abracadabra"
+    source: "https://en.wikipedia.org/wiki/Abracadabra_(Brown_Eyed_Girls_song)"
+  pHtDaScwNjU:
+    date: '2009-07-30'
+    song: "KARA - Mister"
+    source: "https://en.wikipedia.org/wiki/Revolution_(Kara_album)"
+  zdZya6yATn0:
+    date: '2009-07-01'
+    song: "2NE1 - I Don't Care"
+    source: "https://en.wikipedia.org/wiki/I_Don%27t_Care_(2NE1_song)"
+  cUgReo37ECw:
+    date: '2009-04-16'
+    song: "2PM - Again & Again"
+    source: "https://en.wikipedia.org/wiki/Again_%26_Again_(2PM_song)"
+  TGbwL8kSpEk:
+    date: '2010-01-25'
+    song: "Girls' Generation - Oh!"
+    source: "https://en.wikipedia.org/wiki/Oh!_(Girls%27_Generation_song)"
+  Dww9UjJ4Dt8:
+    date: '2010-07-19'
+    song: "SHINee - Lucifer"
+    source: "https://en.wikipedia.org/wiki/Lucifer_(Shinee_song)"
+  tSOSxwEWFA4:
+    date: '2010-05-10'
+    song: "SUPER JUNIOR - Bonamana (미인아)"
+    source: "https://en.wikipedia.org/wiki/Bonamana_(song)"
+  q_gfD3nvh-8:
+    date: '2010-03-17'
+    song: "Girls' Generation - Run Devil Run"
+    source: "https://en.wikipedia.org/wiki/Oh!_(Girls%27_Generation_album)"
+  SnMoDDbEccE:
+    date: '2010-06-25'
+    song: "SUPER JUNIOR - No Other (너 같은 사람 또 없어)"
+    source: "https://en.wikipedia.org/wiki/No_Other_(song)"
+  3yW13T2sfKg:
+    date: '2010-09-09'
+    song: "2NE1 - Go Away"
+    source: "https://en.wikipedia.org/wiki/Go_Away_(2NE1_song)"
+  F4-SxcCO5d0:
+    date: '2010-10-25'
+    song: "Girls' Generation - Hoot (훗)"
+    source: "https://en.wikipedia.org/wiki/Hoot_(song)"
+  8TeeJvcBdLA:
+    date: '2010-06-30'
+    song: "miss A - Bad Girl Good Girl"
+    source: "https://en.wikipedia.org/wiki/Bad_Girl_Good_Girl"
+  skZxb5sBoiU:
+    date: '2010-09-30'
+    song: "SHINee - Hello"
+    source: "https://en.wikipedia.org/wiki/Lucifer_(Shinee_album)"
+  1cKc1rkZwf8:
+    date: '2010-10-20'
+    song: "PSY - It's Art (예술이야)"
+    source: "https://en.wikipedia.org/wiki/PsyFive"
+  j7_lSP8Vc3o:
+    date: '2011-06-24'
+    song: "2NE1 - I AM THE BEST (내가 제일 잘 나가)"
+    source: "https://en.wikipedia.org/wiki/I_Am_the_Best"
+  6pA_Tou-DPI:
+    date: '2011-10-18'
+    song: "Girls' Generation - The Boys"
+    source: "https://en.wikipedia.org/wiki/The_Boys_(Girls'_Generation_song)"
+  r6TwzSGYycM:
+    date: '2011-08-02'
+    song: "SUPER JUNIOR - Mr. Simple"
+    source: "https://en.wikipedia.org/wiki/Mr._Simple_(song)"
+  bw9CALKOvAI:
+    date: '2011-07-05'
+    song: "HyunA - Bubble Pop!"
+    source: "https://en.wikipedia.org/wiki/Bubble_Pop!"
+  5n4V3lGEyG4:
+    date: '2011-05-12'
+    song: "2NE1 - Lonely"
+    source: "https://en.wikipedia.org/wiki/Lonely_(2NE1_song)"
+  s-zRAQmKUkI:
+    date: '2011-12-01'
+    song: "Trouble Maker - Trouble Maker"
+    source: "https://en.wikipedia.org/wiki/Trouble_Maker_(EP)"
+  ZAzWT8mRoR0:
+    date: '2011-05-17'
+    song: "BEAST - Fiction"
+    source: "https://en.wikipedia.org/wiki/Fiction_and_Fact"
+  3iM_06QeZi8:
+    date: '2011-05-25'
+    song: "IU - Hold My Hand (내 손을 잡아)"
+    source: "https://ko.wikipedia.org/wiki/내_손을_잡아_(노래)"
+  8d5QEWdHchk:
+    date: '2011-02-24'
+    song: "BIGBANG - Tonight"
+    source: "https://en.wikipedia.org/wiki/Tonight_(BigBang_EP)"
+  X6XXia5B2Wg:
+    date: '2011-05-03'
+    song: "SISTAR19 - Ma Boy"
+    source: "https://en.wikipedia.org/wiki/Ma_Boy"
+  9bZkp7q19f0:
+    date: '2012-07-15'
+    song: "PSY - GANGNAM STYLE (강남스타일)"
+    source: "https://en.wikipedia.org/wiki/Gangnam_Style"
+  wcLNteez3c4:
+    date: '2012-08-14'
+    song: "PSY feat. HyunA - Oppa Is Just My Style (오빤 딱 내 스타일)"
+    source: "https://en.wikipedia.org/wiki/Gangnam_Style#%22Oppa_Is_Just_My_Style%22"
+  AAbokV76tkU:
+    date: '2012-02-29'
+    song: "BIGBANG - FANTASTIC BABY"
+    source: "https://en.wikipedia.org/wiki/Fantastic_Baby"
+  2GRP1rkE4O0:
+    date: '2012-02-22'
+    song: "BIGBANG - BLUE"
+    source: "https://en.wikipedia.org/wiki/Blue_(BigBang_song)"
+  1qnV55LUFVM:
+    date: '2012-02-29'
+    song: "BIGBANG - BAD BOY"
+    source: "https://en.wikipedia.org/wiki/Bad_Boy_(BigBang_song)"
+  E0ZHXVp_wUE:
+    date: '2012-04-12'
+    song: "SISTAR - Alone (나혼자)"
+    source: "https://en.wikipedia.org/wiki/Alone_(EP)"
+  n8I8QGFA1oM:
+    date: '2012-06-10'
+    song: "f(x) - Electric Shock"
+    source: "https://en.wikipedia.org/wiki/Electric_Shock_(song)"
+  vdejiaoEhFc:
+    date: '2012-03-09'
+    song: "EXO-K - History"
+    source: "https://en.wikipedia.org/wiki/Mama_(EP)"
+  KH6ZwnqZ7Wo:
+    date: '2012-04-08'
+    song: "EXO-K - MAMA"
+    source: "https://en.wikipedia.org/wiki/Mama_(Exo_song)"
+  j57IzkTFnT8:
+    date: '2012-09-01'
+    song: "G-DRAGON - THAT XX (그 XX)"
+    source: "https://en.wikipedia.org/wiki/That_XX"
+  ASO_zypdnsQ:
+    date: '2013-04-12'
+    song: "PSY - GENTLEMAN"
+    source: "https://en.wikipedia.org/wiki/Gentleman_(Psy_song)"
+  I3dezFzsNss:
+    date: '2013-08-05'
+    song: "EXO - Growl (으르렁)"
+    source: "https://en.wikipedia.org/wiki/Growl_(song)"
+  RKhsHGfrFmY:
+    date: '2013-09-05'
+    song: "G-DRAGON - CROOKED (삐딱하게)"
+    source: "https://en.wikipedia.org/wiki/Crooked_(song)"
+  rBG5L7UsUxA:
+    date: '2013-06-12'
+    song: "BTS - No More Dream"
+    source: "https://en.wikipedia.org/wiki/2_Cool_4_Skool"
+  wq7ftOZBy0E:
+    date: '2013-01-01'
+    song: "Girls' Generation - I GOT A BOY"
+    source: "https://en.wikipedia.org/wiki/I_Got_a_Boy_(song)"
+  UJfZ69MSlvY:
+    date: '2013-11-08'
+    song: "TAEYANG - RINGA LINGA (링가 링가)"
+    source: "https://en.wikipedia.org/wiki/Ringa_Linga"
+  doFK7Eanm3I:
+    date: '2013-09-02'
+    song: "G-DRAGON - WHO YOU? (니가 뭔데)"
+    source: "https://en.wikipedia.org/wiki/Coup_d'Etat_(G-Dragon_album)"
+  gAal8xHfV0c:
+    date: '2013-05-30'
+    song: "EXO - Wolf (늑대와 미녀)"
+    source: "https://en.wikipedia.org/wiki/Wolf_(Exo_song)"
+  IsXB5eRMRno:
+    date: '2013-06-07'
+    song: "Henry - TRAP (with Kyuhyun & Taemin)"
+    source: "https://en.wikipedia.org/wiki/Trap_(EP)"
+  r5GaAEHvHj0:
+    date: '2013-09-11'
+    song: "BTS - N.O"
+    source: "https://en.wikipedia.org/wiki/O!RUL8,2%3F"
+  1ZRb1we80kM:
+    date: '2014-11-21'
+    song: "GD X TAEYANG - GOOD BOY"
+    source: "https://en.wikipedia.org/wiki/Good_Boy_(song)"
+  UwuAPyOImoI:
+    date: '2014-06-03'
+    song: "TAEYANG - EYES, NOSE, LIPS (눈,코,입)"
+    source: "https://en.wikipedia.org/wiki/Eyes,_Nose,_Lips"
+  HkMNOlYcpHg:
+    date: '2014-06-08'
+    song: "PSY - HANGOVER (feat. Snoop Dogg)"
+    source: "https://en.wikipedia.org/wiki/Hangover_(Psy_song)"
+  TI0DGvqKZTI:
+    date: '2014-05-07'
+    song: "EXO-K - Overdose (중독)"
+    source: "https://en.wikipedia.org/wiki/Overdose_(Exo_song)"
+  q6f-LLM1H6U:
+    date: '2014-01-16'
+    song: "AOA - Miniskirt (짧은 치마)"
+    source: "https://en.wikipedia.org/wiki/Miniskirt_(song)"
+  x2XX3cNW4K0:
+    date: '2014-04-07'
+    song: "AKMU - GIVE LOVE"
+    source: "https://en.wikipedia.org/wiki/Play_(AKMU_album)"
+  43r6lXilbcQ:
+    date: '2014-08-19'
+    song: "BTS - Danger"
+    source: "https://en.wikipedia.org/wiki/Dark_&_Wild"
+  Z8j_XEn9b_8:
+    date: '2014-02-25'
+    song: "Girls' Generation - Mr.Mr."
+    source: "https://en.wikipedia.org/wiki/Mr.Mr._(song)"
+  vLbfv-AAyvQ:
+    date: '2014-02-27'
+    song: "2NE1 - COME BACK HOME"
+    source: "https://en.wikipedia.org/wiki/Come_Back_Home_(2NE1_song)"
+  9txzvu6eQuw:
+    date: '2014-07-21'
+    song: "SISTAR - Touch my body (터치 마이 바디)"
+    source: "https://en.wikipedia.org/wiki/Touch_N_Move"
+  2ips2mM7Zqw:
+    date: '2015-06-01'
+    song: "BIGBANG - BANG BANG BANG (뱅뱅뱅)"
+    source: "https://en.wikipedia.org/wiki/Bang_Bang_Bang_(BigBang_song)"
+  BVwAVbKYYeM:
+    date: '2015-04-29'
+    song: "BTS - DOPE (쩔어)"
+    source: "https://en.wikipedia.org/wiki/The_Most_Beautiful_Moment_in_Life,_Pt._1"
+  FrG4TEcSuRg:
+    date: '2015-11-30'
+    song: "PSY - DADDY (feat. CL of 2NE1)"
+    source: "https://en.wikipedia.org/wiki/Daddy_(Psy_song)"
+  0rtV5esQT6I:
+    date: '2015-10-20'
+    song: "TWICE - Like OOH-AHH (OOH-AHH하게)"
+    source: "https://en.wikipedia.org/wiki/Like_Ooh-Ahh"
+  NMdTd9e-LEI:
+    date: '2015-04-29'
+    song: "BTS - I NEED U"
+    source: "https://en.wikipedia.org/wiki/I_Need_U_(BTS_song)"
+  vrdk3IGcau8:
+    date: '2015-07-13'
+    song: "GOT7 - Just right (딱 좋아)"
+    source: "https://en.wikipedia.org/wiki/Just_Right_(song)"
+  5Wn85Ge22FQ:
+    date: '2015-11-30'
+    song: "BTS - Run"
+    source: "https://en.wikipedia.org/wiki/Run_(BTS_song)"
+  yWfsla_Uh80:
+    date: '2015-03-27'
+    song: "EXO - CALL ME BABY"
+    source: "https://en.wikipedia.org/wiki/Call_Me_Baby"
+  1CTced9CMMk:
+    date: '2015-05-01'
+    song: "BIGBANG - LOSER"
+    source: "https://en.wikipedia.org/wiki/Loser_(BigBang_song)"
+  9jTo6hTZmiQ:
+    date: '2015-08-05'
+    song: "BIGBANG - LET'S NOT FALL IN LOVE (우리 사랑하지 말아요)"
+    source: "https://en.wikipedia.org/wiki/Let's_Not_Fall_in_Love"
+  bwmSjveL3Lc:
+    date: '2016-08-08'
+    song: "BLACKPINK - BOOMBAYAH (붐바야)"
+    source: "https://en.wikipedia.org/wiki/Boombayah"
+  9pdj4iJD08s:
+    date: '2016-11-01'
+    song: "BLACKPINK - PLAYING WITH FIRE (불장난)"
+    source: "https://en.wikipedia.org/wiki/Playing_with_Fire_(Blackpink_song)"
+  dISNgvVpWlo:
+    date: '2016-08-08'
+    song: "BLACKPINK - WHISTLE (휘파람)"
+    source: "https://en.wikipedia.org/wiki/Whistle_(Blackpink_song)"
+  ALj5MKjy2BU:
+    date: '2016-05-02'
+    song: "BTS - FIRE (불타오르네)"
+    source: "https://en.wikipedia.org/wiki/Fire_(BTS_song)"
+  hmE9f-TEutc:
+    date: '2016-10-10'
+    song: "BTS - Blood Sweat & Tears (피 땀 눈물)"
+    source: "https://en.wikipedia.org/wiki/Blood_Sweat_&_Tears_(song)"
+  ePpPVE-GGJw:
+    date: '2016-10-24'
+    song: "TWICE - TT"
+    source: "https://en.wikipedia.org/wiki/TT_(song)"
+  GZjt_sA2eso:
+    date: '2016-05-02'
+    song: "BTS - Save ME"
+    source: "https://en.wikipedia.org/wiki/Save_Me_(BTS_song)"
+  c7rCyll5AeY:
+    date: '2016-04-25'
+    song: "TWICE - CHEER UP"
+    source: "https://en.wikipedia.org/wiki/Cheer_Up_(song)"
+  KSH-FVVtTf0:
+    date: '2016-06-09'
+    song: "EXO - Monster"
+    source: "https://en.wikipedia.org/wiki/Monster_(Exo_song)"
+  FzVR_fymZw4:
+    date: '2016-11-01'
+    song: "BLACKPINK - STAY"
+    source: "https://en.wikipedia.org/wiki/Stay_(Blackpink_song)"
+  Amq-qlqbjYA:
+    date: '2017-06-22'
+    song: "BLACKPINK - AS IF IT'S YOUR LAST (마지막처럼)"
+    source: "https://en.wikipedia.org/wiki/As_If_It's_Your_Last"
+  kTlv5_Bs8aw:
+    date: '2017-09-18'
+    song: "BTS - MIC Drop (Steve Aoki Remix)"
+    source: "https://en.wikipedia.org/wiki/Love_Yourself:_Her"
+  MBdVXkSdhwU:
+    date: '2017-09-18'
+    song: "BTS - DNA"
+    source: "https://en.wikipedia.org/wiki/DNA_(BTS_song)"
+  V2hlQkVJZhE:
+    date: '2017-10-30'
+    song: "TWICE - LIKEY"
+    source: "https://en.wikipedia.org/wiki/Likey"
+  9DwzBICPhdM:
+    date: '2017-02-13'
+    song: "BTS - Not Today"
+    source: "https://en.wikipedia.org/wiki/Wings_(BTS_album)"
+  xEeFrLSkMm8:
+    date: '2017-02-13'
+    song: "BTS - Spring Day (봄날)"
+    source: "https://en.wikipedia.org/wiki/Spring_Day_(song)"
+  rRzxEiBLQCA:
+    date: '2017-12-11'
+    song: "TWICE - Heart Shaker"
+    source: "https://en.wikipedia.org/wiki/Heart_Shaker"
+  VQtonf1fv_s:
+    date: '2017-05-15'
+    song: "TWICE - SIGNAL"
+    source: "https://en.wikipedia.org/wiki/Signal_(Twice_song)"
+  IdssuxDdqKk:
+    date: '2017-07-18'
+    song: "EXO - Ko Ko Bop"
+    source: "https://en.wikipedia.org/wiki/Ko_Ko_Bop"
+  8A2t_tAjMz8:
+    date: '2017-02-20'
+    song: "TWICE - KNOCK KNOCK"
+    source: "https://en.wikipedia.org/wiki/Knock_Knock_(Twice_song)"
+  IHNzOHi8sJs:
+    date: '2018-06-15'
+    song: "BLACKPINK - DDU-DU DDU-DU (뚜두뚜두)"
+    source: "https://en.wikipedia.org/wiki/Ddu-Du_Ddu-Du"
+  pBuZEGYXA6E:
+    date: '2018-08-24'
+    song: "BTS - IDOL"
+    source: "https://en.wikipedia.org/wiki/Idol_(BTS_song)"
+  7C2z4GqqS5E:
+    date: '2018-05-18'
+    song: "BTS - FAKE LOVE"
+    source: "https://en.wikipedia.org/wiki/Fake_Love_(BTS_song)"
+  b73BI9eUkjM:
+    date: '2018-11-12'
+    song: "JENNIE - SOLO"
+    source: "https://en.wikipedia.org/wiki/Solo_(Jennie_song)"
+  i0p1bmr0EmE:
+    date: '2018-04-09'
+    song: "TWICE - What is Love?"
+    source: "https://en.wikipedia.org/wiki/What_Is_Love%3F_(Twice_song)"
+  vecSVX1QYbQ:
+    date: '2018-01-25'
+    song: "iKON - LOVE SCENARIO (사랑을 했다)"
+    source: "https://en.wikipedia.org/wiki/Love_Scenario"
+  pSudEWBAYRE:
+    date: '2018-12-13'
+    song: "EXO - Love Shot"
+    source: "https://en.wikipedia.org/wiki/Love_Shot"
+  UOxkGD8qRB4:
+    date: '2018-11-03'
+    song: "K/DA - POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)"
+    source: "https://en.wikipedia.org/wiki/Pop%2FStars"
+  JQGRg8XBnB4:
+    date: '2018-01-03'
+    song: "MOMOLAND - BBoom BBoom (뿜뿜)"
+    source: "https://en.wikipedia.org/wiki/Bboom_Bboom"
+  89kTb73csYg:
+    date: '2018-06-15'
+    song: "BLACKPINK - Forever Young"
+    source: "https://en.wikipedia.org/wiki/Forever_Young_(Blackpink_song)"
+  2S24-y0Ij3Y:
+    date: '2019-04-04'
+    song: "BLACKPINK - Kill This Love"
+    source: "https://en.wikipedia.org/wiki/Kill_This_Love_(song)"
+  XsX3ATc3FbA:
+    date: '2019-04-12'
+    song: "BTS - Boy With Luv (작은 것들을 위한 시) (feat. Halsey)"
+    source: "https://en.wikipedia.org/wiki/Boy_with_Luv"
+  uR8Mrt1IpXg:
+    date: '2019-12-23'
+    song: "Red Velvet - Psycho"
+    source: "https://en.wikipedia.org/wiki/Psycho_(Red_Velvet_song)"
+  kOHB85vDuow:
+    date: '2019-04-22'
+    song: "TWICE - FANCY"
+    source: "https://en.wikipedia.org/wiki/Fancy_(Twice_song)"
+  3ymwOvzhwHs:
+    date: '2019-09-23'
+    song: "TWICE - Feel Special"
+    source: "https://en.wikipedia.org/wiki/Feel_Special_(song)"
+  pNfTK39k55U:
+    date: '2019-02-12'
+    song: "ITZY - DALLA DALLA (달라달라)"
+    source: "https://en.wikipedia.org/wiki/Dalla_Dalla"
+  KhTeiaCezwM:
+    date: '2019-11-14'
+    song: "MAMAMOO - HIP"
+    source: "https://en.wikipedia.org/wiki/Hip_(song)"
+  bqzDuRz_P7g:
+    date: '2019-04-05'
+    song: "BLACKPINK - Don't Know What To Do"
+    source: "https://en.wikipedia.org/wiki/Don't_Know_What_to_Do"
+  D1PvIWdJ8xo:
+    date: '2019-11-18'
+    song: "IU - Blueming (블루밍)"
+    source: "https://en.wikipedia.org/wiki/Blueming_(song)"
+  i23NEQEFpgQ:
+    date: '2019-09-27'
+    song: "j-hope - Chicken Noodle Soup (feat. Becky G)"
+    source: "https://en.wikipedia.org/wiki/Chicken_Noodle_Soup_(J-Hope_song)"
+  32si5cfrCNc:
+    date: '2020-06-26'
+    song: "BLACKPINK - How You Like That"
+    source: "https://en.wikipedia.org/wiki/How_You_Like_That"
+  gdZLi9oWNZg:
+    date: '2020-08-21'
+    song: "BTS - Dynamite"
+    source: "https://en.wikipedia.org/wiki/Dynamite_(BTS_song)"
+  dyRsYk0LyA8:
+    date: '2020-10-02'
+    song: "BLACKPINK - Lovesick Girls"
+    source: "https://en.wikipedia.org/wiki/Lovesick_Girls"
+  vRXZj0DzXIA:
+    date: '2020-08-28'
+    song: "BLACKPINK - Ice Cream (with Selena Gomez)"
+    source: "https://en.wikipedia.org/wiki/Ice_Cream_(Blackpink_and_Selena_Gomez_song)"
+  fE2h3lGlOsk:
+    date: '2020-03-09'
+    song: "ITZY - WANNABE"
+    source: "https://en.wikipedia.org/wiki/Wannabe_(Itzy_song)"
+  -5q5mZbe3V8:
+    date: '2020-11-20'
+    song: "BTS - Life Goes On"
+    source: "https://en.wikipedia.org/wiki/Life_Goes_On_(BTS_song)"
+  gU2HqP4NxUs:
+    date: '2020-10-02'
+    song: "BLACKPINK - Pretty Savage"
+    source: "https://en.wikipedia.org/wiki/Pretty_Savage"
+  TQTlCHxyuu8:
+    date: '2020-06-17'
+    song: "Stray Kids - God's Menu (神메뉴)"
+    source: "https://en.wikipedia.org/wiki/God's_Menu"
+  0lapF4DQPKQ:
+    date: '2020-01-17'
+    song: "BTS - Black Swan"
+    source: "https://en.wikipedia.org/wiki/Black_Swan_(song)"
+  CM4CkVFmTds:
+    date: '2020-10-26'
+    song: "TWICE - I CAN'T STOP ME"
+    source: "https://en.wikipedia.org/wiki/I_Can't_Stop_Me"
+  WMweEpGlu_U:
+    date: '2021-05-21'
+    song: "BTS - Butter"
+    source: "https://en.wikipedia.org/wiki/Butter_(song)"
+  dNCWe_6HAM8:
+    date: '2021-09-10'
+    song: "LISA - MONEY"
+    source: "https://en.wikipedia.org/wiki/Lalisa_(single_album)"
+  awkkyBH2zEo:
+    date: '2021-09-10'
+    song: "LISA - LALISA"
+    source: "https://en.wikipedia.org/wiki/Lalisa_(song)"
+  CuklIb9d3fI:
+    date: '2021-07-09'
+    song: "BTS - Permission to Dance"
+    source: "https://en.wikipedia.org/wiki/Permission_to_Dance"
+  f5_wn8mexmM:
+    date: '2021-10-01'
+    song: "TWICE - The Feels"
+    source: "https://en.wikipedia.org/wiki/The_Feels_(song)"
+  4TWR90KJl84:
+    date: '2021-05-17'
+    song: "aespa - Next Level"
+    source: "https://en.wikipedia.org/wiki/Next_Level_(Aespa_song)"
+  3YqPKLZF_WU:
+    date: '2021-09-24'
+    song: "Coldplay X BTS - My Universe"
+    source: "https://en.wikipedia.org/wiki/My_Universe_(song)"
+  EaswWiwMVs8:
+    date: '2021-08-23'
+    song: "Stray Kids - Thunderous (소리꾼)"
+    source: "https://en.wikipedia.org/wiki/Thunderous"
+  CKZvWhCqx1s:
+    date: '2021-03-12'
+    song: "ROSÉ - On The Ground"
+    source: "https://en.wikipedia.org/wiki/On_the_Ground"
+  --FmExEAsM8:
+    date: '2021-12-01'
+    song: "IVE - ELEVEN"
+    source: "https://en.wikipedia.org/wiki/Eleven_(Ive_song)"
+  gQlMMD8auMs:
+    date: '2022-08-19'
+    song: "BLACKPINK - Pink Venom"
+    source: "https://en.wikipedia.org/wiki/Pink_Venom"
+  POe9SOEKotk:
+    date: '2022-09-16'
+    song: "BLACKPINK - Shut Down"
+    source: "https://en.wikipedia.org/wiki/Shut_Down_(Blackpink_song)"
+  pyf8cbqyfPs:
+    date: '2022-10-17'
+    song: "LE SSERAFIM - ANTIFRAGILE"
+    source: "https://en.wikipedia.org/wiki/Antifragile_(song)"
+  11cta61wi0g:
+    date: '2022-07-23'
+    song: "NewJeans - Hype Boy"
+    source: "https://en.wikipedia.org/wiki/Hype_Boy"
+  8dJyRm2jJ-U:
+    date: '2022-04-29'
+    song: "PSY - That That (prod. & feat. SUGA of BTS)"
+    source: "https://en.wikipedia.org/wiki/That_That"
+  IwzkfMmNMpM:
+    date: '2022-11-20'
+    song: "Jung Kook - Dreamers (feat. Fahad Al Kubaisi)"
+    source: "https://en.wikipedia.org/wiki/Dreamers_(Jung_Kook_song)"
+  Y8JFxS1HlDo:
+    date: '2022-04-05'
+    song: "IVE - LOVE DIVE"
+    source: "https://en.wikipedia.org/wiki/Love_Dive"
+  Jh4QFaPmdss:
+    date: '2022-03-14'
+    song: "(G)I-DLE - TOMBOY"
+    source: "https://en.wikipedia.org/wiki/Tomboy_((G)I-dle_song)"
+  OvioeS1ZZ7o:
+    date: '2022-03-18'
+    song: "Stray Kids - MANIAC"
+    source: "https://en.wikipedia.org/wiki/Maniac_(Stray_Kids_song)"
+  fCO7f0SmrDc:
+    date: '2022-10-17'
+    song: "(G)I-DLE - Nxde"
+    source: "https://en.wikipedia.org/wiki/Nxde"
+  Mx92lTYxrJQ:
+    date: '2023-06-23'
+    song: "The Weeknd, JENNIE, Lily-Rose Depp - One Of The Girls"
+    source: "https://en.wikipedia.org/wiki/One_of_the_Girls"
+  YudHcBIxlYw:
+    date: '2023-03-31'
+    song: "JISOO - FLOWER (꽃)"
+    source: "https://en.wikipedia.org/wiki/Flower_(Jisoo_song)"
+  sVTy_wmn5SU:
+    date: '2023-01-02'
+    song: "NewJeans - OMG"
+    source: "https://en.wikipedia.org/wiki/OMG_(NewJeans_song)"
+  7HDeem-JaSY:
+    date: '2023-05-15'
+    song: "(G)I-DLE - Queencard (퀸카)"
+    source: "https://en.wikipedia.org/wiki/Queencard"
+  QU9c0053UAU:
+    date: '2023-07-14'
+    song: "Jung Kook - Seven (feat. Latto)"
+    source: "https://en.wikipedia.org/wiki/Seven_(Jung_Kook_song)"
+  ArmDp-zijuc:
+    date: '2023-07-07'
+    song: "NewJeans - Super Shy"
+    source: "https://en.wikipedia.org/wiki/Super_Shy"
+  D8VEhcPeSlc:
+    date: '2023-11-10'
+    song: "aespa - Drama"
+    source: "https://en.wikipedia.org/wiki/Drama_(Aespa_song)"
+  6ZUIwj3FgUY:
+    date: '2023-04-10'
+    song: "IVE - I AM"
+    source: "https://en.wikipedia.org/wiki/I_Am_(Ive_song)"
+  olDWm2veCrM:
+    date: '2023-11-27'
+    song: "BABYMONSTER - BATTER UP"
+    source: "https://en.wikipedia.org/wiki/Batter_Up_(Babymonster_song)"
+  hLvWy2b857I:
+    date: '2023-10-27'
+    song: "LE SSERAFIM - Perfect Night"
+    source: "https://en.wikipedia.org/wiki/Perfect_Night_(Le_Sserafim_song)"
+  ekr2nIex040:
+    date: '2024-10-18'
+    song: "ROSÉ & Bruno Mars - APT."
+    source: "https://en.wikipedia.org/wiki/APT._(song)"
+  Zp-Jhuhq0bQ:
+    date: '2024-11-01'
+    song: "BABYMONSTER - DRIP"
+    source: "https://en.wikipedia.org/wiki/Drip_(Babymonster_song)"
+  2wA_b6YHjqQ:
+    date: '2024-04-01'
+    song: "BABYMONSTER - SHEESH"
+    source: "https://en.wikipedia.org/wiki/Sheesh_(Babymonster_song)"
+  Vk5-c_v4gMU:
+    date: '2024-03-25'
+    song: "ILLIT - Magnetic"
+    source: "https://en.wikipedia.org/wiki/Magnetic_(Illit_song)"
+  0P0aQreFs8w:
+    date: '2024-07-19'
+    song: "Stray Kids - Chk Chk Boom"
+    source: "https://en.wikipedia.org/wiki/Chk_Chk_Boom"
+  hbcGx4MGUMg:
+    date: '2024-06-27'
+    song: "LISA - ROCKSTAR"
+    source: "https://en.wikipedia.org/wiki/Rockstar_(Lisa_song)"
+  jWQx2f-CErU:
+    date: '2024-10-21'
+    song: "aespa - Whiplash"
+    source: "https://en.wikipedia.org/wiki/Whiplash_(Aespa_song)"
+  n6B5gQXlB-0:
+    date: '2024-08-30'
+    song: "LE SSERAFIM - CRAZY"
+    source: "https://en.wikipedia.org/wiki/Crazy_(Le_Sserafim_song)"
+  KNexS61fjus:
+    date: '2024-02-19'
+    song: "LE SSERAFIM - Smart"
+    source: "https://en.wikipedia.org/wiki/Easy_(EP)"
+  eJCHKjt0MPw:
+    date: '2024-07-01'
+    song: "BABYMONSTER - FOREVER"
+    source: "https://en.wikipedia.org/wiki/Forever_(Babymonster_song)"
+  yebNIHKAC4A:
+    date: '2025-06-20'
+    song: "HUNTR/X - Golden"
+    source: "https://en.wikipedia.org/wiki/KPop_Demon_Hunters_(soundtrack)"
+  983bBbJx0Mk:
+    date: '2025-06-20'
+    song: "Saja Boys - Soda Pop"
+    source: "https://en.wikipedia.org/wiki/KPop_Demon_Hunters_(soundtrack)"
+  JSFG-IE8n_c:
+    date: '2025-03-07'
+    song: "JENNIE - like JENNIE"
+    source: "https://en.wikipedia.org/wiki/Like_Jennie"
+  CgCVZdcKcqY:
+    date: '2025-07-11'
+    song: "BLACKPINK - JUMP (뛰어)"
+    source: "https://en.wikipedia.org/wiki/Jump_(Blackpink_song)"
+  QGsevnbItdU:
+    date: '2025-06-20'
+    song: "HUNTR/X - How It's Done"
+    source: "https://en.wikipedia.org/wiki/KPop_Demon_Hunters_(soundtrack)"
+  wlHwjkYpSr0:
+    date: '2025-10-10'
+    song: "BABYMONSTER - WE GO UP"
+    source: "https://en.wikipedia.org/wiki/We_Go_Up_(Babymonster_EP)"
+  cWppAbqm9I8:
+    date: '2025-06-20'
+    song: "Saja Boys - Your Idol"
+    source: "https://en.wikipedia.org/wiki/KPop_Demon_Hunters_(soundtrack)"
+  Qe8fa4b5xNU:
+    date: '2025-10-15'
+    song: "HWASA - Good Goodbye"
+    source: "https://en.wikipedia.org/wiki/Good_Goodbye_(Hwasa_song)"
+  yd_uG3TtREs:
+    date: '2025-10-10'
+    song: "BABYMONSTER - PSYCHO"
+    source: "https://en.wikipedia.org/wiki/We_Go_Up_(Babymonster_EP)"
+  xn8mQqz2xmM:
+    date: '2025-07-01'
+    song: "BABYMONSTER - HOT SAUCE"
+    source: "https://musicbrainz.org/release-group/29d2346a-b87d-4fe7-886a-77021f945abf"
+  bMhDJ0S0OBA:
+    date: '2026-04-30'
+    song: "ILLIT - It's Me"
+    source: "https://en.wikipedia.org/wiki/It's_Me_(Illit_song)"
+  27C4pfRsf9g:
+    date: '2026-06-12'
+    song: "LE SSERAFIM x ILLIT x KATSEYE - ICONIC BY MISTAKE"
+    source: "https://en.wikipedia.org/wiki/Iconic_by_Mistake"
+  b4iVv91Z6lY:
+    date: '2026-03-20'
+    song: "BTS - SWIM"
+    source: "https://en.wikipedia.org/wiki/Swim_(BTS_song)"
+  x3eqqoZPV_E:
+    date: '2026-05-04'
+    song: "BABYMONSTER - CHOOM (춤)"
+    source: "https://en.wikipedia.org/wiki/Choom_(EP)"
+  U6BDbXIah-Y:
+    date: '2026-04-20'
+    song: "CORTIS - REDRED"
+    source: "https://en.wikipedia.org/wiki/RedRed"
+  _gyultVTesk:
+    date: '2026-03-20'
+    song: "BTS - 2.0"
+    source: "https://en.wikipedia.org/wiki/2.0_(song)"
+  F7sGJVUrkjQ:
+    date: '2026-02-20'
+    song: "Hearts2Hearts - RUDE!"
+    source: "https://en.wikipedia.org/wiki/Rude!"
+  FyS5dAywkEo:
+    date: '2026-09-03'
+    song: "LISA - SaWaDiKa"
+    source: "https://en.wikipedia.org/wiki/Sawadika"
+  -q_S27LbNKU:
+    date: '2026-06-26'
+    song: "ATEEZ - BAD"
+    source: "https://en.wikipedia.org/wiki/Ateez"
+  naoGk-Zjc1s:
+    date: '2026-06-08'
+    song: "BABYMONSTER - SUGAR HONEY ICE TEA"
+    source: "https://musicbrainz.org/release-group/9dc57d19-2cfe-4c2a-8322-4011d00172a7"
+  _0Zt--jC8nk:
+    date: '2006-08-28'
+    song: "BIGBANG - We Belong Together"
+    source: "https://en.wikipedia.org/wiki/Big_Bang_(single_album)"
+  XaBc2St5zFU:
+    date: '2006-07-24'
+    song: "PSY - Entertainer (연예인)"
+    source: "https://ko.wikipedia.org/wiki/%EC%8B%B8%EC%A7%91"
+  O7hx2BG-9TY:
+    date: '2007-08-16'
+    song: "BIGBANG - Always"
+    source: "https://en.wikipedia.org/wiki/Always_(BigBang_EP)"
+  veEh0RYy9t4:
+    date: '2007-09-20'
+    song: "SUPER JUNIOR - Don't Don (돈 돈!)"
+    source: "https://en.wikipedia.org/wiki/Don%27t_Don_(song)"
+  _1OIO3cYpzo:
+    date: '2008-01-15'
+    song: "TVXQ - Purple Line"
+    source: "https://en.wikipedia.org/wiki/Purple_Line_(song)"
+  GD74n48J9p4:
+    date: '2008-10-24'
+    song: "SHINee - Amigo (아.미.고)"
+    source: "https://en.wikipedia.org/wiki/The_Shinee_World"
+  7ErgffP0wVw:
+    date: '2009-05-11'
+    song: "SUPER JUNIOR - It's You (너라고)"
+    source: "https://en.wikipedia.org/wiki/It%27s_You_(Super_Junior_song)"
+  ZAqiMCp9zrI:
+    date: '2009-09-07'
+    song: "DARA - Kiss"
+    source: "https://en.wikipedia.org/wiki/Kiss_(Dara_song)"
+  UmHdefsaL6I:
+    date: '2010-10-20'
+    song: "PSY - Right Now"
+    source: "https://en.wikipedia.org/wiki/Right_Now_(Psy_song)"
+  Ihi_kJJj_8A:
+    date: '2010-09-09'
+    song: "2NE1 - Can't Nobody"
+    source: "https://en.wikipedia.org/wiki/To_Anyone"
+  zYoYoBtLqOY:
+    date: '2011-09-06'
+    song: "KARA - STEP"
+    source: "https://en.wikipedia.org/wiki/Step_(Kara_song)"
+  KgrB2KBZws4:
+    date: '2011-06-20'
+    song: "2PM - Hands Up"
+    source: "https://en.wikipedia.org/wiki/Hands_Up_(album)"
+  btDd9rOlc2k:
+    date: '2012-06-03'
+    song: "BIGBANG - MONSTER"
+    source: "https://en.wikipedia.org/wiki/Monster_(BigBang_song)"
+  QlWZluzBNxM:
+    date: '2012-10-22'
+    song: "HyunA - Ice Cream"
+    source: "https://en.wikipedia.org/wiki/Ice_Cream_(Hyuna_song)"
+  p6XLNsJ9YrA:
+    date: '2013-06-11'
+    song: "SISTAR - Give It To Me"
+    source: "https://en.wikipedia.org/wiki/Give_It_to_Me_(album)"
+  lE9lkSdtZeQ:
+    date: '2013-06-12'
+    song: "BTS - We Are Bulletproof Pt.2"
+    source: "https://en.wikipedia.org/wiki/2_Cool_4_Skool"
+  eISomx-VMow:
+    date: '2014-06-23'
+    song: "GOT7 - A"
+    source: "https://en.wikipedia.org/wiki/A_(Got7_song)"
+  qEYOyZVWlzs:
+    date: '2014-11-11'
+    song: "AOA - Like a Cat (사뿐사뿐)"
+    source: "https://en.wikipedia.org/wiki/Like_a_Cat"
+  T0iPB_JyS5g:
+    date: '2015-09-29'
+    song: "GOT7 - If You Do (니가 하면)"
+    source: "https://en.wikipedia.org/wiki/Mad_(Got7_EP)"
+  4OrCA1OInoo:
+    date: '2015-10-07'
+    song: "TAEYEON - I (feat. Verbal Jint)"
+    source: "https://en.wikipedia.org/wiki/I_(Taeyeon_song)"
+  QslJYDX3o8s:
+    date: '2016-09-07'
+    song: "Red Velvet - Russian Roulette (러시안 룰렛)"
+    source: "https://en.wikipedia.org/wiki/Russian_Roulette_(Red_Velvet_song)"
+  iIPH8LFYFRk:
+    date: '2016-12-13'
+    song: "BIGBANG - FXXK IT (에라 모르겠다)"
+    source: "https://en.wikipedia.org/wiki/Fxxk_It"
+  Fl54gG0B8I0:
+    date: '2017-09-18'
+    song: "BTS - Go Go (고민보다 Go)"
+    source: "https://en.wikipedia.org/wiki/Love_Yourself:_Her"
+  OwJPPaEyqhI:
+    date: '2017-05-10'
+    song: "PSY - New Face"
+    source: "https://en.wikipedia.org/wiki/4%C3%972%3D8"
+  J_CFBjAyPWE:
+    date: '2018-01-29'
+    song: "Red Velvet - Bad Boy"
+    source: "https://en.wikipedia.org/wiki/Bad_Boy_(Red_Velvet_song)"
+  Fm5iP0S1z9w:
+    date: '2018-07-09'
+    song: "TWICE - Dance The Night Away"
+    source: "https://en.wikipedia.org/wiki/Dance_the_Night_Away_(Twice_song)"
+  zndvqTc4P9I:
+    date: '2019-07-29'
+    song: "ITZY - ICY"
+    source: "https://en.wikipedia.org/wiki/Icy_(Itzy_song)"
+  eXBu09fwe3I:
+    date: '2019-04-12'
+    song: "BTS - Make It Right (feat. Lauv)"
+    source: "https://en.wikipedia.org/wiki/Make_It_Right_(BTS_song)"
+  mPVDGOVjRQ0:
+    date: '2020-02-21'
+    song: "BTS - ON"
+    source: "https://en.wikipedia.org/wiki/On_(song)"
+  wTowEKjDGkU:
+    date: '2020-08-17'
+    song: "ITZY - Not Shy"
+    source: "https://en.wikipedia.org/wiki/Not_Shy"
+  MjCZfZfucEc:
+    date: '2021-09-24'
+    song: "ITZY - LOCO"
+    source: "https://en.wikipedia.org/wiki/Loco_(Itzy_song)"
+  WPdWvnAAurg:
+    date: '2021-10-05'
+    song: "aespa - Savage"
+    source: "https://en.wikipedia.org/wiki/Savage_(Aespa_song)"
+  F0B7HDiY-10:
+    date: '2022-08-22'
+    song: "IVE - After LIKE"
+    source: "https://en.wikipedia.org/wiki/After_Like"
+  x8RIixqumUc:
+    date: '2022-07-22'
+    song: "NewJeans - Attention"
+    source: "https://en.wikipedia.org/wiki/Attention_(NewJeans_song)"
+  dBDkYofMUs4:
+    date: '2023-11-10'
+    song: "Stray Kids - LALALALA (락 (樂))"
+    source: "https://en.wikipedia.org/wiki/Lalalala"
+  JsOOis4bBFg:
+    date: '2023-06-02'
+    song: "Stray Kids - S-Class (특)"
+    source: "https://en.wikipedia.org/wiki/S-Class_(song)"
+  M8r3x4Re8-I:
+    date: '2024-04-01'
+    song: "BABYMONSTER - LIKE THAT"
+    source: "https://en.wikipedia.org/wiki/Babymons7er"
+  bB3-CUMERIU:
+    date: '2024-10-11'
+    song: "JENNIE - Mantra"
+    source: "https://en.wikipedia.org/wiki/Mantra_(Jennie_song)"
+  x_RYZsOfpKY:
+    date: '2025-11-24'
+    song: "ILLIT - NOT CUTE ANYMORE"
+    source: "https://en.wikipedia.org/wiki/Not_Cute_Anymore"
+  eHHQaoEW30Q:
+    date: '2025-07-11'
+    song: "TWICE - THIS IS FOR"
+    source: "https://en.wikipedia.org/wiki/This_Is_For_(song)"
+  diBO0gMuTXo:
+    date: '2026-03-20'
+    song: "BTS - Hooligan"
+    source: "https://en.wikipedia.org/wiki/Arirang_(album)"
+  Gnn4GRSzRXI:
+    date: '2026-05-22'
+    song: "LE SSERAFIM - BOOMPALA"
+    source: "https://en.wikipedia.org/wiki/Boompala"
+merges:
+  - song: "Wonder Girls - Nobody + The Wonder Years - Trilogy upload"
+    videos: [BA7fdSkp8ds, yz9LQy0rmq0]
+  - song: "Girls' Generation - Genie + Japanese version"
+    videos: [6SwiSpudKWI, fYP_3QEb5Yk]
+  - song: "Girls' Generation - Oh! + Japanese version"
+    videos: [TGbwL8kSpEk, tXZWudcVzEg]
+  - song: "Girls' Generation - Run Devil Run + Japanese version"
+    videos: [q_gfD3nvh-8, LJReD9chwFk]
+  - song: "EXO - History + EXO-M Chinese version"
+    videos: [vdejiaoEhFc, i1xFTx8alMU]
+  - song: "EXO - MAMA + EXO-M Chinese version"
+    videos: [KH6ZwnqZ7Wo, eQ9sTtXSDwo]
+  - song: "BTS - Danger + Japanese version"
+    videos: [43r6lXilbcQ, rdLkxbjK9aM]
+  - song: "BTS - SWIM + six member remix visualizers"
+    videos: [b4iVv91Z6lY, 0Wd0na159-M, DfnDEzl2APE, LQn62T4FNOU, OzMc0PAA5HQ, YIy-WsouXec, o7V0iD8cAaI]
+representatives:
+  - song: "Wonder Girls - Nobody (2008 Korean music video)"
+    video: QZBn1e9pr2Q
