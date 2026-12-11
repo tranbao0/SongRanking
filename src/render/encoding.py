@@ -6,6 +6,7 @@ ffmpeg plumbing.
 """
 
 import concurrent.futures
+import functools
 import glob
 import json
 import math
@@ -324,7 +325,7 @@ def _build_song_video_cmd(
     out_path, badge_mov=None, badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, frame_overlay_png=None,
     intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
-    video_fade_out_duration=0.0,
+    video_fade_out_duration=0.0, narrow_backdrop=False,
 ):
     gpu = _GPU_BACKENDS.get(codec)
     source_crop = cinema_bars.clip_picture_box(raw_clip)
@@ -353,6 +354,7 @@ def _build_song_video_cmd(
         video_fade_in_duration=video_fade_in_duration if intro_mov else 0.0,
         video_scale=gpu.scale.format(w=cw, h=ch) if gpu else None,
         source_crop=source_crop,
+        narrow_backdrop=narrow_backdrop,
     )
     # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
     last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
@@ -1295,7 +1297,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 header_title=None, header_date=None, header_subtitle=None,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
-                views_label=None, shorts_intro=None):
+                views_label=None, shorts_intro=None, chart_year=None, year_rank=None,
+                narrow_backdrop=False):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1313,6 +1316,9 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     On a ranked chart, `views_label` replaces the style's Row 2 views label.
     On a vertical stack, `shorts_intro` (a shorts_intro.IntroCopy) opens the
     segment with the Shorts cold-open intro and delays the bar entrance to it.
+    `chart_year` puts the year tag in the bar, which then shows `year_rank`
+    and the view sources. `narrow_backdrop` fills the sides of a landscape
+    picture narrower than the canvas with its own blur.
     """
     vertical    = is_vertical_stack(style)
     if vertical and header_date is None:
@@ -1322,9 +1328,11 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
     # Unset optional inputs stay out of the cache key, so segments cached without them still match.
-    for optional in ("views_label", "shorts_intro"):
+    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank"):
         if inputs[optional] is None:
             del inputs[optional]
+    if not narrow_backdrop:
+        del inputs["narrow_backdrop"]
     slug        = safe_filename(title)
     final_clip  = f"{clips_dir}/seg_{slug}_rank{rank}.mp4"
     cache_files = ("raw_clip", "intro_mov")
@@ -1347,13 +1355,17 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             "total_items": total_items,
             "include_frame": False,
         }
-    if ranked and view_sources:
+    show_sources = bool(view_sources) and (ranked or chart_year is not None)
+    bar_rank = rank if year_rank is None else int(year_rank)
+    if show_sources:
         overlay_extra["view_sources"] = view_sources
     if ranked and views_label:
         overlay_extra["views_label"] = views_label
+    if chart_year is not None:
+        overlay_extra["chart_year"] = chart_year
     img = build_overlay_image(
         style,
-        rank=rank, title=title, artist=artist,
+        rank=bar_rank, title=title, artist=artist,
         peak=peak, release_date=release_date, months_on_chart=months_on_chart,
         views=views, entry_type=entry_type,
         views_gained=views_gained,
@@ -1433,19 +1445,21 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             {"item_index": item_index, "total_items": total_items}
             if vertical else {}
         )
-        if ranked and view_sources:
+        if show_sources:
             bar_anim_extra["view_sources"] = view_sources
         if ranked and views_label:
             bar_anim_extra["views_label"] = views_label
+        if chart_year is not None:
+            bar_anim_extra["chart_year"] = chart_year
         _, bar_y = render_bar_animation(
-            style, rank=rank, title=title, artist=artist, peak=peak,
+            style, rank=bar_rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="enter", duration=in_frames / fps, fps=fps, out_path=bar_in_mov,
             ranked=ranked, act=act, **bar_anim_extra,
         )
         render_bar_animation(
-            style, rank=rank, title=title, artist=artist, peak=peak,
+            style, rank=bar_rank, title=title, artist=artist, peak=peak,
             release_date=release_date, months_on_chart=months_on_chart,
             views=views, views_gained=views_gained, rank_change=rank_change,
             mode="exit", duration=out_frames / fps, fps=fps, out_path=bar_out_mov,
@@ -1498,8 +1512,12 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 *video_args, badge_mov, badge_pos, badge_start_frame, badge_end_frame,
             )
 
+        build_cmd = (
+            functools.partial(_build_song_video_cmd, narrow_backdrop=True)
+            if narrow_backdrop else _build_song_video_cmd
+        )
         used_codec = _run_ffmpeg(
-            _build_song_video_cmd, codec,
+            build_cmd, codec,
             video_args,
             f"OVERLAY[rank {rank}]",
         )
@@ -1516,7 +1534,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
 
 def _build_transition_cmd(
     codec, clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration=None,
-    style=None, frame_overlay_png=None, frame_overlay_b_png=None,
+    style=None, frame_overlay_png=None, frame_overlay_b_png=None, narrow_backdrop=False,
 ):
     video_args = _encode_args(codec)
     dur_a = _effective_clip_duration(clip_a, max_duration=max_duration)
@@ -1538,6 +1556,7 @@ def _build_transition_cmd(
             has_frame_overlay=bool(frame_overlay_png),
             has_dual_frame_overlay=bool(frame_overlay_png and frame_overlay_b_png),
             source_crops=(cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)),
+            narrow_backdrop=narrow_backdrop,
         ),
         "-map", "[vout]", "-an",
         *video_args,
@@ -1552,13 +1571,18 @@ def encode_transition(
     video_transition="fade", duration=1.0, max_duration=None,
     style=None, header_title=None, header_date=None, header_subtitle=None,
     item_index_a=None, item_index_b=None, total_items=None, use_cache=False,
+    narrow_backdrop=False,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
     bare footage (see build_transition_filter_complex). With `use_cache`, an
     identical earlier encode is reused from the segment cache.
+    `narrow_backdrop` fills the sides of a landscape picture narrower than the
+    canvas with its own blur.
     """
     inputs = dict(locals())
+    if not narrow_backdrop:
+        del inputs["narrow_backdrop"]
     cache_files = ("clip_a", "clip_b")
     if use_cache and segment_cache.fetch(_piece_key("transition", inputs, codec, cache_files), out_path):
         return out_path
@@ -1601,8 +1625,12 @@ def encode_transition(
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:
             args = (*args, style, frame_overlay_png, frame_overlay_b_png)
+        build_cmd = (
+            functools.partial(_build_transition_cmd, narrow_backdrop=True)
+            if narrow_backdrop else _build_transition_cmd
+        )
         used_codec = _run_ffmpeg(
-            _build_transition_cmd, codec,
+            build_cmd, codec,
             args,
             f"TRANSITION[{os.path.basename(out_path)}]",
         )

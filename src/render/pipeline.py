@@ -199,6 +199,15 @@ def _chart_for_csv(csv_file) -> tuple[str, int | None] | None:
     return name, year
 
 
+def _year_card_years(playing) -> dict[int, str]:
+    """
+    Rank -> chart year of each song that opens a year with a year card, for
+    songs in playback order. The first song opens with the cold-open intro.
+    """
+    from charts import chart_year_starts
+    return {playing[index]["rank"]: year for index, year in chart_year_starts(playing) if index > 0}
+
+
 def _load_offline(csv_path, limit, label, active_only=False):
     """
     Read `csv_path` and use its own last-saved columns as this run's
@@ -646,6 +655,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     countdown = list(songs) if playback_order == "forward" else list(reversed(songs))
     n = len(countdown)
+    # The year chart's early clips are often 4:3, so their sides get a blurred backdrop.
+    narrow_kwargs = (
+        {"narrow_backdrop": True}
+        if not vertical_stack and any(song.get("chart_year") for song in countdown) else {}
+    )
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     t_pipeline_start = time.monotonic()
 
@@ -1010,6 +1024,39 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             return _no_lead_in("the lead-in clip is no longer than the chorus clip")
         return extended, pre, effective_clip_duration + pre
 
+    def _prepare_year_card(song, cached_raw_clip, year, head_trim, *, fallback_raw):
+        """
+        Extend a year's first song with a lead-in before its chorus, as long as
+        its head trim plus the year card where the video allows, and render
+        the year card that plays over the start of its segment. The bar
+        enters as the card ends, on the chorus when the lead-in is whole.
+        Returns `(active_raw, card_mov, card_frames, song_max_dur)`.
+        """
+        from render.thumbnail import DEFAULT_FONT_PATH
+        card_mov, card_frames = bookends_mod.render_year_card_animation(
+            year,
+            os.path.join(clips_dir, f"intro_year_rank{song['rank']}.mov"),
+            cw=cw,
+            ch=ch,
+            fps=fps,
+            font_path=style.get("font_bold") or DEFAULT_FONT_PATH,
+            slab_alpha_left=bookends_cfg["intro_slab_alpha_left"],
+            slab_alpha_right=bookends_cfg["intro_slab_alpha_right"],
+        )
+        lead_target = (round(head_trim * fps) + card_frames) / fps
+        start_chorus = _clip_start_seconds(song, cached_raw_clip)
+        lead_start = max(0.0, start_chorus - lead_target)
+        if start_chorus - lead_start >= 1.0 / fps:
+            extended = _download_lead_in(song, lead_start, start_chorus + effective_clip_duration)
+            actual_dur = encoding._cached_duration(extended) if extended else None
+            if actual_dur is not None:
+                pre = min(start_chorus - lead_start, actual_dur - effective_clip_duration)
+                pre = math.floor(pre * fps + 1e-6) / fps
+                if pre > 0.0:
+                    return extended, str(card_mov), card_frames, effective_clip_duration + pre
+        _log(f"  [rank {song['rank']}] No lead-in before the chorus; the {year} card plays over the chorus.")
+        return fallback_raw, str(card_mov), card_frames, effective_clip_duration
+
     def _shorts_intro_state(pre_roll):
         """`intro_state_by_rank` entry: `(intro_frames, intro_overlay_s, chapter_extra_s)`."""
         return shorts_intro.chrome_frames(fps), shorts_intro.INTRO_DURATION, pre_roll
@@ -1048,8 +1095,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             if intro_mov:
                 extra_encode_kwargs["intro_mov"] = intro_mov
                 extra_encode_kwargs["intro_frames"] = intro_frames
-        if ranked and song.get("view_sources"):
+        if (ranked or song.get("chart_year")) and song.get("view_sources"):
             extra_encode_kwargs["view_sources"] = song["view_sources"]
+        if song.get("chart_year"):
+            extra_encode_kwargs["chart_year"] = song["chart_year"]
+            extra_encode_kwargs["year_rank"] = song["year_rank"]
+        extra_encode_kwargs.update(narrow_kwargs)
         if ranked and song.get("views_label"):
             extra_encode_kwargs["views_label"] = song["views_label"]
         act = None
@@ -1095,6 +1146,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # encoding completes.
     completed_by_rank, raw_by_rank, trims_by_rank, fades_by_rank, counter_by_rank, failed = {}, {}, {}, {}, {}, []
     original_raw_by_rank, song_max_duration_by_rank, intro_state_by_rank = {}, {}, {}
+    year_cards = {} if vertical_stack else _year_card_years(countdown)
+    card_by_rank, chorus_raw_by_rank = {}, {}
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
     dl_stage_start = time.monotonic()
@@ -1117,6 +1170,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             _log(f"  [rank {song['rank']}] Downloaded in {dl_times[song['rank']]:.1f}s ({dl_done}/{n})")
             orig_raw = original_raw_by_rank.get(song["rank"], raw_clip)
             original_raw_by_rank[song["rank"]] = orig_raw
+            chorus_raw_by_rank[song["rank"]] = raw_clip
             idx = rank_to_index[song["rank"]]
             head_trim = 0.0 if idx == 0 else transition_duration
             tail_trim = final_tail_trim if idx == n - 1 else transition_duration
@@ -1149,6 +1203,15 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     song_max_dur = effective_clip_duration
                     intro_mov = None
                     intro_frames = 0
+            elif song["rank"] in year_cards:
+                year = year_cards[song["rank"]]
+                try:
+                    active_raw, intro_mov, intro_frames, song_max_dur = _prepare_year_card(
+                        song, orig_raw, year, head_trim, fallback_raw=raw_clip,
+                    )
+                    card_by_rank[song["rank"]] = year
+                except RuntimeError as e:
+                    _log(f"  WARNING: Rank {song['rank']} year card failed ({e}); continuing without it.")
             raw_by_rank[song["rank"]] = active_raw
             song_max_duration_by_rank[song["rank"]] = song_max_dur
             trims_by_rank[song["rank"]] = (head_trim, tail_trim)
@@ -1201,13 +1264,19 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 )
                 for i, song in enumerate(surviving)
             ]
-        elif m == 1:
-            repair_targets = [(surviving[0], (0.0, final_tail_trim), (1, 1))]
         else:
             repair_targets = [
-                (surviving[0], (0.0, transition_duration), (1, m)),
-                (surviving[-1], (transition_duration, final_tail_trim), (m, m)),
+                (
+                    song,
+                    (
+                        0.0 if i == 0 else transition_duration,
+                        final_tail_trim if i == m - 1 else transition_duration,
+                    ),
+                    (i + 1, m),
+                )
+                for i, song in enumerate(surviving)
             ]
+        expected_cards = {} if vertical_stack else _year_card_years(surviving)
         changed = False
         for song, expected_trims, expected_counter in repair_targets:
             rank = song["rank"]
@@ -1220,9 +1289,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             counter_ok = (not vertical_stack) or (counter_by_rank.get(rank) == expected_counter)
             is_first = song is surviving[0]
             needs_intro = bool((bookends_enabled or vertical_stack) and is_first and rank not in intro_state_by_rank)
-            if trims_ok and fades_ok and counter_ok and not needs_intro:
+            expected_card = expected_cards.get(rank)
+            cards_ok = card_by_rank.get(rank) == expected_card
+            if trims_ok and fades_ok and counter_ok and not needs_intro and cards_ok:
                 continue
             head_trim, tail_trim = expected_trims
+            if not cards_ok and card_by_rank.pop(rank, None):
+                raw_by_rank[rank] = chorus_raw_by_rank[rank]
+                song_max_duration_by_rank[rank] = effective_clip_duration
             active_raw = raw_by_rank[rank]
             song_max_dur = song_max_duration_by_rank.get(rank, effective_clip_duration)
             intro_mov = None
@@ -1256,6 +1330,17 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 except RuntimeError as e:
                     _log(f"  WARNING: Rank {rank} intro repair failed ({e}); continuing without intro.")
                     intro_state_by_rank[rank] = (0, 0.0, 0.0)
+            elif expected_card:
+                card_by_rank[rank] = expected_card
+                try:
+                    active_raw, intro_mov, intro_frames, song_max_dur = _prepare_year_card(
+                        song, original_raw_by_rank[rank], expected_card, head_trim,
+                        fallback_raw=chorus_raw_by_rank[rank],
+                    )
+                    raw_by_rank[rank] = active_raw
+                    song_max_duration_by_rank[rank] = song_max_dur
+                except RuntimeError as e:
+                    _log(f"  WARNING: Rank {rank} year card repair failed ({e}); continuing without it.")
             try:
                 completed_by_rank[rank] = _encode(
                     song, active_raw, head_trim, tail_trim,
@@ -1320,7 +1405,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             raw_by_rank[rank_a], raw_by_rank[rank_b], cw, ch, fps, out_path,
             codec=codec, video_transition=video_transition, duration=transition_duration,
             max_duration=song_max_duration_by_rank.get(rank_a, effective_clip_duration),
-            use_cache=segment_cache, **extra_trans_kwargs,
+            use_cache=segment_cache, **extra_trans_kwargs, **narrow_kwargs,
         )
         trans_times[(rank_a, rank_b)] = time.monotonic() - t0
         return result
@@ -1419,6 +1504,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 duration=outro_transition_duration,
                 max_duration=song_max_duration_by_rank.get(last_rank, effective_clip_duration),
                 use_cache=segment_cache,
+                **narrow_kwargs,
             )
             last_piece = assembly_songs[-1]
             assembly_songs[-1] = SongPiece(

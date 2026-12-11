@@ -2917,6 +2917,11 @@ def _crop_prefix(source_crop):
     return f"crop={w}:{h}:{x}:{y},"
 
 
+_BACKDROP_BLUR_SIGMA = 36.0
+_BACKDROP_TINT_RGB = (8, 9, 18)
+_BACKDROP_TINT_ALPHA = 0.67
+
+
 def _fit_chain(w, h, pad_color):
     return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={pad_color}"
 
@@ -2983,6 +2988,31 @@ def _backdrop_chain(cw, ch, blur_sigma, tint_rgb, tint_alpha):
     return chain + ",setsar=1"
 
 
+def _landscape_fit(in_pad, source_crop, cw, ch, fps, prefix, narrow_backdrop=False):
+    """
+    Filters from `in_pad` that fit a clip to the cw x ch landscape canvas at
+    `fps`. Without `narrow_backdrop`, the picture fits with black bars. With
+    it, the picture is first cropped out of any black bars in the file; a
+    picture narrower than the canvas then sits whole and centred over a
+    blurred, darkened copy of itself, and any other picture fills the canvas
+    width. The text ends open, ready for more filters.
+    """
+    if not narrow_backdrop or source_crop is None:
+        return f"{in_pad}{_crop_prefix(landscape_source_crop(source_crop, cw, ch))}{_fit_chain(cw, ch, 'black')},fps={fps}"
+    if source_crop[2] * ch >= source_crop[3] * cw:
+        return f"{in_pad}{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black')},fps={fps}"
+    px, py, pw, ph = picture_rect(source_crop, cw, ch)
+    backdrop = _backdrop_chain(cw, ch, _BACKDROP_BLUR_SIGMA, _BACKDROP_TINT_RGB, _BACKDROP_TINT_ALPHA)
+    return (
+        # The frame rate is set before the split: with it after the overlay,
+        # the piece came out one frame short.
+        f"{in_pad}{_crop_prefix(source_crop)}fps={fps},split[{prefix}_bgsrc][{prefix}_fgsrc];"
+        f"[{prefix}_bgsrc]{backdrop}[{prefix}_bg];"
+        f"[{prefix}_fgsrc]scale={pw}:{ph},setsar=1[{prefix}_fg];"
+        f"[{prefix}_bg][{prefix}_fg]overlay=x={px}:y={py}:format=auto"
+    )
+
+
 def _vertical_stack_base_parts(
     in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v", source_crop=None,
     intro_src_tag=None,
@@ -2999,9 +3029,9 @@ def _vertical_stack_base_parts(
     vf = style.get("video_frame", {})
     vf_y = int(vf.get("y", 530))
     vf_h = int(vf.get("height", 608))
-    blur_sigma = float(vf.get("blur_sigma", 36))
-    tint_rgb = _rgb(vf.get("backdrop_tint_color", [8, 9, 18]))
-    tint_alpha = float(vf.get("backdrop_tint_alpha", 0.67))
+    blur_sigma = float(vf.get("blur_sigma", _BACKDROP_BLUR_SIGMA))
+    tint_rgb = _rgb(vf.get("backdrop_tint_color", _BACKDROP_TINT_RGB))
+    tint_alpha = float(vf.get("backdrop_tint_alpha", _BACKDROP_TINT_ALPHA))
 
     src_filters = [f"{_crop_prefix(source_crop)}fps={fps}"]
     if total_frames is not None:
@@ -3040,7 +3070,7 @@ def build_song_filter_complex(
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, has_frame_overlay=False,
     has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0, video_scale=None,
-    source_crop=None,
+    source_crop=None, narrow_backdrop=False,
 ):
     """
     One-pass video graph for a full song segment.
@@ -3063,6 +3093,8 @@ def build_song_filter_complex(
     `video_scale` replaces the landscape CPU scale and letterbox of `[0:v]`
     with a chain that outputs CPU frames of exactly cw x ch (a GPU scale).
     `source_crop` `(x, y, w, h)` trims baked-in black bars from `[0:v]`.
+    `narrow_backdrop` fills the sides of a landscape picture narrower than
+    the canvas with its own blur (see _landscape_fit).
     """
     next_idx = 4
     badge_idx = None
@@ -3093,12 +3125,11 @@ def build_song_filter_complex(
             else ""
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
-        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
-        scale = video_scale or f"{crop}{_fit_chain(cw, ch, 'black')}"
+        fitted = f"[0:v]{video_scale},fps={fps}" if video_scale else _landscape_fit("[0:v]", source_crop, cw, ch, fps, "s", narrow_backdrop)
         parts = [
             (
-                f"[0:v]{scale},"
-                f"fps={fps},trim=end_frame={total_frames},"
+                f"{fitted},"
+                f"trim=end_frame={total_frames},"
                 f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1{fade_step}[{base_tag}]"
             ),
         ]
@@ -3168,6 +3199,7 @@ def _shorts_intro_parts(in_tag, intro_idx, out_tag, cw, ch, fps):
 def build_transition_filter_complex(
     cw, ch, video_transition, duration, fps=30,
     style=None, has_frame_overlay=False, has_dual_frame_overlay=False, source_crops=(None, None),
+    narrow_backdrop=False,
 ):
     """
     Video-only clip-to-clip crossfade between two adjacent clips' bare footage.
@@ -3181,7 +3213,8 @@ def build_transition_filter_complex(
     Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s),
             2 = optional static frame overlay PNG (or clip A frame overlay),
             3 = optional clip B frame overlay PNG when `has_dual_frame_overlay` is True.
-    `source_crops` holds each clip's baked-in black bar crop (see build_song_filter_complex).
+    `source_crops` holds each clip's baked-in black bar crop and
+    `narrow_backdrop` sets the landscape side fill (see build_song_filter_complex).
     """
     crop_a, crop_b = source_crops
     if is_vertical_stack(style):
@@ -3224,8 +3257,7 @@ def build_transition_filter_complex(
     def _bg(idx, tag, source_crop):
         # Match frame rate before xfade so clips with different source frame
         # rates blend evenly.
-        crop = _crop_prefix(landscape_source_crop(source_crop, cw, ch))
-        return f"[{idx}:v]{crop}{_fit_chain(cw, ch, 'black')},fps={fps}[{tag}]"
+        return f"{_landscape_fit(f'[{idx}:v]', source_crop, cw, ch, fps, tag, narrow_backdrop)}[{tag}]"
 
     return (
         f"{_bg(0, 'bgA', crop_a)};"
