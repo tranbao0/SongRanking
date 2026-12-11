@@ -89,6 +89,13 @@ class YearCardRenderTest(unittest.TestCase):
             self.thumbnail_copies.append(copy)
             return real_thumbnail_image(copy, *args, **kwargs)
 
+        self.transitions = []
+        real_transition = pipeline.encode_transition
+
+        def transition(*args, **kwargs):
+            self.transitions.append(kwargs)
+            return real_transition(*args, **kwargs)
+
         def card(year, *args, **kwargs):
             self.card_years.append(str(year))
             return real_card(year, *args, **kwargs)
@@ -113,6 +120,7 @@ class YearCardRenderTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=fake_extended))
             stack.enter_context(mock.patch.object(bookends, "render_year_card_animation", side_effect=card))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=transition))
             stack.enter_context(mock.patch.object(thumbnail, "render_thumbnail_image", side_effect=thumbnail_image))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
@@ -166,6 +174,10 @@ class YearCardRenderTest(unittest.TestCase):
             self.assertEqual(encoded["chart_year"], str(_YEARS[(6 - rank) // 2]))
             self.assertEqual(encoded["year_rank"], str(2 - rank % 2))
             self.assertIs(encoded["narrow_backdrop"], True)
+        # Five song crossfades and the crossfade into the outro.
+        self.assertEqual(len(self.transitions), 6)
+        for encoded in self.transitions:
+            self.assertIs(encoded["narrow_backdrop"], True)
 
         recorded = self._assert_chapters_on_song_starts(style, csv_path, final, (6, 4, 2))
         # Each year opener runs its lead-in longer than the plain song after it.
@@ -197,57 +209,64 @@ class YearCardRenderTest(unittest.TestCase):
 class NarrowClipBackdropTest(unittest.TestCase):
     """
     With narrow_backdrop, a 4:3 clip, alone or inside a 16:9 file with black
-    side bars, fills the 16:9 canvas sides with its blur and keeps the frame
-    count of the black-bar fit. Without it the sides stay black.
+    side bars, fills the 16:9 canvas sides with its blur, and a 16:9 picture
+    inside a 4:3 file with black bars fills the canvas width. Each piece keeps
+    the frame count of the black-bar fit. Without the option the sides stay black.
     """
 
     def _clips(self, root):
         yellow = (230, 220, 30)
         narrow = _color_clip(root / "narrow_4x3.mp4", yellow, 4.5, 240, 180)
         wide = _color_clip(root / "wide_16x9.mp4", yellow, 4.5, 320, 180)
-        pillared = root / "pillared_16x9.mp4"
-        subprocess.run([
-            "ffmpeg", "-v", "error", "-y", "-i", narrow, "-vf", "pad=320:180:40:0:black",
-            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", str(pillared),
-        ], check=True)
-        for clip in (narrow, str(pillared), wide):
+        pillared, letterboxed = root / "pillared_16x9.mp4", root / "letterboxed_4x3.mp4"
+        for source, out, pad in ((narrow, pillared, "320:180:40:0"), (wide, letterboxed, "320:240:0:30")):
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-y", "-i", source, "-vf", f"pad={pad}:black",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", str(out),
+            ], check=True)
+        for clip in (narrow, str(pillared), str(letterboxed), wide):
             self.addCleanup(encoding._forget_duration, clip)
-        return yellow, (narrow, str(pillared)), wide
+        return yellow, (narrow, str(pillared)), str(letterboxed), wide
 
-    def _assert_sides(self, video, yellow, expected_frames, blurred):
+    def _assert_sides(self, video, yellow, expected_frames, sides):
         # Row 120 is below the info bar, so both points show the footage.
         side, middle = _sampled_colors(video, 4, 120), _sampled_colors(video, 158, 120)
         self.assertEqual(len(side), expected_frames)
         for left, centre in zip(side, middle):
-            if blurred:
+            if sides == "blur":
                 self.assertGreater(sum(left), 120)
                 self.assertLess(sum(left), sum(yellow) // 2)
+            elif sides == "picture":
+                self.assertLess(max(abs(c - y) for c, y in zip(left, yellow)), 24)
             else:
                 self.assertLess(sum(left), 30)
             self.assertLess(max(abs(c - y) for c, y in zip(centre, yellow)), 24)
 
     def test_segment_and_transition_fill_the_sides(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        yellow, clips, wide = self._clips(root)
+        yellow, narrow_clips, letterboxed, wide = self._clips(root)
         style = _style()
-        for clip in clips:
-            for blurred in (False, True):
-                with self.subTest(clip=Path(clip).name, blurred=blurred):
-                    out_dir = root / f"{Path(clip).stem}_{blurred}"
+        cases = [(clip, "blur") for clip in narrow_clips] + [(letterboxed, "picture")]
+        for clip, sides in cases:
+            for option in (False, True):
+                with self.subTest(clip=Path(clip).name, narrow_backdrop=option):
+                    out_dir = root / f"{Path(clip).stem}_{option}"
                     out_dir.mkdir()
                     seg = encoding.encode_song(
                         style, clip, rank=1, title=Path(clip).stem, artist="Artist", peak=1, entry_type="",
                         views=1000, release_date="2006.03.01", months_on_chart="", ranked=False,
-                        head_trim=0.6, tail_trim=0.6, clips_dir=str(out_dir), narrow_backdrop=blurred,
+                        head_trim=0.6, tail_trim=0.6, clips_dir=str(out_dir), narrow_backdrop=option,
                     )
-                    self._assert_sides(seg, yellow, 99, blurred)
+                    self._assert_sides(seg, yellow, 99, sides if option else "black")
         plain = encoding.encode_transition(wide, wide, 320, 180, 30, str(root / "plain.mp4"), duration=0.6)
-        for blurred in (False, True):
-            with self.subTest(transition=True, blurred=blurred):
-                trans = encoding.encode_transition(
-                    *clips, 320, 180, 30, str(root / f"trans_{blurred}.mp4"), duration=0.6, narrow_backdrop=blurred,
-                )
-                self._assert_sides(trans, yellow, encoding._probe_frame_count(plain), blurred)
+        for pair, sides in ((narrow_clips, "blur"), ((letterboxed, letterboxed), "picture")):
+            for option in (False, True):
+                with self.subTest(transition=Path(pair[0]).name, narrow_backdrop=option):
+                    trans = encoding.encode_transition(
+                        *pair, 320, 180, 30, str(root / f"trans_{Path(pair[0]).stem}_{option}.mp4"),
+                        duration=0.6, narrow_backdrop=option,
+                    )
+                    self._assert_sides(trans, yellow, encoding._probe_frame_count(plain), sides if option else "black")
 
 
 class LandscapeGraphPinTest(unittest.TestCase):

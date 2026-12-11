@@ -2991,22 +2991,26 @@ def _backdrop_chain(cw, ch, blur_sigma, tint_rgb, tint_alpha):
 def _landscape_fit(in_pad, source_crop, cw, ch, fps, prefix, narrow_backdrop=False):
     """
     Filters from `in_pad` that fit a clip to the cw x ch landscape canvas at
-    `fps`. With `narrow_backdrop`, a picture narrower than the canvas sits
-    whole and centred over a blurred, darkened copy of itself; any other
-    picture fits with black bars. The text ends open, ready for more filters.
+    `fps`. Without `narrow_backdrop`, the picture fits with black bars. With
+    it, the picture is first cropped out of any black bars in the file; a
+    picture narrower than the canvas then sits whole and centred over a
+    blurred, darkened copy of itself, and any other picture fills the canvas
+    width. The text ends open, ready for more filters.
     """
-    if narrow_backdrop and source_crop is not None and source_crop[2] * ch < source_crop[3] * cw:
-        px, py, pw, ph = picture_rect(source_crop, cw, ch)
-        backdrop = _backdrop_chain(cw, ch, _BACKDROP_BLUR_SIGMA, _BACKDROP_TINT_RGB, _BACKDROP_TINT_ALPHA)
-        return (
-            # The frame rate is set before the split: overlay does not pass on
-            # the last frame's duration, so an fps step after it drops that frame.
-            f"{in_pad}{_crop_prefix(source_crop)}fps={fps},split[{prefix}_bgsrc][{prefix}_fgsrc];"
-            f"[{prefix}_bgsrc]{backdrop}[{prefix}_bg];"
-            f"[{prefix}_fgsrc]scale={pw}:{ph},setsar=1[{prefix}_fg];"
-            f"[{prefix}_bg][{prefix}_fg]overlay=x={px}:y={py}:format=auto"
-        )
-    return f"{in_pad}{_crop_prefix(landscape_source_crop(source_crop, cw, ch))}{_fit_chain(cw, ch, 'black')},fps={fps}"
+    if not narrow_backdrop or source_crop is None:
+        return f"{in_pad}{_crop_prefix(landscape_source_crop(source_crop, cw, ch))}{_fit_chain(cw, ch, 'black')},fps={fps}"
+    if source_crop[2] * ch >= source_crop[3] * cw:
+        return f"{in_pad}{_crop_prefix(source_crop)}{_fit_chain(cw, ch, 'black')},fps={fps}"
+    px, py, pw, ph = picture_rect(source_crop, cw, ch)
+    backdrop = _backdrop_chain(cw, ch, _BACKDROP_BLUR_SIGMA, _BACKDROP_TINT_RGB, _BACKDROP_TINT_ALPHA)
+    return (
+        # The frame rate is set before the split: with it after the overlay,
+        # the piece came out one frame short.
+        f"{in_pad}{_crop_prefix(source_crop)}fps={fps},split[{prefix}_bgsrc][{prefix}_fgsrc];"
+        f"[{prefix}_bgsrc]{backdrop}[{prefix}_bg];"
+        f"[{prefix}_fgsrc]scale={pw}:{ph},setsar=1[{prefix}_fg];"
+        f"[{prefix}_bg][{prefix}_fg]overlay=x={px}:y={py}:format=auto"
+    )
 
 
 def _vertical_stack_base_parts(
