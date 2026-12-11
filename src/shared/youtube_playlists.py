@@ -13,7 +13,11 @@ from shared import config
 PAGE_SIZE = 50
 LIST_UNITS = 1
 INSERT_UNITS = 50
-FILED_PRIVACY = ("public", "unlisted")
+FILED_PRIVACY = "public"
+
+
+class NonPublicVideoError(ValueError):
+    """A public playlist shows its videos to everyone, so it must hold only public videos."""
 
 
 def _pages(method, **params):
@@ -87,8 +91,33 @@ def playlist_video_ids(youtube, playlist_id: str, usage: dict | None = None) -> 
     return video_ids
 
 
-def add_video_to_playlist(youtube, playlist_id: str, video_id: str, existing_ids: set[str] | None = None) -> bool:
-    """Add a video to a playlist unless it is already there. Return True when it was added."""
+def find_playlist_privacy(youtube, playlist_id: str) -> str:
+    response = youtube.playlists().list(part="status", id=playlist_id, maxResults=1).execute() or {}
+    items = response.get("items") or []
+    return ((items[0].get("status") or {}).get("privacyStatus") or "") if items else ""
+
+
+def add_video_to_playlist(
+    youtube,
+    playlist_id: str,
+    video_id: str,
+    existing_ids: set[str] | None = None,
+    *,
+    video_privacy: str,
+    playlist_privacy: str | None = None,
+) -> bool:
+    """Add a video to a playlist unless it is already there. Return True when it was added.
+
+    Raise NonPublicVideoError for a video that is not public when the playlist is public.
+    """
+    if video_privacy != FILED_PRIVACY:
+        if playlist_privacy is None:
+            playlist_privacy = find_playlist_privacy(youtube, playlist_id)
+        # An unknown playlist privacy counts as public.
+        if playlist_privacy not in ("unlisted", "private"):
+            raise NonPublicVideoError(
+                f"The video {video_id} is {video_privacy or 'not public'} and the playlist is public"
+            )
     current = existing_ids if existing_ids is not None else playlist_video_ids(youtube, playlist_id)
     if video_id in current:
         return False
@@ -195,12 +224,14 @@ def plan_organize(youtube, charts_file: Path | None = None) -> dict:
     rows = []
     for video in videos:
         row = dict(video, playlist=None, status="", reason="")
-        if video["privacy"] not in FILED_PRIVACY:
-            row.update(status="skipped", reason=f"privacy is {video['privacy'] or 'unknown'}")
-            rows.append(row)
-            continue
         targets = sorted({playlist for _, pattern, playlist in rules if pattern.search(video["title"])})
-        if not targets:
+        if video["privacy"] != FILED_PRIVACY:
+            row.update(
+                playlist=targets[0] if len(targets) == 1 else None,
+                status="skipped",
+                reason=f"video is {video['privacy'] or 'not public'}",
+            )
+        elif not targets:
             row.update(status="unmatched", reason="no chart title pattern matches")
         elif len(targets) > 1:
             row.update(status="ambiguous", reason="matches " + ", ".join(targets))
@@ -249,7 +280,8 @@ def apply_organize(youtube, plan: dict) -> dict:
             errors.append(f"Skipped {row['video_id']}: playlist {row['playlist']!r} is missing")
             continue
         try:
-            if add_video_to_playlist(youtube, playlist_id, row["video_id"], members.setdefault(playlist_id, set())):
+            if add_video_to_playlist(youtube, playlist_id, row["video_id"], members.setdefault(playlist_id, set()),
+                                     video_privacy=row["privacy"]):
                 added.append(row["video_id"])
         except Exception as err:
             errors.append(f"Could not add {row['video_id']} to {row['playlist']!r}: {err}")

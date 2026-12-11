@@ -15,7 +15,7 @@ Each YouTube upload request sends the current access token to the YouTube Data A
 SongRanking uploads the selected video file directly to the YouTube Data API v3 with your provided, default, or chart-generated metadata.
 This metadata includes the title, description, chapter timestamps, song links, tags, category ID, privacy status, a not-made-for-kids declaration, and an optional scheduled publish time.
 SongRanking reads the returned YouTube video ID and displays the video ID and watch URL.
-SongRanking then adds the video to the playlist that you choose or that the chart sets, and creates that playlist when it does not exist.
+When the video is public, SongRanking then adds the video to the playlist that you choose or that the chart sets, and creates that playlist when it does not exist. SongRanking does not add unlisted or private videos to playlists.
 
 ## Data storage and sharing
 

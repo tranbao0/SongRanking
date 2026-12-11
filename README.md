@@ -246,9 +246,9 @@ For a landscape video, `python run.py upload` attaches the first thumbnail it fi
 3. Run `python run.py upload ... --dry-run` to validate titles, tags, chapter timestamps, and descriptions before uploading.
 4. Run `python run.py upload` without `--dry-run` to authorize in your browser on the first run and store `youtube_token.json` locally.
 
-After an upload, SongRanking adds the video to the chart's `playlist` from `data/charts.yaml`. If the channel does not have that playlist, SongRanking creates it as a public playlist. Use `--playlist NAME` to choose a different playlist. Use `--no-playlist` to skip this step. If the playlist step fails, the upload still succeeds and SongRanking shows a warning.
+After an upload of a public video, SongRanking adds the video to the chart's `playlist` from `data/charts.yaml`. If the channel does not have that playlist, SongRanking creates it as a public playlist. SongRanking does not add an unlisted or private video to a playlist, because a public playlist shows its videos to everyone. After you publish the video, run `python run.py playlists --apply`. Use `--playlist NAME` to choose a different playlist. Use `--no-playlist` to skip this step. If the playlist step fails, the upload still succeeds and SongRanking shows a warning.
 
-`python run.py playlists` lists the uploads on your channel and shows the playlist for each public and unlisted video. It matches each title against the `upload_title_pattern` values in `data/charts.yaml`. The command changes nothing and shows the estimated quota cost. Run `python run.py playlists --apply` to create the missing playlists and add the matched videos.
+`python run.py playlists` lists the uploads on your channel and shows the playlist for each video. It adds only public videos and skips unlisted and private videos. It matches each title against the `upload_title_pattern` values in `data/charts.yaml`. The command changes nothing and shows the estimated quota cost. Run `python run.py playlists --apply` to create the missing playlists and add the matched public videos.
 
 A token saved before playlist support allows uploads only. Run `python run.py playlists` in a terminal to sign in again and allow playlist changes. Until then, uploads continue and SongRanking shows a warning for the playlist step.
 

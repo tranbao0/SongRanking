@@ -1297,6 +1297,13 @@ def upload_video(
     playlist_title = resolve_upload_playlist(
         tracklist_csv, chart_name, playlist=playlist, file_in_playlist=file_in_playlist,
     )
+    video_privacy = body["status"]["privacyStatus"]
+    if playlist_title is not None and video_privacy != youtube_playlists.FILED_PRIVACY:
+        info["notices"].append(
+            f'The video is {video_privacy}, so SongRanking does not add it to the playlist "{playlist_title}". '
+            'After you publish the video, run "python run.py playlists --apply".'
+        )
+        playlist_title = None
 
     if dry_run:
         preview = {
@@ -1427,7 +1434,9 @@ def upload_video(
 
     playlist_result = None
     if playlist_title is not None:
-        playlist_result = _file_upload_in_playlist(service, playlist_title, video_id, url, playlist_error)
+        playlist_result = _file_upload_in_playlist(
+            service, playlist_title, video_id, video_privacy, url, playlist_error,
+        )
         if playlist_result["error"] is not None:
             notices.append(playlist_result["error"])
 
@@ -1472,7 +1481,9 @@ def resolve_upload_playlist(
     return youtube_playlists.chart_playlists(config.CHARTS_FILE).get(resolved_name)
 
 
-def _file_upload_in_playlist(service, playlist_title: str, video_id: str, url: str, scope_error: str | None) -> dict:
+def _file_upload_in_playlist(
+    service, playlist_title: str, video_id: str, video_privacy: str, url: str, scope_error: str | None,
+) -> dict:
     """Add an uploaded video to its playlist. A failure becomes a warning, because the upload already succeeded."""
     outcome = {"title": playlist_title, "id": None, "added": False, "error": None}
     if scope_error is not None:
@@ -1480,7 +1491,9 @@ def _file_upload_in_playlist(service, playlist_title: str, video_id: str, url: s
     else:
         try:
             outcome["id"] = youtube_playlists.ensure_playlist(service, playlist_title)
-            outcome["added"] = youtube_playlists.add_video_to_playlist(service, outcome["id"], video_id)
+            outcome["added"] = youtube_playlists.add_video_to_playlist(
+                service, outcome["id"], video_id, video_privacy=video_privacy,
+            )
             state = "Added to playlist" if outcome["added"] else "Already in playlist"
             print(f"{state}: {playlist_title}")
             return outcome
