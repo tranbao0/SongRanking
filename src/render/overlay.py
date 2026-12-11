@@ -2182,9 +2182,61 @@ def _allocate_bar_segment_widths(
     return raw
 
 
+_YEAR_TAG_BG_RGBA = (19, 36, 94, 255)
+_YEAR_TAG_GOLD_RGBA = (255, 199, 46, 255)
+_YEAR_TAG_CYAN_RGBA = (0, 229, 255, 255)
+_YEAR_TAG_TEXT_RGBA = (255, 255, 255, 255)
+
+
+def _draw_year_tag(layer_rgba, tag_box, year_text, year_font, shadow_off, text_shadow_rgba):
+    """Draw the flat Royal Cobalt, Gold, and Broadcast Cyan year tag inside `tag_box`."""
+    x0, y0, x1, y1 = tag_box
+    gold_w = 6
+    border = 2
+    sh_ox, sh_oy = int(shadow_off[0]), int(shadow_off[1])
+
+    sh_layer = Image.new("RGBA", layer_rgba.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh_layer).rectangle(
+        [x0 + sh_ox, y0 + sh_oy, x1 - 1 + sh_ox, y1 - 1 + sh_oy],
+        fill=(0, 0, 0, 155),
+    )
+    layer_rgba.alpha_composite(sh_layer, (0, 0))
+
+    plate = Image.new("RGBA", layer_rgba.size, (0, 0, 0, 0))
+    pd = ImageDraw.Draw(plate)
+    pd.rectangle([x0, y0, x1 - 1, y1 - 1], fill=_YEAR_TAG_BG_RGBA)
+    # Crisp 2 px Broadcast Cyan framing on top, right, and bottom edges.
+    pd.rectangle([x0 + gold_w, y0, x1 - 1, y0 + border - 1], fill=_YEAR_TAG_CYAN_RGBA)
+    pd.rectangle([x0 + gold_w, y1 - border, x1 - 1, y1 - 1], fill=_YEAR_TAG_CYAN_RGBA)
+    pd.rectangle([x1 - border, y0, x1 - 1, y1 - 1], fill=_YEAR_TAG_CYAN_RGBA)
+    # Flat Gold left spine echoing the main bar and Year Chapter Card.
+    pd.rectangle([x0, y0, x0 + gold_w - 1, y1 - 1], fill=_YEAR_TAG_GOLD_RGBA)
+    layer_rgba.alpha_composite(plate, (0, 0))
+
+    inner_x0 = x0 + gold_w
+    inner_x1 = x1 - border
+    inner_cx = (inner_x0 + inner_x1) / 2.0
+    inner_cy = (y0 + y1) / 2.0
+
+    tmp_draw = ImageDraw.Draw(layer_rgba)
+    text_w = _measure(tmp_draw, year_font, year_text)[2]
+    tx = inner_cx - text_w / 2.0
+    txt_sh = Image.new("RGBA", layer_rgba.size, (0, 0, 0, 0))
+    _draw_fixed_centered_text(
+        ImageDraw.Draw(txt_sh), tx + sh_ox, inner_cy + max(2, sh_oy - 1),
+        year_text, year_font, text_shadow_rgba, ref_text="0",
+    )
+    layer_rgba.alpha_composite(txt_sh, (0, 0))
+    _draw_fixed_centered_text(
+        ImageDraw.Draw(layer_rgba), tx, inner_cy,
+        year_text, year_font, _YEAR_TAG_TEXT_RGBA, ref_text="0",
+    )
+
+
 def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_on_chart,
                       views, views_gained=None, rank_change="", ranked=True,
-                      item_index=None, total_items=None, view_sources=None, act=None, views_label=None):
+                      item_index=None, total_items=None, view_sources=None, act=None,
+                      views_label=None, chart_year=None):
     """
     Pre-render the bar into a backdrop+spine plane (`base_plane`) and a
     text+rank+divider plane (`content_plane`) plus geometry metadata so static
@@ -2213,8 +2265,12 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     cw = style.get("canvas", {}).get("width", 1920)
     ch = style.get("canvas", {}).get("height", 1080)
 
+    year_tag_text = normalize_text(str(chart_year)).strip() if chart_year is not None else ""
+    has_year_tag = bool(year_tag_text)
+    show_scoreboard = ranked or has_year_tag
+
     bar = style["bar"]
-    solid_h = bar["solid_height"] if ranked else bar.get("unranked_solid_height", bar["solid_height"])
+    solid_h = bar["solid_height"] if show_scoreboard else bar.get("unranked_solid_height", bar["solid_height"])
     fade_h = bar["fade_height"]
     bottom_margin = bar.get("bottom_margin", 0)
     bar_bottom = ch - bottom_margin
@@ -2256,7 +2312,36 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     move_col_x0 = 0
     div1_x = None
     div2_x = None
-    if ranked:
+    year_font = None
+    year_tag_w = 0
+    year_tag_h = 50
+    year_tag_box_local = None
+    if has_year_tag:
+        rank_font = _font(fb, r["fontsize"])
+        rank_text = f"{rank}"
+        rank_w = _measure(tmp_draw, rank_font, rank_text)[2]
+        year_font = _font(fb, 36)
+        max_year_w = max(_text_w(tmp_draw, year_font, d * 4) for d in "0123456789")
+        actual_year_w = _text_w(tmp_draw, year_font, year_tag_text)
+        year_tag_w = max(138, max(max_year_w, actual_year_w) + 40)
+        max_rank_w = max(year_tag_w, max(_text_w(tmp_draw, rank_font, d * 2) for d in "0123456789"))
+
+        d_w = int(d["width"])
+        pad_rank = 28
+        gap_after_div2 = 28
+        rank_col_x0 = spine_w + pad_rank
+        div2_x = rank_col_x0 + max_rank_w + pad_rank
+        text_x = div2_x + d_w + gap_after_div2
+
+        badge_clearance = int(vs_cfg.get("badge_clearance", 36))
+        if "badge" in style:
+            _, badge_x, _ = badge_geometry(style)
+            max_right_x = min(right_x, badge_x - badge_clearance)
+        else:
+            max_right_x = right_x - t.get("max_width_reserve", 0)
+        max_right_x -= max(0, shadow_off[0])
+        max_title_w = max(1, max_right_x - text_x)
+    elif ranked:
         rank_font = _font(fb, r["fontsize"])
         rank_text = f"{rank}"
         rank_w = _measure(tmp_draw, rank_font, rank_text)[2]
@@ -2326,7 +2411,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
                 row1_primary, lambda s: _text_w(tmp_draw, title_font, s) + fixed_w <= max_title_w)
 
     st = style["stats"]
-    parsed_sources = mv_filter.parse_view_sources(view_sources) if ranked else []
+    parsed_sources = mv_filter.parse_view_sources(view_sources) if show_scoreboard else []
 
     values = {
         "released": release_date,
@@ -2339,13 +2424,18 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         values["debut"] = str(debut_year) if debut_year is not None and str(debut_year).strip() else "-"
         songs_count = act.get("songs")
         values["songs"] = f"{int(songs_count):,}" if songs_count is not None else "-"
-    stat_items = st["items"] if ranked else [item for item in st["items"] if item["key"] == "released"]
-    row_views_label = normalize_text(views_label).strip() if ranked and views_label else ""
+    if has_year_tag:
+        stat_items = [item for item in st["items"] if item["key"] in ("released", "views")]
+    elif ranked:
+        stat_items = st["items"]
+    else:
+        stat_items = [item for item in st["items"] if item["key"] == "released"]
+    row_views_label = normalize_text(views_label).strip() if show_scoreboard and views_label else ""
     if row_views_label:
         stat_items = [{**item, "label": row_views_label} if item["key"] == "views" else item for item in stat_items]
     avail_row_w = max(1.0, max_right_x - text_x)
     stats_fs, stats_group_gap, stats_value_gap = _fixed_stat_row_layout(
-        tmp_draw, fb, st, stat_items, avail_row_w, ranked=ranked,
+        tmp_draw, fb, st, stat_items, avail_row_w, ranked=show_scoreboard,
     )
     label_font = _font(fb, stats_fs)
     value_font = _font(fb, stats_fs)
@@ -2353,13 +2443,13 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     title_h = sum(title_font.getmetrics())
     value_h = sum(value_font.getmetrics())
-    if ranked and solid_h >= 220:
+    if show_scoreboard and solid_h >= 220:
         row1_y = bar_top_l + 22
         row1_baseline = row1_y + title_font.getmetrics()[0]
         row2_y = bar_top_l + 100
         row2_baseline = row2_y + value_font.getmetrics()[0]
         row3_cy = bar_top_l + 198
-        rank_center_y = bar_top_l + solid_h / 2.0
+        rank_center_y = bar_top_l + 155.0 if has_year_tag else (bar_top_l + solid_h / 2.0)
         div1_top, div1_bot = rank_center_y - 50, rank_center_y + 50
         div2_top, div2_bot = bar_top_l + 24, bar_bottom_l - 24
     else:
@@ -2370,7 +2460,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         row2_baseline = row2_y + value_font.getmetrics()[0]
         block_bottom = row2_y + value_h
         row3_cy = None
-        rank_center_y = bar_top_l + solid_h / 2.0 if ranked else (row1_y + block_bottom) / 2.0
+        rank_center_y = bar_top_l + solid_h / 2.0 if show_scoreboard else (row1_y + block_bottom) / 2.0
         half_short = min(50.0, max(12.0, (solid_h - 16) / 2.0))
         div1_top, div1_bot = rank_center_y - half_short, rank_center_y + half_short
         div2_top, div2_bot = row1_y, block_bottom
@@ -2380,7 +2470,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         acc = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         ad = ImageDraw.Draw(acc)
         panel_alpha = bar.get("rank_panel_alpha", 0)
-        if ranked and panel_alpha > 0:
+        if show_scoreboard and panel_alpha > 0:
             panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
             ad.rectangle([spine_w, bar_top_l, int(div2_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
         _draw_fading_rails(
@@ -2398,9 +2488,29 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
             fill=(*_rgb(r["color"]), spine_alpha),
         )
 
-    # ── Rank + movement chevron layer ───────────────────────────────────────
+    # ── Rank + year tag / movement chevron layer ────────────────────────────
     rank_layer = None
-    if ranked:
+    if has_year_tag:
+        rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        cell_cx = rank_col_x0 + max_rank_w / 2.0
+        tag_x0 = int(round(cell_cx - year_tag_w / 2.0))
+        tag_y0 = int(round(bar_top_l + 50))
+        year_tag_box_local = (tag_x0, tag_y0, tag_x0 + year_tag_w, tag_y0 + year_tag_h)
+        _draw_year_tag(
+            rank_layer, year_tag_box_local, year_tag_text, year_font, shadow_off, text_shadow_rgba,
+        )
+        sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+        rank_x = rank_col_x0 + (max_rank_w - rank_w) / 2.0
+        _draw_fixed_centered_text(
+            ImageDraw.Draw(sh_layer), rank_x + shadow_off[0], rank_center_y + shadow_off[1],
+            rank_text, rank_font, text_shadow_rgba, ref_text="0",
+        )
+        rank_layer.alpha_composite(sh_layer, (0, 0))
+        _draw_fixed_centered_text(
+            ImageDraw.Draw(rank_layer), rank_x, rank_center_y,
+            rank_text, rank_font, _rgba(r["color"]), ref_text="0",
+        )
+    elif ranked:
         rank_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
         rank_x = rank_col_x0 + (max_rank_w - rank_w) / 2.0
@@ -2456,10 +2566,10 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
         _draw_baseline(r2_sh_draw, cx + shadow_off[0], row2_baseline + shadow_off[1], value_text, value_font, text_shadow_rgba)
         vw = _draw_baseline(r2_draw, cx, row2_baseline, value_text, value_font, _rgba(item["value_color"]))
-        col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if ranked else vw
+        col_w = max(vw, _fixed_stat_value_width(r2_draw, value_font, key)) if show_scoreboard else vw
         cx += col_w
 
-        if ranked and key == "views" and views_gained is not None:
+        if ranked and not has_year_tag and key == "views" and views_gained is not None:
             sign = "+" if views_gained >= 0 else ""
             delta_text = f" ({sign}{views_gained:,})"
             delta_color = st["delta_color_up"] if views_gained >= 0 else st["delta_color_down"]
@@ -2472,7 +2582,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     # ── Row 3 layer: View Sources segmented bar and inline legend ───────────
     row3_layer = None
-    if ranked and parsed_sources and row3_cy is not None:
+    if show_scoreboard and parsed_sources and row3_cy is not None:
         row3_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
 
         src_colors = vs_cfg["colors"]
@@ -2571,14 +2681,26 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     base_plane.alpha_composite(spine_layer, (0, 0))
 
     content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
-    if ranked:
-        _draw_divider_on(content_plane, div1_x, div1_top, div1_bot, d)
+    if show_scoreboard:
+        if div1_x is not None:
+            _draw_divider_on(content_plane, div1_x, div1_top, div1_bot, d)
         _draw_divider_on(content_plane, div2_x, div2_top, div2_bot, d)
         content_plane.alpha_composite(rank_layer, (0, 0))
     content_plane.alpha_composite(row1_layer, (0, 0))
     content_plane.alpha_composite(row2_layer, (0, 0))
     if row3_layer is not None:
         content_plane.alpha_composite(row3_layer, (0, 0))
+
+    year_tag_bbox = (
+        (
+            year_tag_box_local[0],
+            year_tag_box_local[1] + band_top,
+            year_tag_box_local[2],
+            year_tag_box_local[3] + band_top,
+        )
+        if year_tag_box_local is not None
+        else None
+    )
 
     return {
         "cw": cw,
@@ -2594,7 +2716,11 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         "bar_cfg": bar,
         "base_plane": base_plane,
         "content_plane": content_plane,
-        "movement_lane": (div1_x + int(d["width"]), div2_x) if ranked else None,
+        "movement_lane": (div1_x + int(d["width"]), div2_x) if (ranked and div1_x is not None) else None,
+        "year_tag_bbox": year_tag_bbox,
+        "outer_divider_x": div2_x,
+        "text_x": text_x,
+        "max_right_x": max_right_x,
     }
 
 
@@ -2698,7 +2824,8 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
-                         item_index=None, total_items=None, view_sources=None, act=None, views_label=None):
+                         item_index=None, total_items=None, view_sources=None, act=None,
+                         views_label=None, chart_year=None):
     """
     Encode the choreographed bar entrance or exit strip (cw x band_h) as a
     compact lossless RGBA QuickTime Animation (qtrle) video at `out_path`.
@@ -2710,6 +2837,7 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
         view_sources=view_sources, act=act, views_label=views_label,
+        chart_year=chart_year,
     )
     cw, band_h = layers["cw"], layers["band_h"]
     n_frames = max(1, int(round(duration * fps)))
@@ -2729,7 +2857,8 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          include_badge=True, ranked=True,
                          item_index=None, total_items=None,
                          header_title=None, header_date=None, header_subtitle=None,
-                         include_frame=True, view_sources=None, act=None, views_label=None):
+                         include_frame=True, view_sources=None, act=None,
+                         views_label=None, chart_year=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
     canvas. Uses the shared bar layer builder so the static hold matches the
@@ -2741,6 +2870,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         views=views, views_gained=views_gained, rank_change=rank_change,
         ranked=ranked, item_index=item_index, total_items=total_items,
         view_sources=view_sources, act=act, views_label=views_label,
+        chart_year=chart_year,
     )
     cw, ch = layers["cw"], layers["ch"]
     band_top = layers["band_top"]
@@ -2765,8 +2895,9 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
         img.alpha_composite(frame_img, (0, 0))
     img.alpha_composite(strip, (0, band_top))
 
+    has_year_tag = bool(chart_year is not None and normalize_text(str(chart_year)).strip())
     badge_types = style.get("badge_types", {})
-    if not is_vertical_stack(style) and ranked and include_badge and entry_type and entry_type in badge_types:
+    if not is_vertical_stack(style) and ranked and not has_year_tag and include_badge and entry_type and entry_type in badge_types:
         bg = style["badge"]
         bt = badge_types[entry_type]
         badge_layer = _render_badge(style["font_bold"], bg, bt)
