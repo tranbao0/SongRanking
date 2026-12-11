@@ -14,6 +14,7 @@ Provides:
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import math
 import os
@@ -58,6 +59,12 @@ DEFAULT_AUDIO_FADE_IN = 0.85
 DEFAULT_INTRO_SLAB_ALPHA_LEFT = 0.78
 DEFAULT_INTRO_SLAB_ALPHA_RIGHT = 0.52
 DEFAULT_INTRO_SLAB_DOT_ALPHA = 26
+
+DEFAULT_YEAR_CARD_DURATION = 2.50
+DEFAULT_YEAR_CARD_ENTER_DURATION = 0.45
+DEFAULT_YEAR_CARD_HOLD_DURATION = 1.60
+DEFAULT_YEAR_CARD_EXIT_DURATION = 0.45
+DEFAULT_YEAR_CARD_KICKER = "TOP 10"
 
 DEFAULT_OUTRO_DURATION = 15.0
 DEFAULT_OUTRO_TRANSITION_DURATION = 1.0
@@ -988,6 +995,319 @@ def render_intro_animation(
         if rc != 0 or not staged.is_file() or staged.stat().st_size <= 0:
             raise RuntimeError(
                 f"Intro animation encode failed (ffmpeg exit {rc}): {stderr_text[-400:]}"
+            )
+        os.replace(staged, out)
+    finally:
+        staged.unlink(missing_ok=True)
+
+    return out, n_frames
+
+
+def build_year_card_layers(
+    year: int | str,
+    *,
+    cw: int = 1920,
+    ch: int = 1080,
+    kicker: str = DEFAULT_YEAR_CARD_KICKER,
+    font_path: str = DEFAULT_FONT_PATH,
+    slab_alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    slab_alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
+) -> dict:
+    """
+    Pre-build static RGBA sublayers for a 16:9 Year Chapter Card overlay at
+    `(cw, ch)`: translucent angled Royal Cobalt slab with gold left spine,
+    cyan diagonal edge, micro-dot grid, Gold kicker, cyan accent rule, and
+    Pure White year.
+    """
+    year_text = normalize_text(str(year)).strip()
+    if not year_text:
+        raise ValueError("year must be non-empty")
+    kicker_clean = normalize_text(str(kicker or "")).strip()
+
+    s = ch / 1080.0
+    cyan_w = max(3.0, _CYAN_EDGE_REF_PX * s)
+    left_x = int(round(0.044 * cw))
+    right_clearance = max(16, int(round(36 * s)))
+
+    def _max_w(y_bottom: float, x_start: int = left_x) -> int:
+        inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (cyan_w * 0.6)
+        return max(40, int(math.floor(inner_edge - right_clearance - x_start)))
+
+    slab_patch, slab_w = _render_intro_slab_layer(
+        cw,
+        ch,
+        supersample=4,
+        alpha_left=slab_alpha_left,
+        alpha_right=slab_alpha_right,
+    )
+
+    tmp_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    # Fit the year size against all four-digit strings so every year shares the exact same scale.
+    year_max_w = _max_w(0.62 * ch)
+    year_start = int(round(248 * s))
+    year_min = int(round(96 * s))
+    year_size = year_start
+    ref_candidates = [year_text]
+    if len(year_text) == 4 and year_text.isdigit():
+        ref_candidates.extend(f"{d * 4}" for d in "0123456789")
+    for sample in ref_candidates:
+        _, _, fitted = _fit_text(
+            tmp_draw, sample, year_max_w,
+            start_size=year_start, min_size=year_min, font_path=font_path,
+        )
+        year_size = min(year_size, fitted)
+    year_font = _load_font(year_size, font_path)
+    if _ink_box(tmp_draw, year_font, year_text)[2] - _ink_box(tmp_draw, year_font, year_text)[0] > year_max_w:
+        year_font, year_text, year_size = _fit_text(
+            tmp_draw, year_text, year_max_w,
+            start_size=year_size, min_size=max(24, int(round(48 * s))), font_path=font_path,
+        )
+
+    kicker_max_w = _max_w(0.42 * ch)
+    kicker_font, kicker_text, _ = _fit_text(
+        tmp_draw, kicker_clean, kicker_max_w,
+        start_size=int(round(52 * s)), min_size=int(round(22 * s)), font_path=font_path,
+    )
+
+    ref_year_box = _ink_box(tmp_draw, year_font, "0000" if year_text.isdigit() else year_text)
+    year_ref_h = max(1, ref_year_box[3] - ref_year_box[1])
+    kicker_ref_box = _ink_box(tmp_draw, kicker_font, kicker_text or "TOP 10")
+    kicker_ref_h = max(1, kicker_ref_box[3] - kicker_ref_box[1])
+
+    rule_h = max(3, int(round(5 * s)))
+    gap_kr = max(10, int(round(20 * s)))
+    gap_ry = max(16, int(round(32 * s)))
+    has_kicker = bool(kicker_text)
+    lockup_h = (kicker_ref_h + gap_kr + rule_h + gap_ry if has_kicker else 0) + year_ref_h
+    lockup_top = int(round(0.47 * ch - lockup_h / 2.0))
+
+    kicker_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
+    kd = ImageDraw.Draw(kicker_layer)
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    sh_off_sm = (0, max(2, int(round(3 * s))))
+    if has_kicker:
+        kicker_y = lockup_top
+        boxes["kicker"] = _draw_shadowed_text(
+            kd, left_x, kicker_y, kicker_text, kicker_font, (*GOLD, 255),
+            shadow_offset=sh_off_sm, shadow_fill=SHADOW_RGBA,
+        )
+        rule_y = kicker_y + kicker_ref_h + gap_kr
+        rule_w = min(int(round(144 * s)), _max_w(rule_y + rule_h))
+        kd.rectangle(
+            [left_x, rule_y, left_x + rule_w - 1, rule_y + rule_h - 1],
+            fill=(*BROADCAST_CYAN, 255),
+        )
+        boxes["rule"] = (left_x, rule_y, left_x + rule_w, rule_y + rule_h)
+        year_y = rule_y + rule_h + gap_ry
+    else:
+        year_y = lockup_top
+
+    year_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
+    yd = ImageDraw.Draw(year_layer)
+    sh_off_lg = (0, max(3, int(round(6 * s))))
+    ybx0, yby0, ybx1, yby1 = _ink_box(yd, year_font, year_text)
+    # Anchor vertically to the fixed digit reference box so baselines never drift between years.
+    dy = year_y - ref_year_box[1]
+    dx = left_x - ybx0
+    overlay._draw_at_origin(yd, dx + sh_off_lg[0], dy + sh_off_lg[1], year_text, year_font, SHADOW_RGBA)
+    overlay._draw_at_origin(yd, dx, dy, year_text, year_font, (*WHITE, 255))
+    boxes["year"] = (left_x, dy + yby0, left_x + (ybx1 - ybx0), dy + yby1)
+
+    hold_patch = slab_patch.copy()
+    hold_patch.alpha_composite(kicker_layer, (0, 0))
+    hold_patch.alpha_composite(year_layer, (0, 0))
+
+    return {
+        "year": year_text,
+        "kicker": kicker_text,
+        "cw": cw,
+        "ch": ch,
+        "scale": s,
+        "slab_w": slab_w,
+        "slab_patch": slab_patch,
+        "kicker_layer": kicker_layer,
+        "year_layer": year_layer,
+        "hold_patch": hold_patch,
+        "boxes": boxes,
+    }
+
+
+@lru_cache(maxsize=32)
+def _cached_year_card_layers(
+    year: str,
+    cw: int,
+    ch: int,
+    kicker: str,
+    font_path: str,
+    slab_alpha_left: float,
+    slab_alpha_right: float,
+) -> dict:
+    return build_year_card_layers(
+        year,
+        cw=cw,
+        ch=ch,
+        kicker=kicker,
+        font_path=font_path,
+        slab_alpha_left=slab_alpha_left,
+        slab_alpha_right=slab_alpha_right,
+    )
+
+
+def render_year_card_frame(
+    layers: dict,
+    t: float,
+    *,
+    duration: float = DEFAULT_YEAR_CARD_DURATION,
+    enter_duration: float = DEFAULT_YEAR_CARD_ENTER_DURATION,
+    exit_duration: float = DEFAULT_YEAR_CARD_EXIT_DURATION,
+) -> Image.Image:
+    """
+    Render one transparent RGBA `(cw, ch)` frame of a Year Chapter Card overlay
+    at timestamp `t` in `[0, duration]` (default 0.45 s in, 1.60 s hold, 0.45 s out).
+    """
+    cw = layers["cw"]
+    ch = layers["ch"]
+    s = layers["scale"]
+    slab_w = layers["slab_w"]
+
+    frame = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if duration <= 0.0 or t < 0.0 or t >= duration - 1e-6:
+        return frame
+
+    enter_end = min(max(0.0, float(enter_duration)), duration * 0.5)
+    exit_dur = min(max(0.0, float(exit_duration)), max(0.0, duration - enter_end))
+    exit_start = max(enter_end, duration - exit_dur)
+    slide_px = max(14, int(round(40 * s)))
+    items = (layers["kicker_layer"], layers["year_layer"])
+
+    if enter_end > 1e-6 and t < enter_end:
+        f_scale = enter_end / DEFAULT_YEAR_CARD_ENTER_DURATION
+        p_slab = _clamp01(t / max(0.30 * f_scale, 1e-6))
+        e_slab = overlay._ease_out_cubic(p_slab)
+        slab_dx = -int(round(slab_w * (1.0 - e_slab)))
+        _composite_shifted_patch(frame, layers["slab_patch"], slab_dx, alpha_mult=1.0)
+
+        starts = (0.10 * f_scale, 0.16 * f_scale)
+        item_dur = 0.29 * f_scale
+        for item_layer, t0 in zip(items, starts):
+            p_item = _clamp01((t - t0) / max(item_dur, 1e-6))
+            if p_item <= 0.001:
+                continue
+            e_item = overlay._ease_out_cubic(p_item)
+            dx = -int(round(slide_px * (1.0 - e_item))) + int(round(slab_dx * 0.25))
+            _composite_shifted_patch(frame, item_layer, dx, alpha_mult=e_item)
+        return frame
+
+    if t < exit_start:
+        frame.alpha_composite(layers["hold_patch"], (0, 0))
+        return frame
+
+    pe = _clamp01((t - exit_start) / max(exit_dur, 1e-6))
+    p_slab = _clamp01((pe - 0.12) / 0.88)
+    e_slab = overlay._ease_in_cubic(p_slab)
+    slab_dx = -int(round((slab_w + 16) * e_slab))
+    slab_alpha = 1.0 - _clamp01((pe - 0.82) / 0.18)
+    _composite_shifted_patch(frame, layers["slab_patch"], slab_dx, alpha_mult=slab_alpha)
+
+    exit_starts = (0.00, 0.10)
+    for item_layer, item_start in zip(reversed(items), exit_starts):
+        p_item = _clamp01((pe - item_start) / 0.56)
+        if p_item >= 0.999:
+            continue
+        e_item = overlay._ease_in_cubic(p_item)
+        dx = slab_dx - int(round(slide_px * 0.7 * e_item))
+        _composite_shifted_patch(frame, item_layer, dx, alpha_mult=(1.0 - e_item))
+    return frame
+
+
+def render_year_card_overlay(
+    year: int | str,
+    frame_size: tuple[int, int],
+    t: float,
+    *,
+    duration: float = DEFAULT_YEAR_CARD_DURATION,
+    enter_duration: float = DEFAULT_YEAR_CARD_ENTER_DURATION,
+    exit_duration: float = DEFAULT_YEAR_CARD_EXIT_DURATION,
+    kicker: str = DEFAULT_YEAR_CARD_KICKER,
+    font_path: str = DEFAULT_FONT_PATH,
+    slab_alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    slab_alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
+) -> Image.Image:
+    """
+    Render one transparent RGBA Year Chapter Card overlay frame for `year` at
+    `frame_size = (cw, ch)` and timestamp `t`. Cached static layers keep repeated
+    calls fast without mutating any external files or clip caches.
+    """
+    cw, ch = int(frame_size[0]), int(frame_size[1])
+    layers = _cached_year_card_layers(
+        normalize_text(str(year)).strip(),
+        cw,
+        ch,
+        normalize_text(str(kicker or "")).strip(),
+        str(font_path),
+        float(_clamp01(slab_alpha_left)),
+        float(_clamp01(slab_alpha_right)),
+    )
+    return render_year_card_frame(
+        layers,
+        t,
+        duration=duration,
+        enter_duration=enter_duration,
+        exit_duration=exit_duration,
+    )
+
+
+def render_year_card_animation(
+    year: int | str,
+    out_path: str | Path,
+    *,
+    cw: int = 1920,
+    ch: int = 1080,
+    fps: int = 30,
+    duration: float = DEFAULT_YEAR_CARD_DURATION,
+    enter_duration: float = DEFAULT_YEAR_CARD_ENTER_DURATION,
+    exit_duration: float = DEFAULT_YEAR_CARD_EXIT_DURATION,
+    kicker: str = DEFAULT_YEAR_CARD_KICKER,
+    font_path: str = DEFAULT_FONT_PATH,
+    slab_alpha_left: float = DEFAULT_INTRO_SLAB_ALPHA_LEFT,
+    slab_alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
+) -> tuple[Path, int]:
+    """
+    Encode the Year Chapter Card transparent RGBA overlay animation as a
+    QuickTime Animation (`qtrle`) `.mov` file and return `(path, n_frames)`.
+    """
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n_frames = max(1, int(round(float(duration) * fps)))
+    eff_duration = n_frames / float(fps)
+
+    layers = build_year_card_layers(
+        year,
+        cw=cw,
+        ch=ch,
+        kicker=kicker,
+        font_path=font_path,
+        slab_alpha_left=slab_alpha_left,
+        slab_alpha_right=slab_alpha_right,
+    )
+
+    staged = out.parent / f".{out.name}.{os.getpid()}.tmp.mov"
+    staged.unlink(missing_ok=True)
+    frames = (
+        render_year_card_frame(
+            layers,
+            eff_duration if (n_frames > 1 and fi == n_frames - 1) else (fi / float(fps)),
+            duration=eff_duration,
+            enter_duration=enter_duration,
+            exit_duration=exit_duration,
+        )
+        for fi in range(n_frames)
+    )
+    try:
+        rc, stderr_text = overlay._encode_qtrle(frames, cw, ch, fps, staged)
+        if rc != 0 or not staged.is_file() or staged.stat().st_size <= 0:
+            raise RuntimeError(
+                f"Year card animation encode failed (ffmpeg exit {rc}): {stderr_text[-400:]}"
             )
         os.replace(staged, out)
     finally:
