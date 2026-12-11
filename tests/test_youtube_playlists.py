@@ -41,11 +41,13 @@ class _Resource:
 class FakeYouTube:
     """In-memory YouTube client: channel uploads, playlists, and playlist items, served in small pages."""
 
-    def __init__(self, *, videos=(), playlists=None, page_size=2):
+    def __init__(self, *, videos=(), playlists=None, playlist_privacy=None, page_size=2):
         self.page_size = page_size
         self.videos_by_id = {video["id"]: video for video in videos}
         self.upload_order = [video["id"] for video in videos]
         self.table = dict(playlists or {})
+        self.privacy = {playlist_id: "public" for playlist_id in self.table}
+        self.privacy.update(playlist_privacy or {})
         self.items = {playlist_id: [] for playlist_id in self.table}
         self.calls = []
         self.fail_inserts = None
@@ -80,11 +82,15 @@ class FakeYouTube:
         if resource == "channels":
             return {"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]}
         if resource == "playlists" and method == "list":
-            entries = [{"id": pid, "snippet": {"title": title}} for pid, title in self.table.items()]
+            entries = [
+                {"id": pid, "snippet": {"title": title}, "status": {"privacyStatus": self.privacy[pid]}}
+                for pid, title in self.table.items() if params.get("id") in (None, pid)
+            ]
             return self._page(entries, params)
         if resource == "playlists" and method == "insert":
             playlist_id = f"PL{len(self.table) + 1}"
             self.table[playlist_id] = params["body"]["snippet"]["title"]
+            self.privacy[playlist_id] = params["body"]["status"]["privacyStatus"]
             self.items[playlist_id] = []
             return {"id": playlist_id}
         if resource == "playlistItems" and method == "list":
@@ -138,12 +144,36 @@ class EnsurePlaylistTest(unittest.TestCase):
     def test_add_video_skips_a_duplicate_found_on_a_later_page(self):
         client = FakeYouTube(playlists={"PL1": "Shorts"})
         client.items["PL1"] = ["a", "b", "c"]
-        self.assertFalse(youtube_playlists.add_video_to_playlist(client, "PL1", "c"))
+        self.assertFalse(youtube_playlists.add_video_to_playlist(client, "PL1", "c", video_privacy="public"))
         self.assertEqual(client.writes(), [])
-        self.assertTrue(youtube_playlists.add_video_to_playlist(client, "PL1", "d"))
-        self.assertFalse(youtube_playlists.add_video_to_playlist(client, "PL1", "d"))
+        self.assertTrue(youtube_playlists.add_video_to_playlist(client, "PL1", "d", video_privacy="public"))
+        self.assertFalse(youtube_playlists.add_video_to_playlist(client, "PL1", "d", video_privacy="public"))
         self.assertEqual(client.items["PL1"], ["a", "b", "c", "d"])
         self.assertEqual(len(client.writes()), 1)
+        self.assertFalse(any(call[0] == "playlists" for call in client.calls))
+
+    def test_add_video_refuses_a_non_public_video_in_a_public_playlist(self):
+        for video_privacy in ("unlisted", "private", ""):
+            for given in ("public", None, ""):
+                with self.subTest(video_privacy=video_privacy, playlist_privacy=given):
+                    client = FakeYouTube(playlists={"PL1": "Shorts"})
+                    with self.assertRaises(youtube_playlists.NonPublicVideoError):
+                        youtube_playlists.add_video_to_playlist(
+                            client, "PL1", "v", video_privacy=video_privacy, playlist_privacy=given,
+                        )
+                    self.assertEqual(client.writes(), [])
+                    self.assertEqual(client.items["PL1"], [])
+
+    def test_add_video_allows_a_non_public_video_in_a_non_public_playlist(self):
+        client = FakeYouTube(playlists={"PL1": "Drafts"}, playlist_privacy={"PL1": "unlisted"})
+        self.assertTrue(youtube_playlists.add_video_to_playlist(client, "PL1", "v", video_privacy="unlisted"))
+        self.assertEqual(client.items["PL1"], ["v"])
+
+    def test_video_privacy_is_required(self):
+        client = FakeYouTube(playlists={"PL1": "Shorts"})
+        with self.assertRaises(TypeError):
+            youtube_playlists.add_video_to_playlist(client, "PL1", "v")
+        self.assertEqual(client.calls, [])
 
 
 class ChartPlaylistTableTest(unittest.TestCase):
@@ -274,11 +304,12 @@ class UploadAutoFilingTest(unittest.TestCase):
         self.enterContext(mock.patch.dict(sys.modules, {
             "googleapiclient.http": mock.MagicMock(MediaFileUpload=_FakeMediaFileUpload),
         }))
-        self.enterContext(mock.patch.object(youtube_upload, "build_video_body", return_value=(
-            {"snippet": {"title": "T"}, "status": {"privacyStatus": "unlisted"}},
+        self.privacy = "public"
+        self.enterContext(mock.patch.object(youtube_upload, "build_video_body", side_effect=lambda **_: (
+            {"snippet": {"title": "T"}, "status": {"privacyStatus": self.privacy}},
             {"notices": [], "description_bytes": 0, "chapter_count": 0, "truncated_chapters": 0},
         )))
-        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def _service(self, **kwargs):
@@ -302,6 +333,44 @@ class UploadAutoFilingTest(unittest.TestCase):
         self.assertEqual(result["playlist"], {"title": "Daily New K-Pop Releases", "id": "PL9",
                                               "added": True, "error": None})
         self.assertEqual(service.items["PL9"], ["VID1"])
+
+    def test_non_public_upload_skips_filing_and_creates_no_playlist(self):
+        for privacy in ("unlisted", "private"):
+            with self.subTest(privacy=privacy):
+                self.privacy = privacy
+                self.stdout.truncate(0)
+                self.stdout.seek(0)
+                service = self._service()
+                with mock.patch.object(youtube_upload, "_resolve_chart_entry",
+                                       return_value=("kpop_released_today", {})):
+                    result = self._upload(service, chart_name="kpop_released_today")
+                self.assertEqual(result["video_id"], "VID1")
+                self.assertIsNone(result["playlist"])
+                self.assertEqual(service.calls, [])
+                self.assertEqual(service.table, {})
+                line = (f'The video is {privacy}, so SongRanking does not add it to the playlist '
+                        '"Daily New K-Pop Releases". After you publish the video, '
+                        'run "python run.py playlists --apply".')
+                self.assertIn(line, result["notices"])
+                self.assertEqual(self.stdout.getvalue().count(line), 1)
+                self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_non_public_upload_does_not_ask_for_playlist_access(self):
+        self.privacy = "unlisted"
+        service = self._service()
+        with mock.patch.object(youtube_upload, "get_authenticated_service", return_value=service) as auth:
+            result = youtube_upload.upload_video(self.video, title="T", auto_thumbnail=False,
+                                                 playlist="Top K-Pop Acts")
+        self.assertFalse(auth.call_args.kwargs["need_playlists"])
+        self.assertIsNone(result["playlist"])
+        self.assertEqual(service.calls, [])
+
+    def test_non_public_dry_run_shows_no_playlist(self):
+        self.privacy = "unlisted"
+        result = youtube_upload.upload_video(self.video, title="T", auto_thumbnail=False, dry_run=True,
+                                             playlist="Top K-Pop Acts")
+        self.assertIsNone(result["playlist"])
+        self.assertTrue(any('"Top K-Pop Acts"' in notice for notice in result["notices"]))
 
     def test_playlist_option_overrides_chart_and_creates_playlist(self):
         service = self._service()
@@ -369,8 +438,11 @@ def _channel():
             {"id": "a1", "title": "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)",
              "privacy": "public"},
             {"id": "s1", "title": "Top 10 K-Pop Songs Where Non-MV Beat the MV #kpop #shorts", "privacy": "unlisted"},
+            {"id": "s2", "title": "Top 10 Most Viewed K-Pop Songs With No Official MV #kpop #shorts",
+             "privacy": "public"},
             {"id": "p1", "title": "New K-Pop Releases (Dec 9, 2026) #Shorts", "privacy": "private"},
             {"id": "x1", "title": "Channel trailer", "privacy": "public"},
+            {"id": "u1", "title": "Behind the scenes", "privacy": "unlisted"},
         ],
         playlists={"PL1": "K-Pop Song Rankings"},
     )
@@ -383,16 +455,21 @@ class OrganizerTest(unittest.TestCase):
         plan = youtube_playlists.plan_organize(client)
         statuses = {row["video_id"]: (row["status"], row["playlist"]) for row in plan["rows"]}
         self.assertEqual(statuses, {
-            "d1": ("add", "Daily New K-Pop Releases"),
+            "d1": ("skipped", "Daily New K-Pop Releases"),
             "a1": ("in_playlist", "K-Pop Song Rankings"),
-            "s1": ("add", "Top 10 K-Pop Shorts"),
-            "p1": ("skipped", None),
+            "s1": ("skipped", "Top 10 K-Pop Shorts"),
+            "s2": ("add", "Top 10 K-Pop Shorts"),
+            "p1": ("skipped", "Daily New K-Pop Releases"),
             "x1": ("unmatched", None),
+            "u1": ("skipped", None),
         })
-        self.assertEqual(plan["missing_playlists"], ["Daily New K-Pop Releases", "Top 10 K-Pop Shorts"])
+        reasons = {row["video_id"]: row["reason"] for row in plan["rows"] if row["status"] == "skipped"}
+        self.assertEqual(reasons, {"d1": "video is unlisted", "s1": "video is unlisted",
+                                   "p1": "video is private", "u1": "video is unlisted"})
+        self.assertEqual(plan["missing_playlists"], ["Top 10 K-Pop Shorts"])
         self.assertEqual(client.writes(), [])
         self.assertEqual(plan["read_units"], len(client.calls))
-        self.assertEqual(plan["apply_units"], 2 * 51 + 2 * 50)
+        self.assertEqual(plan["apply_units"], 1 * 51 + 1 * 50)
 
     def test_ambiguous_title_is_reported_not_filed(self):
         client = FakeYouTube(videos=[{"id": "v", "title": "Top 10 X #shorts", "privacy": "public"}])
@@ -411,9 +488,10 @@ class OrganizerTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             outcome = youtube_playlists.apply_organize(client, youtube_playlists.plan_organize(client))
         self.assertEqual(outcome["errors"], [])
-        self.assertEqual(sorted(outcome["added"]), ["a1", "d1", "s1"])
-        self.assertEqual(sorted(client.table.values()),
-                         ["Daily New K-Pop Releases", "K-Pop Song Rankings", "Top 10 K-Pop Shorts"])
+        self.assertEqual(outcome["created"], ["Top 10 K-Pop Shorts"])
+        self.assertEqual(sorted(outcome["added"]), ["a1", "s2"])
+        self.assertEqual(sorted(client.table.values()), ["K-Pop Song Rankings", "Top 10 K-Pop Shorts"])
+        self.assertEqual(client.items, {"PL1": ["a1"], "PL2": ["s2"]})
         writes = len(client.writes())
         second = youtube_playlists.apply_organize(client, youtube_playlists.plan_organize(client))
         self.assertEqual(second, {"created": [], "added": [], "errors": []})
@@ -436,14 +514,45 @@ class OrganizerTest(unittest.TestCase):
                 self.assertEqual(client.writes(), [])
                 self.assertIn("UNMATCHED", out)
                 self.assertIn("SKIPPED", out)
+                self.assertIn("video is unlisted", out)
+                self.assertIn("It skips 4 video(s) that are not public", out)
                 self.assertIn("New playlist: Top 10 K-Pop Shorts", out)
+                self.assertNotIn("New playlist: Daily New K-Pop Releases", out)
+                self.assertIn("--apply uses about 151 more unit(s)", out)
                 self.assertIn("--apply uses about", out)
                 self.assertIn("No changes made", out)
 
     def test_cli_apply_writes(self):
         client, out = self._cli("--apply")
-        self.assertEqual(len([w for w in client.writes() if w[0] == "playlistItems"]), 3)
-        self.assertIn("Added 3 video(s)", out)
+        self.assertEqual(len([w for w in client.writes() if w[0] == "playlistItems"]), 2)
+        self.assertEqual(sorted(client.table.values()), ["K-Pop Song Rankings", "Top 10 K-Pop Shorts"])
+        self.assertIn("It skips 4 video(s) that are not public", out)
+        self.assertIn("Created 1 playlist(s). Added 2 video(s). Skipped 4 video(s) that are not public.", out)
+
+    def test_apply_creates_no_playlist_when_no_public_video_qualifies(self):
+        client = FakeYouTube(videos=[
+            {"id": "d1", "title": "New K-Pop Releases (Dec 10, 2026) #Shorts", "privacy": "unlisted"},
+            {"id": "p1", "title": "New K-Pop Releases (Dec 9, 2026) #Shorts", "privacy": "private"},
+        ])
+        plan = youtube_playlists.plan_organize(client)
+        self.assertEqual(plan["missing_playlists"], [])
+        self.assertEqual(plan["apply_units"], 0)
+        outcome = youtube_playlists.apply_organize(client, plan)
+        self.assertEqual(outcome, {"created": [], "added": [], "errors": []})
+        self.assertEqual(client.writes(), [])
+
+    def test_apply_refuses_a_non_public_row_that_reaches_it(self):
+        client = _channel()
+        plan = youtube_playlists.plan_organize(client)
+        for row in plan["rows"]:
+            if row["video_id"] == "d1":
+                row["status"] = "add"
+        plan["playlists"]["daily new k-pop releases"] = "PL1"
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcome = youtube_playlists.apply_organize(client, plan)
+        self.assertNotIn("d1", outcome["added"])
+        self.assertTrue(any("d1" in error for error in outcome["errors"]))
+        self.assertNotIn("d1", client.items["PL1"])
 
     def test_cli_reports_missing_scope_without_a_traceback(self):
         err = io.StringIO()

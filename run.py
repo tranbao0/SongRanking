@@ -185,6 +185,9 @@ def _print_playlist_plan(plan: dict, *, apply: bool) -> None:
         f"\n{len(plan['rows'])} upload(s): {counts['add']} to add, {counts['in_playlist']} already in a playlist, "
         f"{counts['unmatched']} unmatched, {counts['ambiguous']} ambiguous, {counts['skipped']} skipped."
     )
+    if counts["skipped"]:
+        print(f"SongRanking adds only public videos to playlists. It skips {counts['skipped']} video(s) "
+              "that are not public. After you publish a video, run this command again.")
     for title in plan["missing_playlists"]:
         print(f"New playlist: {title}")
     print(f"Quota: {plan['read_units']} unit(s) used to read. "
@@ -424,7 +427,7 @@ def main():
                                   help="Upload without a custom thumbnail")
     playlist_choice = upload.add_mutually_exclusive_group()
     playlist_choice.add_argument("--playlist", metavar="NAME",
-                                 help="Add the video to this playlist. Default: the chart's playlist in data/charts.yaml")
+                                 help="Add a public video to this playlist. Default: the chart's playlist in data/charts.yaml")
     playlist_choice.add_argument("--no-playlist", action="store_true",
                                  help="Upload without adding the video to a playlist")
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
@@ -435,7 +438,7 @@ def main():
     playlists_mode.add_argument("--dry-run", action="store_true",
                                 help="Show which uploads go to which playlist and change nothing (default)")
     playlists_mode.add_argument("--apply", action="store_true",
-                                help="Create the missing playlists and add the matched uploads to them")
+                                help="Create the missing playlists and add the matched public uploads to them")
     playlists.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
 
     for dated_command in (chart, thumb, upload):
@@ -535,7 +538,9 @@ def main():
         if not args.apply:
             return
         outcome = youtube_playlists.apply_organize(service, plan)
-        print(f"Created {len(outcome['created'])} playlist(s). Added {len(outcome['added'])} video(s).")
+        skipped = sum(1 for row in plan["rows"] if row["status"] == "skipped")
+        print(f"Created {len(outcome['created'])} playlist(s). Added {len(outcome['added'])} video(s). "
+              f"Skipped {skipped} video(s) that are not public.")
         for error in outcome["errors"]:
             print(f"Error: {error}", file=sys.stderr)
         if outcome["errors"]:
