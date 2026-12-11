@@ -278,6 +278,22 @@ def _validate_release_years(out: dict) -> None:
     out["release_years"] = tuple(value)
 
 
+def chart_year_starts(rows) -> list[tuple[int, str]]:
+    """
+    `(index, year)` of the first row of each chart year block, for rows in
+    playback order. The render opens these rows with a year card and the
+    upload puts a chapter on each, so both read the year blocks from here.
+    """
+    starts = []
+    previous = ""
+    for index, row in enumerate(rows):
+        year = str(row.get("chart_year") or "").strip()
+        if year and year != previous:
+            starts.append((index, year))
+        previous = year
+    return starts
+
+
 def _thumbnail_hero(definition: dict) -> str:
     """Resolve thumbnail_hero: dynamic on ranked all-time cumulative charts, top otherwise."""
     value = definition.get("thumbnail_hero")

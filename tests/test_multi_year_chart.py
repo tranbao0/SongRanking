@@ -222,15 +222,27 @@ class YearChapterTest(unittest.TestCase):
     def test_marathon_chapters_count_order_and_length(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         csv_path = self._csv(root, range(2006, 2027), 10)
-        lines = youtube_upload.build_tracklist_lines(
-            csv_path, ranked=False, clip_duration=15.0, overlap=0.6, intro_duration=0.0, playback_order="reverse",
-        )
+        video = root / "final_compilation.mp4"
+        video.write_bytes(b"0" * 64)
+        render_meta.write_sidecar(root, {"song_starts": {str(210 - i): i * 14.4 for i in range(210)}})
+        lines = youtube_upload.build_tracklist_lines(csv_path, video_path=video)
         self.assertEqual([line.split(" ")[1] for line, _ in lines], [str(y) for y in range(2006, 2027)])
         self.assertEqual(lines[0][0], "0:00 2006")
         self.assertEqual(lines[1][0], "2:24 2007")
         description, kept, dropped, _ = youtube_upload.compose_description("Top 10 by year", lines)
         self.assertEqual((kept, dropped), (21, 0))
         self.assertLess(len(description), 5000)
+
+    def test_year_chart_without_recorded_song_starts_fails_loudly(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        csv_path = self._csv(root, range(2006, 2009), 2)
+        video = root / "final_compilation.mp4"
+        video.write_bytes(b"0" * 64)
+        render_meta.write_sidecar(root, {"intro_duration": 4.0})
+        for kwargs in ({"video_path": video}, {"clip_duration": 15.0, "overlap": 0.6, "intro_duration": 0.0}):
+            with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
+                with self.assertRaisesRegex(ValueError, "year-by-year chart"):
+                    youtube_upload.build_tracklist_lines(csv_path, **kwargs)
 
 
 @unittest.skipUnless(os.environ.get("SONGRANKING_LINEUP_DB"), "set SONGRANKING_LINEUP_DB to a registry DB copy")

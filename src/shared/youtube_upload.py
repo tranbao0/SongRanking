@@ -1005,6 +1005,12 @@ def build_tracklist_lines(
     song_starts = None
     if video_path is not None and not explicit_timing:
         song_starts = render_meta.read_song_starts(video_path)
+    year_chart = all((row.get("chart_year") or "").strip() for _, row in active_rows)
+    if year_chart and song_starts is None:
+        raise ValueError(
+            f"Cannot place chapters: {path} is a year-by-year chart, and its chapter times come only from "
+            f"the song start times a render records. Upload final_compilation.mp4 from its render folder."
+        )
     if song_starts is not None:
         missing = sorted(set(song_starts) - {rank_num for rank_num, _ in active_rows})
         if missing:
@@ -1038,7 +1044,7 @@ def build_tracklist_lines(
             [row for _, row in active_rows], effective_clip_duration, effective_overlap, effective_intro_duration,
         )
 
-    if all((row.get("chart_year") or "").strip() for _, row in active_rows):
+    if year_chart:
         return _year_chapter_lines(active_rows, chapter_starts)
 
     lines: list[tuple[str, str | None]] = []
@@ -1070,14 +1076,10 @@ def _year_chapter_lines(
     chapter_starts: list[float],
 ) -> list[tuple[str, str | None]]:
     """One `ts <year>` chapter per chart year, at the first song of that year in playback order."""
-    lines: list[tuple[str, str | None]] = []
-    seen: set[str] = set()
-    for (_, row), chapter_start in zip(active_rows, chapter_starts):
-        year = row["chart_year"].strip()
-        if year not in seen:
-            seen.add(year)
-            lines.append((f"{format_chapter_timestamp(chapter_start)} {year}", None))
-    return lines
+    return [
+        (f"{format_chapter_timestamp(chapter_starts[index])} {year}", None)
+        for index, year in charts.chart_year_starts([row for _, row in active_rows])
+    ]
 
 
 def _compact_ranked_tracklist_lines(
