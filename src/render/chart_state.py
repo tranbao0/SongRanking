@@ -161,6 +161,9 @@ def songs_from_search(results, history):
             song["act"] = r["act"]
             song["releases"] = str(r["releases"])
             song["debut_year"] = str(r.get("debut_year") or "")
+        if r.get("chart_year"):
+            song["chart_year"] = str(r["chart_year"])
+            song["year_rank"] = str(r["year_rank"])
         songs.append(song)
     return songs
 
@@ -171,8 +174,8 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
     Fetch view count + release metadata for every song upfront (skipped when
     search/chart pre-populates _meta). Sorts by descending view count unless
     preserve_order is True (used for chart runs, where compute_chart already
-    decided the order), assigns 1-based positions, and computes rank movement
-    when ranked is True.
+    decided the order), assigns 1-based positions, and computes views gained
+    and rank movement when ranked is True.
     """
     print("Fetching metadata for all songs...\n")
 
@@ -196,7 +199,7 @@ def pre_fetch_all(songs, batch_fetch_metadata, views_delta_days: int | None = No
 
         views_gained = compute_views_gained(
             meta["views"], song, views_delta_days=views_delta_days, today=today,
-        )
+        ) if ranked else None
 
         if views_gained is not None:
             print(f"    +{views_gained:,} views gained")
@@ -371,6 +374,7 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
     - Songs new to the CSV are added as fresh rows.
     - Chart CSVs record whether title cleanup completed for each song.
     - Act charts key rows by act and record its act, releases, and debut year.
+    - Multi-year charts record each song's chart year and rank in that year.
     - With `debut`, the saved CSV is a draft: its comparison fields and its
       off-chart rows are dropped, so the next episode compares against this one.
     - `thumbnail_hero` is `(url, episode date)` of this episode's thumbnail
@@ -408,6 +412,8 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
         fieldnames.append("view_sources")
     if any(song.get("act") for song in songs):
         fieldnames.extend(col for col in ("act", "releases", "debut_year") if col not in fieldnames)
+    if any(song.get("chart_year") for song in songs):
+        fieldnames.extend(col for col in ("chart_year", "year_rank") if col not in fieldnames)
 
     chart_rows = []
     for song in songs:
@@ -440,6 +446,9 @@ def save_run_state(songs, csv_path, views_delta_days: int | None = None,
             row["act"]      = song["act"]
             row["releases"] = song["releases"]
             row["debut_year"] = song["debut_year"]
+        if song.get("chart_year"):
+            row["chart_year"] = song["chart_year"]
+            row["year_rank"] = song["year_rank"]
         row["title_cleaned"] = song.get("title_cleaned", "false")
         if "audio_url" in fieldnames:
             row["audio_url"] = (song.get("audio_url") or "").strip()
