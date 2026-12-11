@@ -164,6 +164,35 @@ def ensure_yt_dlp_up_to_date(offline: bool = False):
               '(run: pip install -U "yt-dlp[default,deno]")')
 
 
+_PLAYLIST_STATUS_LABELS = {
+    "add": "ADD",
+    "in_playlist": "IN PLAYLIST",
+    "unmatched": "UNMATCHED",
+    "ambiguous": "AMBIGUOUS",
+    "skipped": "SKIPPED",
+}
+
+
+def _print_playlist_plan(plan: dict, *, apply: bool) -> None:
+    for row in plan["rows"]:
+        label = _PLAYLIST_STATUS_LABELS[row["status"]]
+        target = f" -> {row['playlist']}" if row["playlist"] else ""
+        reason = f" ({row['reason']})" if row["reason"] else ""
+        print(f"{label:<12} {row['video_id']}  {row['privacy'] or '-':<8} {row['published_at'][:10] or '-':<10}  "
+              f"{row['title']}{target}{reason}")
+    counts = {key: sum(1 for row in plan["rows"] if row["status"] == key) for key in _PLAYLIST_STATUS_LABELS}
+    print(
+        f"\n{len(plan['rows'])} upload(s): {counts['add']} to add, {counts['in_playlist']} already in a playlist, "
+        f"{counts['unmatched']} unmatched, {counts['ambiguous']} ambiguous, {counts['skipped']} skipped."
+    )
+    for title in plan["missing_playlists"]:
+        print(f"New playlist: {title}")
+    print(f"Quota: {plan['read_units']} unit(s) used to read. "
+          f"{'Changes use' if apply else '--apply uses'} about {plan['apply_units']} more unit(s).")
+    if not apply:
+        print("No changes made. Run again with --apply to make these changes.")
+
+
 def main():
     config.load_env()
     config.configure_console()
@@ -393,8 +422,21 @@ def main():
                                        "Default: the thumbnail beside a landscape video")
     thumbnail_choice.add_argument("--no-thumbnail", action="store_true",
                                   help="Upload without a custom thumbnail")
+    playlist_choice = upload.add_mutually_exclusive_group()
+    playlist_choice.add_argument("--playlist", metavar="NAME",
+                                 help="Add the video to this playlist. Default: the chart's playlist in data/charts.yaml")
+    playlist_choice.add_argument("--no-playlist", action="store_true",
+                                 help="Upload without adding the video to a playlist")
     upload.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
     upload.add_argument("--dry-run", action="store_true", help="Validate and show the upload details")
+
+    playlists = commands.add_parser("playlists")
+    playlists_mode = playlists.add_mutually_exclusive_group()
+    playlists_mode.add_argument("--dry-run", action="store_true",
+                                help="Show which uploads go to which playlist and change nothing (default)")
+    playlists_mode.add_argument("--apply", action="store_true",
+                                help="Create the missing playlists and add the matched uploads to them")
+    playlists.add_argument("--client-secret", metavar="PATH", type=Path, help="Google OAuth desktop credentials file")
 
     for dated_command in (chart, thumb, upload):
         dated_command.add_argument("--allow-incomplete-date", action="store_true",
@@ -462,6 +504,8 @@ def main():
                 auto_thumbnail=not args.no_thumbnail,
                 dry_run=args.dry_run,
                 client_secret_path=args.client_secret,
+                playlist=args.playlist,
+                file_in_playlist=not args.no_playlist,
             )
         except (ValueError, FileNotFoundError, youtube_upload.AuthorizationTimeoutError) as e:
             print(f"Error: {e}", file=sys.stderr)
@@ -471,6 +515,31 @@ def main():
             for notice in result.get("notices", []):
                 print(notice, file=sys.stderr)
             print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+
+    if args.command == "playlists":
+        from googleapiclient.errors import HttpError
+
+        from shared import youtube_playlists, youtube_upload
+
+        try:
+            service = youtube_upload.get_authenticated_service(
+                client_secret_path=args.client_secret, need_playlists=True,
+            )
+            plan = youtube_playlists.plan_organize(service)
+        except (ValueError, FileNotFoundError, RuntimeError, PermissionError, HttpError,
+                youtube_upload.AuthorizationTimeoutError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        _print_playlist_plan(plan, apply=args.apply)
+        if not args.apply:
+            return
+        outcome = youtube_playlists.apply_organize(service, plan)
+        print(f"Created {len(outcome['created'])} playlist(s). Added {len(outcome['added'])} video(s).")
+        for error in outcome["errors"]:
+            print(f"Error: {error}", file=sys.stderr)
+        if outcome["errors"]:
+            sys.exit(1)
         return
 
     if args.command == "sync":

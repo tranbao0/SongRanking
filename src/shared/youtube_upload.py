@@ -24,10 +24,12 @@ from urllib.parse import parse_qs, urlsplit
 import yaml
 
 import charts
-from shared import config, render_meta, shutdown
+from shared import config, render_meta, shutdown, youtube_playlists
 from shared.text_norm import format_act_display_name
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
+SCOPES = [YOUTUBE_SCOPE]
 CHUNK_SIZE = 16 * 1024 * 1024
 RETRIABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
 MAX_CHUNK_RETRIES = 5
@@ -298,6 +300,19 @@ class AuthorizationTimeoutError(TimeoutError):
     """The browser sign-in did not reach the local callback before the deadline."""
 
 
+class MissingScopeError(PermissionError):
+    """The saved YouTube sign-in does not allow playlist changes."""
+
+
+def _token_scopes(raw_token: dict) -> set[str]:
+    raw = raw_token.get("scopes")
+    if isinstance(raw, str):
+        raw = raw.split()
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    return {scope for scope in raw if isinstance(scope, str)}
+
+
 def _assert_outside_repo(path: Path) -> Path:
     expanded = Path(path).expanduser()
     resolved = expanded.resolve()
@@ -362,6 +377,9 @@ def _save_token_atomic(token_path: Path, token_json: str) -> None:
 def get_authenticated_service(
     client_secret_path: Path | None = None,
     token_path: Path | None = None,
+    *,
+    need_playlists: bool = False,
+    interactive: bool | None = None,
 ):
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
@@ -396,9 +414,25 @@ def get_authenticated_service(
             raw_token = json.loads(resolved_token.read_text(encoding="utf-8"))
             if not isinstance(raw_token, dict):
                 raise ValueError("Token file must contain a JSON object")
-            creds = Credentials.from_authorized_user_info(raw_token, SCOPES)
+            # Scopes come from the token file, so a refresh asks only for what the user granted.
+            creds = Credentials.from_authorized_user_info(raw_token)
         except (ValueError, OSError, TypeError, AttributeError, KeyError):
             resolved_token.unlink(missing_ok=True)
+            creds = None
+        if creds is not None and need_playlists and YOUTUBE_SCOPE not in _token_scopes(raw_token):
+            if interactive is None:
+                interactive = sys.stdin is not None and sys.stdin.isatty()
+            if not interactive:
+                raise MissingScopeError(
+                    f"The saved YouTube sign-in at {resolved_token} does not allow playlist changes. "
+                    "Run `python run.py playlists` in a terminal and sign in again to allow them."
+                )
+            print(
+                "The saved YouTube sign-in does not allow playlist changes. Sign in again to allow them.",
+                file=sys.stderr,
+                flush=True,
+            )
+            # The old token stays on disk until the new sign-in replaces it.
             creds = None
 
     if creds is not None and not creds.valid:
@@ -1214,6 +1248,8 @@ def upload_video(
     sleep_fn=time.sleep,
     now: datetime | None = None,
     intro_duration: float | None = None,
+    playlist: str | None = None,
+    file_in_playlist: bool = True,
 ) -> dict:
     if description is not None and description_file is not None:
         raise ValueError("Specify either description or description_file, not both")
@@ -1258,6 +1294,9 @@ def upload_video(
         intro_duration=intro_duration,
     )
     info["notices"].extend(thumbnail_notices)
+    playlist_title = resolve_upload_playlist(
+        tracklist_csv, chart_name, playlist=playlist, file_in_playlist=file_in_playlist,
+    )
 
     if dry_run:
         preview = {
@@ -1269,6 +1308,7 @@ def upload_video(
             "truncated_chapters": info["truncated_chapters"],
             "notices": info["notices"],
             "body": body,
+            "playlist": playlist_title,
         }
         if resolved_thumbnail is not None:
             preview["thumbnail_path"] = str(resolved_thumbnail)
@@ -1281,14 +1321,21 @@ def upload_video(
     if shutdown.requested():
         raise KeyboardInterrupt("Upload cancelled by user")
 
-    service = (
-        youtube_service
-        if youtube_service is not None
-        else get_authenticated_service(
-            client_secret_path=client_secret_path,
-            token_path=token_path,
-        )
-    )
+    playlist_error: str | None = None
+    if youtube_service is not None:
+        service = youtube_service
+    else:
+        try:
+            service = get_authenticated_service(
+                client_secret_path=client_secret_path,
+                token_path=token_path,
+                need_playlists=playlist_title is not None,
+                interactive=False,
+            )
+        except MissingScopeError as err:
+            # The upload scope is enough for the video itself. Only `run.py playlists` asks for a new sign-in.
+            playlist_error = str(err)
+            service = get_authenticated_service(client_secret_path=client_secret_path, token_path=token_path)
 
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
@@ -1378,6 +1425,12 @@ def upload_video(
             if thumb_stream is not None and not getattr(thumb_stream, "closed", False):
                 thumb_stream.close()
 
+    playlist_result = None
+    if playlist_title is not None:
+        playlist_result = _file_upload_in_playlist(service, playlist_title, video_id, url, playlist_error)
+        if playlist_result["error"] is not None:
+            notices.append(playlist_result["error"])
+
     result = {
         "dry_run": False,
         "video_id": video_id,
@@ -1389,9 +1442,52 @@ def upload_video(
         "truncated_chapters": info["truncated_chapters"],
         "notices": notices,
         "body": body,
+        "playlist": playlist_result,
     }
     if resolved_thumbnail is not None:
         result["thumbnail_path"] = str(resolved_thumbnail)
         result["thumbnail_bytes"] = thumbnail_bytes
         result["thumbnail_set"] = thumbnail_set
     return result
+
+
+def resolve_upload_playlist(
+    tracklist_csv: str | Path | None,
+    chart_name: str | None,
+    *,
+    playlist: str | None = None,
+    file_in_playlist: bool = True,
+) -> str | None:
+    """Return the playlist for an upload: the given name, else the chart's playlist in data/charts.yaml."""
+    if not file_in_playlist:
+        return None
+    if playlist is not None:
+        cleaned = " ".join(playlist.split())
+        if not cleaned:
+            raise ValueError("Playlist name must not be empty")
+        return cleaned
+    resolved_name, _ = _resolve_chart_entry(tracklist_csv, chart_name)
+    if resolved_name is None:
+        return None
+    return youtube_playlists.chart_playlists(config.CHARTS_FILE).get(resolved_name)
+
+
+def _file_upload_in_playlist(service, playlist_title: str, video_id: str, url: str, scope_error: str | None) -> dict:
+    """Add an uploaded video to its playlist. A failure becomes a warning, because the upload already succeeded."""
+    outcome = {"title": playlist_title, "id": None, "added": False, "error": None}
+    if scope_error is not None:
+        outcome["error"] = f"Warning: the video was not added to the playlist {playlist_title!r}. {scope_error}"
+    else:
+        try:
+            outcome["id"] = youtube_playlists.ensure_playlist(service, playlist_title)
+            outcome["added"] = youtube_playlists.add_video_to_playlist(service, outcome["id"], video_id)
+            state = "Added to playlist" if outcome["added"] else "Already in playlist"
+            print(f"{state}: {playlist_title}")
+            return outcome
+        except Exception as err:
+            outcome["error"] = (
+                f"Warning: the video was not added to the playlist {playlist_title!r} ({err}); "
+                f"video upload succeeded at {url}."
+            )
+    print(outcome["error"], file=sys.stderr)
+    return outcome

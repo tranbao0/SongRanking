@@ -237,7 +237,7 @@ To set up your own data repository:
 
 `python run.py thumbnail --chart <name>` renders a 1280x720 JPEG thumbnail featuring the chart's top song, preferring a sharp centered frame from the cached chorus clip and falling back to the official YouTube thumbnail (pass `--no-remote` to stay local).
 
-`python run.py upload` uploads rendered videos directly from your computer to the YouTube Data API v3 using the `https://www.googleapis.com/auth/youtube.upload` scope.
+`python run.py upload` uploads rendered videos directly from your computer to the YouTube Data API v3 using the `https://www.googleapis.com/auth/youtube` scope. This scope also lets SongRanking create playlists and add videos to them.
 
 For a landscape video, `python run.py upload` attaches the first thumbnail it finds beside the video: `thumbnail.jpg`, `<video name>-thumb.jpg`, or `<video name>-thumb.png`. Vertical Shorts upload without a custom thumbnail. Use `--thumbnail PATH` to choose a different image. Use `--no-thumbnail` to upload without a custom thumbnail.
 
@@ -245,6 +245,12 @@ For a landscape video, `python run.py upload` attaches the first thumbnail it fi
 2. Save `client_secret.json` in `~/.config/SongRanking/` (or the directory set in `SONGRANKING_CONFIG_DIR`), or pass `--client-secret PATH`.
 3. Run `python run.py upload ... --dry-run` to validate titles, tags, chapter timestamps, and descriptions before uploading.
 4. Run `python run.py upload` without `--dry-run` to authorize in your browser on the first run and store `youtube_token.json` locally.
+
+After an upload, SongRanking adds the video to the chart's `playlist` from `data/charts.yaml`. If the channel does not have that playlist, SongRanking creates it as a public playlist. Use `--playlist NAME` to choose a different playlist. Use `--no-playlist` to skip this step. If the playlist step fails, the upload still succeeds and SongRanking shows a warning.
+
+`python run.py playlists` lists the uploads on your channel and shows the playlist for each public and unlisted video. It matches each title against the `upload_title_pattern` values in `data/charts.yaml`. The command changes nothing and shows the estimated quota cost. Run `python run.py playlists --apply` to create the missing playlists and add the matched videos.
+
+A token saved before playlist support allows uploads only. Run `python run.py playlists` in a terminal to sign in again and allow playlist changes. Until then, uploads continue and SongRanking shows a warning for the playlist step.
 
 See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md) for Google user data handling and terms of service.
 

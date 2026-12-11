@@ -7,13 +7,15 @@ This policy explains how SongRanking handles Google user data when you connect a
 
 ## Data SongRanking accesses
 
-SongRanking uses Google OAuth 2.0 and requests only the `https://www.googleapis.com/auth/youtube.upload` scope.
+SongRanking uses Google OAuth 2.0 and requests only the `https://www.googleapis.com/auth/youtube` scope.
+SongRanking uses this scope to upload videos and thumbnails, to read the titles and privacy status of your channel's videos and playlists, to create playlists, and to add your videos to playlists.
 On your first sign-in, SongRanking exchanges an authorization code and your local OAuth client credentials with Google for an access token and a refresh token.
 On later runs, SongRanking uses your local client credentials and refresh token to renew expired access tokens with Google.
 Each YouTube upload request sends the current access token to the YouTube Data API v3.
 SongRanking uploads the selected video file directly to the YouTube Data API v3 with your provided, default, or chart-generated metadata.
 This metadata includes the title, description, chapter timestamps, song links, tags, category ID, privacy status, a not-made-for-kids declaration, and an optional scheduled publish time.
 SongRanking reads the returned YouTube video ID and displays the video ID and watch URL.
+SongRanking then adds the video to the playlist that you choose or that the chart sets, and creates that playlist when it does not exist.
 
 ## Data storage and sharing
 
