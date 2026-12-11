@@ -238,6 +238,7 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             "kpop_newest": {"empty": True},
             "jpop_newest": {"empty": True},
             "kpop_songs_of_year": {"empty": True},
+            "kpop_top10_by_year_2006_2026": {"empty": True},
             "kpop_girl_group_songs_of_year": {"empty": True},
             "kpop_girl_group_acts_of_year": {"empty": True},
             "kpop_4th_gen_girl_group_top10": {"empty": True},
