@@ -263,7 +263,7 @@ class ThumbnailSourcePriorityTest(unittest.TestCase):
             chosen_offline_none = thumbnail.collect_hero_image(rows, allow_remote=False)
         self.assertIsNone(chosen_offline_none)
 
-        # 5. Returns None when #1 has neither local clip nor remote thumbnail (never substitutes #2/#3).
+        # 5. Returns None when #1 has neither local clip nor remote thumbnail and no song below it shows a clear face.
         multi_rows = [
             {"rank": "1", "url": "https://www.youtube.com/watch?v=hero1234567", "last_views": "8000000"},
             {"rank": "2", "url": "https://www.youtube.com/watch?v=second22222", "last_views": "5000000"},
@@ -277,11 +277,12 @@ class ThumbnailSourcePriorityTest(unittest.TestCase):
             return "runner_up.mp4" if video_id != "hero1234567" else None
 
         with mock.patch.object(thumbnail, "find_local_clip", side_effect=find_only_runner_up) as find_mock, \
-             mock.patch.object(thumbnail, "extract_best_frame", side_effect=AssertionError("should not extract #2/#3")), \
-             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=fetch_only_runner_up) as fetch_mock:
+             mock.patch.object(thumbnail, "extract_best_frame", return_value=local_img), \
+             mock.patch.object(thumbnail, "fetch_youtube_thumbnail", side_effect=fetch_only_runner_up) as fetch_mock, \
+             mock.patch.object(thumbnail, "hero_face_box", return_value=None):
             chosen_none = thumbnail.collect_hero_image(multi_rows, allow_remote=True)
         self.assertIsNone(chosen_none)
-        find_mock.assert_called_once()
+        self.assertEqual(find_mock.call_count, 3)
         fetch_mock.assert_called_once_with("hero1234567")
 
     def test_collect_hero_image_falls_back_to_youtube_when_ffprobe_missing_or_extract_errors(self):
