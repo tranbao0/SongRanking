@@ -4,8 +4,9 @@ Automated 1280 x 720 YouTube thumbnail generator for 16:9 SongRanking charts.
 Renders the Broadcast Cobalt Slab + Single Hero MV design: a 4x supersampled
 Royal Cobalt left slab with gold left spine, cyan diagonal edge, micro-dot
 grid, and stacked bold typography paired with one full-height hero panel on the
-right sourced from the chart's #1 highest-profile song (cached local chorus clip
-frame first, official YouTube thumbnail fallback, cinema-bar auto-trimmed).
+right sourced from the chart's #1 highest-profile song, or the next song with a
+clear face (cached local chorus clip frame first, official YouTube thumbnail
+fallback, cinema-bar auto-trimmed).
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import requests
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 import charts
-from render import encoding
+from render import encoding, face_detect
 from render.cinema_bars import bar_crop_box
 from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox, ellipsize_to_fit
 from shared.text_norm import normalize_text
@@ -89,6 +90,14 @@ _DENSE_PAIR_TARGET_SHORT = 6
 _SHARP_EVAL_MAX_WIDTH = 1024
 _EXTRACT_MAX_WIDTH = 1280
 _HERO_FOCUS_WINDOW_FRAC = 0.50
+HERO_FOCUS_Y = 0.35
+
+HERO_FACE_MIN_SCORE = 0.80
+HERO_FACE_MIN_HEIGHT_PX = 100
+HERO_FACE_MIN_EYE_SPAN = 0.30
+HERO_FACE_EDGE_MARGIN_PX = 8
+HERO_FACE_SCAN_SONGS = 5
+TIMESTAMP_ZONE = (1120, 650)
 
 
 DEFAULT_TITLE_MIN_SIZE = 68
@@ -515,8 +524,8 @@ def _hero_image(
     allow_remote: bool,
 ) -> Image.Image | None:
     """
-    Resolve one song's hero MV image: a sharp, centered-subject frame from its
-    cached local chorus clip first, else the official YouTube thumbnail when
+    Resolve one song's hero MV image: the best frame from its cached local
+    chorus clip first, else the official YouTube thumbnail when
     `allow_remote` is True.
     """
     url = str(song.get("url") or "").strip()
@@ -547,21 +556,39 @@ def resolve_hero(
     """
     Pick the thumbnail hero song and its MV image, and log the choice.
 
-    Without `dynamic`, only the chart's #1 highest-profile song qualifies. With
-    `dynamic`, the hero is the first song in dynamic_hero_candidates order
-    that has an image. Returns None when no candidate has an image.
+    Candidates come in dynamic_hero_candidates order with `dynamic`, else by
+    views with the #1 highest-profile song first. The hero is the first of the
+    first HERO_FACE_SCAN_SONGS candidates whose image shows a clear face (see
+    hero_face_box). When none does, the hero is the first candidate with an
+    image in `dynamic` order, or the #1 song without `dynamic`. Without a face
+    detector, only that last rule applies. Returns None when no such image
+    exists.
     """
     if dynamic:
         candidates = dynamic_hero_candidates(rows, prior_hero=prior_hero, current_hero=current_hero)
     else:
-        top = select_hero_song(rows)
-        candidates = [(top, TOP_HERO_REASON)] if top else []
-    for song, reason in candidates:
+        candidates = [
+            (song, TOP_HERO_REASON if place == 1 else f"#{place} by views")
+            for place, song in enumerate(select_hero_songs(rows), start=1)
+        ]
+    use_faces = face_detect.available()
+    hero: HeroChoice | None = None
+    for index, (song, reason) in enumerate(candidates):
+        scanning = use_faces and index < HERO_FACE_SCAN_SONGS
+        if not scanning and (hero is not None or (not dynamic and index > 0)):
+            break
         image = _hero_image(song, clip_paths=clip_paths, allow_remote=allow_remote)
-        if image is not None:
-            print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({reason})")
-            return HeroChoice(song, reason, image)
-    return None
+        if image is None:
+            continue
+        if scanning and hero_face_box(image) is not None:
+            hero = HeroChoice(song, reason if index == 0 else f"{reason}, first with a clear face", image)
+            break
+        if hero is None and (dynamic or index == 0):
+            hero = HeroChoice(song, reason, image)
+    if hero is not None:
+        song = hero.song
+        print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({hero.reason})")
+    return hero
 
 
 def trim_cinema_bars(img: Image.Image) -> Image.Image:
@@ -1098,7 +1125,9 @@ def _extract_single_pass_pairs(
 def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
     """
     Sample evenly spaced adjacent frame pairs from a local MP4 clip in a single
-    ffmpeg pass and return the sharpest, steadiest centered-subject frame.
+    ffmpeg pass and return the sharpest, steadiest centered-subject frame by
+    score_frame, taking the best-scored frame that shows a clear face (see
+    hero_face_box) when any does.
     """
     path_str = str(clip_path)
     if not os.path.isfile(path_str):
@@ -1108,14 +1137,13 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
     if probe_info is None:
         return None
     duration, nb_frames, fps = probe_info
-    best_img: Image.Image | None = None
-    best_score = float("-inf")
 
     with tempfile.TemporaryDirectory(prefix="sr_thumb_") as tmp_dir:
         pairs, failed = _extract_single_pass_pairs(path_str, tmp_dir, duration, nb_frames, fps)
         if failed:
             return None
 
+        scored: list[tuple[float, str]] = []
         for cur_path, nbr_path in pairs:
             try:
                 with Image.open(cur_path) as loaded:
@@ -1129,13 +1157,17 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
                         neighbor = loaded_nbr.convert("RGB")
                 except OSError:
                     neighbor = None
-            score = score_frame(frame, neighbor_img=neighbor)
-            if score > best_score:
-                best_score = score
-                best_img = frame
+            scored.append((score_frame(frame, neighbor_img=neighbor), cur_path))
 
-        if best_img is not None:
-            return best_img
+        # A stable sort keeps the earliest frame first among equal scores.
+        ranked = [path for _, path in sorted(scored, key=lambda item: -item[0])]
+        if ranked:
+            if face_detect.available():
+                for path in ranked:
+                    frame = _load_rgb(path)
+                    if hero_face_box(frame) is not None:
+                        return frame
+            return _load_rgb(ranked[0])
 
         # Single-frame fallback for ultra-short clips where select yields zero frames.
         mid_ts = 0.0 if duration <= 0.5 else round(duration * 0.5, 3)
@@ -1163,7 +1195,10 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
         except OSError:
             return None
 
-    return best_img
+
+def _load_rgb(path: str) -> Image.Image:
+    with Image.open(path) as loaded:
+        return loaded.convert("RGB")
 
 
 def find_local_clip(
@@ -1224,13 +1259,14 @@ def collect_hero_image(
     allow_remote: bool = True,
 ) -> Image.Image | None:
     """
-    Resolve the single hero MV image from the chart's #1 highest-profile song.
+    Resolve the single hero MV image: the #1 highest-profile song's, or the
+    next song by views whose image shows a clear face when #1's does not (see
+    resolve_hero).
 
-    Prefers a sharp, centered-subject frame from that song's cached local chorus
-    clip via ffmpeg, falling back to the official YouTube thumbnail
-    (`maxresdefault.jpg` / `sddefault.jpg` / `hqdefault.jpg`) when `allow_remote`
-    is True and no local clip frame is available. Returns None when the #1 song
-    has neither source available.
+    Each song's image is the best frame of its cached local chorus clip via
+    ffmpeg, else the official YouTube thumbnail (`maxresdefault.jpg` /
+    `sddefault.jpg` / `hqdefault.jpg`) when `allow_remote` is True. Returns None
+    when no song qualifies.
     """
     hero = resolve_hero(rows, clip_paths=clip_paths, allow_remote=allow_remote)
     return hero.image if hero else None
@@ -1264,11 +1300,26 @@ def cover_crop_panel(
     in the visible right area clear of the angled cobalt slab edge.
     """
     cleaned = trim_cinema_bars(img).convert("RGB")
+    scaled_w, scaled_h, crop_x, crop_y = _cover_crop_geometry(
+        cleaned, target_w, target_h, subject_dst_x=subject_dst_x, focus_y=focus_y,
+    )
+    resized = cleaned.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    return resized.crop((crop_x, crop_y, crop_x + target_w, crop_y + target_h))
+
+
+def _cover_crop_geometry(
+    cleaned: Image.Image,
+    target_w: int,
+    target_h: int,
+    *,
+    subject_dst_x: float | None,
+    focus_y: float,
+) -> tuple[int, int, int, int]:
+    """Return `(scaled_w, scaled_h, crop_x, crop_y)` of cover_crop_panel for a bar-trimmed image."""
     src_w, src_h = cleaned.size
     scale = max(target_w / max(1, src_w), target_h / max(1, src_h))
     scaled_w = max(target_w, int(round(src_w * scale)))
     scaled_h = max(target_h, int(round(src_h * scale)))
-    resized = cleaned.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
 
     resolved_focus_x = _resolve_hero_focus_x(cleaned)
 
@@ -1278,8 +1329,70 @@ def cover_crop_panel(
 
     crop_y = int(round((scaled_h - target_h) * max(0.0, min(1.0, focus_y))))
     crop_y = max(0, min(scaled_h - target_h, crop_y))
+    return scaled_w, scaled_h, crop_x, crop_y
 
-    return resized.crop((crop_x, crop_y, crop_x + target_w, crop_y + target_h))
+
+def _is_clear_face(face: face_detect.Face) -> bool:
+    """True for a confident front or three-quarter face with both eyes inside its box."""
+    if face.score < HERO_FACE_MIN_SCORE:
+        return False
+    x0, y0, x1, y1 = face.box
+    width = max(1e-6, x1 - x0)
+    (rx, ry), (lx, ly), (nx, _ny) = face.landmarks[:3]
+    if not all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in ((rx, ry), (lx, ly))):
+        return False
+    if abs(lx - rx) / width < HERO_FACE_MIN_EYE_SPAN:
+        return False
+    # In profile the nose tip leaves the span between the eyes.
+    tolerance = 0.10 * width
+    return min(rx, lx) - tolerance <= nx <= max(rx, lx) + tolerance
+
+
+def _face_clear_of_layout(box: tuple[float, float, float, float]) -> bool:
+    """True when a thumbnail-space face box sits whole in the visible hero area."""
+    x0, y0, x1, y1 = box
+    margin = HERO_FACE_EDGE_MARGIN_PX
+    if y0 < 0 or y1 > THUMB_HEIGHT or x1 > THUMB_WIDTH - margin:
+        return False
+    # The slab edge leans left going down, so its widest point over the face is at the face top.
+    if x0 < slab_right_x(y0) + CYAN_EDGE_WIDTH / 2.0 + margin:
+        return False
+    zone_x, zone_y = TIMESTAMP_ZONE
+    return not (x1 > zone_x and y1 > zone_y)
+
+
+def hero_face_box(img: Image.Image) -> tuple[float, float, float, float] | None:
+    """
+    Return the 1280 x 720 thumbnail box of the tallest clear face that `img`
+    shows in the hero panel, or None when it shows none or no detector is
+    available.
+
+    A clear face is a confident front or three-quarter face at least
+    HERO_FACE_MIN_HEIGHT_PX tall in the thumbnail that sits whole in the
+    visible hero area: below the top edge, right of the slab edge, and clear
+    of the bottom-right timestamp zone.
+    """
+    cleaned = trim_cinema_bars(img).convert("RGB")
+    faces = face_detect.detect_faces(cleaned)
+    if not faces:
+        return None
+    x0, panel_w, subject_dst_x = _hero_panel_geometry()
+    scaled_w, scaled_h, crop_x, crop_y = _cover_crop_geometry(
+        cleaned, panel_w, THUMB_HEIGHT, subject_dst_x=subject_dst_x, focus_y=HERO_FOCUS_Y,
+    )
+    sx = scaled_w / cleaned.width
+    sy = scaled_h / cleaned.height
+    best: tuple[float, float, float, float] | None = None
+    for face in faces:
+        fx0, fy0, fx1, fy1 = face.box
+        box = (fx0 * sx - crop_x + x0, fy0 * sy - crop_y, fx1 * sx - crop_x + x0, fy1 * sy - crop_y)
+        if box[3] - box[1] < HERO_FACE_MIN_HEIGHT_PX or not _is_clear_face(face):
+            continue
+        if not _face_clear_of_layout(box):
+            continue
+        if best is None or (box[3] - box[1]) > (best[3] - best[1]):
+            best = box
+    return best
 
 
 def _render_geometric_fallback(width: int, height: int) -> Image.Image:
@@ -1351,7 +1464,7 @@ def _compose_hero_panel(canvas: Image.Image, hero_image: Image.Image | None) -> 
         panel_w,
         THUMB_HEIGHT,
         subject_dst_x=subject_dst_x,
-        focus_y=0.35,
+        focus_y=HERO_FOCUS_Y,
     )
     canvas.paste(cropped, (x0, 0))
 
