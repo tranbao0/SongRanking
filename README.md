@@ -235,7 +235,7 @@ To set up your own data repository:
 
 ## YouTube upload and thumbnails
 
-`python run.py thumbnail --chart <name>` renders a 1280x720 JPEG thumbnail featuring the chart's top song, preferring a sharp centered frame from the cached chorus clip and falling back to the official YouTube thumbnail (pass `--no-remote` to stay local).
+`python run.py thumbnail --chart <name>` renders a 1280x720 JPEG thumbnail. It features the first of the five most-viewed songs that shows a clear face. For each song, it uses the sharpest frame of the cached chorus clip that shows a clear face, or the official YouTube thumbnail when the song has no cached clip. When no song shows a clear face, it features the most-viewed song. Pass `--no-remote` to stay local.
 
 `python run.py upload` uploads rendered videos directly from your computer to the YouTube Data API v3 using the `https://www.googleapis.com/auth/youtube` scope. This scope also lets SongRanking create playlists and add videos to them.
 
