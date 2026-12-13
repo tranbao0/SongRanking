@@ -5,8 +5,8 @@ Renders the Broadcast Cobalt Slab + Single Hero MV design: a 4x supersampled
 Royal Cobalt left slab with gold left spine, cyan diagonal edge, micro-dot
 grid, and stacked bold typography paired with one full-height hero panel on the
 right sourced from the chart's #1 highest-profile song, or the next song with a
-clear face (cached local chorus clip frame first, official YouTube thumbnail
-fallback, cinema-bar auto-trimmed).
+single focused face or a clear face (cached local chorus clip frame first,
+official YouTube thumbnail fallback, cinema-bar auto-trimmed).
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ _MONTH_FULL = (
 
 _FRAME_SAMPLE_FRACTIONS_7 = (0.12, 0.24, 0.36, 0.50, 0.64, 0.76, 0.88)
 _FRAME_SAMPLE_FRACTIONS_3 = (0.25, 0.50, 0.75)
-_DENSE_PAIR_TARGET_LONG = 24
+_DENSE_PAIR_TARGET_LONG = 48
 _DENSE_PAIR_TARGET_SHORT = 6
 _SHARP_EVAL_MAX_WIDTH = 1024
 _EXTRACT_MAX_WIDTH = 1280
@@ -98,6 +98,20 @@ HERO_FACE_MIN_EYE_SPAN = 0.30
 HERO_FACE_EDGE_MARGIN_PX = 8
 HERO_FACE_SCAN_SONGS = 5
 TIMESTAMP_ZONE = (1120, 650)
+
+HERO_RIVAL_MIN_SCORE = 0.70
+HERO_RIVAL_IGNORED_RATIO = 0.30
+HERO_RIVAL_COMPETING_RATIO = 0.60
+HERO_RIVAL_SHARP_FRACTION = 0.60
+HERO_PORTRAIT_HEIGHT_PX = (200.0, 460.0)
+HERO_FOCUS_FACE_HEIGHT_PX = 128.0
+HERO_FACE_MIN_SHARPNESS = 22.0
+HERO_FACE_FULL_SHARPNESS = 45.0
+HERO_FOCUS_RATIO_MIN = 1.0
+HERO_FOCUS_RATIO_FULL = 4.0
+HERO_PORTRAIT_WEIGHT = 400.0
+HERO_FRAME_SCORE_WEIGHT = 0.25
+_PORTRAIT_INFO_KEY = "songranking_hero_portrait"
 
 
 DEFAULT_TITLE_MIN_SIZE = 68
@@ -557,9 +571,10 @@ def resolve_hero(
     Pick the thumbnail hero song and its MV image, and log the choice.
 
     Candidates come in dynamic_hero_candidates order with `dynamic`, else by
-    views with the #1 highest-profile song first. The hero is the first of the
-    first HERO_FACE_SCAN_SONGS candidates whose image shows a clear face (see
-    hero_face_box). When none does, the hero is the first candidate with an
+    views with the #1 highest-profile song first. Of the first
+    HERO_FACE_SCAN_SONGS candidates, the hero is the first whose image shows
+    a single focused face, else the first whose image shows a clear face (see
+    hero_portrait). When none does, the hero is the first candidate with an
     image in `dynamic` order, or the #1 song without `dynamic`. Without a face
     detector, only that last rule applies. Returns None when no such image
     exists.
@@ -572,19 +587,27 @@ def resolve_hero(
             for place, song in enumerate(select_hero_songs(rows), start=1)
         ]
     use_faces = face_detect.available()
-    hero: HeroChoice | None = None
+    single: HeroChoice | None = None
+    clear: HeroChoice | None = None
+    default: HeroChoice | None = None
     for index, (song, reason) in enumerate(candidates):
         scanning = use_faces and index < HERO_FACE_SCAN_SONGS
-        if not scanning and (hero is not None or (not dynamic and index > 0)):
+        if not scanning and (default is not None or (not dynamic and index > 0)):
             break
         image = _hero_image(song, clip_paths=clip_paths, allow_remote=allow_remote)
         if image is None:
             continue
-        if scanning and hero_face_box(image) is not None:
-            hero = HeroChoice(song, reason if index == 0 else f"{reason}, first with a clear face", image)
+        if default is None and (dynamic or index == 0):
+            default = HeroChoice(song, reason, image)
+        if not scanning:
+            continue
+        portrait = hero_portrait(image)
+        if portrait is not None and portrait.single:
+            single = HeroChoice(song, reason if index == 0 else f"{reason}, first with a single focused face", image)
             break
-        if hero is None and (dynamic or index == 0):
-            hero = HeroChoice(song, reason, image)
+        if portrait is not None and clear is None:
+            clear = HeroChoice(song, reason if index == 0 else f"{reason}, first with a clear face", image)
+    hero = single or clear or default
     if hero is not None:
         song = hero.song
         print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({hero.reason})")
@@ -1122,12 +1145,27 @@ def _extract_single_pass_pairs(
     return pairs, False
 
 
+def _hero_frame_key(score: float, portrait: HeroPortrait | None) -> tuple[int, float]:
+    """
+    Rank a sampled frame: a single focused face first, then any clear face,
+    then no face. Faces rank mainly by portrait quality, with score_frame
+    (exposure, steadiness) as a smaller term; frames without a face rank by
+    score_frame alone.
+    """
+    if portrait is None:
+        return 0, score
+    return (2 if portrait.single else 1), (
+        HERO_PORTRAIT_WEIGHT * portrait.quality + HERO_FRAME_SCORE_WEIGHT * score
+    )
+
+
 def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
     """
     Sample evenly spaced adjacent frame pairs from a local MP4 clip in a single
-    ffmpeg pass and return the sharpest, steadiest centered-subject frame by
-    score_frame, taking the best-scored frame that shows a clear face (see
-    hero_face_box) when any does.
+    ffmpeg pass and return the best frame by _hero_frame_key: a single
+    dominant face in focus beats a crowded clear face, which beats a frame
+    with no clear face (see hero_portrait). Without a face detector the
+    sharpest, steadiest centered-subject frame by score_frame wins.
     """
     path_str = str(clip_path)
     if not os.path.isfile(path_str):
@@ -1160,14 +1198,19 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
             scored.append((score_frame(frame, neighbor_img=neighbor), cur_path))
 
         # A stable sort keeps the earliest frame first among equal scores.
-        ranked = [path for _, path in sorted(scored, key=lambda item: -item[0])]
+        ranked = sorted(scored, key=lambda item: -item[0])
         if ranked:
-            if face_detect.available():
-                for path in ranked:
-                    frame = _load_rgb(path)
-                    if hero_face_box(frame) is not None:
-                        return frame
-            return _load_rgb(ranked[0])
+            if not face_detect.available():
+                return _load_rgb(ranked[0][1])
+            best_frame, best_key = None, None
+            for score, path in ranked:
+                frame = _load_rgb(path)
+                portrait = hero_portrait(frame)
+                frame.info[_PORTRAIT_INFO_KEY] = portrait
+                key = _hero_frame_key(score, portrait)
+                if best_key is None or key > best_key:
+                    best_frame, best_key = frame, key
+            return best_frame
 
         # Single-frame fallback for ultra-short clips where select yields zero frames.
         mid_ts = 0.0 if duration <= 0.5 else round(duration * 0.5, 3)
@@ -1260,8 +1303,8 @@ def collect_hero_image(
 ) -> Image.Image | None:
     """
     Resolve the single hero MV image: the #1 highest-profile song's, or the
-    next song by views whose image shows a clear face when #1's does not (see
-    resolve_hero).
+    next song by views whose image shows a single focused face or a clear
+    face (see resolve_hero).
 
     Each song's image is the best frame of its cached local chorus clip via
     ffmpeg, else the official YouTube thumbnail (`maxresdefault.jpg` /
@@ -1361,38 +1404,208 @@ def _face_clear_of_layout(box: tuple[float, float, float, float]) -> bool:
     return not (x1 > zone_x and y1 > zone_y)
 
 
-def hero_face_box(img: Image.Image) -> tuple[float, float, float, float] | None:
+@dataclass(frozen=True)
+class HeroPortrait:
     """
-    Return the 1280 x 720 thumbnail box of the tallest clear face that `img`
-    shows in the hero panel, or None when it shows none or no detector is
-    available.
+    The main face of a hero frame, in 1280 x 720 thumbnail pixels.
+
+    `single` is True for one dominant face in focus: no rival face that is
+    at least HERO_RIVAL_COMPETING_RATIO of its height, in focus, or cut off
+    by an edge; a face sharpness of at least HERO_FACE_MIN_SHARPNESS; and a
+    face at least as sharp as the background (HERO_FOCUS_RATIO_MIN).
+    `quality` (0..1) grows with dominance, portrait scale, face-vs-background
+    focus and face sharpness.
+    """
+
+    box: tuple[float, float, float, float]
+    single: bool
+    quality: float
+    face_sharpness: float
+    focus_ratio: float
+    rival_ratio: float
+
+
+def _face_visible(box: tuple[float, float, float, float]) -> bool:
+    """True when any part of a thumbnail-space face box shows in the hero area."""
+    x0, y0, x1, y1 = box
+    if y1 <= 0 or y0 >= THUMB_HEIGHT or x0 >= THUMB_WIDTH:
+        return False
+    return x1 > slab_right_x(min(max(y1, 0.0), float(THUMB_HEIGHT)))
+
+
+def _laplacian(gray: np.ndarray) -> np.ndarray:
+    lap = np.zeros_like(gray)
+    lap[1:-1, 1:-1] = (
+        4.0 * gray[1:-1, 1:-1] - gray[:-2, 1:-1] - gray[2:, 1:-1] - gray[1:-1, :-2] - gray[1:-1, 2:]
+    )
+    return lap
+
+
+def _focus_scale(source_face_h: float) -> float:
+    """
+    The scale on the source image at which a frame's focus is measured: the
+    main face at most HERO_FOCUS_FACE_HEIGHT_PX tall, so close-ups and small
+    faces compare. Every region of one frame is measured at this one scale.
+    """
+    return min(1.0, HERO_FOCUS_FACE_HEIGHT_PX / max(1.0, source_face_h))
+
+
+def _face_sharpness(gray: Image.Image, source_box: tuple[float, float, float, float], scale: float) -> float:
+    """
+    Top 10% Laplacian RMS on the inner part (eyes to mouth) of a face at
+    source `source_box` in `gray`, with `gray` scaled by `scale` (_focus_scale).
+    """
+    x0, y0, x1, y1 = source_box
+    bw, bh = x1 - x0, y1 - y0
+    region = (
+        max(0, int(round(x0 + 0.15 * bw))), max(0, int(round(y0 + 0.20 * bh))),
+        min(gray.width, int(round(x1 - 0.15 * bw))), min(gray.height, int(round(y0 + 0.75 * bh))),
+    )
+    if region[2] - region[0] < 4 or region[3] - region[1] < 4:
+        return 0.0
+    crop = gray.crop(region)
+    size = (max(4, int(round(crop.width * scale))), max(4, int(round(crop.height * scale))))
+    values = np.asarray(crop.resize(size, Image.Resampling.BILINEAR), dtype=np.float32)
+    return _top_fraction_rms(_laplacian(values)[1:-1, 1:-1], 0.10)
+
+
+def _background_sharpness(
+    gray: Image.Image,
+    geometry: tuple[int, int, int, int],
+    box: tuple[float, float, float, float],
+    scale: float,
+) -> float | None:
+    """
+    Top 10% Laplacian RMS on the background of the visible hero panel: the
+    panel right of the slab minus the face at thumbnail `box` and the body
+    column below it, with `gray` scaled by `scale` (_focus_scale).
+    Returns None when too little background shows.
+    """
+    scaled_w, scaled_h, crop_x, crop_y = geometry
+    panel_x0, panel_w, _ = _hero_panel_geometry()
+    fx0, fy0, fx1, fy1 = box
+    face_w, face_h = fx1 - fx0, fy1 - fy0
+    # Thumbnail pixels to measured pixels.
+    k = scale * gray.height / scaled_h
+    scaled = gray.resize(
+        (max(1, int(round(gray.width * scale))), max(1, int(round(gray.height * scale)))),
+        Image.Resampling.BILINEAR,
+    )
+    left, top = int(round(crop_x * k)), int(round(crop_y * k))
+    panel = scaled.crop((left, top, left + max(1, int(round(panel_w * k))), top + max(1, int(round(THUMB_HEIGHT * k)))))
+    lap = _laplacian(np.asarray(panel, dtype=np.float32))
+    h, w = lap.shape
+    rows = (np.arange(h, dtype=np.float32) + 0.5) / k
+    cols = (np.arange(w, dtype=np.float32) + 0.5) / k + panel_x0
+    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + CYAN_EDGE_WIDTH / 2.0
+    keep = cols[None, :] > slab_edge[:, None]
+    keep[[0, -1], :] = False
+    keep[:, [0, -1]] = False
+    subject = (
+        (cols[None, :] >= fx0 - 0.6 * face_w) & (cols[None, :] <= fx1 + 0.6 * face_w)
+        & (rows[:, None] >= fy0 - 0.5 * face_h)
+    )
+    background = lap[keep & ~subject]
+    if background.size < 200:
+        return None
+    return _top_fraction_rms(background, 0.10)
+
+
+def _portrait_scale(face_h: float) -> float:
+    low, high = HERO_PORTRAIT_HEIGHT_PX
+    if face_h < low:
+        return max(0.0, (face_h - HERO_FACE_MIN_HEIGHT_PX) / (low - HERO_FACE_MIN_HEIGHT_PX))
+    if face_h > high:
+        return max(0.5, 1.0 - (face_h - high) / 400.0)
+    return 1.0
+
+
+def hero_portrait(img: Image.Image) -> HeroPortrait | None:
+    """
+    Return the portrait of the tallest clear face that `img` shows in the
+    hero panel, or None when it shows none or no detector is available.
 
     A clear face is a confident front or three-quarter face at least
     HERO_FACE_MIN_HEIGHT_PX tall in the thumbnail that sits whole in the
     visible hero area: below the top edge, right of the slab edge, and clear
-    of the bottom-right timestamp zone.
+    of the bottom-right timestamp zone. Every other confident face that shows
+    in the hero area is a rival of the clear face.
+
+    A frame from extract_best_frame carries its portrait, so its faces are
+    detected once.
     """
+    if _PORTRAIT_INFO_KEY in img.info:
+        return img.info[_PORTRAIT_INFO_KEY]
     cleaned = trim_cinema_bars(img).convert("RGB")
     faces = face_detect.detect_faces(cleaned)
     if not faces:
         return None
     x0, panel_w, subject_dst_x = _hero_panel_geometry()
-    scaled_w, scaled_h, crop_x, crop_y = _cover_crop_geometry(
+    geometry = _cover_crop_geometry(
         cleaned, panel_w, THUMB_HEIGHT, subject_dst_x=subject_dst_x, focus_y=HERO_FOCUS_Y,
     )
+    scaled_w, scaled_h, crop_x, crop_y = geometry
     sx = scaled_w / cleaned.width
     sy = scaled_h / cleaned.height
-    best: tuple[float, float, float, float] | None = None
+    mapped = []
     for face in faces:
         fx0, fy0, fx1, fy1 = face.box
-        box = (fx0 * sx - crop_x + x0, fy0 * sy - crop_y, fx1 * sx - crop_x + x0, fy1 * sy - crop_y)
+        mapped.append((face, (fx0 * sx - crop_x + x0, fy0 * sy - crop_y, fx1 * sx - crop_x + x0, fy1 * sy - crop_y)))
+
+    best = None
+    for index, (face, box) in enumerate(mapped):
         if box[3] - box[1] < HERO_FACE_MIN_HEIGHT_PX or not _is_clear_face(face):
             continue
         if not _face_clear_of_layout(box):
             continue
-        if best is None or (box[3] - box[1]) > (best[3] - best[1]):
-            best = box
-    return best
+        if best is None or (box[3] - box[1]) > (mapped[best][1][3] - mapped[best][1][1]):
+            best = index
+    if best is None:
+        return None
+
+    face, box = mapped[best]
+    face_h = box[3] - box[1]
+    rivals = [
+        (rival_face, rival) for index, (rival_face, rival) in enumerate(mapped)
+        if index != best and rival_face.score >= HERO_RIVAL_MIN_SCORE and _face_visible(rival)
+        and (rival[3] - rival[1]) / face_h >= HERO_RIVAL_IGNORED_RATIO
+    ]
+    gray = cleaned.convert("L")
+    scale = _focus_scale(face.box[3] - face.box[1])
+    face_sharp = _face_sharpness(gray, face.box, scale)
+    background_sharp = _background_sharpness(gray, geometry, box, scale)
+    focus_ratio = 1.0 if background_sharp is None else face_sharp / max(1.0, background_sharp)
+    rival_sharp = [_face_sharpness(gray, rival_face.box, scale) for rival_face, _ in rivals]
+    rivals = [rival for _, rival in rivals]
+
+    # A rival competes when it is nearly as tall, as sharp, or cut off by an edge;
+    # a smaller soft face behind the main face stays single but costs dominance by its size.
+    competing = False
+    rival_ratio = 0.0
+    for rival, sharp in zip(rivals, rival_sharp):
+        ratio = (rival[3] - rival[1]) / face_h
+        if (ratio >= HERO_RIVAL_COMPETING_RATIO or sharp >= HERO_RIVAL_SHARP_FRACTION * face_sharp
+                or not _face_clear_of_layout(rival)):
+            competing = True
+        rival_ratio = max(rival_ratio, ratio)
+
+    dominance = 0.0 if competing else 1.0 - rival_ratio / HERO_RIVAL_COMPETING_RATIO
+    focus = min(1.0, max(0.0, math.log(max(focus_ratio, 1e-6)) / math.log(HERO_FOCUS_RATIO_FULL)))
+    sharpness = min(1.0, max(0.0, (face_sharp - HERO_FACE_MIN_SHARPNESS)
+                             / (HERO_FACE_FULL_SHARPNESS - HERO_FACE_MIN_SHARPNESS)))
+    quality = 0.35 * dominance + 0.25 * _portrait_scale(face_h) + 0.25 * focus + 0.15 * sharpness
+    single = (
+        not competing
+        and face_sharp >= HERO_FACE_MIN_SHARPNESS
+        and focus_ratio >= HERO_FOCUS_RATIO_MIN
+    )
+    return HeroPortrait(box, single, quality, face_sharp, focus_ratio, rival_ratio)
+
+
+def hero_face_box(img: Image.Image) -> tuple[float, float, float, float] | None:
+    """Return the thumbnail box of hero_portrait's face, or None."""
+    portrait = hero_portrait(img)
+    return portrait.box if portrait else None
 
 
 def _render_geometric_fallback(width: int, height: int) -> Image.Image:
