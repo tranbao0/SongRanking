@@ -853,6 +853,18 @@ release_dates:
     date: '2006-07-24'
     song: "PSY - Entertainer (연예인)"
     source: "https://ko.wikipedia.org/wiki/%EC%8B%B8%EC%A7%91"
+  -CYezUeha1Q:
+    date: '2006-07-20'
+    song: "Turtles - Airplane (비행기)"
+    source: "https://music.bugs.co.kr/album/8020122"
+  GYCD2KUB3WQ:
+    date: '2006-11-22'
+    song: "BIGBANG - Forever With U"
+    source: "https://www.genie.co.kr/detail/albumInfo?axnm=43667095"
+  _6C5-abCx6g:
+    date: '2006-12-04'
+    song: "Younha - Waiting (기다리다)"
+    source: "https://ko.wikipedia.org/wiki/Audition_(Time2Rock)"
   O7hx2BG-9TY:
     date: '2007-08-16'
     song: "BIGBANG - Always"
@@ -869,6 +881,10 @@ release_dates:
     date: '2008-10-24'
     song: "SHINee - Amigo (아.미.고)"
     source: "https://en.wikipedia.org/wiki/The_Shinee_World"
+  hPoRgIzXm5o:
+    date: '2008-04-24'
+    song: "SG WANNA BE - La La La (라라라)"
+    source: "https://music.bugs.co.kr/album/153161"
   7ErgffP0wVw:
     date: '2009-05-11'
     song: "SUPER JUNIOR - It's You (너라고)"
@@ -877,6 +893,18 @@ release_dates:
     date: '2009-09-07'
     song: "DARA - Kiss"
     source: "https://en.wikipedia.org/wiki/Kiss_(Dara_song)"
+  LOXEVd-Z7NE:
+    date: '2009-08-18'
+    song: "G-DRAGON - Heartbreaker"
+    source: "https://en.wikipedia.org/wiki/Heartbreaker_(G-Dragon_song)"
+  qIt6KCwlFPw:
+    date: '2009-11-13'
+    song: "TAEYANG - Wedding Dress"
+    source: "https://en.wikipedia.org/wiki/Wedding_Dress_(Taeyang_song)"
+  zIRW_elc-rY:
+    date: '2009-03-27'
+    song: "BIGBANG & 2NE1 - Lollipop"
+    source: "https://en.wikipedia.org/wiki/Lollipop_(BigBang_and_2NE1_song)"
   UmHdefsaL6I:
     date: '2010-10-20'
     song: "PSY - Right Now"
@@ -933,6 +961,10 @@ release_dates:
     date: '2016-12-13'
     song: "BIGBANG - FXXK IT (에라 모르겠다)"
     source: "https://en.wikipedia.org/wiki/Fxxk_It"
+  pcKR0LPwoYs:
+    date: '2016-12-03'
+    song: "CHANYEOL & PUNCH - Stay With Me"
+    source: "https://en.wikipedia.org/wiki/Stay_with_Me_(Chanyeol_and_Punch_song)"
   Fl54gG0B8I0:
     date: '2017-09-18'
     song: "BTS - Go Go (고민보다 Go)"
@@ -1030,6 +1062,10 @@ merges:
     videos: [43r6lXilbcQ, rdLkxbjK9aM]
   - song: "BTS - SWIM + six member remix visualizers"
     videos: [b4iVv91Z6lY, 0Wd0na159-M, DfnDEzl2APE, LQn62T4FNOU, OzMc0PAA5HQ, YIy-WsouXec, o7V0iD8cAaI]
+  - song: "SG WANNA BE - La La La + Ver.1 (Horror Ver.) music video"
+    videos: [hPoRgIzXm5o, P3a9-cKqWoU]
+  - song: "SUPER JUNIOR - U + SUPER JUNIOR-M Chinese version"
+    videos: [yrLHPdZf-t8, bmS-sBfQjLA]
 representatives:
   - song: "Wonder Girls - Nobody (2008 Korean music video)"
     video: QZBn1e9pr2Q
