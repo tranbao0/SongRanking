@@ -13,6 +13,7 @@ Usage:
 
   python run.py sync                      # refresh channels/videos/view snapshots for active genres
   python run.py sync --genre kpop         # refresh a single genre (repeatable)
+  python run.py sync --published-after 2026-12-01 --complete-history  # check recent uploads, then list every upload of channels with incomplete history
   python run.py sync-act-types            # backfill channel act types from overrides and Wikidata
   python run.py sync-act-types --genre kpop --force  # re-fetch Wikidata act types for one genre
   python run.py audit-acts                # audit song act-type and group debut-year coverage (read-only)
@@ -224,6 +225,8 @@ def main():
                       help="Genre to sync. Repeat to sync several genres. Defaults to all active genres.")
     sync.add_argument("--published-after", metavar="YYYY-MM-DD",
                       help="Only check uploads published on or after this date.")
+    sync.add_argument("--complete-history", action="store_true",
+                      help="After a --published-after sync, list every upload of channels with incomplete history.")
     sync.add_argument("--no-ai", action="store_true", help="Disable Gemini grouping")
     sync.add_argument("--skip-audit", action="store_true", help="Skip the grouping audit after sync")
 
@@ -599,6 +602,12 @@ def main():
             use_ai=not args.no_ai,
         )
         print(f"  {video_count} video(s) upserted")
+
+        # A sync with no date cutoff already walks every incomplete history in full.
+        if args.complete_history and published_after is not None:
+            print("Listing every upload of channels with incomplete history...")
+            history_count = catalog.sync_videos(genres=genres, history_only=True, use_ai=not args.no_ai)
+            print(f"  {history_count} video(s) upserted")
 
         print("Re-checking rejected uploads against changed rules...")
         for genre in genres:

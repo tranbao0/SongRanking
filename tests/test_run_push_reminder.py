@@ -231,6 +231,32 @@ class SyncCliFlagsTest(unittest.TestCase):
         run_audit.assert_not_called()
         self.assertIn("disabled via --no-ai", out.getvalue())
 
+    def _sync_calls(self, *args):
+        with mock.patch("sys.argv", ["run.py", "sync", "--genre", "kpop", "--skip-audit", *args]), \
+             mock.patch.object(db, "pull_to_local"), \
+             mock.patch.object(db, "push_from_local"), \
+             mock.patch.object(discovery, "sync_channels", return_value={"kpop": 1}), \
+             mock.patch("registry.catalog.sync_videos", return_value=2) as sync_videos, \
+             mock.patch(
+                 "registry.catalog.recheck_rejected_videos",
+                 return_value={"channels_checked": 0, "rescued": 0},
+             ), \
+             mock.patch("registry.snapshot.take_snapshot", return_value=2), \
+             redirect_stdout(io.StringIO()):
+            run.main()
+        return sync_videos.call_args_list
+
+    def test_sync_complete_history_runs_a_catch_up_after_a_bounded_sync(self):
+        calls = self._sync_calls("--published-after", "2026-12-01", "--complete-history", "--no-ai")
+        self.assertEqual(calls, [
+            mock.call(genres=["kpop"], published_after="2026-12-01", use_ai=False),
+            mock.call(genres=["kpop"], history_only=True, use_ai=False),
+        ])
+
+    def test_sync_complete_history_adds_no_second_pass_without_a_cutoff(self):
+        calls = self._sync_calls("--complete-history")
+        self.assertEqual(calls, [mock.call(genres=["kpop"], published_after=None, use_ai=True)])
+
     def test_sync_rejects_malformed_published_after_before_pull(self):
         stderr = io.StringIO()
         with mock.patch("sys.argv", ["run.py", "sync", "--published-after", "2026/11/15"]), \
