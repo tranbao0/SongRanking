@@ -181,20 +181,27 @@ def _list_new_uploads(
     stop_on_known: bool = True,
     innertube_channel_id: str | None = None,
     upload_count: int | None = None,
+    outcome: dict | None = None,
 ) -> list[dict]:
     """
     List uploads not already in `known_video_ids`. When `innertube_channel_id`
     is passed, uses quota-free InnerTube playlist paging; otherwise paginates
     `playlistItems.list`.
+
+    When `outcome` is passed, the walk records how it ended there:
+    "examined" is the number of listed uploads, and "end" is "end" (the
+    listing ran out, which includes YouTube's 20,000-upload cap), "cutoff"
+    (an upload older than `published_after`), or "known" (stop_on_known
+    reached a known upload).
     """
     published_after = _validate_published_after(published_after)
     if innertube_channel_id:
         return _list_uploads_innertube(
             innertube_channel_id, known_video_ids,
-            stop_on_known=stop_on_known, upload_count=upload_count,
+            stop_on_known=stop_on_known, upload_count=upload_count, outcome=outcome,
         )
 
-    videos, page_token, page_num = [], None, 0
+    videos, page_token, page_num, examined, end = [], None, 0, 0, "end"
     while True:
         response = youtube.playlistItems().list(
             part="snippet", playlistId=playlist_id, maxResults=50, pageToken=page_token,
@@ -206,15 +213,16 @@ def _list_new_uploads(
 
         stop = False
         for item in response.get("items", []):
+            examined += 1
             snippet = item["snippet"]
             published_at = snippet["publishedAt"]
             if published_after is not None and published_at[:10] < published_after:
-                stop = True
+                stop, end = True, "cutoff"
                 break
             video_id = snippet["resourceId"]["videoId"]
             if video_id in known_video_ids:
                 if stop_on_known:
-                    stop = True
+                    stop, end = True, "known"
                     break
                 continue
             videos.append({
@@ -226,6 +234,8 @@ def _list_new_uploads(
         page_token = response.get("nextPageToken")
         if stop or not page_token:
             break
+    if outcome is not None:
+        outcome.update(examined=examined, end=end)
     return videos
 
 
@@ -320,6 +330,7 @@ def _list_uploads_innertube(
     *,
     stop_on_known: bool = True,
     upload_count: int | None = None,
+    outcome: dict | None = None,
 ) -> list[dict]:
     """
     Page a channel's long-form uploads playlist (VLUULF, fallback VLUU) via
@@ -327,6 +338,9 @@ def _list_uploads_innertube(
     _InnerTubeListingError on any failed, unrecognised, or interrupted walk.
     `upload_count` is the channel's total upload count, used to report a
     walk that reached the end of the listing without reaching every upload.
+    `outcome` works as in _list_new_uploads and is filled only when the walk
+    finishes. The long-form listing leaves out Shorts, so its end, not the
+    upload count, marks the end of a channel's history.
     """
     if not channel_id.startswith("UC") or len(channel_id) < 3:
         raise _InnerTubeListingError("unsupported channel ID")
@@ -368,6 +382,7 @@ def _list_uploads_innertube(
 
         page_num = 1
         listed = 0
+        end = "end"
         while True:
             stop = False
             listed += len(page_items)
@@ -375,7 +390,7 @@ def _list_uploads_innertube(
                 vid = item["video_id"]
                 if vid in known_video_ids:
                     if stop_on_known:
-                        stop = True
+                        stop, end = True, "known"
                         break
                     continue
                 videos.append(item)
@@ -404,6 +419,8 @@ def _list_uploads_innertube(
                 if attempt == _INNERTUBE_PAGE_ATTEMPTS:
                     raise _InnerTubeListingError(f"unrecognized continuation response on page {page_num}")
 
+    if outcome is not None:
+        outcome.update(examined=listed, end=end)
     return videos
 
 
