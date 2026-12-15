@@ -1303,6 +1303,7 @@ def _sync_channel(
     excluded_artist_index_by_genre,
     confirmed_artist_digest_by_genre: dict[str, str],
     empty_artist_digest: str,
+    attach_only_by_genre: dict[str, set[str]],
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
@@ -1344,7 +1345,10 @@ def _sync_channel(
             print(f"  {progress} {channel_id}: pinned video(s) checked, {added} new upserted")
             return added
 
-        attach_only_channel = discovery.is_attach_only_channel(row["genre"], channel_id, row["source"])
+        attach_only_channel = discovery.is_attach_only_channel(
+            row["genre"], channel_id, row["source"],
+            attach_only_ids=attach_only_by_genre.get(row["genre"], frozenset()),
+        )
         full_history = (
             published_after is None
             and not row["history_complete"]
@@ -1795,6 +1799,7 @@ def sync_videos(
                     excluded_artist_index_by_genre=excluded_artist_index_by_genre,
                     confirmed_artist_digest_by_genre=confirmed_artist_digest_by_genre,
                     empty_artist_digest=empty_artist_digest,
+                    attach_only_by_genre=attach_only_by_genre,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")

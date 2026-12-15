@@ -26,6 +26,7 @@ KINDS = {
     "artist channel": dict(source="wikidata", is_shared=0, rca=0, od=0),
     "open shared distributor": dict(source="manual", is_shared=1, rca=0, od=1),
     "shared label hub": dict(source="manual", is_shared=1, rca=0, od=0),
+    "gated shared channel": dict(source="manual", is_shared=1, rca=1, od=0),
 }
 
 
@@ -170,6 +171,10 @@ class BoundedThenFullSyncTest(SyncHistoryTestBase):
                 self.addCleanup(self.conn.really_close)
                 db.get_connection.return_value = self.conn
                 self.add(**kind)
+                if kind["rca"]:
+                    # A gated channel keeps only uploads that name a confirmed artist.
+                    self.add("UC_fresh", name="Fresh Act", complete=1)
+                    self.add("UC_old", name="Old Act", complete=1)
                 youtube, _ = _data_api([[NEW, OLD]])
                 self.sync(youtube, {"UC_x": ("PL_x", 2)}, channel_ids=["UC_x"], published_after="2026-12-01")
                 self.assertEqual(self.seen(), {"new_mv"})
