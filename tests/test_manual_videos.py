@@ -636,7 +636,7 @@ class SyncVideosSkipsManualVideoChannelsTest(unittest.TestCase):
         add_channel(self.conn, bts_cid, "kpop", "BTS", "wikidata")
         add_channel(self.conn, fifa_cid, "kpop", "FIFA", "manual_video")
         self.conn.execute(
-            "UPDATE channels SET last_known_video_count = 100 WHERE channel_id = ?",
+            "UPDATE channels SET last_known_video_count = 100, history_complete = 1 WHERE channel_id = ?",
             (bts_cid,),
         )
         self.conn.execute(

@@ -1111,7 +1111,7 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
     def test_incremental_sync_holds_back_newer_uploads_when_older_upload_times_out_in_ytdlp(self):
         current_digest = self._current_kpop_digest()
         self.conn.execute(
-            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            "UPDATE channels SET confirmed_artist_digest = ?, history_complete = 1 WHERE channel_id = ?",
             (current_digest, self.HYBE_ID),
         )
         self.conn.commit()
@@ -1524,7 +1524,7 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
 
     def test_ytdlp_fallback_holds_a_scheduled_premiere_until_it_airs(self):
         self.conn.execute(
-            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            "UPDATE channels SET confirmed_artist_digest = ?, history_complete = 1 WHERE channel_id = ?",
             (self._current_kpop_digest(), self.HYBE_ID),
         )
         self.conn.commit()
