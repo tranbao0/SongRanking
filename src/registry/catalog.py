@@ -1617,7 +1617,13 @@ def _sync_channel(
         history_gap = bool(
             row["history_complete"]
             and (
-                (cutoff_id and not _existing_db_video_ids(conn, [cutoff_id]))
+                (
+                    cutoff_id
+                    and not _existing_db_video_ids(conn, [cutoff_id])
+                    and not conn.execute(
+                        "SELECT 1 FROM rejected_videos WHERE video_id = ?", (cutoff_id,)
+                    ).fetchone()
+                )
                 or (scheduled_ids and not stop_on_known)
             )
         )

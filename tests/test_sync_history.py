@@ -3,7 +3,9 @@ A channel's upload history counts as complete only after a sync with no
 date cutoff lists its whole uploads playlist (or YouTube's 20,000-upload
 listing cap) with every detail lookup done. Until then, every sync with no
 date cutoff walks the whole playlist, so a date-bounded first sync never
-hides a channel's older uploads.
+hides a channel's older uploads. A complete channel goes back to that full
+walk when a date-bounded sync stops on an unseen upload older than the
+cutoff, or when a walk that skips known uploads holds back a Premiere.
 
 No test reaches the network.
 """
@@ -341,8 +343,13 @@ class BoundedSyncGapTest(SyncHistoryTestBase):
     def test_a_cutoff_on_a_seen_upload_keeps_history_complete(self):
         self.add("UC_sibling", complete=1)
         add_video(self.conn, "gap_mv", "UC_sibling", self.GAP[1])
+        self.conn.execute(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) "
+            "VALUES ('teaser', 'UC_sibling', 'Gap Act - Gap Song Teaser', '2026-12-01', 'metadata')"
+        )
         self.conn.commit()
-        for listing in ([NEW, self.KNOWN], [NEW, self.GAP, self.KNOWN]):
+        teaser = ("teaser", "Gap Act - Gap Song Teaser", self.GAP[2])
+        for listing in ([NEW, self.KNOWN], [NEW, self.GAP, self.KNOWN], [NEW, teaser, self.KNOWN]):
             with self.subTest(cutoff=listing[1][0]):
                 self.conn.execute("DELETE FROM videos WHERE video_id = 'new_mv'")
                 self.conn.execute("UPDATE channels SET last_known_video_count = 2 WHERE channel_id = 'UC_x'")
