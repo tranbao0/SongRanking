@@ -164,6 +164,10 @@ _MIGRATIONS = [
     # JSON-encoded list of the artist's native-script names from Wikidata
     # (see wikidata.fetch_native_names), NULL when never fetched.
     "ALTER TABLE channels ADD COLUMN native_names TEXT",
+    # 1 once a walk with no date cutoff listed the channel's whole uploads
+    # playlist (or YouTube's listing cap) with every detail lookup done.
+    # Upload counts and bounded walks never set it.
+    "ALTER TABLE channels ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0",
 ]
 
 # Small, routinely-mutated tables (channels.last_catalog_sync bumps every
