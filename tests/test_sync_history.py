@@ -17,6 +17,7 @@ from .context import make_db, add_channel, add_video
 
 from registry import catalog, db, discovery, song_grouping
 from shared import shutdown
+from shared.dates import today_kst
 
 
 NEW = ("new_mv", "Fresh Act - New Song Official MV", "2026-12-05T00:00:00Z")
@@ -264,6 +265,93 @@ class CompleteChannelTest(SyncHistoryTestBase):
         self.assertEqual(calls, [0])
         self.assertNotIn("old_mv", self.seen())
         self.assertEqual(self.complete(), 1)
+
+
+class HeldPremiereTest(SyncHistoryTestBase):
+    """A Premiere held below a known upload is listed once it airs."""
+
+    def setUp(self):
+        super().setUp()
+        today = f"{today_kst().isoformat()}T00:00:00Z"
+        self.known = ("known_mv", "Known Act - Known Song Official MV", today)
+        self.premiere = ("premiere", "Fresh Act - Premiere Song Official MV", today)
+        add_video(self.conn, "known_mv", "UC_x", self.known[1])
+        self.conn.commit()
+
+        def upcoming(youtube, ids):
+            pending = {"duration": 0, "tags": [], "live_broadcast": "upcoming", "published_at": today}
+            return {v: pending if v == "premiere" else {"duration": 200, "tags": []} for v in ids}
+        self.upcoming = upcoming
+
+    def _sync_until_aired(self, **kwargs):
+        youtube, _ = _data_api([[self.known, self.premiere, OLD]])
+        with mock.patch.object(catalog, "_fetch_video_details", side_effect=self.upcoming):
+            self.sync(youtube, {"UC_x": ("PL_x", 3)}, channel_ids=["UC_x"], **kwargs)
+        self.assertNotIn("premiere", self.seen())
+        self.assertIn("old_mv", self.seen())
+        self.assertEqual(self.complete(), 0)
+
+        self.sync(youtube, {"UC_x": ("PL_x", 3)}, channel_ids=["UC_x"])
+        self.assertIn("premiere", self.seen())
+        self.assertEqual(self.complete(), 1)
+
+    def test_a_full_history_walk_with_a_held_premiere_stays_incomplete(self):
+        self.add()
+        self._sync_until_aired()
+
+    def test_a_confirmed_artist_backfill_with_a_held_premiere_resets_history(self):
+        self.add(source="manual", is_shared=1, rca=1, complete=1)
+        for channel_id, name in (("UC_fresh", "Fresh Act"), ("UC_old", "Old Act"), ("UC_known", "Known Act")):
+            self.add(channel_id, name=name, complete=1)
+        self.conn.execute("UPDATE channels SET last_known_video_count = 3 WHERE channel_id = 'UC_x'")
+        self.conn.commit()
+        self._sync_until_aired()
+
+
+class BoundedSyncGapTest(SyncHistoryTestBase):
+    """A date-bounded sync on a complete channel keeps unseen older uploads in reach."""
+
+    GAP = ("gap_mv", "Gap Act - Gap Song Official MV", "2026-11-01T00:00:00Z")
+    KNOWN = ("known_mv", "Known Act - Known Song Official MV", "2026-10-01T00:00:00Z")
+
+    def setUp(self):
+        super().setUp()
+        self.add(complete=1)
+        add_video(self.conn, "known_mv", "UC_x", self.KNOWN[1])
+        self.conn.execute("UPDATE channels SET last_known_video_count = 2 WHERE channel_id = 'UC_x'")
+        self.conn.commit()
+
+    def count(self):
+        return self.conn.execute(
+            "SELECT last_known_video_count FROM channels WHERE channel_id = 'UC_x'"
+        ).fetchone()[0]
+
+    def test_a_cutoff_on_an_unseen_upload_resets_history(self):
+        youtube, _ = _data_api([[NEW, self.GAP, self.KNOWN]])
+        self.sync(youtube, {"UC_x": ("PL_x", 3)}, channel_ids=["UC_x"], published_after="2026-12-01")
+        self.assertEqual(self.seen(), {"new_mv", "known_mv"})
+        self.assertEqual(self.complete(), 0)
+        self.assertNotEqual(self.count(), 3)
+
+        self.sync(youtube, {"UC_x": ("PL_x", 3)}, channel_ids=["UC_x"])
+        self.assertIn("gap_mv", self.seen())
+        self.assertEqual(self.complete(), 1)
+        self.assertEqual(self.count(), 3)
+
+    def test_a_cutoff_on_a_seen_upload_keeps_history_complete(self):
+        self.add("UC_sibling", complete=1)
+        add_video(self.conn, "gap_mv", "UC_sibling", self.GAP[1])
+        self.conn.commit()
+        for listing in ([NEW, self.KNOWN], [NEW, self.GAP, self.KNOWN]):
+            with self.subTest(cutoff=listing[1][0]):
+                self.conn.execute("DELETE FROM videos WHERE video_id = 'new_mv'")
+                self.conn.execute("UPDATE channels SET last_known_video_count = 2 WHERE channel_id = 'UC_x'")
+                self.conn.commit()
+                youtube, _ = _data_api([listing])
+                self.sync(youtube, {"UC_x": ("PL_x", 3)}, channel_ids=["UC_x"], published_after="2026-12-01")
+                self.assertIn("new_mv", self.seen())
+                self.assertEqual(self.complete(), 1)
+                self.assertEqual(self.count(), 3)
 
 
 class InnerTubeHistoryTest(SyncHistoryTestBase):

@@ -191,8 +191,10 @@ def _list_new_uploads(
     When `outcome` is passed, the walk records how it ended there:
     "examined" is the number of listed uploads, and "end" is "end" (the
     listing ran out, which includes YouTube's 20,000-upload cap), "cutoff"
-    (an upload older than `published_after`), or "known" (stop_on_known
-    reached a known upload).
+    (an upload older than `published_after` that is not in
+    `known_video_ids`, with its ID in "cutoff_video_id"), or "known"
+    (stop_on_known reached a known upload, or the upload older than
+    `published_after` is known).
     """
     published_after = _validate_published_after(published_after)
     if innertube_channel_id:
@@ -201,7 +203,7 @@ def _list_new_uploads(
             stop_on_known=stop_on_known, upload_count=upload_count, outcome=outcome,
         )
 
-    videos, page_token, page_num, examined, end = [], None, 0, 0, "end"
+    videos, page_token, page_num, examined, end, cutoff_id = [], None, 0, 0, "end", None
     while True:
         response = youtube.playlistItems().list(
             part="snippet", playlistId=playlist_id, maxResults=50, pageToken=page_token,
@@ -216,10 +218,14 @@ def _list_new_uploads(
             examined += 1
             snippet = item["snippet"]
             published_at = snippet["publishedAt"]
-            if published_after is not None and published_at[:10] < published_after:
-                stop, end = True, "cutoff"
-                break
             video_id = snippet["resourceId"]["videoId"]
+            if published_after is not None and published_at[:10] < published_after:
+                stop = True
+                if video_id in known_video_ids:
+                    end = "known"
+                else:
+                    end, cutoff_id = "cutoff", video_id
+                break
             if video_id in known_video_ids:
                 if stop_on_known:
                     stop, end = True, "known"
@@ -235,7 +241,7 @@ def _list_new_uploads(
         if stop or not page_token:
             break
     if outcome is not None:
-        outcome.update(examined=examined, end=end)
+        outcome.update(examined=examined, end=end, cutoff_video_id=cutoff_id)
     return videos
 
 
@@ -1429,7 +1435,7 @@ def _sync_channel(
 
         stop_on_known = not (backfill_shared or backfill_confirmed_artists or full_history)
         walk_outcome: dict = {}
-        walk_kwargs = {"outcome": walk_outcome} if full_history else {}
+        walk_kwargs = {"outcome": walk_outcome} if full_history or published_after is not None else {}
         if (
             published_after is None
             and video_count is not None
@@ -1602,25 +1608,41 @@ def _sync_channel(
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
-        # An empty listing on a channel that reports uploads proves nothing.
-        # Uploads found under another channel count as listed.
-        history_update = (
-            {"history_complete": 1}
-            if full_history
+        # A date-bounded walk that stops on an unseen upload older than the
+        # cutoff leaves that upload unlisted. A walk that skips known uploads
+        # can hold a Premiere below one of them, where the next incremental
+        # walk stops before it. Either case sends the channel back to a full
+        # walk. Uploads found under another channel count as seen.
+        cutoff_id = walk_outcome.get("cutoff_video_id")
+        history_gap = bool(
+            row["history_complete"]
+            and (
+                (cutoff_id and not _existing_db_video_ids(conn, [cutoff_id]))
+                or (scheduled_ids and not stop_on_known)
+            )
+        )
+        if history_gap:
+            history_update = {"history_complete": 0}
+        elif (
+            # An empty listing on a channel that reports uploads proves
+            # nothing. Uploads found under another channel count as listed.
+            # A held upload is listed only once it airs.
+            full_history
+            and not scheduled_ids
             and walk_outcome.get("end") == "end"
             and walk_outcome.get("examined", 0) > 0
-            else {}
-        )
+        ):
+            history_update = {"history_complete": 1}
+        else:
+            history_update = {}
         if details_complete and not shutdown.requested() and scheduled_ids:
             # A Premiere airing need not change the video count, so the count
             # is cleared to make the next sync walk this channel again.
-            # Held uploads are newer than every recorded one, so the history
-            # stays complete.
             _mark_synced(conn, channel_id, last_known_video_count=None, **digest_update, **history_update)
-        elif details_complete and not shutdown.requested():
+        elif details_complete and not shutdown.requested() and not history_gap:
             _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update, **history_update)
         else:
-            _mark_synced(conn, channel_id)
+            _mark_synced(conn, channel_id, **({"history_complete": 0} if history_gap else {}))
         # Run after the normal walk so an older pinned video never stops pagination early.
         pinned_added = _sync_overrides()
         rejected_note = f", {rejected_count} rejected" if rejected_count else ""
