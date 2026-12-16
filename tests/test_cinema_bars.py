@@ -41,6 +41,14 @@ def _first_frame_rows(path, width, height):
 
 
 LETTERBOX = "testsrc2=s=320x136:r=10:d=3,pad=320:180:0:22:color=black"
+# A 2.9:1 picture in a white matte, like WayV "Love Talk".
+WHITE_MATTE = "testsrc2=s=320x110:r=10:d=3,pad=320:180:0:35:color=0xFDFDFD"
+# A white matte with a gray logo in the top right corner and a clean band
+# below it, like EXO "CALL ME BABY".
+LOGO_MATTE = (
+    "testsrc2=s=320x136:r=10:d=3,pad=320:180:0:22:color=white,"
+    "drawbox=x=280:y=4:w=32:h=10:color=0x505050:t=fill"
+)
 
 
 @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg not available")
@@ -118,6 +126,66 @@ class ClipBarCropTest(unittest.TestCase):
     def test_source_wider_than_16_9_gets_its_whole_frame_as_the_box(self):
         self.assertEqual(self._crop("wide.mp4", "testsrc2=s=320x136:r=10:d=3"), (0, 0, 320, 136))
 
+    def _assert_matte_crop(self, box, top, bottom):
+        x, y, w, h = box
+        self.assertEqual((x, w), (0, 320))
+        self.assertGreaterEqual(y, top)
+        self.assertLessEqual(y + h, bottom)
+        self.assertGreaterEqual(h, bottom - top - 8)
+        self.assertFalse(box.black_bars)
+
+    def test_white_matte_crops_to_the_picture(self):
+        self._assert_matte_crop(self._crop("white_matte.mp4", WHITE_MATTE), 35, 145)
+
+    def test_logo_inside_a_white_matte_keeps_the_matte_crop(self):
+        self._assert_matte_crop(self._crop("logo_matte.mp4", LOGO_MATTE), 22, 158)
+
+    def test_gray_matte_crops_to_the_picture(self):
+        source = "testsrc2=s=320x136:r=10:d=3,pad=320:180:0:22:color=0x6E6E6E"
+        self._assert_matte_crop(self._crop("gray_matte.mp4", source), 22, 158)
+
+    def test_white_flash_keeps_the_matte_crop(self):
+        source = f"{WHITE_MATTE},fade=t=in:st=0.5:d=1.5:color=white"
+        self._assert_matte_crop(self._crop("flash_matte.mp4", source), 35, 145)
+
+    def test_white_bands_for_under_a_second_are_not_cropped(self):
+        source = (
+            "testsrc2=s=320x180:r=10:d=3,"
+            "drawbox=x=0:y=0:w=iw:h=35:color=white:t=fill:enable='lt(t,1)',"
+            "drawbox=x=0:y=145:w=iw:h=35:color=white:t=fill:enable='lt(t,1)'"
+        )
+        self.assertEqual(self._crop("brief_white.mp4", source), (0, 0, 320, 180))
+
+    def test_black_letterbox_box_reports_black_bars(self):
+        self.assertTrue(self._crop("letterbox.mp4", LETTERBOX).black_bars)
+
+    def test_bright_sky_over_dark_ground_is_not_cropped(self):
+        source = (
+            "testsrc2=s=320x100:r=10:d=3,pad=320:180:0:40:color=0xE6E6E6,"
+            "drawbox=x=0:y=140:w=iw:h=40:color=0x141414:t=fill"
+        )
+        self.assertEqual(self._crop("sky_ground.mp4", source), (0, 0, 320, 180))
+
+    def test_white_backdrop_around_a_subject_is_not_cropped(self):
+        source = (
+            "color=c=white:s=320x180:r=10:d=3,"
+            "drawbox=x='40+t*40':y=40:w=80:h=100:color=0x303030:t=fill"
+        )
+        self.assertEqual(self._crop("white_studio.mp4", source), (0, 0, 320, 180))
+
+    def test_bright_4_3_clip_gets_its_whole_frame_as_the_box(self):
+        source = "testsrc2=s=240x140:r=10:d=3,pad=240:180:0:20:color=0xF0F0F0,drawbox=x=0:y=150:w=iw:h=30:color=0x202020:t=fill"
+        self.assertEqual(self._crop("bright_4_3.mp4", source), (0, 0, 240, 180))
+
+    def test_white_matte_never_shows_in_the_landscape_frame(self):
+        clip = _make_clip(self.dir / "matte.mp4", WHITE_MATTE)
+        out = self.dir / "matte_trans.mp4"
+        cmd = encoding._build_transition_cmd(None, clip, clip, 320, 180, 10, "fade", 0.5, str(out))
+        subprocess.run(cmd, capture_output=True, check=True)
+        rows = _first_frame_rows(out, 320, 180)
+        self.assertLess(max(rows[:30] + rows[-30:]), 12)
+        self.assertGreater(min(rows[40:140]), 40)
+
     def test_missing_clip_is_not_cropped(self):
         self.assertIsNone(cinema_bars.clip_picture_box(str(self.dir / "missing.mp4")))
 
@@ -132,11 +200,46 @@ class ClipBarCropTest(unittest.TestCase):
         self.assertGreater(min(rows[24:156]), 40)
 
 
+def _ramp(width, height):
+    """A picture that runs from dark gray on the left to light gray on the right."""
+    return Image.linear_gradient("L").rotate(90).resize((width, height)).point(lambda v: 40 + v * 160 // 255)
+
+
 class StillBarCropTest(unittest.TestCase):
     def _frame(self, top_bar, bottom_bar, height=180, width=320):
         img = Image.new("L", (width, height), 0)
         img.paste(128, (0, top_bar, width, height - bottom_bar))
         return img
+
+    def _matte_frame(self, matte, top=35, bottom=35, height=180, width=320):
+        img = Image.new("L", (width, height), matte)
+        picture = _ramp(width, height - top - bottom)
+        img.paste(picture, (0, top))
+        return img
+
+    def test_white_matte_is_trimmed_from_a_still(self):
+        self.assertEqual(cinema_bars.bar_crop_box(self._matte_frame(253)), (0, 37, 320, 143))
+
+    def test_gray_matte_is_trimmed_from_a_still(self):
+        self.assertEqual(cinema_bars.bar_crop_box(self._matte_frame(110)), (0, 37, 320, 143))
+
+    def test_logo_inside_a_white_matte_is_trimmed_with_the_matte(self):
+        img = self._matte_frame(255, top=22, bottom=22)
+        img.paste(80, (280, 4, 312, 14))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 24, 320, 156))
+
+    def test_unequal_white_bands_are_not_trimmed_from_a_still(self):
+        self.assertEqual(cinema_bars.bar_crop_box(self._matte_frame(253, top=35, bottom=15)), (0, 0, 320, 180))
+
+    def test_white_backdrop_around_a_subject_is_not_trimmed_from_a_still(self):
+        img = Image.new("L", (320, 180), 255)
+        img.paste(_ramp(100, 120), (110, 30))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 0, 320, 180))
+
+    def test_bright_sky_over_dark_ground_is_not_trimmed_from_a_still(self):
+        img = self._matte_frame(235, top=40, bottom=0)
+        img.paste(20, (0, 140, 320, 180))
+        self.assertEqual(cinema_bars.bar_crop_box(img), (0, 0, 320, 180))
 
     def test_logo_inside_a_bar_is_trimmed_with_the_bar(self):
         img = self._frame(22, 22)
@@ -413,6 +516,12 @@ class PictureRectTest(unittest.TestCase):
         windowbox = (160, 204, 1600, 672)
         self.assertEqual(overlay.landscape_source_crop(windowbox, 1920, 1080), windowbox)
 
+    def test_landscape_crops_a_full_width_box_inside_a_colour_matte(self):
+        matte = cinema_bars.PictureBox(CROP_816, black_bars=False)
+        self.assertEqual(overlay.landscape_source_crop(matte, 1920, 1080), CROP_816)
+        whole = cinema_bars.PictureBox((0, 0, 1920, 1080), black_bars=False)
+        self.assertIsNone(overlay.landscape_source_crop(whole, 1920, 1080))
+
     def test_landscape_needs_no_crop_for_a_whole_frame_box(self):
         for box in ((0, 0, 2880, 2160), (0, 0, 3240, 2160), (0, 0, 1920, 1080), (0, 0, 1080, 1080)):
             self.assertIsNone(overlay.landscape_source_crop(box, 1920, 1080), box)
@@ -553,6 +662,11 @@ class CroppedClipCmdTest(unittest.TestCase):
         cmd = self._cmd(PILLAR)
         self.assertNotIn("-hwaccel", cmd)
         self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith("[0:v]crop=1440:1080:240:0,"))
+
+    def test_colour_matte_cropped_clip_scales_on_the_cpu(self):
+        cmd = self._cmd(cinema_bars.PictureBox(CROP_816, black_bars=False))
+        self.assertNotIn("-hwaccel", cmd)
+        self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith("[0:v]crop=1920:816:0:132,"))
 
     def test_full_frame_and_letterbox_clips_keep_the_gpu_scale(self):
         self.assertIn("-hwaccel", self._cmd(None))
