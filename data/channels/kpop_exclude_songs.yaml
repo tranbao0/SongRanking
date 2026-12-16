@@ -1,0 +1,25 @@
+# Verified uploads of songs with generated music, composition or vocals.
+# Every upload of a song that holds a listed upload stays out of the registry and charts.
+# - video_id: YouTube video ID
+#   reason: what the source credits
+#   source: URL of the credit
+
+- video_id: 3fTdjIDnzuk
+  reason: DUPAMO Merry Christmas Carol, track 01 credit "Composed by AI"
+  source: https://www.genie.co.kr/detail/albumInfo?axnm=88575214
+
+- video_id: aHUjme4Mwkw
+  reason: Good Things Are Gonna Happen (2025 remake), AI vocals and composition
+  source: https://www.genie.co.kr/detail/albumInfo?axnm=86961724
+
+- video_id: VTUaMldkA5A
+  reason: DUPAMO Multiverse, track 01 credit "Composed by 유태훈, AI"
+  source: https://www.genie.co.kr/detail/albumInfo?axnm=88476634
+
+- video_id: ECsHFtx7oO4
+  reason: GLINK Glow Connection, description discloses generated vocals
+  source: https://www.youtube.com/watch?v=ECsHFtx7oO4
+
+- video_id: D6tFGoSDCB0
+  reason: GLINK Glow Connection (Story Ver.), description discloses generated vocals
+  source: https://www.youtube.com/watch?v=D6tFGoSDCB0

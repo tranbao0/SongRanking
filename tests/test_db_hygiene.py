@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from .context import add_channel, add_snapshot, add_video
-from registry import catalog, db, db_hygiene, discovery
+from registry import catalog, db, db_hygiene, discovery, song_grouping
 
 
 class CleanDbAnchorsTest(unittest.TestCase):
@@ -433,6 +433,103 @@ class CleanDbAnchorsTest(unittest.TestCase):
         self.assertIsNone(
             self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (promoted_excl,)).fetchone()
         )
+
+    def test_listed_song_leaves_whole_and_never_returns_while_a_clean_song_stays(self):
+        self.addCleanup(lambda: self.conn.close())
+        listed = self.path.parent / "kpop_exclude_songs.yaml"
+        listed.write_text("- {video_id: listed-mv, reason: r, source: s}\n", encoding="utf-8")
+        song = self.conn.execute(
+            "INSERT INTO songs (channel_id, canonical_title, grouped_at) VALUES ('alpha', 'Glow', 'today')"
+        ).lastrowid
+        add_video(self.conn, "listed-mv", "alpha", "NiziU - Glow MV", song_id=song)
+        add_video(self.conn, "sibling", "show-a", "[MV] NiziU _ Glow", song_id=song)
+        clean = self.add_song("alpha", ("alpha", "NiziU - Clean MV"))
+
+        def recheck_and_resync():
+            meta = {"views": 9, "duration": 200, "release_date": "2026.12.01", "tags": [], "description": ""}
+            with mock.patch.object(catalog, "batch_fetch_metadata", side_effect=lambda urls, **_: {u: meta for u in urls}), \
+                 mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")):
+                summary = catalog.recheck_rejected_videos("kpop", create_songs=True)
+
+            uploads = {
+                "alpha": [("listed-mv", "NiziU - Glow MV"), ("fresh-mv", "NiziU - Fresh MV")],
+                "show-a": [("sibling", "[MV] NiziU _ Glow")],
+            }
+            with mock.patch.object(catalog, "get_client"), \
+                 mock.patch.object(catalog, "_prefetch_channel_statuses",
+                                   return_value={c: (f"PL_{c}", 9) for c in uploads}), \
+                 mock.patch.object(catalog, "_list_new_uploads", side_effect=lambda yt, playlist, *a, **k: [
+                     {"video_id": v, "title": t, "published_at": "2026-12-01T00:00:00Z"}
+                     for v, t in uploads[playlist[3:]]
+                 ]), \
+                 mock.patch.object(catalog, "_fetch_video_details", side_effect=lambda yt, ids: {
+                     v: {"duration": 200, "tags": [], "contains_synthetic_media": False, "description": ""} for v in ids
+                 }), \
+                 mock.patch.object(song_grouping, "call_gemini", side_effect=AssertionError("AI must not run")), \
+                 redirect_stdout(io.StringIO()):
+                catalog.sync_videos(list(uploads), use_ai=False)
+            self.conn.close()
+            self.conn = db.get_connection()
+            return summary
+
+        # One listed upload keeps its whole mixed-channel song linked and names the sibling to vet.
+        self.assertIn(f"  Keep excluded song {song}. Vet and list sibling first.", self.clean())
+        self.assertEqual(
+            {r[0] for r in self.conn.execute("SELECT video_id FROM videos WHERE song_id = ?", (song,))},
+            {"listed-mv", "sibling"},
+        )
+
+        recheck_and_resync()
+        self.assertEqual(
+            dict(self.conn.execute("SELECT video_id, song_id FROM videos WHERE video_id IN ('listed-mv', 'sibling')")),
+            {"listed-mv": song, "sibling": song},
+        )
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM rejected_videos").fetchone())
+
+        listed.write_text(listed.read_text() + "- {video_id: sibling, reason: r, source: s}\n", encoding="utf-8")
+        self.assertIn("  Remove 2 blocked grouped upload(s).", self.clean())
+        self.conn.close()
+        self.conn = db.get_connection()
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (song,)).fetchone())
+        summary = recheck_and_resync()
+        self.assertEqual((summary["rows_checked"], summary["candidates"], summary["rescued"]), (2, 0, 0))
+
+        # Unseen again, the listed uploads stay out of a full resync while a new clean upload joins.
+        self.conn.execute("DELETE FROM rejected_videos")
+        self.conn.commit()
+        recheck_and_resync()
+        self.conn.close()
+        self.conn = db.get_connection()
+        self.assertEqual(
+            dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos ORDER BY video_id")),
+            {"listed-mv": "metadata", "sibling": "metadata"},
+        )
+        videos = {r[0] for r in self.conn.execute("SELECT video_id FROM videos")}
+        self.assertFalse(videos & {"listed-mv", "sibling"})
+        self.assertIn("fresh-mv", videos)
+        self.assertIsNotNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (clean,)).fetchone())
+
+    def test_listed_ungrouped_upload_and_listed_song_leave_in_one_run(self):
+        self.addCleanup(lambda: self.conn.close())
+        (self.path.parent / "kpop_exclude_songs.yaml").write_text(
+            "- {video_id: listed-mv, reason: r, source: s}\n- {video_id: loose, reason: r, source: s}\n",
+            encoding="utf-8",
+        )
+        song = self.add_song("alpha", ("alpha", "NiziU - Glow MV"))
+        self.conn.execute("UPDATE videos SET video_id = 'listed-mv' WHERE song_id = ?", (song,))
+        add_video(self.conn, "loose", "alpha", "NiziU - Loose MV")
+        clean = self.add_song("alpha", ("alpha", "NiziU - Clean MV"))
+
+        self.assertIn("  Remove 2 blocked grouped upload(s).", self.clean())
+        self.conn.close()
+        self.conn = db.get_connection()
+        self.assertEqual(
+            dict(self.conn.execute("SELECT video_id, reason FROM rejected_videos ORDER BY video_id")),
+            {"listed-mv": "metadata", "loose": "metadata"},
+        )
+        self.assertFalse({r[0] for r in self.conn.execute("SELECT video_id FROM videos")} & {"listed-mv", "loose"})
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (song,)).fetchone())
+        self.assertIsNotNone(self.conn.execute("SELECT 1 FROM songs WHERE song_id = ?", (clean,)).fetchone())
 
     def test_blocked_grouped_uploads_handles_legacy_schema_without_video_tags_or_is_shared(self):
         with closing(sqlite3.connect(":memory:")) as legacy:

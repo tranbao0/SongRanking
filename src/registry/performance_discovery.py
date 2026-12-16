@@ -1651,13 +1651,18 @@ def discover_performances(
             return _resolve_candidate_target(norm, parses, source_cfg, pool, requested_song_ids, **resolve_kwargs)
 
         # Resolve unknown hits deterministically in one pass before spending videos.list quota.
+        # An excluded song takes no new performance, so it never gains an unlisted upload.
+        excluded_ids = discovery.excluded_song_ids(genre)
+        excluded_songs = catalog._songs_with_uploads(conn, excluded_ids)
         pending_by_vid: dict[str, tuple[SongTarget, dict, dict, CandidateVerdict]] = {}
         for vid, (cid, hit) in unique_hits.items():
             source_cfg = source_by_id[cid]
             winner, verdict = _resolve_hit(
                 hit["title"], source_cfg, duration=hit.get("duration"), is_short=bool(hit.get("is_short")),
             )
-            if winner is not None:
+            if vid in excluded_ids or (winner is not None and winner.song_id in excluded_songs):
+                by_channel[cid]["blocked"] += 1
+            elif winner is not None:
                 pending_by_vid[vid] = (winner, source_cfg, hit, verdict)
             else:
                 by_channel[cid]["blocked"] += 1
@@ -1684,7 +1689,7 @@ def discover_performances(
                     description=meta.get("description"),
                     contains_synthetic_media=bool(meta.get("contains_synthetic_media")),
                 )
-                if target is None:
+                if target is None or target.song_id in excluded_songs:
                     by_channel[cid]["blocked"] += 1
                     continue
                 by_channel[cid]["admitted"] += 1

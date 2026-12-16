@@ -616,6 +616,65 @@ class DiscoveryWorkflowAndProductionCallersTest(unittest.TestCase):
             regroup.regroup_all(genre="kpop", use_ai=True)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
 
+    def test_listed_uploads_and_excluded_songs_take_no_performance(self):
+        conn = _make_db()
+        self.addCleanup(conn.really_close)
+        bts = "UCLkAepWjdylmXSltofFvsYQ"
+        _seed_channel(conn, bts, "BTS")
+        _seed_song(conn, 1505, bts, "Dynamite", [("gdZLi9oWNZg", bts, "BTS (방탄소년단) 'Dynamite' Official MV", 2_000_000_000, "mv")])
+        _seed_song(conn, 1506, bts, "Butter", [("butterMv001", bts, "BTS (방탄소년단) 'Butter' Official MV", 900_000_000, "mv")])
+
+        fallon_cid = "UC8-Th83bH_thdKZDJCrn88g"
+        bbc_cid = "UC-FQUIVQ-bZiefzBiQAa8Fw"
+        dynamite_title = "BTS: Dynamite | The Tonight Show Starring Jimmy Fallon"
+        butter_title = "BTS: Butter | The Tonight Show Starring Jimmy Fallon"
+
+        def fake_search(channel_id, query, session=None):
+            if channel_id == fallon_cid:
+                return [
+                    {"video_id": "lPi7cQGNqcM", "title": dynamite_title, "duration": 294},
+                    {"video_id": "butterStage", "title": butter_title, "duration": 200},
+                    # Search shows Dynamite, the verified title is Butter.
+                    {"video_id": "swapStage01", "title": dynamite_title, "duration": 200},
+                ]
+            if channel_id == bbc_cid:
+                return [{"video_id": "HkjOky9FL04", "title": "BTS - Dynamite in the Live Lounge", "duration": 216}]
+            return []
+
+        fetched_urls: list[str] = []
+
+        def fake_batch_fetch(urls, **kwargs):
+            fetched_urls.extend(urls)
+            meta = {
+                "lPi7cQGNqcM": _meta(dynamite_title, fallon_cid, duration=294, views=80_000_000),
+                "butterStage": _meta(butter_title, fallon_cid, duration=200, views=30_000_000),
+                "swapStage01": _meta(butter_title, fallon_cid, duration=200, views=20_000_000),
+                "HkjOky9FL04": _meta("BTS - Dynamite in the Live Lounge", bbc_cid, duration=216, views=40_000_000),
+            }
+            return {f"https://www.youtube.com/watch?v={vid}": m for vid, m in meta.items()}
+
+        with mock.patch.object(db, "get_connection", return_value=conn), \
+             mock.patch.object(performance_discovery, "search_channel_innertube", side_effect=fake_search), \
+             mock.patch.object(youtube_api, "batch_fetch_metadata", side_effect=fake_batch_fetch), \
+             mock.patch.object(
+                 performance_discovery.discovery, "excluded_song_ids",
+                 return_value=frozenset({"butterMv001", "HkjOky9FL04"}),
+             ), \
+             mock.patch.object(gemini_client, "call_gemini", side_effect=AssertionError("Gemini must not be called")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            summary = performance_discovery.discover_performances(
+                "kpop", song_ids=[1505, 1506], channel_ids=[fallon_cid, bbc_cid], dry_run=False,
+            )
+
+        # A listed upload and a stage of a song holding a listed upload are blocked before videos.list.
+        self.assertNotIn("https://www.youtube.com/watch?v=HkjOky9FL04", fetched_urls)
+        self.assertNotIn("https://www.youtube.com/watch?v=butterStage", fetched_urls)
+        # A stage that resolves to the excluded song only after verification is blocked too.
+        self.assertIn("https://www.youtube.com/watch?v=swapStage01", fetched_urls)
+        rows = {r["video_id"]: r["song_id"] for r in conn.execute("SELECT video_id, song_id FROM videos")}
+        self.assertEqual(rows, {"gdZLi9oWNZg": 1505, "butterMv001": 1506, "lPi7cQGNqcM": 1505})
+        self.assertEqual(summary["added"], 1)
+
     def test_preexisting_allowlisted_channel_keeps_source_behavior(self):
         conn = _make_db()
         self.addCleanup(conn.really_close)

@@ -202,6 +202,7 @@ def sync_art_tracks(
         artist_channels = channels_by_genre.get(genre, {})
         genre_artist_index = song_grouping.build_artist_index(artist_patterns.get(genre, ()))
         no_artist_index = song_grouping.build_artist_index([])
+        excluded_ids = discovery.excluded_song_ids(genre)
 
         with requests.Session() as session:
             for row in rows:
@@ -217,6 +218,8 @@ def sync_art_tracks(
                 if not candidates:
                     continue
                 summary["discovered"] += len(candidates)
+                rejected = [{**item, "reason": "metadata"} for item in candidates if item["video_id"] in excluded_ids]
+                candidates = [item for item in candidates if item["video_id"] not in excluded_ids]
 
                 url_by_id = {
                     item["video_id"]: f"https://www.youtube.com/watch?v={item['video_id']}"
@@ -227,7 +230,6 @@ def sync_art_tracks(
                 lookup_incomplete = bool(metadata.get_last_lookup_errors()) or shutdown.requested()
 
                 survivors = []
-                rejected = []
                 for item in candidates:
                     vid = item["video_id"]
                     url = url_by_id[vid]
@@ -269,9 +271,12 @@ def sync_art_tracks(
                             rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
                         ))
 
+                # An Art Track of an excluded song stays out, so the song never gains an unlisted upload.
+                excluded_songs = catalog._songs_with_uploads(conn, excluded_ids)
                 to_persist = [
                     v for v in new_video_dicts
-                    if v["video_id"] in song_map or v["video_id"] in ai_rejected
+                    if (v["video_id"] in song_map and song_map[v["video_id"]] not in excluded_songs)
+                    or v["video_id"] in ai_rejected
                 ]
                 unmatched = len(new_video_dicts) - len(to_persist)
                 upserted, _, rejected_count = catalog._upsert_grouped_uploads(

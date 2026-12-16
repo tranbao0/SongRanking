@@ -533,7 +533,9 @@ def _parse_tags(raw_tags) -> list[str]:
     return [t for t in parsed if isinstance(t, str)]
 
 
-def _is_excluded_song_group(members: list, excluded_index) -> bool:
+def _is_excluded_song_group(members: list, excluded_index, excluded_ids=frozenset()) -> bool:
+    if any(m["video_id"] in excluded_ids for m in members):
+        return True
     for member in members:
         if mv_filter.contains_ai_music_marker(member["title"], tags=_parse_tags(member["tags"])):
             return True
@@ -551,6 +553,21 @@ def _is_excluded_song_group(members: list, excluded_index) -> bool:
         if excluded_index.match_performer(text) is not None:
             return True
     return False
+
+
+def _without_excluded_songs(groups: dict[int, list], rows: list, genre: str, excluded_index) -> dict[int, list]:
+    """
+    Drop each song group that is excluded by any of its uploads in `rows`,
+    so no date, kind or view filter can hide the upload that excludes it.
+    `groups` holds only per-song filters, so the check runs on the songs
+    still in contention before any cap, act or cross-song step.
+    """
+    excluded_ids = discovery.excluded_song_ids(genre)
+    full = _group_videos([r for r in rows if r["song_id"] in groups])
+    return {
+        sid: members for sid, members in groups.items()
+        if not _is_excluded_song_group(full[sid], excluded_index, excluded_ids)
+    }
 
 
 def _is_confirmed_song_group(members: list, artist_index) -> bool:
@@ -1119,11 +1136,7 @@ def _candidate_video_ids(
         release_year=release_year,
         release_years=release_years,
     )
-    groups = {
-        sid: members
-        for sid, members in groups.items()
-        if not _is_excluded_song_group(members, excluded_index)
-    }
+    groups = _without_excluded_songs(groups, rows, genre, excluded_index)
     groups, _ = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
     if latest_release_date_only and groups:
         release_dates = {
@@ -1437,6 +1450,7 @@ def _rank_chart_entries(
         release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
         release_years=definition.get("release_years"),
     )
+    groups = _without_excluded_songs(groups, rows, genre, excluded_index)
     groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
 
     if views_by_id is None:
@@ -1459,10 +1473,6 @@ def _rank_chart_entries(
     if metric not in ("newest", "cumulative", "gained"):
         raise ValueError(f"Unknown chart metric: {metric!r}")
 
-    entries = [
-        e for e in entries
-        if not _is_excluded_song_group(e["members"], excluded_index)
-    ]
     if min_unconfirmed_distributor_views:
         entries = [
             e for e in entries

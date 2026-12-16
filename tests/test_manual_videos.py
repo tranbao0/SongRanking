@@ -23,7 +23,7 @@ class ManualVideosParsingTest(unittest.TestCase):
             {"video_id": "vid1", "channel_id": "UC_studio", "display_name": "Song A"},
             {"video_id": "vid2", "channel_id": "UC_studio"},
         ]
-        with mock.patch.object(discovery, "_load_yaml_list", return_value=entries):
+        with mock.patch.object(discovery, "_load_yaml_list", side_effect=lambda path: entries if path.name == "kpop_manual_videos.yaml" else []):
             result = discovery.manual_videos("kpop")
         self.assertEqual(result, [
             {
@@ -54,7 +54,7 @@ class ManualVideosParsingTest(unittest.TestCase):
                 "channel_display_name": " ",
             },
         ]
-        with mock.patch.object(discovery, "_load_yaml_list", return_value=entries):
+        with mock.patch.object(discovery, "_load_yaml_list", side_effect=lambda path: entries if path.name == "kpop_manual_videos.yaml" else []):
             result = discovery.manual_videos("kpop")
         self.assertEqual(result, [
             {
@@ -125,6 +125,30 @@ class ManualVideosParsingTest(unittest.TestCase):
                 self.assertEqual(entry["channel_id"], cid)
                 self.assertEqual(entry["channel_display_name"], chan_name)
                 self.assertEqual(entry["artist"], artist)
+
+
+class ExcludedPinsTest(unittest.TestCase):
+    def test_exclusion_wins_over_a_pin_and_its_linked_audio(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(discovery, "CHANNELS_DIR", Path(folder)):
+            (Path(folder) / "kpop_manual_videos.yaml").write_text(
+                "- {video_id: pinned_listed, channel_id: UC_a}\n"
+                "- {video_id: pinned_parent, channel_id: UC_a, audio_url: 'https://www.youtube.com/watch?v=audioListed'}\n"
+                "- {video_id: pinned_clean, channel_id: UC_a, audio_url: 'https://www.youtube.com/watch?v=audioClean1'}\n",
+                encoding="utf-8",
+            )
+            (Path(folder) / "kpop_exclude_songs.yaml").write_text(
+                "- {video_id: pinned_listed, reason: r, source: s}\n- {video_id: audioListed, reason: r, source: s}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                discovery.excluded_song_ids("kpop"), {"pinned_listed", "audioListed", "pinned_parent"},
+            )
+            self.assertEqual([v["video_id"] for v in discovery.manual_videos("kpop")], ["pinned_clean"])
+            self.assertEqual(discovery.excluded_song_ids("jpop"), frozenset())
 
 
 class DiscoverGenrePinnedChannelTest(unittest.TestCase):

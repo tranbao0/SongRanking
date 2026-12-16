@@ -588,6 +588,19 @@ def _existing_db_video_ids(conn, video_ids: list[str]) -> set[str]:
     return found
 
 
+def _songs_with_uploads(conn, video_ids) -> set[int]:
+    """Song IDs that hold any of `video_ids`."""
+    if not video_ids:
+        return set()
+    placeholders = ",".join("?" for _ in video_ids)
+    return {
+        r[0] for r in conn.execute(
+            f"SELECT DISTINCT song_id FROM videos WHERE song_id IS NOT NULL AND video_id IN ({placeholders})",
+            list(video_ids),
+        )
+    }
+
+
 def _confirmed_artists(conn):
     """Build genre-specific artist patterns and rank each artist's channels."""
     rows = conn.execute("""
@@ -913,12 +926,15 @@ def _prefilter_uploads(
     *,
     log_unconfirmed: bool = False,
     attach_only: bool = False,
+    excluded_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[dict], list[dict]]:
     channel_name = row["display_name"]
     blocked = []
     candidates = []
     for upload in uploads:
-        if is_blocked_title(upload["title"], channel_name=channel_name, attach_only=attach_only):
+        if upload["video_id"] in excluded_ids:
+            blocked.append({**upload, "reason": "metadata"})
+        elif is_blocked_title(upload["title"], channel_name=channel_name, attach_only=attach_only):
             blocked.append({**upload, "reason": "title"})
         else:
             candidates.append(upload)
@@ -1514,6 +1530,7 @@ def _sync_channel(
                 excluded_index,
                 log_unconfirmed=True,
                 attach_only=attach_only_channel,
+                excluded_ids=discovery.excluded_song_ids(row["genre"]),
             )
             if candidates:
                 in_bounds = []
@@ -2011,6 +2028,7 @@ def recheck_rejected_videos(
         artist_patterns, channels_by_genre = _confirmed_artists(conn)
         genre_artist_index = song_grouping.build_artist_index(artist_patterns.get(genre, ()))
         excluded_index = _excluded_artist_index(genre)
+        excluded_ids = discovery.excluded_song_ids(genre)
         no_artist_index = song_grouping.build_artist_index([])
         artist_channels = channels_by_genre.get(genre, {})
 
@@ -2053,6 +2071,7 @@ def recheck_rejected_videos(
             shared_index = genre_artist_index if row["is_shared"] else no_artist_index
             candidates, _ = _prefilter_uploads(
                 row, eligible, shared_index, excluded_index, attach_only=channel_attach_only,
+                excluded_ids=excluded_ids,
             )
             summary["candidates"] += len(candidates)
             candidate_ids = {c["video_id"] for c in candidates}
