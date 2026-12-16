@@ -38,7 +38,7 @@ def _style():
 class YearCardRenderTest(unittest.TestCase):
     """Two songs a year for three years, rendered like the 2006-2026 chart."""
 
-    def _render(self, *, fail_rank=None):
+    def _render(self, *, fail_rank=None, prior=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -108,6 +108,11 @@ class YearCardRenderTest(unittest.TestCase):
             self.encodes[rank] = dict(kwargs, raw_clip=raw_clip)
             return real_encode(style, raw_clip, **kwargs)
 
+        self.csv_path, self.out_dir = csv_path, clips_dir / csv_path.stem
+        if prior:
+            self.out_dir.mkdir()
+            for name in ("final_compilation.mp4", render_meta.SIDECAR_NAME, "thumbnail.jpg"):
+                (self.out_dir / name).write_bytes(f"prior {name}".encode())
         style = _style()
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(encoding, "RAW_CACHE_DIR", str(raw_dir)))
@@ -196,13 +201,19 @@ class YearCardRenderTest(unittest.TestCase):
         preview = youtube_upload.upload_video(final, title="Top 10", tracklist_csv=csv_path, dry_run=True)
         self.assertEqual(preview["thumbnail_path"], str(saved))
 
-    def test_card_moves_to_the_next_song_when_a_year_opener_fails(self):
-        style, csv_path, final = self._render(fail_rank=4)
-        self.assertNotIn(4, self.encodes)
-        self.assertEqual(self.card_years, ["2007", "2008", "2007"])
-        self.assertTrue(self.encodes[3]["intro_mov"].endswith("intro_year_rank3.mov"))
-        self.assertEqual(json.loads((final.parent / render_meta.SIDECAR_NAME).read_text())["first_song_rank"], "6")
-        self._assert_chapters_on_song_starts(style, csv_path, final, (6, 3, 2))
+    def test_year_opener_encode_failure_stops_and_keeps_prior_outputs(self):
+        for prior in (False, True):
+            with self.subTest(prior=prior):
+                with mock.patch.object(pipeline, "save_run_state") as save:
+                    with self.assertRaises(RuntimeError) as raised:
+                        self._render(fail_rank=4, prior=prior)
+                save.assert_not_called()
+                self.assertRegex(str(raised.exception), r"rank 4 \(\d{4} #\d\) Song \d{4}-\d by Artist: encode failed")
+                outputs = {"final_compilation.mp4", render_meta.SIDECAR_NAME, "thumbnail.jpg"}
+                present = {p.name for p in self.out_dir.iterdir()} & outputs if self.out_dir.exists() else set()
+                self.assertEqual(present, outputs if prior else set())
+                for name in present:
+                    self.assertEqual((self.out_dir / name).read_bytes(), f"prior {name}".encode())
 
 
 @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required to encode and read clips")
