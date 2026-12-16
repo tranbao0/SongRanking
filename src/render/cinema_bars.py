@@ -1,8 +1,8 @@
 """
 Detection of letterbox (top/bottom) and pillarbox (left/right) bars baked
 into MV frames, for one still image or a whole clip, and the picture box a
-clip shows in a 16:9 video window. Bars are solid black, or a matte of one
-other solid colour on both opposite edges.
+clip shows in a 16:9 video window. Bars are solid black, or a letterbox
+matte of one other solid colour above and below the picture.
 """
 
 from __future__ import annotations
@@ -126,13 +126,15 @@ def _line_cols(img: Image.Image, sample_h: int) -> list[bytes]:
 
 def _matte_depths(brightest: Sequence[bytes], darkest: Sequence[bytes]) -> tuple[int, int]:
     """
-    Depths of a solid matte of one colour at both ends of the lines, or
-    `(0, 0)`. `brightest` and `darkest` hold the per-pixel maximum and
-    minimum luma over the sampled frames, the same frame for a still. A
-    matte line stays near the colour of the first line in every pixel and
-    every frame. Both mattes must match in depth, and the line after each
-    must differ from the matte across most of its width, as a picture edge
-    does and a plain backdrop in the picture does not.
+    Depths of a letterbox matte of one solid colour above and below the
+    picture, or `(0, 0)`. `brightest` and `darkest` hold the rows of the
+    per-pixel maximum and minimum luma over the sampled frames, the same
+    frame for a still. A matte row stays near the colour of the top row in
+    every pixel and every frame. Both mattes must match in depth, the row
+    after each must differ from the matte across most of its width, as a
+    picture edge does and a plain backdrop in the picture does not, and the
+    matte colour must not run down either side of the picture, as a drawn
+    frame does.
     """
     size = len(brightest)
     hi = np.frombuffer(b"".join(brightest), dtype=np.uint8).reshape(size, -1).astype(np.int16)
@@ -149,21 +151,25 @@ def _matte_depths(brightest: Sequence[bytes], darkest: Sequence[bytes]) -> tuple
     for edge_lines, depth in ((lines, start), (lines[::-1], end)):
         if all(_row_is_mostly_dark(line) for line in edge_lines[depth:depth + 3]):
             return 0, 0
+    picture = deviation[start:size - end]
+    if _row_is_mostly_dark(picture[:, 0].tobytes()) or _row_is_mostly_dark(picture[:, -1].tobytes()):
+        return 0, 0
     return start, end
 
 
 def _trimmed_span(lines, dark_lines, size: int, min_share: float) -> tuple[int, int, bool]:
     """
     `(lo, hi, black)`: the span of `lines` left after trimming black bars,
-    or a matching colour matte when there are none, with a 2 line inset
-    past each bar. The whole span when less than `min_share` would remain.
+    or a colour matte when there are none and `dark_lines` is given, with a
+    2 line inset past each bar. The whole span when less than `min_share`
+    would remain.
     """
     start, end_depth = _bar_depths(lines)
     end = size - 1 - end_depth
     bar_start = start if start >= 4 else 0
     bar_end = (size - 1 - end) if (size - 1 - end) >= 4 else 0
     black = True
-    if not bar_start and not bar_end:
+    if not bar_start and not bar_end and dark_lines is not None:
         bar_start, bar_end = _matte_depths(lines, dark_lines)
         black = not bar_start
     lo = bar_start + (2 if bar_start > 0 else 0)
@@ -177,6 +183,8 @@ def _bar_box(brightest: Image.Image, darkest: Image.Image) -> tuple[tuple[int, i
     """
     `((x0, y0, x1, y1), black)`: the box inside the frame excluding its
     letterbox and pillarbox bars, and whether every trimmed bar is black.
+    Only black bars are trimmed from the sides, so the picture keeps its
+    full width.
     """
     w, h = brightest.size
     if w < 16 or h < 16:
@@ -187,16 +195,11 @@ def _bar_box(brightest: Image.Image, darkest: Image.Image) -> tuple[tuple[int, i
     rows = _line_rows(brightest, sample_w)
     y0, y1, black_v = _trimmed_span(rows, rows if still else _line_rows(darkest, sample_w), h, 0.45)
 
-    if y0 > 0 or y1 < h:
-        brightest = brightest.crop((0, y0, w, y1))
-        darkest = brightest if still else darkest.crop((0, y0, w, y1))
-    cw, ch = brightest.size
+    cropped_v = brightest.crop((0, y0, w, y1)) if (y0 > 0 or y1 < h) else brightest
+    cw, ch = cropped_v.size
+    x0, x1, _ = _trimmed_span(_line_cols(cropped_v, min(ch, 180)), None, cw, 0.50)
 
-    sample_h = min(ch, 180)
-    cols = _line_cols(brightest, sample_h)
-    x0, x1, black_h = _trimmed_span(cols, cols if still else _line_cols(darkest, sample_h), cw, 0.50)
-
-    return (x0, y0, x1, y1), black_v and black_h
+    return (x0, y0, x1, y1), black_v
 
 
 def bar_crop_box(img: Image.Image) -> tuple[int, int, int, int]:
