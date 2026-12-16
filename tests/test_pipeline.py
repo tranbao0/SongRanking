@@ -12,6 +12,7 @@ from unittest import mock
 
 from . import context  # noqa: F401
 from render import encoding, heatmap, pipeline
+from shared import render_meta
 from tests.test_song_section import _tone_segment, _write_mp4_from_samples
 
 
@@ -1106,12 +1107,13 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         self.clips_dir.mkdir()
         self.csv_path = self.root / "songs.csv"
 
-    def _write_csv(self, count):
+    def _write_csv(self, count, video_rank=None):
         fieldnames = [
             "rank", "title", "artist", "url", "peak", "is_new_entry",
             "start", "end", "years_on_chart", "release_date",
             "last_views", "last_rank", "views_baseline", "views_baseline_at",
         ]
+        video_rank = video_rank or {}
         with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
@@ -1120,7 +1122,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
                     "rank": str(rank),
                     "title": f"Song {rank}",
                     "artist": f"Artist {rank}",
-                    "url": f"https://www.youtube.com/watch?v=vid{rank:08d}",
+                    "url": f"https://www.youtube.com/watch?v=vid{video_rank.get(rank, rank):08d}",
                     "peak": str(rank),
                     "is_new_entry": "false",
                     "start": "60.00",
@@ -1148,12 +1150,20 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         stop_on_assembly=False,
         concat_hook=None,
         ranked=True,
+        fail_audio_ranks=(),
+        fetch_metadata=None,
+        video_rank=None,
+        real_save=False,
+        stop=None,
     ):
         # An unranked chart keeps the survivor repair path: a ranked lineup
-        # stops on the first missing entry.
+        # stops on the first missing entry. `stop` is the error a ranked run
+        # must stop with; `fetch_metadata` makes the run fetch live metadata.
         if not ranked:
             self.csv_path = self.root / "test_unranked.csv"
-        self._write_csv(count)
+        self._write_csv(count, video_rank)
+        self.csv_before = self.csv_path.read_bytes()
+        self.download_ranks = []
         encode_calls = []
         transition_pairs = []
         concat_calls = []
@@ -1168,9 +1178,14 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         )
 
         def fake_download(rank, url, start, end, min_height=None):
+            self.download_ranks.append(str(rank))
             if str(rank) in {str(r) for r in fail_download_ranks}:
                 raise RuntimeError("Private video")
             return f"raw_{rank}.mp4"
+
+        def fake_audio_gate(path):
+            rank = os.path.basename(path).removeprefix("raw_").removesuffix(".mp4")
+            return "quiet_p80(-25.0dB)" if rank in {str(r) for r in fail_audio_ranks} else None
 
         def fake_encode(style, raw_clip, **kwargs):
             rank = str(kwargs["rank"])
@@ -1205,8 +1220,12 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
             if concat_hook is not None:
                 concat_hook(kwargs["output_path"], stop_state)
 
+        real_save_run_state = pipeline.save_run_state
+
         def fake_save(songs, *args, **kwargs):
             save_calls.append(list(songs))
+            if real_save:
+                real_save_run_state(songs, *args, **kwargs)
 
         orig_song_piece = pipeline.SongPiece
 
@@ -1218,7 +1237,10 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         stdout_buf = io.StringIO()
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
-            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(
+                pipeline, "_select_backend", return_value=(fetch_metadata or (lambda urls: {}), lambda *a, **k: []),
+            ))
+            stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", side_effect=fake_audio_gate))
             stack.enter_context(mock.patch.object(pipeline, "load_style", return_value={
                 "canvas": {"width": 1920, "height": 1080, "fps": 30},
                 "transition": {"duration": transition_duration},
@@ -1239,11 +1261,13 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
                     "name": "test_unranked", "genre": "kpop", "metric": "newest",
                     "window_days": None, "ranked": False,
                 }))
+            if stop is not None:
+                stack.enter_context(self.assertRaisesRegex(RuntimeError, stop))
             with contextlib.redirect_stdout(stdout_buf):
                 try:
                     pipeline.run_pipeline(
                         csv_file=str(self.csv_path),
-                        offline=True,
+                        offline=fetch_metadata is None,
                         download_workers=1,
                         encode_workers=1,
                     )
@@ -1529,6 +1553,81 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         self.assertIn("skipping compilation", output.lower())
         self.assertIn("Run summary", output)
         self.assertIn("Rank 3: Song 3", output)
+
+    def _assert_ranked_stop(self, stop, *, prior, after_transitions=False, **faults):
+        outputs = ("final_compilation.mp4", render_meta.SIDECAR_NAME, "thumbnail.jpg")
+        out_dir = self.clips_dir / self.csv_path.stem
+        for name in outputs:
+            (out_dir / name).unlink(missing_ok=True)
+        if prior:
+            out_dir.mkdir(exist_ok=True)
+            for name in outputs:
+                (out_dir / name).write_bytes(f"prior {name}".encode())
+        _, transition_pairs, concat_calls, _ = self._run_assembly(5, real_save=True, stop=stop, **faults)
+        self.assertEqual(concat_calls, [])
+        self.assertEqual(bool(transition_pairs), after_transitions)
+        self.assertEqual(self.last_save_calls, [])
+        self.assertEqual(self.csv_path.read_bytes(), self.csv_before)
+        for name in outputs:
+            if prior:
+                self.assertEqual((out_dir / name).read_bytes(), f"prior {name}".encode())
+            else:
+                self.assertFalse((out_dir / name).exists())
+
+    def test_ranked_failure_stops_before_outputs_and_keeps_prior_outputs_and_csv(self):
+        cases = [
+            ("interior download", {"fail_download_ranks": ("3",)}, "rank 3 Song 3 by Artist 3: Private video"),
+            ("interior audio", {"fail_audio_ranks": ("3",)},
+             r"rank 3 Song 3 by Artist 3: clip failed song-section check \(quiet_p80\(-25.0dB\)\)"),
+            ("first encode", {"fail_encode_ranks": ("5",)}, "rank 5 Song 5 by Artist 5: initial encode failed"),
+            ("last encode", {"fail_encode_ranks": ("1",)}, "rank 1 Song 1 by Artist 1: initial encode failed"),
+        ]
+        for label, faults, stop in cases:
+            for prior in (False, True):
+                with self.subTest(label=label, prior=prior):
+                    self._assert_ranked_stop(stop, prior=prior, **faults)
+
+    def test_ranked_audio_failure_retries_the_clip_once_before_stopping(self):
+        self._assert_ranked_stop("rank 3 Song 3", prior=False, fail_audio_ranks=("3",))
+        self.assertEqual(self.download_ranks.count("3"), 2)
+
+    def test_ranked_metadata_fetch_failure_stops_before_download(self):
+        def fetch(urls):
+            return {
+                url: {"views": 1000, "release_year": 2026, "release_date": "2026.12.01", "years_on_chart": 1}
+                for url in urls if not url.endswith("vid00000003")
+            }
+
+        self._assert_ranked_stop(
+            "rank 3 Song 3 by Artist 3: metadata fetch failed", prior=True, fetch_metadata=fetch,
+        )
+        self.assertEqual(self.download_ranks, [])
+
+    def test_ranked_missing_transition_stops_and_names_both_ranks(self):
+        self._assert_ranked_stop(
+            "rank 4 to rank 3: transition missing", prior=True, after_transitions=True,
+            fail_transition_pairs=(("4", "3"),),
+        )
+
+    def test_ranked_duplicate_video_stops_at_equal_entry_count(self):
+        self._assert_ranked_stop(
+            "rank 2 Song 2 by Artist 2: video appears 2 times", prior=True, after_transitions=True,
+            video_rank={2: 4},
+        )
+
+    def test_complete_ranked_lineup_assembles_every_entry_once_and_saves(self):
+        t = 0.6
+        encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(5, transition_duration=t, real_save=True)
+        self.assertEqual(len(encode_calls), 5)
+        self.assertEqual(transition_pairs, [("5", "4"), ("4", "3"), ("3", "2"), ("2", "1")])
+        self.assertEqual(
+            [p.video_path for p in concat_calls[0]],
+            ["seg_5_v1.mp4", "seg_4_v1.mp4", "seg_3_v1.mp4", "seg_2_v1.mp4", "seg_1_v1.mp4"],
+        )
+        self.assertEqual(len(self.last_save_calls), 1)
+        self.assertEqual([s["rank"] for s in self.last_save_calls[0]], ["1", "2", "3", "4", "5"])
+        with open(self.csv_path, newline="", encoding="utf-8") as f:
+            self.assertEqual([row["last_rank"] for row in csv.DictReader(f)], ["1", "2", "3", "4", "5"])
 
     def test_shutdown_during_transition_encode_aborts_before_concat_and_save(self):
         t = 0.6
@@ -2154,3 +2253,50 @@ class PipelineActChartEncodeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LineupFaultsTest(unittest.TestCase):
+    @staticmethod
+    def _song(rank, vid, chart_year="", year_rank=""):
+        return {
+            "rank": str(rank), "url": f"https://www.youtube.com/watch?v={vid}",
+            "title": f"Song {vid}", "artist": "Artist", "chart_year": chart_year, "year_rank": year_rank,
+        }
+
+    def setUp(self):
+        self.intended = [self._song(3, "a"), self._song(2, "b"), self._song(1, "c")]
+
+    def test_complete_lineup_in_order_has_no_faults(self):
+        self.assertEqual(pipeline._lineup_faults(self.intended, [dict(s) for s in self.intended], {}), [])
+
+    def test_omission_names_the_entry_and_its_reason(self):
+        faults = pipeline._lineup_faults(self.intended, [self.intended[0], self.intended[2]], {"2": "Private video"})
+        self.assertEqual(faults, ["rank 2 Song b by Artist: Private video"])
+
+    def test_swap_at_equal_count_is_out_of_order(self):
+        faults = pipeline._lineup_faults(self.intended, [self.intended[1], self.intended[0], self.intended[2]], {})
+        self.assertEqual(faults, ["rank 2 Song b by Artist: plays in slot 1, out of order"])
+
+    def test_substitution_at_equal_count_names_missing_and_unexpected_entries(self):
+        assembled = [self.intended[0], self._song(2, "x"), self.intended[2]]
+        faults = pipeline._lineup_faults(self.intended, assembled, {})
+        self.assertEqual(faults, [
+            "rank 2 Song b by Artist: not assembled",
+            "rank 2 Song x by Artist: not in the intended lineup",
+        ])
+
+    def test_duplicate_at_equal_count_names_the_repeated_video(self):
+        assembled = [self.intended[0], self._song(2, "a"), self.intended[2]]
+        faults = pipeline._lineup_faults(self.intended, assembled, {})
+        self.assertIn("rank 2 Song b by Artist: not assembled", faults)
+        self.assertIn("rank 3 Song a by Artist: video appears 2 times", faults)
+        self.assertIn("rank 2 Song a by Artist: video appears 2 times", faults)
+
+    def test_year_marathon_slot_includes_chart_year_and_year_rank(self):
+        intended = [self._song(2, "a", "2007", "1"), self._song(1, "b", "2008", "1")]
+        assembled = [intended[0], self._song(1, "b", "2008", "2")]
+        faults = pipeline._lineup_faults(intended, assembled, {})
+        self.assertEqual(faults, [
+            "rank 1 (2008 #1) Song b by Artist: not assembled",
+            "rank 1 (2008 #2) Song b by Artist: not in the intended lineup",
+        ])
