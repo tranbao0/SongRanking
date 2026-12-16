@@ -197,6 +197,19 @@ class CleanTitlesTest(unittest.TestCase):
                 self.assertTrue(title_cleaner.has_uncleaned_metadata(title, "Artist"))
                 self.assertTrue(title_cleaner.needs_title_cleanup(title, "Artist"))
 
+        for title, artist in (
+            ("SG WANNA BE (SG워너비) - 라라라 (Ver.2) MV", "SG WANNA BE"),
+            ("IVE 아이브 'LOVE DIVE' MV", "IVE"),
+            ("La La La MV  ", "SG WANNA BE"),
+            ("La La La [MV]", "SG WANNA BE"),
+            ("La La La (MV)", "SG WANNA BE"),
+            ("(MV) La La La", "SG WANNA BE"),
+            ("La La La [MV] Ver.2", "SG WANNA BE"),
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(title_cleaner.has_uncleaned_metadata(title, artist))
+                self.assertTrue(title_cleaner.needs_title_cleanup(title, artist))
+
         dirty_artists = (
             "Artist (pinned video only)",
             "HUNTR/X - Golden (pinned video only)",
@@ -272,6 +285,14 @@ class CleanTitlesTest(unittest.TestCase):
             ("Performance", "Artist"),
             ("Song", "Arbwz"),
             ("Song", "Caomg"),
+            ("MVP", "Artist"),
+            ("MVPLAYER", "Artist"),
+            ("Take It", "MVP"),
+            ("La La La", "SG WANNA BE"),
+            ("Song mv", "Artist"),
+            ("Song Mv", "Artist"),
+            ("Song MV Remix", "Artist"),
+            ("SongMV", "Artist"),
         )
         for title, artist in clean_pairs:
             with self.subTest(title=title, artist=artist):
@@ -280,6 +301,9 @@ class CleanTitlesTest(unittest.TestCase):
 
         self.assertTrue(title_cleaner.needs_title_cleanup("널", "Artist"))
         self.assertTrue(title_cleaner.needs_title_cleanup("Golden", "이소라"))
+        self.assertFalse(title_cleaner.has_uncleaned_metadata(
+            "La La La", "SG WANNA BE", raw_title="SG WANNA BE (SG워너비) - 라라라 (Ver.2) MV", cleaned=True,
+        ))
 
     def test_cleanup_rejects_dirty_output_and_clears_stale_title_cleaned_flag(self):
         dirty_cases = (
@@ -294,6 +318,7 @@ class CleanTitlesTest(unittest.TestCase):
             ("Golden", "Sony Animation"),
             ("Golden", "Sony Pictures Animation"),
             ("Crybaby", "Cube Entertainment"),
+            ("SG WANNA BE (SG워너비) - 라라라 (Ver.2) MV", "SG WANNA BE"),
             ("", "BTS"),
             ("Golden", ""),
         )

@@ -786,7 +786,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
 
         self._write_csv([
             {
-                "rank": "1", "title": "Narrative MV", "artist": "Artist J",
+                "rank": "1", "title": "Narrative", "artist": "Artist J",
                 "url": url,
                 "peak": "", "is_new_entry": "false",
                 "start": "15.00", "end": "30.00",
