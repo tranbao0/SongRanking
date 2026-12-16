@@ -145,8 +145,8 @@ class ChartTitleCleanupTest(unittest.TestCase):
             {**self.results[0], "url": url, "title": title, "uploader": uploader, "views": views}
             for url, title, uploader, views in zip(
                 urls,
-                ("[M/V] STi(스티) - Beautiful Criminals\r(아름다운 범죄)", "[MV] Two", "[MV] Three", "[MV] Four"),
-                ("1the\r\nK", "1theK", "1theK", "1theK"),
+                ("Beautiful Criminals\r(아름다운 범죄)", "[MV] Two", "[MV] Three", "[MV] Four"),
+                ("Red\r\nVelvet", "1theK", "1theK", "1theK"),
                 (400, 300, 200, 100),
             )
         ]
@@ -169,7 +169,7 @@ class ChartTitleCleanupTest(unittest.TestCase):
 
         self.gemini.assert_not_called()
         self.assertEqual(rows, [
-            ("[M/V] STi(스티) - Beautiful Criminals (아름다운 범죄)", "1the K", "false"),
+            ("Beautiful Criminals (아름다운 범죄)", "Red Velvet", "false"),
             ("Love Shot", "PARK JI HOON", "true"),
             ("Lonely Night", "Siha", "true"),
             ("Four Song", "Four Artist", "true"),
