@@ -26,6 +26,7 @@ import yaml
 import charts
 from shared import config, render_meta, shutdown, youtube_playlists
 from shared.text_norm import format_act_display_name
+from shared.title_cleaner import require_finished_credits
 
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
@@ -1043,6 +1044,8 @@ def build_tracklist_lines(
         chapter_starts = _computed_chapter_starts(
             [row for _, row in active_rows], effective_clip_duration, effective_overlap, effective_intro_duration,
         )
+
+    require_finished_credits([row for _, row in active_rows], source=str(path))
 
     if year_chart:
         return _year_chapter_lines(active_rows, chapter_starts)

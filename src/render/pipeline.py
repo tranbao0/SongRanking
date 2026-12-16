@@ -28,6 +28,7 @@ from shared.title_cleaner import (
     has_uncleaned_metadata,
     needs_latin_name,
     normalize_chart_artists,
+    require_finished_credits,
 )
 
 _DEFAULT_START = "00:01:00"
@@ -219,7 +220,7 @@ def _load_offline(csv_path, limit, label, active_only=False):
     for song in songs:
         if (
             song.get("title_cleaned") == "true"
-            and not has_uncleaned_metadata(song.get("title", ""), song.get("artist", ""))
+            and not has_uncleaned_metadata(song.get("title", ""), song.get("artist", ""), cleaned=True)
         ):
             song["title"] = format_bilingual_name(song.get("title", ""), is_title=True)
             song["artist"] = format_bilingual_name(song.get("artist", ""), is_title=False)
@@ -286,7 +287,10 @@ def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act
     for song in songs:
         cached = cached_rows.get(song["url"])
         if cached:
-            dirty_metadata = has_uncleaned_metadata(cached["title"], cached["artist"])
+            dirty_metadata = has_uncleaned_metadata(
+                cached["title"], cached["artist"],
+                raw_title=song.get("_raw_title") or None, cleaned=cached["title_cleaned"] == "true",
+            )
             if not dirty_metadata:
                 cached_title = format_bilingual_name(cached["title"], is_title=True)
                 cached_artist = format_bilingual_name(cached["artist"], is_title=False)
@@ -306,7 +310,9 @@ def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act
                 continue
             title, artist = entry.get("title"), entry.get("artist")
             if (isinstance(title, str) and isinstance(artist, str)
-                    and not has_uncleaned_metadata(title, artist)):
+                    and not has_uncleaned_metadata(
+                        title, artist, raw_title=song.get("_raw_title") or None, cleaned=True,
+                    )):
                 title = format_bilingual_name(title, is_title=True)
                 artist = format_bilingual_name(artist, is_title=False)
                 if not needs_latin_name(title) and not needs_latin_name(artist, is_title=False):
@@ -536,9 +542,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 else:
                     normalize_chart_artists(songs, only_cleaned=True)
                     print("Reusing cleaned titles for all songs on this chart.\n")
-        raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
-        if raw_title_count:
-            print(f"WARNING - Title cleanup left raw titles for {raw_title_count} song(s).")
         if definition.get("entity") == "act":
             for song in songs:
                 song["artist"] = song["act"]
@@ -582,6 +585,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 songs.sort(key=lambda s: int(s.get("rank") or 9999))
                 songs = songs[:limit]
                 print(f"  Using top {limit} songs from {csv_path}.\n")
+
+    require_finished_credits(songs, source=csv_path)
 
     style = _resolve_style(style_path, definition)
     vertical_stack = is_vertical_stack(style)
