@@ -148,6 +148,14 @@ class ClipBarCropTest(unittest.TestCase):
         source = f"{WHITE_MATTE},fade=t=in:st=0.5:d=1.5:color=white"
         self._assert_matte_crop(self._crop("flash_matte.mp4", source), 35, 145)
 
+    def test_white_bands_for_under_a_second_are_not_cropped(self):
+        source = (
+            "testsrc2=s=320x180:r=10:d=3,"
+            "drawbox=x=0:y=0:w=iw:h=35:color=white:t=fill:enable='lt(t,1)',"
+            "drawbox=x=0:y=145:w=iw:h=35:color=white:t=fill:enable='lt(t,1)'"
+        )
+        self.assertEqual(self._crop("brief_white.mp4", source), (0, 0, 320, 180))
+
     def test_black_letterbox_box_reports_black_bars(self):
         self.assertTrue(self._crop("letterbox.mp4", LETTERBOX).black_bars)
 
@@ -192,6 +200,11 @@ class ClipBarCropTest(unittest.TestCase):
         self.assertGreater(min(rows[24:156]), 40)
 
 
+def _ramp(width, height):
+    """A picture that runs from dark gray on the left to light gray on the right."""
+    return Image.linear_gradient("L").rotate(90).resize((width, height)).point(lambda v: 40 + v * 160 // 255)
+
+
 class StillBarCropTest(unittest.TestCase):
     def _frame(self, top_bar, bottom_bar, height=180, width=320):
         img = Image.new("L", (width, height), 0)
@@ -200,7 +213,7 @@ class StillBarCropTest(unittest.TestCase):
 
     def _matte_frame(self, matte, top=35, bottom=35, height=180, width=320):
         img = Image.new("L", (width, height), matte)
-        picture = Image.effect_noise((width, height - top - bottom), 60)
+        picture = _ramp(width, height - top - bottom)
         img.paste(picture, (0, top))
         return img
 
@@ -220,7 +233,7 @@ class StillBarCropTest(unittest.TestCase):
 
     def test_white_backdrop_around_a_subject_is_not_trimmed_from_a_still(self):
         img = Image.new("L", (320, 180), 255)
-        img.paste(Image.effect_noise((100, 120), 60), (110, 30))
+        img.paste(_ramp(100, 120), (110, 30))
         self.assertEqual(cinema_bars.bar_crop_box(img), (0, 0, 320, 180))
 
     def test_bright_sky_over_dark_ground_is_not_trimmed_from_a_still(self):
@@ -649,6 +662,11 @@ class CroppedClipCmdTest(unittest.TestCase):
         cmd = self._cmd(PILLAR)
         self.assertNotIn("-hwaccel", cmd)
         self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith("[0:v]crop=1440:1080:240:0,"))
+
+    def test_colour_matte_cropped_clip_scales_on_the_cpu(self):
+        cmd = self._cmd(cinema_bars.PictureBox(CROP_816, black_bars=False))
+        self.assertNotIn("-hwaccel", cmd)
+        self.assertTrue(cmd[cmd.index("-filter_complex") + 1].startswith("[0:v]crop=1920:816:0:132,"))
 
     def test_full_frame_and_letterbox_clips_keep_the_gpu_scale(self):
         self.assertIn("-hwaccel", self._cmd(None))
