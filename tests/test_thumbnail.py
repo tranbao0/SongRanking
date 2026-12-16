@@ -954,7 +954,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
             self.assertIn("WARNING - Thumbnail generation failed: simulated disk error", output)
             self.assertFalse(thumb_file.exists())
 
-    def test_pipeline_passes_surviving_rows_and_allow_remote_matching_offline_flag(self):
+    def test_pipeline_passes_rendered_rows_and_allow_remote_matching_offline_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clips_dir = root / "clips"
@@ -1006,8 +1006,6 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                 })
 
             def fake_download(rank, url, start, end, min_height=None):
-                if "drop1234567" in url:
-                    raise RuntimeError("download failed")
                 return "keep_raw.mp4"
 
             for offline_flag, expected_allow_remote in ((False, True), (True, False)):
@@ -1043,6 +1041,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                     stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
                     stack.enter_context(mock.patch.object(pipeline, "_clip_failure_reason", return_value=None))
                     stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_2.mp4"))
+                    stack.enter_context(mock.patch.object(pipeline, "encode_transition", return_value="trans.mp4"))
                     stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
                     stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
                     stack.enter_context(mock.patch.object(thumbnail, "generate_chart_thumbnail", side_effect=fake_generate))
@@ -1054,7 +1053,7 @@ class ThumbnailPipelineAndCliTest(unittest.TestCase):
                             encode_workers=1,
                         )
 
-                self.assertEqual([r["title"] for r in captured["rows"]], ["Surviving Song"])
+                self.assertEqual(sorted(r["title"] for r in captured["rows"]), ["Dropped Song", "Surviving Song"])
                 self.assertEqual(captured["allow_remote"], expected_allow_remote)
 
 

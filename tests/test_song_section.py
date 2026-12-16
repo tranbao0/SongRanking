@@ -667,3 +667,161 @@ class SongSectionSemanticGateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_YAMNET_MODEL = os.path.expanduser("~/.cache/SongRanking/models/yamnet.onnx")
+_PLUCK = (
+    "exp(-6*mod(t,0.5))*(sin(2*PI*220*t)+0.6*sin(2*PI*277.2*t)+0.5*sin(2*PI*329.6*t)"
+    "+0.3*sin(2*PI*440*t)+0.2*sin(2*PI*660*t))"
+)
+_KICK = "1.2*exp(-25*mod(t,0.5))*sin(2*PI*(60+90*exp(-30*mod(t,0.5)))*t)"
+_BASS = "0.5*sin(2*PI*(if(lt(mod(t,4),2),110,98))*t)"
+_BAND = f"{_PLUCK}+{_KICK}+{_BASS}"
+
+
+@unittest.skipUnless(_HAS_FFMPEG and os.path.isfile(_YAMNET_MODEL), "ffmpeg and the YAMNet model are required")
+class LeveledClipGateTest(unittest.TestCase):
+    """Full gate with the real classifier on quiet music and non-music controls."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.scratch = os.path.join(self.dir, "scratch")
+        os.mkdir(self.scratch)
+        for patcher in (
+            mock.patch.object(audio_classifier, "ENABLED", True),
+            mock.patch.object(audio_classifier.config, "yamnet_model_path", return_value=audio_classifier.Path(_YAMNET_MODEL)),
+            mock.patch.object(tempfile, "tempdir", self.scratch),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        audio_classifier.reset_session()
+        self.addCleanup(audio_classifier.reset_session)
+
+    def _clip(self, name, expr=_BAND, *, lufs=None, gain_db=0.0, duration=15.0, extra_af=""):
+        """Render `expr` to an AAC mp4 at `lufs` integrated loudness, or scaled by `gain_db`."""
+        path = os.path.join(self.dir, f"{name}.mp4")
+        level = f"loudnorm=I={lufs}:TP=-1:LRA=20,aresample=48000" if lufs is not None else f"volume={gain_db}dB"
+        af = ",".join(f for f in (level, extra_af) if f)
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=48000:d={duration}",
+             "-af", af, "-ac", "2", "-c:a", "aac", "-b:a", "256k", path],
+            check=True,
+        )
+        return path
+
+    def _leveled_samples(self, path):
+        """Evaluate `path` and return the loudness of each leveled sample the gate judged."""
+        measured = []
+        real = song_section._evaluate_clip
+
+        def spy(sample_path, duration):
+            if sample_path != path:
+                measured.append(song_section.loudness.measure(sample_path, "anull"))
+            return real(sample_path, duration)
+
+        with mock.patch.object(song_section, "_evaluate_clip", side_effect=spy):
+            evaluation = song_section.evaluate_song_clip(path, duration=15.0)
+        return evaluation, measured
+
+    def _assert_rejected(self, path):
+        evaluation, _ = self._leveled_samples(path)
+        self.assertIsNotNone(evaluation)
+        self.assertFalse(evaluation.passed, evaluation.reasons)
+        self.assertEqual(os.listdir(self.scratch), [])
+        return evaluation
+
+    def test_quiet_music_passes_after_mix_leveling_and_source_stays_unchanged(self):
+        path = self._clip("quiet", lufs=-26)
+        with open(path, "rb") as f:
+            before = f.read()
+        raw, music_checked = song_section._evaluate_clip(path, 15.0)
+        self.assertTrue(music_checked)
+        self.assertFalse(raw.passed)
+        self.assertEqual(song_section._clip_gate_reasons(raw.metrics, absolute=False), [])
+        self.assertIn("quiet_p80", raw.reasons[0])
+
+        evaluation, measured = self._leveled_samples(path)
+
+        self.assertTrue(evaluation.passed, evaluation.reasons)
+        self.assertEqual(len(measured), 1)
+        self.assertAlmostEqual(measured[0].integrated, song_section.loudness.TARGET_LUFS, delta=0.5)
+        self.assertLessEqual(measured[0].true_peak, song_section.loudness.TRUE_PEAK_DBTP + 0.1)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(os.listdir(self.scratch), [])
+
+    def test_quiet_music_with_high_peaks_runs_the_limiter_and_holds_the_ceiling(self):
+        path = self._clip("peaky", expr=f"{_BAND}+6*exp(-200*mod(t,2))*sin(2*PI*1000*t)", gain_db=-19)
+        chain = song_section.loudness.slice_chain(0, 15 * song_section.loudness.MIX_SAMPLE_RATE)
+        filters = song_section.loudness.leveling_filters(song_section.loudness.measure(path, chain))
+        self.assertTrue(any(f.startswith("alimiter") for f in filters), filters)
+
+        evaluation, measured = self._leveled_samples(path)
+
+        self.assertTrue(evaluation.passed, evaluation.reasons)
+        self.assertLessEqual(measured[0].true_peak, song_section.loudness.TRUE_PEAK_DBTP + 0.1)
+        self.assertAlmostEqual(measured[0].integrated, song_section.loudness.TARGET_LUFS, delta=1.0)
+
+    def test_normalized_music_passes_without_a_leveled_sample(self):
+        evaluation, measured = self._leveled_samples(self._clip("normal", lufs=-14))
+        self.assertTrue(evaluation.passed, evaluation.reasons)
+        self.assertEqual(measured, [])
+
+    def test_silence_and_near_silence_are_rejected(self):
+        self._assert_rejected(self._clip("silence", expr="0"))
+        self._assert_rejected(self._clip("near_silence", expr="0.02*(random(0)-0.5)", gain_db=-30))
+
+    def test_steady_noise_and_hum_are_rejected(self):
+        for name, expr, gain in (("white", "random(0)-0.5", -6), ("hum", "0.3*sin(2*PI*60*t)", -20)):
+            evaluation = self._assert_rejected(self._clip(name, expr=expr, gain_db=gain))
+            self.assertTrue(any(r.startswith("sem_") or r.startswith("low_active") for r in evaluation.reasons), evaluation.reasons)
+
+    def test_speech_like_bursts_are_rejected(self):
+        path = os.path.join(self.dir, "dialogue.mp4")
+        _write_mp4_from_samples(_dialogue_segment(15.0), path)
+        self._assert_rejected(path)
+
+    def test_short_quiet_music_is_rejected(self):
+        evaluation = self._assert_rejected(self._clip("short", lufs=-26, duration=8.0))
+        self.assertIn("short_clip", evaluation.reasons)
+
+    def test_quiet_music_with_a_gap_is_rejected(self):
+        gap = "volume=enable='between(t,6,7.6)':volume=0"
+        evaluation = self._assert_rejected(self._clip("gap", lufs=-26, extra_af=gap))
+        self.assertTrue(any(r.startswith("drop_gap") for r in evaluation.reasons), evaluation.reasons)
+
+    def test_quiet_music_with_a_relative_tail_drop_is_rejected(self):
+        drop = "volume=enable='gte(t,12)':volume=-16dB"
+        evaluation = self._assert_rejected(self._clip("tail_drop", lufs=-26, extra_af=drop))
+        self.assertTrue(any(r.startswith("tail3_drop") for r in evaluation.reasons), evaluation.reasons)
+
+    def test_quiet_music_without_the_classifier_is_not_leveled(self):
+        path = self._clip("no_classifier", lufs=-26)
+        with mock.patch.object(audio_classifier, "ENABLED", False):
+            evaluation, measured = self._leveled_samples(path)
+        self.assertFalse(evaluation.passed)
+        self.assertEqual(measured, [])
+
+    def test_unmeasured_loudness_keeps_the_rejection(self):
+        path = self._clip("unmeasured", lufs=-26)
+        with mock.patch.object(song_section.loudness, "measure", return_value=None):
+            evaluation, measured = self._leveled_samples(path)
+        self.assertFalse(evaluation.passed)
+        self.assertEqual(measured, [])
+
+    def test_interrupted_leveling_removes_its_sample(self):
+        path = self._clip("interrupted", lufs=-26)
+        real_run = subprocess.run
+
+        def interrupt(cmd, *args, **kwargs):
+            if cmd[-1].endswith("leveled.wav"):
+                real_run(cmd, *args, **kwargs)
+                raise KeyboardInterrupt
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(song_section.subprocess, "run", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                song_section.evaluate_song_clip(path, duration=15.0)
+        self.assertEqual(os.listdir(self.scratch), [])

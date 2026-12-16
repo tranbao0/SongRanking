@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import array
 import math
+import os
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from typing import Sequence
 
-from render import audio_classifier
+from render import audio_classifier, loudness
 
 
 SAMPLE_RATE = 16000
@@ -56,6 +58,12 @@ _ACTIVE_FRAME_REL_DB = 14.0
 _ACTIVE_FRAME_ABS_DB = -38.0
 _DROP_FRAME_REL_DB = 12.0
 _DROP_FRAME_ABS_DB = -36.0
+
+# Audible floor for quiet music. The quietest real chart clips measure about
+# -26 dB mean, while silence and steady noise fall under it or fail the music
+# checks.
+_AUDIBLE_MEAN_FLOOR_DB = -32.0
+_AUDIBLE_MIN2_FLOOR_DB = -38.0
 
 
 @dataclass(frozen=True)
@@ -322,22 +330,27 @@ def _probe_container_duration(path: str) -> float | None:
         return None
 
 
-def _clip_gate_reasons(metrics: WindowMetrics) -> list[str]:
-    """Evaluate standalone loudness, continuity, and duty-cycle rules."""
+def _clip_gate_reasons(metrics: WindowMetrics, *, absolute: bool = True) -> list[str]:
+    """
+    Evaluate standalone loudness, continuity, and duty-cycle rules.
+    `absolute` False skips the fixed level limits and keeps the relative ones.
+    """
     reasons: list[str] = []
-    if metrics.p80_1s < _CLIP_P80_MIN_DB:
+    if absolute and metrics.p80_1s < _CLIP_P80_MIN_DB:
         reasons.append(f"quiet_p80({metrics.p80_1s:.1f}dB)")
-    if metrics.mean_1s < _CLIP_MEAN_MIN_DB:
+    if absolute and metrics.mean_1s < _CLIP_MEAN_MIN_DB:
         reasons.append(f"quiet_mean({metrics.mean_1s:.1f}dB)")
-    if metrics.min_2s < _CLIP_MIN2_ABS_DB:
+    if absolute and metrics.min_2s < _CLIP_MIN2_ABS_DB:
         reasons.append(f"low_min2s({metrics.min_2s:.1f}dB)")
     if metrics.p80_1s - metrics.min_2s > _CLIP_MIN2_DROP_DB:
         reasons.append(f"drop_2s({metrics.p80_1s - metrics.min_2s:.1f}dB)")
-    if metrics.head_1s < _CLIP_HEAD_ABS_DB or metrics.head_2s < _CLIP_HEAD_ABS_DB:
+    if absolute and (metrics.head_1s < _CLIP_HEAD_ABS_DB or metrics.head_2s < _CLIP_HEAD_ABS_DB):
         reasons.append(f"quiet_head({metrics.head_1s:.1f}/{metrics.head_2s:.1f}dB)")
-    if metrics.tail_1s < _CLIP_TAIL1_ABS_DB or metrics.p80_1s - metrics.tail_1s > _CLIP_TAIL1_DROP_DB:
+    tail1_low = absolute and metrics.tail_1s < _CLIP_TAIL1_ABS_DB
+    if tail1_low or metrics.p80_1s - metrics.tail_1s > _CLIP_TAIL1_DROP_DB:
         reasons.append(f"tail1_drop({metrics.tail_1s:.1f}dB, -{metrics.p80_1s - metrics.tail_1s:.1f}dB)")
-    if metrics.tail_3s < _CLIP_TAIL3_ABS_DB or metrics.p80_1s - metrics.tail_3s > _CLIP_TAIL3_DROP_DB:
+    tail3_low = absolute and metrics.tail_3s < _CLIP_TAIL3_ABS_DB
+    if tail3_low or metrics.p80_1s - metrics.tail_3s > _CLIP_TAIL3_DROP_DB:
         reasons.append(f"tail3_drop({metrics.tail_3s:.1f}dB, -{metrics.p80_1s - metrics.tail_3s:.1f}dB)")
     if metrics.active_ratio < _CLIP_ACTIVE_RATIO_MIN:
         reasons.append(f"low_active({metrics.active_ratio:.2f})")
@@ -509,8 +522,8 @@ def pick_best_song_window(
                         ):
                             best_low_vocal_passing = lv_candidate
                 if (
-                    ev.metrics.mean_1s >= -32.0
-                    and ev.metrics.min_2s >= -38.0
+                    ev.metrics.mean_1s >= _AUDIBLE_MEAN_FLOOR_DB
+                    and ev.metrics.min_2s >= _AUDIBLE_MIN2_FLOOR_DB
                     and (best_relaxed is None or candidate[0] > best_relaxed[0])
                 ):
                     best_relaxed = candidate
@@ -527,14 +540,14 @@ def pick_best_song_window(
     return winner[1], winner[2]
 
 
-def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | None:
-    """Evaluate `[0 .. min(container_dur, duration)]` of a standalone cached clip."""
+def _evaluate_clip(path: str, duration: float) -> tuple[WindowEvaluation | None, bool]:
+    """Run the full gate over `[0 .. min(container_dur, duration)]`; the flag says the music checks ran."""
     try:
         samples = decode_audio_pcm(path, max_duration=duration)
     except (OSError, RuntimeError):
-        return None
+        return None, False
     if len(samples) < FRAME_SAMPLES * FRAMES_PER_SECOND * 2:
-        return None
+        return None, False
     raw_audio_dur = len(samples) / SAMPLE_RATE
     # Classify unpadded PCM so container-tail zero-padding affects only RMS checks.
     sem_profile = (
@@ -554,7 +567,7 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
     span = min(profile.duration, duration)
     metrics = _measure_window(profile, 0.0, span, reference_db=None)
     if metrics is None:
-        return None
+        return None, False
 
     reasons = _clip_gate_reasons(metrics)
     min_container_dur = max(2.0, duration - 0.05)
@@ -566,6 +579,7 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
     ):
         reasons.append("short_clip")
     score = _musical_score(metrics, metrics.p80_1s, span)
+    sem_metrics = None
     if sem_profile is not None:
         sem_metrics = audio_classifier.measure_semantic_window(
             sem_profile, 0.0, min(raw_audio_dur, duration),
@@ -578,12 +592,60 @@ def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | 
                 sem_metrics,
                 sem_profile.track_vocal_p90,
             )
-    return WindowEvaluation(
+    evaluation = WindowEvaluation(
         passed=len(reasons) == 0,
         score=score,
         reasons=tuple(reasons),
         metrics=metrics,
     )
+    return evaluation, sem_metrics is not None
+
+
+def _fails_level_limits_alone(evaluation: WindowEvaluation, music_checked: bool) -> bool:
+    """True when only the fixed level limits reject audible, continuous music."""
+    metrics = evaluation.metrics
+    return (
+        not evaluation.passed
+        and music_checked
+        and evaluation.reasons == tuple(_clip_gate_reasons(metrics))
+        and not _clip_gate_reasons(metrics, absolute=False)
+        and metrics.mean_1s >= _AUDIBLE_MEAN_FLOOR_DB
+        and metrics.min_2s >= _AUDIBLE_MIN2_FLOOR_DB
+    )
+
+
+def _leveled_evaluation(path: str, duration: float) -> WindowEvaluation | None:
+    """Full gate over `path` after the mix's leveling gain and peak limiter, or None when unmeasured."""
+    chain = loudness.slice_chain(0, round(duration * loudness.MIX_SAMPLE_RATE))
+    filters = loudness.leveling_filters(loudness.measure(path, chain))
+    if not filters:
+        return None
+    with tempfile.TemporaryDirectory(prefix="leveled_clip_") as tmp:
+        leveled_path = os.path.join(tmp, "leveled.wav")
+        try:
+            result = subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", path, "-vn",
+                 "-af", ",".join([chain, *filters]), "-c:a", "pcm_f32le", leveled_path],
+                capture_output=True,
+            )
+        except OSError:
+            return None
+        if result.returncode != 0:
+            return None
+        return _evaluate_clip(leveled_path, duration)[0]
+
+
+def evaluate_song_clip(path: str, duration: float = 15.0) -> WindowEvaluation | None:
+    """
+    Evaluate `[0 .. min(container_dur, duration)]` of a standalone cached clip.
+    A clip that fails only the fixed level limits is judged again, in full, at
+    the level the final mix plays it. The source file stays unchanged.
+    """
+    evaluation, music_checked = _evaluate_clip(path, duration)
+    if evaluation is None or not _fails_level_limits_alone(evaluation, music_checked):
+        return evaluation
+    leveled = _leveled_evaluation(path, duration)
+    return leveled if leveled is not None and leveled.passed else evaluation
 
 
 def is_valid_song_clip(path: str, duration: float = 15.0) -> bool:

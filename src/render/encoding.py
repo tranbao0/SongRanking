@@ -1266,7 +1266,7 @@ def download_extended_clip(rank, url, start, end, out_path, min_height=None):
         _remove_raw_variant(str(staged))
 
 
-_AUDIO_SAMPLE_RATE = 48000
+_AUDIO_SAMPLE_RATE = loudness.MIX_SAMPLE_RATE
 _HARD_CUT_FADE_MS = 5
 
 
@@ -1659,9 +1659,7 @@ def _probe_frame_count(path):
 
 
 _CONCAT_AUDIO_BATCH_SIZE = 32
-_CONCAT_AUDIO_FORMAT = (
-    f"aformat=sample_fmts=fltp:sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo"
-)
+_CONCAT_AUDIO_FORMAT = loudness.MIX_AUDIO_FORMAT
 _FINAL_AUDIO_ARGS = ["-c:a", "aac", "-ar", str(_AUDIO_SAMPLE_RATE), "-ac", "2", "-b:a", "384k"]
 # Mix passes that lower a song's limiter ceiling when the final AAC encode
 # lifts its true peak over the target.
@@ -1715,14 +1713,7 @@ def _audio_slice_bounds(songs, plan, i):
 
 def _audio_slice_chain(songs, plan, i):
     """Filters that cut song `i`'s mixed slice out of its raw clip."""
-    start_sample, end_sample = _audio_slice_bounds(songs, plan, i)
-    # first_pts=0 anchors sample 0 to container time 0 when a raw clip's
-    # audio stream starts past 0; apad fills clips whose audio ends early.
-    return (
-        f"aresample={_AUDIO_SAMPLE_RATE}:first_pts=0,"
-        f"{_CONCAT_AUDIO_FORMAT},apad,atrim=start_sample={start_sample}:end_sample={end_sample},"
-        f"asetpts=PTS-STARTPTS"
-    )
+    return loudness.slice_chain(*_audio_slice_bounds(songs, plan, i))
 
 
 def _measure_audio_loudness(songs, plan):
