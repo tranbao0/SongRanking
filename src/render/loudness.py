@@ -21,6 +21,8 @@ from render import segment_cache
 
 TARGET_LUFS = -14.0
 TRUE_PEAK_DBTP = -1.0
+MIX_SAMPLE_RATE = 48000
+MIX_AUDIO_FORMAT = f"aformat=sample_fmts=fltp:sample_rates={MIX_SAMPLE_RATE}:channel_layouts=stereo"
 
 # ebur128 reports -70 LUFS when every block falls under the absolute gate.
 _SILENT_LUFS = -70.0
@@ -49,6 +51,17 @@ def _parse_summary(stderr: str) -> Loudness | None:
     if not integrated or not peak:
         return None
     return Loudness(float(integrated.group(1)), float(peak.group(1)))
+
+
+def slice_chain(start_sample: int, end_sample: int) -> str:
+    """Filters that cut samples `start_sample`..`end_sample` of a clip as the mix plays them."""
+    # first_pts=0 anchors sample 0 to container time 0 when a raw clip's
+    # audio stream starts past 0; apad fills clips whose audio ends early.
+    return (
+        f"aresample={MIX_SAMPLE_RATE}:first_pts=0,"
+        f"{MIX_AUDIO_FORMAT},apad,atrim=start_sample={start_sample}:end_sample={end_sample},"
+        f"asetpts=PTS-STARTPTS"
+    )
 
 
 def measure(path, decode_chain: str) -> Loudness | None:
@@ -107,7 +120,7 @@ def leveled_true_peak(loudness: Loudness, ceiling_dbtp: float = TRUE_PEAK_DBTP) 
     return min(loudness.true_peak + TARGET_LUFS - loudness.integrated, ceiling_dbtp)
 
 
-def leveling_filters(loudness: Loudness | None, sample_rate: int = 48000,
+def leveling_filters(loudness: Loudness | None, sample_rate: int = MIX_SAMPLE_RATE,
                      ceiling_dbtp: float = TRUE_PEAK_DBTP) -> list[str]:
     """
     Filters that bring a measured slice to the target with its true peak at

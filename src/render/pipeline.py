@@ -176,9 +176,9 @@ def _clip_failure_reason(path):
     """Return a short reason string when an existing file fails song-section checks, else None."""
     if not path or not os.path.isfile(path):
         return None
-    if song_section.is_valid_song_clip(path, duration=CLIP_DURATION):
-        return None
     ev = song_section.evaluate_song_clip(path, duration=CLIP_DURATION)
+    if ev and ev.passed:
+        return None
     if ev and ev.reasons:
         return ", ".join(ev.reasons)
     return "non-song audio"
