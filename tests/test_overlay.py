@@ -107,6 +107,16 @@ class BuildOverlayImageTest(unittest.TestCase):
         styled = self._render(title="𝑴𝒚 𝑺𝒂𝒏𝒕𝒂\ufe0f\u200b", artist="𝑯𝒚𝒐𝒍𝒚𝒏")
         self.assertEqual(styled.tobytes(), plain.tobytes())
 
+    def test_line_breaks_in_title_and_artist_render_as_single_spaces(self):
+        plain = self._render(title="Beautiful Criminals (아름다운 범죄)", artist="STi 360 (Live)")
+        for title, artist in (
+            ("Beautiful Criminals\n(아름다운 범죄)", "STi\r360\r\n (Live)"),
+            ("Beautiful Criminals\r(아름다운 범죄)", "STi \n\r 360 (Live)"),
+            ("Beautiful Criminals\r\n(아름다운 범죄)", "STi 360\x85(Live)"),
+        ):
+            with self.subTest(title=title, artist=artist):
+                self.assertEqual(self._render(title=title, artist=artist).tobytes(), plain.tobytes())
+
     def test_basic_layout_renders_styled_and_variation_selector_text_without_tofu(self):
         from PIL import ImageDraw, ImageFont
 

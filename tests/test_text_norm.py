@@ -65,10 +65,35 @@ class NormalizeTextTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(normalize_text(text), text)
 
+    def test_collapses_each_line_break_run_and_its_adjacent_spaces_into_one_space(self):
+        cases = (
+            ("Beautiful Criminals\r(아름다운 범죄)", "Beautiful Criminals (아름다운 범죄)"),
+            ("Beautiful Criminals\n(아름다운 범죄)", "Beautiful Criminals (아름다운 범죄)"),
+            ("Beautiful Criminals\r\n(아름다운 범죄)", "Beautiful Criminals (아름다운 범죄)"),
+            ("[M/V] PARK JI HOON(박지훈) - 360\r (Performance ver.)", "[M/V] PARK JI HOON(박지훈) - 360 (Performance ver.)"),
+            ("Siha(시하) - I Don`t Want to Cry\n\r\n \r(Live Clip)", "Siha(시하) - I Don`t Want to Cry (Live Clip)"),
+            ("ＳＴｉ　\r\n스티", "STi 스티"),
+            ("360\r (Performance ver.)", "360 (Performance ver.)"),
+            ("Love\r\nShot", "Love Shot"),
+            ("Love \t\n\r\n\tShot", "Love Shot"),
+            ("\r\nLove Shot\n", " Love Shot "),
+            ("A\x1cB\x1dC\x1eD\x85E F", "A B C D E F"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_text(raw), expected)
+
+    def test_keeps_other_whitespace_and_line_break_free_ascii_unchanged(self):
+        for text in ("Plain ASCII Title", "Tab\tSeparated", "Two  Spaces", "VT\x0bFF\x0c", "Line Separator"):
+            with self.subTest(text=text):
+                self.assertEqual(normalize_text(text), text)
+
     def test_is_idempotent(self):
         samples = (
             "",
             "Plain ASCII Title",
+            "360\r (Performance ver.)\r\n",
+            "Beautiful Criminals\r\n\n(아름다운 범죄)",
             "HYOLYN (효린) ‘𝑴𝒚 𝑺𝒂𝒏𝒕𝒂’ Live Clip\u200b",
             "［M/V］\xa0‘첫눈처럼’｜규현 [𝓣𝓱𝓮 𝓒𝓵𝓪𝓼𝓼𝓲𝓬] ｢OA｣",
             "박재범 'ㅎㄷㄷ' ㅋㅋ ㅠㅠ … ™ ² ˚",
