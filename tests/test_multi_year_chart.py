@@ -68,6 +68,7 @@ class SongOverridesFileTest(unittest.TestCase):
         self.assertEqual(len(overrides.release_dates), 260)
         self.assertEqual(len(overrides.merges), 10)
         self.assertIn("QZBn1e9pr2Q", overrides.representatives)
+        self.assertIn("8OAQ6RuYFGE", overrides.representatives)
         # Later uploads of older songs, dated by their original release.
         for video_id, day in (
             ("-CYezUeha1Q", "2006-07-20"),
@@ -172,6 +173,32 @@ class MultiYearComputeChartTest(unittest.TestCase):
         tell = results[2]
         self.assertEqual((tell["release_year"], tell["release_date"]), (2007, "2007.09.13"))
         self.assertEqual(results[0]["release_date"], "2008.09.21")
+
+    def test_clip_override_changes_only_the_clip(self):
+        add_video(self.conn, "audio______", "UC_a", title="Artist A 'eng' (Official Audio)",
+                  published_at="2008-12-20T00:00:00Z", song_id=2)
+        add_snapshot(self.conn, "audio______", today_kst().isoformat(), 40)
+        self.conn.commit()
+        with_clip = self._chart()
+        no_clip_file = _write(self.overrides_file.with_name("no_clip.yaml"), """
+            release_dates:
+              tell_______: {date: '2007-09-13'}
+            merges:
+              - videos: [eng________, tri________]
+        """)
+        with mock.patch.object(charts, "OVERRIDES_FILE", no_clip_file):
+            without_clip = self._chart()
+
+        clip_keys = {"id", "url", "title"}
+        self.assertEqual(len(with_clip), len(without_clip))
+        for picked, default in zip(with_clip, without_clip):
+            self.assertEqual({k: v for k, v in picked.items() if k not in clip_keys},
+                             {k: v for k, v in default.items() if k not in clip_keys})
+        song = next(r for r in with_clip if r["views"] == 175)
+        default = next(r for r in without_clip if r["views"] == 175)
+        self.assertEqual((song["id"], default["id"]), ("kr_________", "eng________"))
+        self.assertEqual((song["chart_year"], song["year_rank"], song["release_date"]), (2008, 1, "2008.09.21"))
+        self.assertEqual(song["view_sources"], [("MV", 77), ("AUDIO", 23)])
 
     def test_charts_without_overrides_keep_registry_songs(self):
         results = self._chart(overrides=False)
