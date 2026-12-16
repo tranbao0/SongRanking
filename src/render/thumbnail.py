@@ -616,8 +616,9 @@ def resolve_hero(
 
 def trim_cinema_bars(img: Image.Image) -> Image.Image:
     """
-    Detect and trim solid black letterbox (top/bottom) and pillarbox
-    (left/right) bars while keeping dark non-letterbox scenes intact.
+    Detect and trim black letterbox (top/bottom) and pillarbox (left/right)
+    bars, or a solid colour letterbox matte, while keeping dark
+    non-letterbox scenes intact.
     """
     w, h = img.size
     x0, y0, x1, y1 = bar_crop_box(img)

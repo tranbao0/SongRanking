@@ -2994,7 +2994,7 @@ def _landscape_fit(in_pad, source_crop, cw, ch, fps, prefix, narrow_backdrop=Fal
     """
     Filters from `in_pad` that fit a clip to the cw x ch landscape canvas at
     `fps`. Without `narrow_backdrop`, the picture fits with black bars. With
-    it, the picture is first cropped out of any black bars in the file; a
+    it, the picture is first cropped out of any bars in the file; a
     picture narrower than the canvas then sits whole and centred over a
     blurred, darkened copy of itself, and any other picture fills the canvas
     width. The text ends open, ready for more filters.
@@ -3023,7 +3023,7 @@ def _vertical_stack_base_parts(
     Build the FFmpeg filter steps that compose one input clip into a 9:16
     vertical stack: center-cropped blurred darkened ambient backdrop with the
     video inside `video_frame`. `source_crop` (see cinema_bars.clip_picture_box)
-    trims the clip's baked-in black bars before both the backdrop and the
+    trims the clip's baked-in bars before both the backdrop and the
     video, and the picture sits whole at `picture_rect` inside `video_frame`
     with the backdrop around it. Nothing pads the picture with a flat colour.
     `intro_src_tag` also outputs the trimmed source frames under that tag.
