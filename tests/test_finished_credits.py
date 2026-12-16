@@ -146,6 +146,9 @@ class FindCreditIssuesTest(unittest.TestCase):
             _row(1, "Hope from KWANGYA", "SMTOWN", _raw_title="SMTOWN - Hope from KWANGYA"),
             _row(2, "Dear My Family", "SMTOWN", _raw_title="[STATION] SMTOWN 'Dear My Family' MV"),
             _row(3, "Hope from KWANGYA", "SMTOWN"),
+            _row(4, "Sound of Your Heart", "SMTOWN & Steve Barakatt",
+                 _raw_title="[STATION] SMTOWN X Steve Barakatt '너의 목소리 (Sound of Your Heart)' MV"),
+            _row(5, "BOOM BOOM", "SMTOWN", _raw_title="SMTOWN_BOOM BOOM(SUNG BY TVXQ!, Super Junior, SHINee)_MUSIC VIDEO"),
         ]
         self.assertEqual(title_cleaner.find_credit_issues(rows), [])
 
@@ -154,9 +157,12 @@ class FindCreditIssuesTest(unittest.TestCase):
             _row(1, "TRAP (Feat. Kyuhyun & Taemin)", "SMTOWN",
                  _raw_title="HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV"),
             _row(2, "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV", "SMTOWN", title_cleaned="false"),
+            _row(3, "TVXQ! Intro", "SMTOWN", _raw_title="SMTOWN LIVE in TOKYO SPECIAL EDITION_TVXQ!_INTRO Clip"),
+            _row(4, "Keep Your Head Down", "SMTOWN",
+                 _raw_title="TVXQ! 동방신기 '왜 (Keep Your Head Down)' SMTOWN LIVE in NEW YORK"),
         ]
         issues = title_cleaner.find_credit_issues(rows)
-        self.assertEqual(len(issues), 2)
+        self.assertEqual(len(issues), 4)
         for issue in issues:
             self.assertIn("SMTOWN", issue)
             self.assertIn("not the performer", issue)

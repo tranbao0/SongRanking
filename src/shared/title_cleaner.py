@@ -365,6 +365,8 @@ _PINNED_ONLY_RE = re.compile(r"\(\s*pinned\s+video\s+only\s*\)", re.IGNORECASE)
 
 _LEADING_TAG_RE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+")
 
+_TITLE_CREDIT_END_RE = re.compile(r"['‘’\"“”]|\s-\s|_")
+
 
 def _credit_spans(credit: str) -> set[str]:
     """
@@ -462,12 +464,14 @@ def non_performer_uploaders() -> frozenset[str]:
     return _load_non_performer_uploaders(Path(config.CHANNELS_DIR), db_path, _registry_db_sig(db_path))
 
 
-def _leads_title(act_key: str, raw_title: str) -> bool:
-    """Return whether `raw_title`, past any leading [TAG], opens with the act's name."""
-    lead = _uploader_key(_LEADING_TAG_RE.sub("", normalize_text(raw_title)))
-    return lead == act_key or (
-        lead.startswith(act_key) and not (lead[len(act_key)].isalnum() or lead[len(act_key)] == "_")
-    )
+def _title_credits_act(act_key: str, raw_title: str) -> bool:
+    """
+    Return whether the credit part of `raw_title` (past any leading [TAG],
+    up to the quoted song name, " - ", or "_") names the act as a whole name.
+    """
+    lead = _LEADING_TAG_RE.sub("", normalize_text(raw_title))
+    credit = _TITLE_CREDIT_END_RE.split(lead, maxsplit=1)[0]
+    return act_key in _credit_spans(credit)
 
 
 def _has_uncleaned_title(title: str) -> bool:
@@ -478,7 +482,7 @@ def _has_non_performer_artist(artist: str, *, raw_title: str | None = None, clea
     """
     Return whether a credited name in `artist` is a label or source channel.
     A channel name that is also a registered act (SMTOWN) counts as the
-    performer when the raw title leads with that act. With no raw title, a
+    performer when the raw title credits that act. With no raw title, a
     row that title cleanup marked cleaned already passed that check.
     """
     artist = normalize_text(artist or "")
@@ -490,7 +494,7 @@ def _has_non_performer_artist(artist: str, *, raw_title: str | None = None, clea
         if span not in acts:
             return True
         if raw_title is not None:
-            if not _leads_title(span, raw_title):
+            if not _title_credits_act(span, raw_title):
                 return True
         elif not cleaned:
             return True
