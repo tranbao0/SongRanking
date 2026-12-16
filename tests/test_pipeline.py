@@ -342,7 +342,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
             concat_mock = stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
-            with contextlib.redirect_stdout(io.StringIO()):
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(RuntimeError, "rank 1 Fresh Bad by Artist E: clip failed song-section check"),
+            ):
                 pipeline.run_pipeline(
                     csv_file=str(self.csv_path),
                     offline=True,
@@ -358,8 +361,11 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
         self.assertFalse(bad_first.exists())
         self.assertFalse(bad_second.exists())
 
-    def _run_paired_stage(self, rows, *, aligned_ranks, download=None):
-        """Run offline with pair-destined songs whose studio pairing aligns only for `aligned_ranks`."""
+    def _run_paired_stage(self, rows, *, aligned_ranks, download=None, stop=None):
+        """
+        Run offline with pair-destined songs whose studio pairing aligns only for `aligned_ranks`.
+        `stop` is the error the ranked run must stop with.
+        """
         pair_calls = []
         self.pair_hints = {}
 
@@ -389,6 +395,8 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
             self._write_csv(rows)
+            if stop is not None:
+                stack.enter_context(self.assertRaisesRegex(RuntimeError, stop))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
                     csv_file=str(self.csv_path),
@@ -477,6 +485,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             [self._stage_row(1, vid, "83.00", "98.00")],
             aligned_ranks=set(),
             download=fake_download,
+            stop="rank 1 Stage 1 by Artist S: clip failed song-section check",
         )
 
         self.assertEqual(downloads, [("83.00", "98.00"), ("95.00", "110.00")])
@@ -529,7 +538,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
-            with contextlib.redirect_stdout(io.StringIO()):
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(RuntimeError, "rank 1 Truncated Retry by Artist F: clip failed song-section check"),
+            ):
                 pipeline.run_pipeline(
                     csv_file=str(self.csv_path),
                     offline=True,
@@ -587,7 +599,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
-            with contextlib.redirect_stdout(io.StringIO()):
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(RuntimeError, "rank 1 Bad Cache Replace by Artist G: clip failed song-section check"),
+            ):
                 pipeline.run_pipeline(
                     csv_file=str(self.csv_path),
                     offline=True,
@@ -732,7 +747,7 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value="dummy/nonexistent_1080p.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "ensure_raw_quality", side_effect=lambda r, u, s, e, p, **kw: p))
-            val_spy = stack.enter_context(mock.patch.object(pipeline.song_section, "is_valid_song_clip"))
+            val_spy = stack.enter_context(mock.patch.object(pipeline.song_section, "evaluate_song_clip"))
             pick_mock = stack.enter_context(mock.patch.object(pipeline, "pick_clip"))
             dl_mock = stack.enter_context(mock.patch.object(pipeline, "download_song"))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
@@ -954,7 +969,10 @@ class PipelineCachedClipValidationTest(unittest.TestCase):
             encode_mock = stack.enter_context(mock.patch.object(pipeline, "encode_song", return_value="seg_1.mp4"))
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
-            with contextlib.redirect_stdout(io.StringIO()):
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(RuntimeError, "rank 1 Double Fail by Artist L: clip failed song-section check"),
+            ):
                 pipeline.run_pipeline(
                     csv_file=str(self.csv_path),
                     offline=True,
@@ -1129,7 +1147,12 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         stop_after_encode_rank=None,
         stop_on_assembly=False,
         concat_hook=None,
+        ranked=True,
     ):
+        # An unranked chart keeps the survivor repair path: a ranked lineup
+        # stops on the first missing entry.
+        if not ranked:
+            self.csv_path = self.root / "test_unranked.csv"
         self._write_csv(count)
         encode_calls = []
         transition_pairs = []
@@ -1210,6 +1233,12 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "concatenate_clips", side_effect=fake_concat))
             stack.enter_context(mock.patch.object(pipeline, "save_run_state", side_effect=fake_save))
             stack.enter_context(mock.patch.object(pipeline.shutdown, "requested", side_effect=lambda: stop_state["requested"]))
+            if not ranked:
+                stack.enter_context(mock.patch.object(pipeline.config, "CHARTS_DIR", self.root))
+                stack.enter_context(mock.patch("charts.load_definition", return_value={
+                    "name": "test_unranked", "genre": "kpop", "metric": "newest",
+                    "window_days": None, "ranked": False,
+                }))
             with contextlib.redirect_stdout(stdout_buf):
                 try:
                     pipeline.run_pipeline(
@@ -1301,7 +1330,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
     def test_interior_single_failure_bridges_adjacent_survivors_without_boundary_reencode(self):
         t = 0.6
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-            5, transition_duration=t, fail_download_ranks=("3",),
+            5, transition_duration=t, ranked=False, fail_download_ranks=("3",),
         )
 
         self.assertEqual(len(encode_calls), 4)
@@ -1322,7 +1351,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
     def test_consecutive_interior_failures_bridge_surviving_neighbors(self):
         t = 0.6
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-            5, transition_duration=t, fail_download_ranks=("4", "3"),
+            5, transition_duration=t, ranked=False, fail_download_ranks=("4", "3"),
         )
 
         self.assertEqual(len(encode_calls), 3)
@@ -1341,7 +1370,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
     def test_first_countdown_failure_reencodes_new_first_survivor_once(self):
         t = 0.6
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-            5, transition_duration=t, fail_download_ranks=("5",),
+            5, transition_duration=t, ranked=False, fail_download_ranks=("5",),
         )
 
         rank4_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == "4"]
@@ -1362,7 +1391,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
     def test_last_countdown_failure_reencodes_new_last_survivor_once(self):
         t = 0.6
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-            5, transition_duration=t, fail_download_ranks=("1",),
+            5, transition_duration=t, ranked=False, fail_download_ranks=("1",),
         )
 
         rank2_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == "2"]
@@ -1383,7 +1412,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
     def test_both_endpoint_failures_reencode_both_new_endpoints(self):
         t = 0.6
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-            5, transition_duration=t, fail_download_ranks=("5", "1"),
+            5, transition_duration=t, ranked=False, fail_download_ranks=("5", "1"),
         )
 
         self.assertEqual([(h, tail, n) for r, h, tail, n in encode_calls if r == "4"], [(t, t, 1), (0.0, t, 2)])
@@ -1410,7 +1439,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         for label, failed_ranks, survivor_rank in cases:
             with self.subTest(label=label):
                 encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
-                    3, transition_duration=t, fail_download_ranks=failed_ranks,
+                    3, transition_duration=t, ranked=False, fail_download_ranks=failed_ranks,
                 )
                 survivor_calls = [(h, tail, n) for r, h, tail, n in encode_calls if r == survivor_rank]
                 self.assertEqual(len(survivor_calls), 2)
@@ -1429,6 +1458,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         encode_calls, transition_pairs, concat_calls, output = self._run_assembly(
             4,
             transition_duration=t,
+            ranked=False,
             fail_download_ranks=("4",),
             fail_boundary_encode_ranks=("3", "2"),
         )
@@ -1450,6 +1480,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         _, transition_pairs, concat_calls, output = self._run_assembly(
             3,
             transition_duration=t,
+            ranked=False,
             fail_download_ranks=("3",),
             fail_boundary_encode_ranks=("2", "1"),
         )
@@ -1467,6 +1498,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         encode_calls, transition_pairs, concat_calls, _ = self._run_assembly(
             4,
             transition_duration=t,
+            ranked=False,
             fail_download_ranks=("4",),
             fail_boundary_encode_ranks=("3", "2", "1"),
             stop_on_boundary_rank="3",
@@ -1485,6 +1517,7 @@ class PipelineSurvivorAssemblyTest(unittest.TestCase):
         _, transition_pairs, concat_calls, output = self._run_assembly(
             5,
             transition_duration=t,
+            ranked=False,
             fail_download_ranks=("3",),
             fail_transition_pairs=(("4", "2"),),
         )
@@ -1655,7 +1688,9 @@ class PipelinePostRenderCleanupTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
             stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
-            stack.enter_context(mock.patch.object(pipeline.song_section, "is_valid_song_clip", return_value=True))
+            stack.enter_context(mock.patch.object(
+                pipeline.song_section, "evaluate_song_clip", return_value=mock.Mock(passed=True),
+            ))
             stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=fake_download))
             stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
