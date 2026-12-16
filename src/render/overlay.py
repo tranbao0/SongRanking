@@ -2943,14 +2943,16 @@ def picture_rect(source_crop, w, h):
 def landscape_source_crop(source_crop, cw, ch):
     """
     The part of `source_crop` the black-padded landscape window uses. The
-    whole frame, and a box that spans the whole source width and is at least
-    as wide as the window, fit at the same scale and place as the whole frame,
-    so they need no crop.
+    whole frame, and a box inside black bars that spans the whole source
+    width and is at least as wide as the window, fit at the same scale and
+    place as the whole frame, so they need no crop. A matte of another
+    colour is always cropped, since the black padding does not replace it.
     """
     if source_crop is None:
         return None
     x, y, w, h = source_crop
-    return None if x == 0 and (y == 0 or w * ch >= h * cw) else source_crop
+    black_bars = getattr(source_crop, "black_bars", True)
+    return None if x == 0 and (y == 0 or (black_bars and w * ch >= h * cw)) else source_crop
 
 
 def vertical_picture_rect(style, source_crop=None):
