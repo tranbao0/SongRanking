@@ -1,6 +1,12 @@
 """Normalize Unicode titles and names into consistent, renderable text."""
 
+import re
 import unicodedata
+
+# Paragraph separators (Unicode bidi class B). Pillow and raqm cannot lay out a single line that holds one.
+_PARAGRAPH_BREAK = "\n\r\x1c\x1d\x1e\x85\u2029"
+_HAS_PARAGRAPH_BREAK_RE = re.compile(f"[{_PARAGRAPH_BREAK}]")
+_PARAGRAPH_BREAK_RUN_RE = re.compile(f"[ \t]*(?:[{_PARAGRAPH_BREAK}][ \t]*)+")
 
 _FOLD_TAGS = frozenset({"<font>", "<wide>", "<narrow>", "<small>", "<circle>", "<square>"})
 
@@ -53,19 +59,25 @@ def _fold_char(ch: str, prev_codepoint: int | None = None) -> str:
 
 def normalize_text(text: str) -> str:
     """
-    Normalize text with NFC, fold styled compatibility characters and non-ASCII
-    spaces, and drop invisible format controls and variation selectors while
-    preserving Hangul Compatibility Jamo and standard symbols.
+    Normalize a single-line title or name: NFC, fold styled compatibility
+    characters and non-ASCII spaces, drop invisible format controls and
+    variation selectors, and collapse each run of line breaks (CR, LF, CRLF and
+    other paragraph separators) with its adjacent spaces and tabs into one
+    space, while preserving Hangul Compatibility Jamo and standard symbols.
     """
-    if not text or text.isascii():
+    if not text:
         return text
-    nfc = unicodedata.normalize("NFC", text)
-    parts: list[str] = []
-    prev_codepoint: int | None = None
-    for ch in nfc:
-        parts.append(_fold_char(ch, prev_codepoint))
-        prev_codepoint = ord(ch)
-    return unicodedata.normalize("NFC", "".join(parts))
+    if not text.isascii():
+        nfc = unicodedata.normalize("NFC", text)
+        parts: list[str] = []
+        prev_codepoint: int | None = None
+        for ch in nfc:
+            parts.append(_fold_char(ch, prev_codepoint))
+            prev_codepoint = ord(ch)
+        text = unicodedata.normalize("NFC", "".join(parts))
+    if _HAS_PARAGRAPH_BREAK_RE.search(text):
+        text = _PARAGRAPH_BREAK_RUN_RE.sub(" ", text)
+    return text
 
 
 def format_act_display_name(name: str | None) -> str:
