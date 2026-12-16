@@ -564,7 +564,7 @@ class ConfirmedArtistDigestSchemaTest(unittest.TestCase):
         digest = "a" * 64
         src.execute(
             "UPDATE channels SET is_shared = 1, require_confirmed_artist = 1, "
-            "confirmed_artist_digest = ? WHERE channel_id = 'UC_set'",
+            "confirmed_artist_digest = ?, history_complete = 1 WHERE channel_id = 'UC_set'",
             (digest,),
         )
         src.commit()
@@ -581,6 +581,8 @@ class ConfirmedArtistDigestSchemaTest(unittest.TestCase):
                 for r in dst.execute("SELECT channel_id, confirmed_artist_digest FROM channels")
             }
             self.assertEqual(rows, {"UC_null": None, "UC_set": digest})
+            complete = dict(dst.execute("SELECT channel_id, history_complete FROM channels").fetchall())
+            self.assertEqual(complete, {"UC_null": 0, "UC_set": 1})
 
             legacy_dump = Path(tmpdir) / "legacy_channels.sql"
             legacy_dump.write_text(
@@ -593,9 +595,11 @@ class ConfirmedArtistDigestSchemaTest(unittest.TestCase):
             self.addCleanup(legacy_dst.close)
             db._load_dump_file(legacy_dst, legacy_dump)
             loaded = legacy_dst.execute(
-                "SELECT last_known_video_count, confirmed_artist_digest FROM channels WHERE channel_id = 'UC_old'"
+                "SELECT last_known_video_count, confirmed_artist_digest, history_complete "
+                "FROM channels WHERE channel_id = 'UC_old'"
             ).fetchone()
             self.assertEqual(loaded["last_known_video_count"], 50)
+            self.assertEqual(loaded["history_complete"], 0)
             self.assertIsNone(loaded["confirmed_artist_digest"])
 
 
@@ -1111,7 +1115,7 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
     def test_incremental_sync_holds_back_newer_uploads_when_older_upload_times_out_in_ytdlp(self):
         current_digest = self._current_kpop_digest()
         self.conn.execute(
-            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            "UPDATE channels SET confirmed_artist_digest = ?, history_complete = 1 WHERE channel_id = ?",
             (current_digest, self.HYBE_ID),
         )
         self.conn.commit()
@@ -1524,7 +1528,7 @@ class SharedChannelConfirmedArtistBackfillTest(unittest.TestCase):
 
     def test_ytdlp_fallback_holds_a_scheduled_premiere_until_it_airs(self):
         self.conn.execute(
-            "UPDATE channels SET confirmed_artist_digest = ? WHERE channel_id = ?",
+            "UPDATE channels SET confirmed_artist_digest = ?, history_complete = 1 WHERE channel_id = ?",
             (self._current_kpop_digest(), self.HYBE_ID),
         )
         self.conn.commit()

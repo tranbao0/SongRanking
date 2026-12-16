@@ -52,6 +52,8 @@ class SyncResilienceTest(unittest.TestCase):
         self.addCleanup(self.conn.really_close)
         for i in range(3):
             add_channel(self.conn, f"UC_{i}", "kpop", f"Artist {i}", "wikidata")
+        # These channels take the incremental walk.
+        self.conn.execute("UPDATE channels SET history_complete = 1")
         self.conn.commit()
         patcher = mock.patch.object(db, "get_connection", return_value=self.conn)
         patcher.start()

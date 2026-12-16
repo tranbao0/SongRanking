@@ -75,7 +75,10 @@ def _manual_channels(genre: str) -> list[dict]:
 
 
 def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
-    """Refresh existing channels from local YAML and return the number of changed rows."""
+    """
+    Refresh existing channels from local YAML and return the number of changed rows.
+    A changed row's upload history is walked in full again on the next sync.
+    """
     if genres is None:
         genres = [row[0] for row in conn.execute("SELECT DISTINCT genre FROM channels")]
     flags = {
@@ -107,9 +110,10 @@ def apply_manual_shared_flags(conn, genres=None, *, preview=False) -> int:
             conn.execute(db._ADD_REQUIRE_CONFIRMED_ARTIST_FLAG)
         if not has_open:
             conn.execute(db._ADD_OPEN_DISTRIBUTOR_FLAG)
+        history_reset = ", history_complete = 0" if "history_complete" in columns else ""
         conn.executemany(
-            "UPDATE channels SET is_shared = ?, require_confirmed_artist = ?, open_distributor = ? "
-            "WHERE channel_id = ?",
+            "UPDATE channels SET is_shared = ?, require_confirmed_artist = ?, open_distributor = ?"
+            f"{history_reset} WHERE channel_id = ?",
             updates,
         )
     return len(updates)
@@ -636,6 +640,13 @@ def sync_channels(genres: list[str]) -> dict[str, int]:
                     :is_shared, :require_confirmed_artist, :open_distributor, :native_names
                 )
                 ON CONFLICT(channel_id) DO UPDATE SET
+                    history_complete=CASE
+                        WHEN channels.source = 'manual_video' AND excluded.source != 'manual_video' THEN 0
+                        WHEN channels.is_shared != excluded.is_shared
+                          OR channels.require_confirmed_artist != excluded.require_confirmed_artist
+                          OR channels.open_distributor != excluded.open_distributor THEN 0
+                        ELSE channels.history_complete
+                    END,
                     genre=excluded.genre,
                     display_name=excluded.display_name,
                     source=excluded.source,

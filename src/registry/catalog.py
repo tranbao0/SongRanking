@@ -181,20 +181,29 @@ def _list_new_uploads(
     stop_on_known: bool = True,
     innertube_channel_id: str | None = None,
     upload_count: int | None = None,
+    outcome: dict | None = None,
 ) -> list[dict]:
     """
     List uploads not already in `known_video_ids`. When `innertube_channel_id`
     is passed, uses quota-free InnerTube playlist paging; otherwise paginates
     `playlistItems.list`.
+
+    When `outcome` is passed, the walk records how it ended there:
+    "examined" is the number of listed uploads, and "end" is "end" (the
+    listing ran out, which includes YouTube's 20,000-upload cap), "cutoff"
+    (an upload older than `published_after` that is not in
+    `known_video_ids`, with its ID in "cutoff_video_id"), or "known"
+    (stop_on_known reached a known upload, or the upload older than
+    `published_after` is known).
     """
     published_after = _validate_published_after(published_after)
     if innertube_channel_id:
         return _list_uploads_innertube(
             innertube_channel_id, known_video_ids,
-            stop_on_known=stop_on_known, upload_count=upload_count,
+            stop_on_known=stop_on_known, upload_count=upload_count, outcome=outcome,
         )
 
-    videos, page_token, page_num = [], None, 0
+    videos, page_token, page_num, examined, end, cutoff_id = [], None, 0, 0, "end", None
     while True:
         response = youtube.playlistItems().list(
             part="snippet", playlistId=playlist_id, maxResults=50, pageToken=page_token,
@@ -206,15 +215,20 @@ def _list_new_uploads(
 
         stop = False
         for item in response.get("items", []):
+            examined += 1
             snippet = item["snippet"]
             published_at = snippet["publishedAt"]
+            video_id = snippet["resourceId"]["videoId"]
             if published_after is not None and published_at[:10] < published_after:
                 stop = True
+                if video_id in known_video_ids:
+                    end = "known"
+                else:
+                    end, cutoff_id = "cutoff", video_id
                 break
-            video_id = snippet["resourceId"]["videoId"]
             if video_id in known_video_ids:
                 if stop_on_known:
-                    stop = True
+                    stop, end = True, "known"
                     break
                 continue
             videos.append({
@@ -226,6 +240,8 @@ def _list_new_uploads(
         page_token = response.get("nextPageToken")
         if stop or not page_token:
             break
+    if outcome is not None:
+        outcome.update(examined=examined, end=end, cutoff_video_id=cutoff_id)
     return videos
 
 
@@ -320,6 +336,7 @@ def _list_uploads_innertube(
     *,
     stop_on_known: bool = True,
     upload_count: int | None = None,
+    outcome: dict | None = None,
 ) -> list[dict]:
     """
     Page a channel's long-form uploads playlist (VLUULF, fallback VLUU) via
@@ -327,6 +344,9 @@ def _list_uploads_innertube(
     _InnerTubeListingError on any failed, unrecognised, or interrupted walk.
     `upload_count` is the channel's total upload count, used to report a
     walk that reached the end of the listing without reaching every upload.
+    `outcome` works as in _list_new_uploads and is filled only when the walk
+    finishes. The long-form listing leaves out Shorts, so its end, not the
+    upload count, marks the end of a channel's history.
     """
     if not channel_id.startswith("UC") or len(channel_id) < 3:
         raise _InnerTubeListingError("unsupported channel ID")
@@ -368,6 +388,7 @@ def _list_uploads_innertube(
 
         page_num = 1
         listed = 0
+        end = "end"
         while True:
             stop = False
             listed += len(page_items)
@@ -375,7 +396,7 @@ def _list_uploads_innertube(
                 vid = item["video_id"]
                 if vid in known_video_ids:
                     if stop_on_known:
-                        stop = True
+                        stop, end = True, "known"
                         break
                     continue
                 videos.append(item)
@@ -404,6 +425,8 @@ def _list_uploads_innertube(
                 if attempt == _INNERTUBE_PAGE_ATTEMPTS:
                     raise _InnerTubeListingError(f"unrecognized continuation response on page {page_num}")
 
+    if outcome is not None:
+        outcome.update(examined=listed, end=end)
     return videos
 
 
@@ -1264,6 +1287,19 @@ def _sync_manual_video_channel(
     return upserted
 
 
+def _tracks_history(row, attach_only: bool) -> bool:
+    """
+    Return True when sync lists the channel's whole upload history.
+    Pinned-video, performance-source, and attach-only channels only take
+    the uploads their configured limits allow, so they never need it.
+    """
+    return (
+        row["source"] != "manual_video"
+        and not discovery.is_performance_source_channel(row["source"])
+        and not attach_only
+    )
+
+
 def _sync_channel(
     conn, youtube, row, progress,
     manual_video_siblings: dict[str, list[str]],
@@ -1273,12 +1309,18 @@ def _sync_channel(
     excluded_artist_index_by_genre,
     confirmed_artist_digest_by_genre: dict[str, str],
     empty_artist_digest: str,
+    attach_only_by_genre: dict[str, set[str]],
 ) -> int | None:
     """
     Sync one channel's new uploads and upsert them. `manual_video_siblings`,
     `channel_statuses`, `artist_index_by_genre`/`no_artist_index`, and
     `channels_by_genre` are all built once per run by sync_videos and shared
     unchanged across every call.
+
+    With no `published_after`, a channel whose history_complete is 0 is
+    walked in full, past known uploads and with no unchanged-count skip.
+    history_complete becomes 1 only when that walk reaches the end of the
+    listing with every detail lookup done.
 
     Returns the number of new videos upserted for this channel, or None if
     a non-quota YouTube HTTP error skipped this channel so the caller does
@@ -1309,6 +1351,16 @@ def _sync_channel(
             print(f"  {progress} {channel_id}: pinned video(s) checked, {added} new upserted")
             return added
 
+        attach_only_channel = discovery.is_attach_only_channel(
+            row["genre"], channel_id, row["source"],
+            attach_only_ids=attach_only_by_genre.get(row["genre"], frozenset()),
+        )
+        full_history = (
+            published_after is None
+            and not row["history_complete"]
+            and _tracks_history(row, attach_only_channel)
+        )
+
         if channel_id in channel_statuses:
             playlist_id, video_count = channel_statuses[channel_id]
         else:
@@ -1336,7 +1388,8 @@ def _sync_channel(
             # the count so the unchanged-channel check below skips
             # it for one unit next time.
             print(f"  {progress} {channel_id}: no uploads yet, skipping")
-            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update)
+            history_update = {"history_complete": 1} if full_history else {}
+            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update, **history_update)
             return 0
 
         backfill_shared = bool(
@@ -1348,7 +1401,8 @@ def _sync_channel(
             and row["confirmed_artist_digest"] != current_digest
         )
         if (
-            not backfill_shared
+            not full_history
+            and not backfill_shared
             and not backfill_confirmed_artists
             and video_count is not None
             and video_count == row["last_known_video_count"]
@@ -1364,7 +1418,9 @@ def _sync_channel(
                 print(f"  {progress} {channel_id}: unchanged ({video_count} videos), skipped")
             return pinned_added
 
-        if backfill_shared and video_count == row["last_known_video_count"]:
+        if full_history:
+            print(f"  {progress} {channel_id}: upload history incomplete, walking every upload...")
+        elif backfill_shared and video_count == row["last_known_video_count"]:
             print(f"  {progress} {channel_id}: backfilling shared uploads since {published_after}...")
         elif backfill_confirmed_artists and video_count == row["last_known_video_count"]:
             print(f"  {progress} {channel_id}: confirmed-artist roster changed, backfilling uploads...")
@@ -1377,7 +1433,9 @@ def _sync_channel(
 
         shared_index = artist_index if row["is_shared"] else no_artist_index
 
-        stop_on_known = not (backfill_shared or backfill_confirmed_artists)
+        stop_on_known = not (backfill_shared or backfill_confirmed_artists or full_history)
+        walk_outcome: dict = {}
+        walk_kwargs = {"outcome": walk_outcome} if full_history or published_after is not None else {}
         if (
             published_after is None
             and video_count is not None
@@ -1389,6 +1447,7 @@ def _sync_channel(
                     stop_on_known=stop_on_known,
                     innertube_channel_id=channel_id,
                     upload_count=video_count,
+                    **walk_kwargs,
                 )
             except _InnerTubeListingError as err:
                 display_name = row["display_name"]
@@ -1399,6 +1458,7 @@ def _sync_channel(
             new_uploads = _list_new_uploads(
                 youtube, playlist_id, known_ids,
                 published_after=published_after, stop_on_known=stop_on_known,
+                **walk_kwargs,
             )
         else:
             new_uploads = _list_new_uploads(youtube, playlist_id, known_ids)
@@ -1425,7 +1485,6 @@ def _sync_channel(
             if own_pinned_ids:
                 # Defer pinned uploads to _sync_overrides() so they use manual-video grouping context.
                 new_uploads = [u for u in new_uploads if u["video_id"] not in own_pinned_ids]
-        attach_only_channel = discovery.is_attach_only_channel(row["genre"], channel_id, row["source"])
         new_mvs = []
         rejected = []
         details: dict[str, dict] = {}
@@ -1549,14 +1608,47 @@ def _sync_channel(
         upserted, unassigned, rejected_count = _upsert_grouped_uploads(
             conn, channel_id, new_video_dicts, song_map, ai_rejected, rejected,
         )
+        # A date-bounded walk that stops on an unseen upload older than the
+        # cutoff leaves that upload unlisted. A walk that skips known uploads
+        # can hold a Premiere below one of them, where the next incremental
+        # walk stops before it. Either case sends the channel back to a full
+        # walk. Uploads found under another channel count as seen.
+        cutoff_id = walk_outcome.get("cutoff_video_id")
+        history_gap = bool(
+            row["history_complete"]
+            and (
+                (
+                    cutoff_id
+                    and not _existing_db_video_ids(conn, [cutoff_id])
+                    and not conn.execute(
+                        "SELECT 1 FROM rejected_videos WHERE video_id = ?", (cutoff_id,)
+                    ).fetchone()
+                )
+                or (scheduled_ids and not stop_on_known)
+            )
+        )
+        if history_gap:
+            history_update = {"history_complete": 0}
+        elif (
+            # An empty listing on a channel that reports uploads proves
+            # nothing. Uploads found under another channel count as listed.
+            # A held upload is listed only once it airs.
+            full_history
+            and not scheduled_ids
+            and walk_outcome.get("end") == "end"
+            and walk_outcome.get("examined", 0) > 0
+        ):
+            history_update = {"history_complete": 1}
+        else:
+            history_update = {}
         if details_complete and not shutdown.requested() and scheduled_ids:
             # A Premiere airing need not change the video count, so the count
             # is cleared to make the next sync walk this channel again.
-            _mark_synced(conn, channel_id, last_known_video_count=None, **digest_update)
-        elif details_complete and not shutdown.requested():
-            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update)
+            _mark_synced(conn, channel_id, last_known_video_count=None, **digest_update, **history_update)
+        elif details_complete and not shutdown.requested() and not history_gap:
+            _mark_synced(conn, channel_id, last_known_video_count=video_count, **digest_update, **history_update)
         else:
-            _mark_synced(conn, channel_id)
+            _mark_synced(conn, channel_id, **({"history_complete": 0} if history_gap else {}))
         # Run after the normal walk so an older pinned video never stops pagination early.
         pinned_added = _sync_overrides()
         rejected_note = f", {rejected_count} rejected" if rejected_count else ""
@@ -1598,6 +1690,7 @@ def sync_videos(
     *,
     published_after: str | None = None,
     use_ai: bool = True,
+    history_only: bool = False,
 ) -> int:
     """
     Discover new uploads for the given channels (all tracked channels,
@@ -1620,16 +1713,24 @@ def sync_videos(
     given narrows to their intersection) - same pattern as
     snapshot.take_snapshot's `genre`/`video_ids`. Neither given syncs
     every tracked channel.
+
+    `history_only` narrows the scope to channels whose upload history is
+    not complete yet and walks each of them in full. It takes no
+    `published_after`. Every run ends by naming the in-scope channels whose
+    history is still incomplete.
     Returns the number of new videos upserted.
     """
     published_after = _validate_published_after(published_after)
+    if history_only and published_after is not None:
+        raise ValueError("history_only walks have no published_after cutoff")
     conn = db.get_connection()
     try:
         query = (
             "SELECT channel_id, genre, display_name, source, is_shared, "
-            "require_confirmed_artist, last_known_video_count, confirmed_artist_digest FROM channels"
+            "require_confirmed_artist, last_known_video_count, confirmed_artist_digest, "
+            "history_complete FROM channels"
         )
-        clauses: list = []
+        clauses: list = ["history_complete = 0"] if history_only else []
         params: list = []
         if channel_ids is not None:
             placeholders = ",".join("?" for _ in channel_ids)
@@ -1643,6 +1744,15 @@ def sync_videos(
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY (source = 'manual_video'), is_shared, last_catalog_sync ASC NULLS FIRST, channel_id"
         rows = conn.execute(query, params).fetchall()
+        attach_only_by_genre = {
+            genre: discovery.attach_only_channel_ids(genre) for genre in {row["genre"] for row in rows}
+        }
+        history_rows = [
+            row for row in rows
+            if _tracks_history(row, row["channel_id"] in attach_only_by_genre[row["genre"]])
+        ]
+        if history_only:
+            rows = history_rows
 
         total = len(rows)
         print(f"  [catalog] {total} channel(s) to check")
@@ -1717,6 +1827,7 @@ def sync_videos(
                     excluded_artist_index_by_genre=excluded_artist_index_by_genre,
                     confirmed_artist_digest_by_genre=confirmed_artist_digest_by_genre,
                     empty_artist_digest=empty_artist_digest,
+                    attach_only_by_genre=attach_only_by_genre,
                 )
             except api_budget.QuotaExceededError as e:
                 print(f"  [catalog] {e}")
@@ -1738,6 +1849,8 @@ def sync_videos(
                 upserted += added
                 processed += 1
 
+        _report_incomplete_history(conn, history_rows, bounded=published_after is not None)
+
         ungrouped = conn.execute(
             "SELECT COUNT(*) AS c FROM videos WHERE song_id IS NULL"
         ).fetchone()["c"]
@@ -1749,6 +1862,28 @@ def sync_videos(
         return upserted
     finally:
         conn.close()
+
+
+def _report_incomplete_history(conn, rows, *, bounded: bool) -> None:
+    """Print one line naming the channels in `rows` whose upload history is still incomplete."""
+    names = []
+    for i in range(0, len(rows), 500):
+        chunk = {row["channel_id"]: row for row in rows[i:i + 500]}
+        placeholders = ",".join("?" for _ in chunk)
+        incomplete = {
+            r["channel_id"]
+            for r in conn.execute(
+                f"SELECT channel_id FROM channels WHERE history_complete = 0 AND channel_id IN ({placeholders})",
+                list(chunk),
+            )
+        }
+        names.extend(
+            row["display_name"] or channel_id for channel_id, row in chunk.items() if channel_id in incomplete
+        )
+    if not names:
+        return
+    hint = " (`sync --complete-history` lists their older uploads)" if bounded else ""
+    print(f"  [catalog] {len(names)} channel(s) with incomplete upload history{hint}: {', '.join(names)}")
 
 
 _REJECT_RULE_SOURCES = (
