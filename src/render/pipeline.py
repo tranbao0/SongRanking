@@ -4,6 +4,7 @@ import math
 import os
 import time
 import concurrent.futures
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -198,6 +199,52 @@ def _chart_for_csv(csv_file) -> tuple[str, int | None] | None:
     except ValueError:
         return None
     return name, year
+
+
+def _entry_slot(song) -> tuple[str, str, str, str]:
+    """Identity and slot of a ranked entry: video URL, rank, chart year, and year rank."""
+    return tuple(str(song.get(key) or "") for key in ("url", "rank", "chart_year", "year_rank"))
+
+
+def _entry_label(song) -> str:
+    year = f" ({song['chart_year']} #{song.get('year_rank', '')})" if song.get("chart_year") else ""
+    return f"rank {song.get('rank', '?')}{year} {song.get('title', '')} by {song.get('artist', '')}"
+
+
+def _lineup_faults(intended, assembled, reasons) -> list[str]:
+    """
+    Every way the assembled songs differ from the intended ranked lineup,
+    both in playback order. `reasons` maps a rank to why its entry failed.
+    """
+    intended_slots = [_entry_slot(song) for song in intended]
+    assembled_slots = [_entry_slot(song) for song in assembled]
+    have = Counter(assembled_slots)
+    faults = [
+        f"{_entry_label(song)}: {reasons.get(song['rank'], 'not assembled')}"
+        for song, slot in zip(intended, intended_slots) if slot not in have
+    ]
+    faults += [
+        f"{_entry_label(song)}: not in the intended lineup"
+        for song, slot in zip(assembled, assembled_slots) if slot not in intended_slots
+    ]
+    urls = Counter(slot[0] for slot in assembled_slots)
+    faults += [
+        f"{_entry_label(song)}: video appears {urls[slot[0]]} times"
+        for song, slot in zip(assembled, assembled_slots) if urls[slot[0]] > 1
+    ]
+    if not faults and assembled_slots != intended_slots:
+        slot = next(i for i, pair in enumerate(zip(intended_slots, assembled_slots)) if pair[0] != pair[1])
+        faults.append(f"{_entry_label(assembled[slot])}: plays in slot {slot + 1}, out of order")
+    return faults
+
+
+def _require_complete_lineup(faults) -> None:
+    if faults:
+        details = "\n".join(f"  {fault}" for fault in faults)
+        raise RuntimeError(
+            "Ranked lineup is incomplete. The compilation, render metadata, thumbnail "
+            f"and CSV keep their last good versions:\n{details}"
+        )
 
 
 def _year_card_years(playing) -> dict[int, str]:
@@ -627,12 +674,25 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     if debut:
         songs = [without_baseline(song) for song in songs]
+    # Ranked lineups, and year marathons that rank inside each year, render
+    # every selected entry once or publish nothing.
+    complete_lineup = ranked or any(song.get("chart_year") for song in songs)
+    selected = list(songs)
     songs = pre_fetch_all(
         songs, batch_fetch_metadata,
         views_delta_days=views_delta_days,
         preserve_order=bool(chart_name),
         ranked=ranked,
     )
+    if complete_lineup:
+        kept = Counter(song["url"] for song in songs)
+        dropped = []
+        for song in selected:
+            if kept[song["url"]]:
+                kept[song["url"]] -= 1
+            else:
+                dropped.append(f"{_entry_label(song)}: metadata fetch failed")
+        _require_complete_lineup(dropped)
     if ranked:
         if history is None:
             history = load_history(csv_path, debut=debut)
@@ -666,6 +726,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         if not vertical_stack and any(song.get("chart_year") for song in countdown) else {}
     )
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
+    intended_lineup = [dict(song) for song in countdown]
     t_pipeline_start = time.monotonic()
 
     codec = detect_render_backend(render_backend)
@@ -1141,6 +1202,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 except OSError:
                     pass
         enc_times[song["rank"]] = time.monotonic() - t0
+        encoded_song_by_rank[song["rank"]] = dict(song)
         return result
 
     # Two independently-sized pools connected by a pipeline: as each download
@@ -1153,6 +1215,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     original_raw_by_rank, song_max_duration_by_rank, intro_state_by_rank = {}, {}, {}
     year_cards = {} if vertical_stack else _year_card_years(countdown)
     card_by_rank, chorus_raw_by_rank = {}, {}
+    encoded_song_by_rank, failure_by_rank = {}, {}
     dl_times, enc_times, trans_times = {}, {}, {}
     dl_done = enc_done = 0
     dl_stage_start = time.monotonic()
@@ -1170,6 +1233,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             except RuntimeError as e:
                 _log(f"  ERROR: Rank {song['rank']} ({song['title']}) - {e}\n")
                 failed.append((song["rank"], song["title"]))
+                failure_by_rank[song["rank"]] = str(e)
                 continue
             dl_done += 1
             _log(f"  [rank {song['rank']}] Downloaded in {dl_times[song['rank']]:.1f}s ({dl_done}/{n})")
@@ -1240,12 +1304,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             except RuntimeError as e:
                 _log(f"  ERROR: Rank {song['rank']} ({song['title']}) - {e}\n")
                 failed.append((song["rank"], song["title"]))
+                failure_by_rank[song["rank"]] = str(e)
                 continue
             enc_done += 1
             _log(f"  [rank {song['rank']}] Encoded in {enc_times[song['rank']]:.1f}s ({enc_done}/{len(encode_futures)})")
     if shutdown.requested():
         print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
         return
+
+    def _assembled_songs(playing):
+        return [encoded_song_by_rank[song["rank"]] for song in playing]
+
+    if complete_lineup and failed:
+        _require_complete_lineup(_lineup_faults(
+            intended_lineup, _assembled_songs(s for s in countdown if s["rank"] in completed_by_rank), failure_by_rank,
+        ))
 
     # Repair outer boundary trims (and vertical progress counters / intro) to match
     # the surviving sequence when any song failed download or encode.
@@ -1364,6 +1437,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 _log(f"  ERROR: Rank {rank} ({song['title']}) - {e}\n")
                 completed_by_rank.pop(rank, None)
                 failed.append((rank, song["title"]))
+                failure_by_rank[rank] = str(e)
                 if shutdown.requested():
                     print("Stopped by user (Ctrl+C) - skipping transitions, compilation, and state save.")
                     return
@@ -1458,6 +1532,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     missing_transitions = [
         pair for pair in transition_jobs if not transition_by_pair.get(pair)
     ]
+
+    if complete_lineup:
+        _require_complete_lineup(
+            _lineup_faults(intended_lineup, _assembled_songs(surviving), failure_by_rank)
+            + [f"rank {r}: clip trims {a} differ from {e}" for r, a, e in trim_mismatches]
+            + [f"rank {a} to rank {b}: transition missing" for a, b in missing_transitions]
+        )
 
     concat_time = 0.0
     if surviving and not trim_mismatches and not missing_transitions:
@@ -1714,4 +1795,4 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     if failed:
         print("\nFailed songs:")
         for rank, title in failed:
-            print(f"  Rank {rank}: {title}")
+            print(f"  Rank {rank}: {title} ({failure_by_rank.get(rank, 'failed')})")
