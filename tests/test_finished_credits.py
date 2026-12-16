@@ -289,5 +289,22 @@ class UploadCreditGateTest(unittest.TestCase):
             youtube_upload.build_video_body(title="Chart", tracklist_csv=csv_path)
 
 
+    def test_upload_stops_before_chapters_show_a_bare_mv_tag(self):
+        csv_path = self.tmp / "chart.csv"
+        csv_path.write_text(
+            "rank,title,artist,url,title_cleaned\n"
+            "1,SG WANNA BE (SG워너비) - 라라라 (Ver.2) MV,SG WANNA BE,https://youtu.be/hPoRgIzXm5o,true\n"
+            "2,TRAP,Henry,https://youtu.be/vid00000002,true\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, r"1 song\(s\) without a finished credit:\n  rank 1: SG WANNA BE") as raised:
+            youtube_upload.build_tracklist_lines(csv_path, ranked=True, clip_duration=15.0, overlap=0.6)
+        self.assertIn("raw video tags in the title", str(raised.exception))
+        self.assertNotIn("Henry", str(raised.exception))
+        with self.assertRaisesRegex(ValueError, r"without a finished credit:\n  rank 1: SG WANNA BE") as raised:
+            youtube_upload.build_video_body(title="Chart", tracklist_csv=csv_path)
+        self.assertIn("raw video tags in the title", str(raised.exception))
+        self.assertNotIn("Henry", str(raised.exception))
+
 if __name__ == "__main__":
     unittest.main()

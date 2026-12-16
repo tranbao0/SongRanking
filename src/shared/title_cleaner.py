@@ -310,7 +310,10 @@ _UNCLEANED_TITLE_RE = re.compile(
     r"|(?:Dance\s+|Exclusive\s+|Special\s+)?Performance\s+Video"
     r"|Stage\s+(?:Video|Cam|Clip)"
     r"|Live\s+Clip)\b"
-    r"|(?<![A-Za-z])M/V(?![A-Za-z])",
+    r"|(?<![A-Za-z])M/V(?![A-Za-z])"
+    r"|\[MV\]|\(MV\)"
+    # A bare final tag matches only in capitals, so "Song mv" stays a title.
+    r"|(?-i:\bMV\s*$)",
     re.IGNORECASE,
 )
 

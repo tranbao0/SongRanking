@@ -256,11 +256,13 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 return [(row["title"], row["artist"], row.get("title_cleaned")) for row in csv.DictReader(state)]
 
         self.available.return_value = False
-        rows = run_search()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+            ValueError, r"1 song\(s\) without a finished credit:\n  song 1: STARSHIP - IVE 아이브 'LOVE DIVE' MV",
+        ):
+            pipeline.run_pipeline(search="kpop", download_workers=1, encode_workers=1)
         self.gemini.assert_not_called()
-        with self.subTest(run="first"):
-            self.assertEqual(rows, [("IVE 아이브 'LOVE DIVE' MV", "STARSHIP", "false"),
-                                    ("IU - Blueming", "IU Official", "false")])
+        pipeline.download_song.assert_not_called()
+        self.assertFalse(data_file.exists())
         self.available.return_value = True
         rows = run_search()
         with self.subTest(run="retry"):
@@ -607,6 +609,29 @@ class ChartTitleCleanupTest(unittest.TestCase):
 
         self.assertIn("song 1: League of Legends - K/DA - POP/STARS", message)
         self.assertIn("not the performer", message)
+
+    def test_cached_clean_title_with_a_bare_mv_tag_is_recleaned_and_stops_before_render(self):
+        title = "SG WANNA BE (SG워너비) - 라라라 (Ver.2) MV"
+        self.compute.return_value = [
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=hPoRgIzXm5o", "title": title,
+             "uploader": "SG WANNA BE"},
+            self.results[1],
+        ]
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", title, "SG WANNA BE", self.compute.return_value[0]["url"], "1", "true"))
+            writer.writerow(("2", "Shadows", "WENDY", self.results[1]["url"], "2", "true"))
+        self.gemini.side_effect = None
+        self.gemini.return_value = json.dumps([{"title": title, "artist": "SG WANNA BE"}])
+
+        message = self.run_chart_rejected(1)
+
+        self.gemini.assert_called_once()
+        self.assertIn(f"title: {title} | artist: SG WANNA BE", self.gemini.call_args.args[0])
+        self.assertIn(f"song 1: SG WANNA BE - {title}", message)
+        self.assertIn("raw video tags in the title", message)
+        self.assertNotIn("WENDY", message)
 
     def test_saved_performer_credits_render_without_cleanup_calls(self):
         self.compute.return_value = self._source_channel_results()
