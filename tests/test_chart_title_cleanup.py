@@ -130,6 +130,69 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.gemini.assert_not_called()
         self.assertEqual(rows, expected)
 
+    def test_line_breaks_in_registry_cached_shared_and_pending_titles_are_saved_as_single_spaces(self):
+        ids = ("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3", "DDDDDDDDDD4")
+        urls = [f"https://www.youtube.com/watch?v={video_id}" for video_id in ids]
+        self.compute.return_value = [
+            {**self.results[0], "url": url, "title": title, "uploader": uploader, "views": views}
+            for url, title, uploader, views in zip(
+                urls,
+                ("[M/V] STi(스티) - Beautiful Criminals\r(아름다운 범죄)", "[MV] Two", "[MV] Three", "[MV] Four"),
+                ("1the\r\nK", "1theK", "1theK", "1theK"),
+                (400, 300, 200, 100),
+            )
+        ]
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("2", "Love \r\nShot", "PARK JI\r\nHOON", urls[1], "2", "true"))
+        with (self.csv_path.parent / "other.csv").open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "Lonely\n\rNight", "Siha", f"https://youtu.be/{ids[2]}", "1", "true"))
+        pending_path = pipeline._pending_titles_cache_path(str(self.csv_path))
+        pending_path.parent.mkdir(parents=True)
+        pending_path.write_text(json.dumps({
+            urls[3]: {"title": "Four\r\n\r\nSong", "artist": "Four \n Artist", "title_cleaned": "true"},
+        }), encoding="utf-8")
+        self.available.return_value = False
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(rows, [
+            ("[M/V] STi(스티) - Beautiful Criminals (아름다운 범죄)", "1the K", "false"),
+            ("Love Shot", "PARK JI HOON", "true"),
+            ("Lonely Night", "Siha", "true"),
+            ("Four Song", "Four Artist", "true"),
+        ])
+
+    def test_offline_rows_with_line_breaks_render_as_single_spaces(self):
+        from render import overlay
+
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "last_views", "release_date", "title_cleaned"))
+            writer.writerow(("1", "Love\r\nShot", "EXO", "https://www.youtube.com/watch?v=1", "1", "100", "2018.12.13", "true"))
+            writer.writerow(("2", "[M/V] STi(스티) - Beautiful Criminals\r(아름다운 범죄)", "1the\nK",
+                             "https://www.youtube.com/watch?v=2", "2", "90", "2019.12.09", "true"))
+            writer.writerow(("3", "Beautiful Criminals\n(아름다운 범죄)", "STi\r\n", "https://www.youtube.com/watch?v=3",
+                             "3", "80", "2019.12.09", "false"))
+
+        songs = pipeline._load_offline(self.csv_path, limit=None, label="songs")
+
+        self.assertEqual(songs[0]["title"], "Love Shot")
+        style = overlay.load_style()
+        for song in songs:
+            with self.subTest(title=song["title"]):
+                params = dict(rank=int(song["rank"]), peak=1, release_date=song["release_date"],
+                              months_on_chart=1, views=int(song["last_views"]))
+                single_line = {key: " ".join(song[key].split()) for key in ("title", "artist")}
+                self.assertEqual(
+                    overlay.build_overlay_image(style, title=song["title"], artist=song["artist"], **params).tobytes(),
+                    overlay.build_overlay_image(style, **single_line, **params).tobytes(),
+                )
+
     def test_failed_chunk_is_saved_and_only_that_song_is_retried(self):
         def fail_second(prompt, **kwargs):
             if "title: [MV] Second |" in prompt:
