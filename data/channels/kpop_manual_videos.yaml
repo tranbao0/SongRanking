@@ -10,6 +10,10 @@
 #   artist: Optional confirmed artist display name to group and anchor this pin with
 #   anchor_channel_id: Optional tracked channel ID to anchor this pin to directly
 #   audio_url: Optional verified studio audio YouTube URL to pair over noisy clip audio
+#   non_performer: Optional true when the channel is only the source of the video
+#                  (a game, studio, sports body, label, or VEVO channel), so its
+#                  name never shows as the artist. Title cleanup reads it; sync
+#                  does not, so it does not change how the channel is stored.
 #
 # Unlike kpop_manual.yaml, catalog.py never walks this channel's upload
 # history - it fetches only the video_id(s) pinned to it here, and skips
@@ -21,31 +25,37 @@
 - video_id: yebNIHKAC4A
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: HUNTR/X - Golden
   audio_url: https://www.youtube.com/watch?v=fPLAgY5bU1Y
 - video_id: 983bBbJx0Mk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: Saja Boys - Soda Pop
   audio_url: https://www.youtube.com/watch?v=9cZ7Nl3Ynxo
 - video_id: QGsevnbItdU
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: HUNTR/X - How It's Done
   audio_url: https://www.youtube.com/watch?v=5TCOCqw1A58
 - video_id: l8Dr7vzMSVE
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: HUNTR/X - Takedown (feat. TWICE)
   audio_url: https://www.youtube.com/watch?v=nMNvAnkIFyM
 - video_id: cWppAbqm9I8
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: Saja Boys - Your Idol
   audio_url: https://www.youtube.com/watch?v=mq2dq_KeV0M
 - video_id: TbMEMCvFbZk
   channel_id: UCnLuLSV-Oi0ctqjxGgxFlmg
   channel_display_name: Sony Pictures Animation
+  non_performer: true
   display_name: HUNTR/X - What It Sounds Like
   audio_url: https://www.youtube.com/watch?v=-3WxYln6NWk
 
@@ -63,6 +73,7 @@
 - video_id: Mx92lTYxrJQ
   channel_id: UCF_fDSgPpBQuh1MsUTgIARQ
   channel_display_name: TheWeekndVEVO
+  non_performer: true
   display_name: The Weeknd, JENNIE, Lily-Rose Depp - One Of The Girls (Official Video)
   artist: Jennie
 - video_id: 9B_Fbnx6Ewg
@@ -73,23 +84,28 @@
 - video_id: UOxkGD8qRB4
   channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
   channel_display_name: League of Legends
+  non_performer: true
   display_name: K/DA - POP/STARS (Official Music Video)
 - video_id: p9oDlvOV3qs
   channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
   channel_display_name: League of Legends
+  non_performer: true
   display_name: K/DA - POP/STARS (2018 World Championship Opening Ceremony)
 - video_id: 3VTkBuxU4yk
   channel_id: UC2t5bjwHdUX4vM2g8TRDq5g
   channel_display_name: League of Legends
+  non_performer: true
   display_name: K/DA - MORE (Official Music Video)
 - video_id: IwzkfMmNMpM
   channel_id: UCpcTrCXblq78GZrTUTLWeBw
   channel_display_name: FIFA
+  non_performer: true
   display_name: Jung Kook (of BTS) feat. Fahad Al Kubaisi - Dreamers (FIFA World Cup 2022 Soundtrack)
   artist: BTS
 - video_id: Jm29kLeWqDA
   channel_id: UCpcTrCXblq78GZrTUTLWeBw
   channel_display_name: FIFA
+  non_performer: true
   display_name: Jung Kook (of BTS) - Dreamers (FIFA World Cup Opening Ceremony)
   artist: BTS
 - video_id: jEdfjuG0Fx4
@@ -184,11 +200,13 @@
 - video_id: jubpICnlc-Q
   channel_id: UC1oPBUWifc0QOOY8DEKhLuQ
   channel_display_name: avex
+  non_performer: true
   display_name: BLACKPINK - Kiss and Make Up (Arena Tour 2018 Kyocera Dome Osaka)
   artist: Blackpink
 - video_id: tJXPfNDVF4I
   channel_id: UCGkSXL5saM8y3VvJD_PdMFQ
   channel_display_name: DJSnakeVEVO
+  non_performer: true
   display_name: DJ Snake, Ozuna, Megan Thee Stallion, LISA of BLACKPINK - SG (Official Music Video)
   artist: Lisa
 

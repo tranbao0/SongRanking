@@ -341,44 +341,49 @@ def _glob_sorted(channels_dir: Path, pattern: str) -> list[Path]:
         return []
 
 
+_CREDIT_EDGE_RE = re.compile(r"^[^\w]+|[^\w]+$")
+
+
 def _uploader_key(name: object) -> str:
-    return normalize_text(str(name).strip()).lower() if isinstance(name, str) else ""
+    """Fold accents, case, spacing, and edge punctuation so credit and channel names compare equal."""
+    if not isinstance(name, str):
+        return ""
+    decomposed = unicodedata.normalize("NFKD", normalize_text(name))
+    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    folded = " ".join(unicodedata.normalize("NFC", folded).casefold().split())
+    return _CREDIT_EDGE_RE.sub("", folded)
 
 
-def _names_credited(name_key: str, credit: object) -> bool:
-    if not name_key or not isinstance(credit, str):
-        return False
-    pattern = r"(?:^|(?<![a-z0-9]))" + re.escape(name_key) + r"(?:$|(?![a-z0-9]))"
-    return re.search(pattern, _uploader_key(credit)) is not None
+# Joins between credited names. "with", "/", and "-" stay inside one name
+# ("The Late Show with Stephen Colbert", "K/DA", "Mnet K-POP").
+_CREDIT_CONNECTOR_RE = re.compile(
+    r"[,&+()\[\]（）;|]|\s(?:and|x|feat\.?|ft\.?|featuring)(?=\s)",
+    re.IGNORECASE,
+)
+
+_PINNED_ONLY_RE = re.compile(r"\(\s*pinned\s+video\s+only\s*\)", re.IGNORECASE)
+
+_LEADING_TAG_RE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+")
 
 
-def _manual_video_placeholder_uploaders(channels_dir: Path) -> set[str]:
+def _credit_spans(credit: str) -> set[str]:
     """
-    Channels in *_manual_videos.yaml that none of their pins credit as a
-    performer. A pin's display_name reads "Artist - Title" and its artist field
-    names the confirmed act, so a channel credited by neither (a game, film
-    studio, sports body, or VEVO channel) is only the source of the video. A
-    pin that records no credit says nothing about its channel.
+    Every run of whole credited names in `credit`, keyed by _uploader_key:
+    "1theK (원더케이)" gives "1thek", "원더케이", and the whole string.
     """
-    pinned: set[str] = set()
-    credited: set[str] = set()
-    for path in _glob_sorted(channels_dir, "*_manual_videos.yaml"):
-        entries = _read_yaml(path)
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            channel = _uploader_key(entry.get("channel_display_name"))
-            display = entry.get("display_name")
-            credit = display.split(" - ", 1)[0] if isinstance(display, str) and " - " in display else None
-            artist = entry.get("artist")
-            if not channel or not (credit or isinstance(artist, str)):
-                continue
-            pinned.add(channel)
-            if _names_credited(channel, credit) or _names_credited(channel, artist):
-                credited.add(channel)
-    return pinned - credited
+    text = normalize_text(credit)
+    cuts = [0]
+    for match in _CREDIT_CONNECTOR_RE.finditer(text):
+        cuts.extend((match.start(), match.end()))
+    cuts.append(len(text))
+    pieces = [(cuts[i], cuts[i + 1]) for i in range(0, len(cuts), 2)]
+    spans = set()
+    for i, (start, _) in enumerate(pieces):
+        for _, end in pieces[i:]:
+            key = _uploader_key(text[start:end])
+            if key:
+                spans.add(key)
+    return spans
 
 
 @functools.cache
@@ -386,13 +391,14 @@ def _load_non_performer_uploaders(
     channels_dir: Path,
     db_path: Path,
     db_sig: tuple[int, int] | None,
-) -> tuple[str, ...]:
+) -> frozenset[str]:
     """
     Uploader names that are never the performing artist: shared channels in
-    *_manual.yaml, every *_performance_sources.yaml channel, manual-video
-    placeholder channels, and every shared channel in the registry DB.
+    *_manual.yaml, every *_performance_sources.yaml channel, channels whose
+    *_manual_videos.yaml pins carry non_performer: true, and every shared
+    channel in the registry DB.
     """
-    labels = set(_SUPPLEMENTAL_LABEL_UPLOADERS)
+    labels = {_uploader_key(name) for name in _SUPPLEMENTAL_LABEL_UPLOADERS}
     for path in _glob_sorted(channels_dir, "*_manual.yaml"):
         entries = _read_yaml(path)
         if isinstance(entries, list):
@@ -406,7 +412,12 @@ def _load_non_performer_uploaders(
             for entry in entries:
                 if isinstance(entry, dict):
                     labels.add(_uploader_key(entry.get("display_name")))
-    labels |= _manual_video_placeholder_uploaders(channels_dir)
+    for path in _glob_sorted(channels_dir, "*_manual_videos.yaml"):
+        entries = _read_yaml(path)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("non_performer") is True:
+                    labels.add(_uploader_key(entry.get("channel_display_name")))
 
     if db_sig is not None:
         conn = None
@@ -421,7 +432,20 @@ def _load_non_performer_uploaders(
                 conn.close()
 
     labels.discard("")
-    return tuple(sorted(labels, key=len, reverse=True))
+    return frozenset(labels)
+
+
+@functools.cache
+def _load_registered_acts(channels_dir: Path) -> frozenset[str]:
+    """Act names in the `acts:` section of every *_act_types.yaml."""
+    acts = set()
+    for path in _glob_sorted(channels_dir, "*_act_types.yaml"):
+        data = _read_yaml(path)
+        entries = data.get("acts") if isinstance(data, dict) else None
+        if isinstance(entries, dict):
+            acts.update(_uploader_key(name) for name in entries)
+    acts.discard("")
+    return frozenset(acts)
 
 
 def _registry_db_sig(db_path: Path) -> tuple[int, int] | None:
@@ -432,20 +456,17 @@ def _registry_db_sig(db_path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
-def non_performer_uploaders() -> tuple[str, ...]:
-    """Return the lowercased uploader names that never name the performing artist."""
+def non_performer_uploaders() -> frozenset[str]:
+    """Return the folded uploader names that never name the performing artist."""
     db_path = Path(config.LOCAL_WORKING_DB_PATH)
     return _load_non_performer_uploaders(Path(config.CHANNELS_DIR), db_path, _registry_db_sig(db_path))
 
 
-@functools.cache
-def _uncleaned_artist_re(labels: tuple[str, ...]) -> re.Pattern[str]:
-    return re.compile(
-        r"\(\s*pinned\s+video\s+only\s*\)"
-        r"|(?:^|(?<![A-Za-z0-9]))(?:"
-        + "|".join(re.escape(label) for label in labels)
-        + r")(?:$|(?![A-Za-z0-9]))",
-        re.IGNORECASE,
+def _leads_title(act_key: str, raw_title: str) -> bool:
+    """Return whether `raw_title`, past any leading [TAG], opens with the act's name."""
+    lead = _uploader_key(_LEADING_TAG_RE.sub("", normalize_text(raw_title)))
+    return lead == act_key or (
+        lead.startswith(act_key) and not (lead[len(act_key)].isalnum() or lead[len(act_key)] == "_")
     )
 
 
@@ -453,36 +474,71 @@ def _has_uncleaned_title(title: str) -> bool:
     return bool(_UNCLEANED_TITLE_RE.search(normalize_text(title or "")))
 
 
-def _has_non_performer_artist(artist: str) -> bool:
-    return bool(_uncleaned_artist_re(non_performer_uploaders()).search(normalize_text(artist or "")))
+def _has_non_performer_artist(artist: str, *, raw_title: str | None = None, cleaned: bool = False) -> bool:
+    """
+    Return whether a credited name in `artist` is a label or source channel.
+    A channel name that is also a registered act (SMTOWN) counts as the
+    performer when the raw title leads with that act. With no raw title, a
+    row that title cleanup marked cleaned already passed that check.
+    """
+    artist = normalize_text(artist or "")
+    if _PINNED_ONLY_RE.search(artist):
+        return True
+    labels = non_performer_uploaders()
+    acts = _load_registered_acts(Path(config.CHANNELS_DIR))
+    for span in _credit_spans(artist) & labels:
+        if span not in acts:
+            return True
+        if raw_title is not None:
+            if not _leads_title(span, raw_title):
+                return True
+        elif not cleaned:
+            return True
+    return False
 
 
-def has_uncleaned_metadata(title: str, artist: str) -> bool:
-    """Return whether title or artist still carries raw video tags or label uploader names."""
-    return _has_uncleaned_title(title) or _has_non_performer_artist(artist)
+def has_uncleaned_metadata(
+    title: str, artist: str, *, raw_title: str | None = None, cleaned: bool = False,
+) -> bool:
+    """
+    Return whether title or artist still carries raw video tags or a label
+    uploader name. `raw_title` is the YouTube title the credit came from, and
+    `cleaned` says title cleanup already accepted this pair.
+    """
+    return _has_uncleaned_title(title) or _has_non_performer_artist(artist, raw_title=raw_title, cleaned=cleaned)
 
 
 def find_credit_issues(rows) -> list[str]:
     """
-    Return one message per row whose finished credit is not fit to show: raw
-    video tags in the title, a label, distributor, broadcaster, studio, or
-    other source channel as the artist, or a name with no Latin letters. Act
-    chart rows show their act, so only their title counts.
+    Return one message per row whose finished credit is not fit to show: a
+    blank title or artist, raw video tags in the title, a label, distributor,
+    broadcaster, studio, or other source channel as the artist, or a name
+    with no Latin letters. Act chart rows show their act, so only their
+    title counts, and it may be blank.
     """
     issues = []
     for position, row in enumerate(rows, start=1):
         title = (row.get("title") or "").strip()
         act = (row.get("act") or "").strip()
         artist = act or (row.get("artist") or "").strip()
+        raw_title = row.get("_raw_title")
         problems = []
+        if not act and not title:
+            problems.append("title is blank")
         if title and _has_uncleaned_title(title):
             problems.append("raw video tags in the title")
         if title and needs_latin_name(title):
             problems.append("title has no Latin name")
-        if not act and artist:
-            if _has_non_performer_artist(artist):
+        if not act:
+            if not artist:
+                problems.append("artist is blank")
+            elif _has_non_performer_artist(
+                artist,
+                raw_title=raw_title if isinstance(raw_title, str) and raw_title.strip() else None,
+                cleaned=row.get("title_cleaned") == "true",
+            ):
                 problems.append("artist is a label or source channel, not the performer")
-            if needs_latin_name(artist, is_title=False):
+            if artist and needs_latin_name(artist, is_title=False):
                 problems.append("artist has no Latin name")
         if problems:
             rank = str(row.get("rank") or "").strip()
@@ -1362,7 +1418,10 @@ def normalize_chart_artists(songs: list[dict], *, only_cleaned: bool = False) ->
             continue
         if only_cleaned and song.get("title_cleaned") != "true":
             continue
-        if has_uncleaned_metadata(song.get("title", ""), artist):
+        if has_uncleaned_metadata(
+            song.get("title", ""), artist,
+            raw_title=song.get("_raw_title") or None, cleaned=song.get("title_cleaned") == "true",
+        ):
             continue
         song["artist"] = format_bilingual_name(artist, is_title=False)
         act = song.get("_credit_act")
@@ -1470,7 +1529,9 @@ def _clean_chunk(songs: list[dict]) -> None:
         raw_artist = item.get("artist") if isinstance(item, dict) else None
         cand_title = normalize_text(raw_title.strip()) if isinstance(raw_title, str) else ""
         cand_artist = normalize_text(raw_artist.strip()) if isinstance(raw_artist, str) else ""
-        if not cand_title or not cand_artist or has_uncleaned_metadata(cand_title, cand_artist):
+        source_title = song.get("_raw_title") or song.get("title") or ""
+        if (not cand_title or not cand_artist
+                or has_uncleaned_metadata(cand_title, cand_artist, raw_title=source_title)):
             if song.get("title_cleaned") == "true":
                 song["title_cleaned"] = "false"
             continue

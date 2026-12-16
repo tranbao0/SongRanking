@@ -806,7 +806,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             csv_content = (
                 "rank,title,artist,start,end\n"
                 '1,"Top <Song>\nLine2","Lead > Artist",10.0,25.0\n'
-                '2,"Short Clip","",1:00,1:10\n'
+                '2,"Short Clip","Second Act",1:00,1:10\n'
                 '3,"Default Window","Opening Act",,\n'
                 ',Unranked History,Old Artist,0,15\n'
                 'dropped,Dropped Song,Someone,0,15\n'
@@ -819,7 +819,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             # Order: rank 3 (0:00, len 15 -> +14.4), rank 2 (0:14, len 10 -> +9.4 = 23.8), rank 1 (0:23).
             self.assertEqual(ranked_lines, [
                 ("0:00 3. Opening Act - Default Window", None),
-                ("0:14 2. Short Clip", None),
+                ("0:14 2. Second Act - Short Clip", None),
                 ("0:23 1. Lead ) Artist - Top (Song) Line2", None),
             ])
 
@@ -828,7 +828,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
             )
             self.assertEqual(unranked_lines, [
                 ("0:00 Opening Act - Default Window", None),
-                ("0:14 Short Clip", None),
+                ("0:14 Second Act - Short Clip", None),
                 ("0:23 Lead ) Artist - Top (Song) Line2", None),
             ])
 

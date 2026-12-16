@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from unittest import mock
 
 from . import context
 
-from shared import config, title_cleaner, youtube_upload
+from shared import config, gemini_client, title_cleaner, youtube_upload
 
 
 def _write_registry_db(path: Path, channels: list[tuple[str, str, str, int]]) -> Path:
@@ -47,12 +48,18 @@ class NonPerformerUploadersTest(unittest.TestCase):
         )
         (self.channels_dir / "kpop_manual_videos.yaml").write_text(
             "- video_id: aaaaaaaaaaa\n  channel_id: UC_game\n  channel_display_name: Game Studio\n"
-            "  display_name: Pixel Band - Anthem (Official Music Video)\n"
+            "  display_name: Pixel Band - Anthem (Official Music Video)\n  non_performer: true\n"
             "- video_id: bbbbbbbbbbb\n  channel_id: UC_guest\n  channel_display_name: Guest Singer\n"
-            "  display_name: Guest Singer & Idol - Duet (Official Video)\n  artist: Idol\n"
+            "  display_name: Idol - Duet (feat. Guest Singer)\n  artist: Idol\n"
             "- video_id: ccccccccccc\n  channel_id: UC_vevo\n  channel_display_name: PartnerVEVO\n"
-            "  display_name: Partner, Idol - Song (Official Video)\n  artist: Idol\n"
-            "- video_id: ddddddddddd\n  channel_id: UC_unlabeled\n  channel_display_name: Mystery Channel\n",
+            "  display_name: Partner, Idol - Song (Official Video)\n  artist: Idol\n  non_performer: true\n"
+            "- video_id: ddddddddddd\n  channel_id: UC_unlabeled\n  channel_display_name: Mystery Channel\n"
+            "- video_id: eeeeeeeeeee\n  channel_id: UC_free\n  channel_display_name: Free Text Host\n"
+            "  display_name: Bad Decisions (Idol & Free Text Host)\n  artist: Idol\n"
+            "- video_id: fffffffffff\n  channel_id: UC_accent\n  channel_display_name: ROSÉ\n"
+            "  display_name: ROSE & Bruno Mars - APT.\n  artist: Rosé\n"
+            "- video_id: ggggggggggg\n  channel_id: UC_blank\n  channel_display_name: Blank Credit Host\n"
+            "  display_name: Blank Credit Host - Song\n  artist: \"\"\n",
             encoding="utf-8",
         )
         self.db_path = _write_registry_db(self.tmp / "registry.db", [
@@ -68,7 +75,8 @@ class NonPerformerUploadersTest(unittest.TestCase):
         for name in ("label hub", "late night show", "game studio", "partnervevo", "broadcast hub"):
             with self.subTest(name=name):
                 self.assertIn(name, labels)
-        for name in ("solo star", "guest singer", "untyped label co", "mystery channel", "pixel band"):
+        for name in ("solo star", "guest singer", "untyped label co", "mystery channel", "pixel band",
+                     "free text host", "rose", "blank credit host"):
             with self.subTest(performer=name):
                 self.assertNotIn(name, labels)
 
@@ -77,6 +85,14 @@ class NonPerformerUploadersTest(unittest.TestCase):
             labels = set(title_cleaner.non_performer_uploaders())
         self.assertTrue({"label hub", "late night show", "game studio", "partnervevo"} <= labels)
         self.assertNotIn("broadcast hub", labels)
+
+    def test_collaborators_on_their_own_channels_stay_performers(self):
+        with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", self.tmp / "missing.db"):
+            for artist in ("Guest Singer", "Idol & Guest Singer", "Free Text Host", "ROSÉ", "Rosé & Bruno Mars",
+                           "Blank Credit Host"):
+                with self.subTest(artist=artist):
+                    self.assertEqual(title_cleaner.find_credit_issues([_row(1, "Song", artist)]), [])
+            self.assertEqual(len(title_cleaner.find_credit_issues([_row(1, "Anthem", "Game Studio")])), 1)
 
     def test_db_change_refreshes_the_set(self):
         with mock.patch.object(config, "LOCAL_WORKING_DB_PATH", self.db_path):
@@ -110,6 +126,75 @@ class FindCreditIssuesTest(unittest.TestCase):
         ]
         self.assertEqual(title_cleaner.find_credit_issues(rows), [])
 
+    def test_source_names_match_whole_credited_names_only(self):
+        rows = [
+            _row(1, "Hello", "True Colors"),
+            _row(2, "Song", "Oscars Night Band"),
+            _row(3, "Song", "Fifa Rangers"),
+            _row(4, "Song", "League of Legends Tribute Choir"),
+        ]
+        self.assertEqual(title_cleaner.find_credit_issues(rows), [])
+        for artist in ("COLORS", "1theK (원더케이)", "HYBE LABELS and BIGHIT MUSIC", "Idol & FIFA",
+                       "The Late Show with Stephen Colbert", "Sony Pictures Animation, Idol"):
+            with self.subTest(artist=artist):
+                issues = title_cleaner.find_credit_issues([_row(1, "Song", artist)])
+                self.assertEqual(len(issues), 1)
+                self.assertIn("not the performer", issues[0])
+
+    def test_registered_act_on_its_own_label_channel_passes(self):
+        rows = [
+            _row(1, "Hope from KWANGYA", "SMTOWN", _raw_title="SMTOWN - Hope from KWANGYA"),
+            _row(2, "Dear My Family", "SMTOWN", _raw_title="[STATION] SMTOWN 'Dear My Family' MV"),
+            _row(3, "Hope from KWANGYA", "SMTOWN"),
+        ]
+        self.assertEqual(title_cleaner.find_credit_issues(rows), [])
+
+    def test_registered_act_from_the_uploader_alone_is_rejected(self):
+        rows = [
+            _row(1, "TRAP (Feat. Kyuhyun & Taemin)", "SMTOWN",
+                 _raw_title="HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV"),
+            _row(2, "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV", "SMTOWN", title_cleaned="false"),
+        ]
+        issues = title_cleaner.find_credit_issues(rows)
+        self.assertEqual(len(issues), 2)
+        for issue in issues:
+            self.assertIn("SMTOWN", issue)
+            self.assertIn("not the performer", issue)
+
+    def test_cleanup_keeps_a_registered_act_only_when_the_raw_title_leads_with_it(self):
+        songs = [
+            {"title": "SMTOWN - Hope from KWANGYA", "artist": "SMTOWN"},
+            {"title": "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV", "artist": "SMTOWN"},
+        ]
+        response = json.dumps([
+            {"title": "Hope from KWANGYA", "artist": "SMTOWN"},
+            {"title": "TRAP (Feat. Kyuhyun & Taemin)", "artist": "SMTOWN"},
+        ])
+        with mock.patch.object(gemini_client, "is_available", return_value=True), \
+             mock.patch.object(title_cleaner, "call_gemini", return_value=response):
+            title_cleaner.clean_titles(songs)
+
+        self.assertEqual((songs[0]["title"], songs[0]["title_cleaned"]), ("Hope from KWANGYA", "true"))
+        self.assertEqual(songs[1]["title"], "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV")
+        self.assertNotEqual(songs[1].get("title_cleaned"), "true")
+        issues = title_cleaner.find_credit_issues(songs)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("SMTOWN - HENRY", issues[0])
+
+    def test_blank_title_or_artist_is_rejected_on_song_rows(self):
+        issues = title_cleaner.find_credit_issues([
+            _row(1, "POP/STARS", ""),
+            _row(2, "", "K/DA"),
+            _row(3, "  ", "  "),
+        ])
+        self.assertEqual(len(issues), 3)
+        self.assertIn("rank 1: (no artist) - POP/STARS", issues[0])
+        self.assertIn("artist is blank", issues[0])
+        self.assertIn("rank 2: K/DA - (no title)", issues[1])
+        self.assertIn("title is blank", issues[1])
+        self.assertIn("title is blank, artist is blank", issues[2])
+        self.assertEqual(title_cleaner.find_credit_issues([_row(1, "", "", act="BTS")]), [])
+
     def test_uncleaned_flag_alone_does_not_reject_a_finished_credit(self):
         rows = [_row(1, "Blueming", "IU", title_cleaned="false"), {"rank": "2", "title": "LOVE DIVE", "artist": "IVE"}]
         self.assertEqual(title_cleaner.find_credit_issues(rows), [])
@@ -118,16 +203,21 @@ class FindCreditIssuesTest(unittest.TestCase):
         leaks = (
             ("Airplane", "SUPER SOUND Bugs!"),
             ("U R Man", "DSPmedia"),
-            ("TRAP", "SMTOWN"),
+            ("TRAP (Feat. Kyuhyun & Taemin)", "SMTOWN"),
             ("POP/STARS", "League of Legends"),
             ("Dreamers", "FIFA"),
             ("Kiss and Make Up", "avex"),
+            ("One Of The Girls", "TheWeekndVEVO"),
+            ("SG", "DJSnakeVEVO"),
             ("Seven", "THE FIRST TAKE"),
             ("Golden", "Sony Pictures Animation"),
         )
         for rank, (title, artist) in enumerate(leaks, start=1):
             with self.subTest(artist=artist):
-                issues = title_cleaner.find_credit_issues([_row(rank, title, artist)])
+                row = _row(rank, title, artist)
+                if artist == "SMTOWN":
+                    row["_raw_title"] = "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV"
+                issues = title_cleaner.find_credit_issues([row])
                 self.assertEqual(len(issues), 1)
                 self.assertIn(f"rank {rank}: {artist} - {title}", issues[0])
                 self.assertIn("artist is a label or source channel, not the performer", issues[0])
@@ -176,6 +266,13 @@ class UploadCreditGateTest(unittest.TestCase):
         lines = youtube_upload.build_tracklist_lines(csv_path, ranked=True, clip_duration=15.0, overlap=0.6)
         self.assertEqual([line for line, _ in lines], [
             "0:00 3. SS501 - U R Man", "0:14 2. Henry - TRAP", "0:28 1. K/DA - POP/STARS",
+        ])
+
+    def test_chapters_keep_a_registered_act_that_cleanup_accepted(self):
+        csv_path = self._write([(1, "Hope from KWANGYA", "SMTOWN"), (2, "Hello", "True Colors")])
+        lines = youtube_upload.build_tracklist_lines(csv_path, ranked=True, clip_duration=15.0, overlap=0.6)
+        self.assertEqual([line for line, _ in lines], [
+            "0:00 2. True Colors - Hello", "0:14 1. SMTOWN - Hope from KWANGYA",
         ])
 
     def test_upload_stops_before_chapters_name_a_source_channel(self):
