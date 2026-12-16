@@ -1022,7 +1022,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
     def _write_weekly_tracklist(self, csv_path):
         csv_path.write_text(
             "rank,title,artist,url\n" + "".join(
-                f"{rank},노래제목 {rank:03d},아티스트 {rank:03d},https://youtu.be/abcdefgh{rank:03d}\n"
+                f"{rank},노래제 S{rank:03d},아티스 A{rank:03d},https://youtu.be/abcdefgh{rank:03d}\n"
                 for rank in range(100, 0, -1)
             ),
             encoding="utf-8",
@@ -1045,7 +1045,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
         ranks = range(100, 0, -1)
         self.assertEqual(
             [chapter.split(" ", 1)[1] for chapter in chapters],
-            [f"아티스트 {rank:03d} - 노래제목 {rank:03d}" for rank in ranks],
+            [f"아티스 A{rank:03d} - 노래제 S{rank:03d}" for rank in ranks],
         )
 
         links = [f"https://youtu.be/abcdefgh{rank:03d}" for rank in ranks]
@@ -1086,13 +1086,13 @@ class TracklistAndInferenceTest(unittest.TestCase):
             csv_path = Path(tmp) / "releases.csv"
             csv_path.write_text(
                 "rank,title,artist,url\n" + "".join(
-                    f"{rank},노래 {rank},Artist,https://youtu.be/abcdefgh{rank:03d}\n"
+                    f"{rank},노래 S{rank},Artist,https://youtu.be/abcdefgh{rank:03d}\n"
                     for rank in range(1, 121)
                 ),
                 encoding="utf-8",
             )
-            first_chapter = "0:00 120. Artist - 노래 120"
-            second_chapter = "0:14 119. Artist - 노래 119"
+            first_chapter = "0:00 120. Artist - 노래 S120"
+            second_chapter = "0:14 119. Artist - 노래 S119"
             boundary = f"\n\n{first_chapter}\n{second_chapter}"
             base = "a" * (5000 - len(boundary.encode("utf-8")))
             body, info = youtube_upload.build_video_body(

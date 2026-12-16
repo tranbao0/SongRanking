@@ -28,6 +28,7 @@ from shared.title_cleaner import (
     has_uncleaned_metadata,
     needs_latin_name,
     normalize_chart_artists,
+    require_finished_credits,
 )
 
 _DEFAULT_START = "00:01:00"
@@ -536,9 +537,6 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 else:
                     normalize_chart_artists(songs, only_cleaned=True)
                     print("Reusing cleaned titles for all songs on this chart.\n")
-        raw_title_count = sum(song.get("title_cleaned") != "true" for song in songs)
-        if raw_title_count:
-            print(f"WARNING - Title cleanup left raw titles for {raw_title_count} song(s).")
         if definition.get("entity") == "act":
             for song in songs:
                 song["artist"] = song["act"]
@@ -582,6 +580,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 songs.sort(key=lambda s: int(s.get("rank") or 9999))
                 songs = songs[:limit]
                 print(f"  Using top {limit} songs from {csv_path}.\n")
+
+    require_finished_credits(songs, source=csv_path)
 
     style = _resolve_style(style_path, definition)
     vertical_stack = is_vertical_stack(style)

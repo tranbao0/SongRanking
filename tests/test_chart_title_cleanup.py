@@ -65,10 +65,18 @@ class ChartTitleCleanupTest(unittest.TestCase):
             rows = list(csv.DictReader(state))
         return [(row["title"], row["artist"], row.get("title_cleaned")) for row in rows], output.getvalue()
 
-    def assert_raw_title_warning(self, output, count):
-        lines = [line for line in output.splitlines() if "left raw titles" in line]
-        self.assertEqual(lines, [f"WARNING - Title cleanup left raw titles for {count} song(s)."],
-                         msg=output)
+    def run_chart_rejected(self, count, name="test", **kwargs):
+        """Run a chart whose credits stay unfinished; it must stop before any download."""
+        pipeline.download_song.reset_mock()
+        csv_path = self.csv_path.parent / f"{name}.csv"
+        before = csv_path.read_bytes() if csv_path.exists() else None
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+            ValueError, rf"has {count} song\(s\) without a finished credit",
+        ) as raised:
+            pipeline.run_pipeline(chart_name=name, download_workers=1, encode_workers=1, **kwargs)
+        pipeline.download_song.assert_not_called()
+        self.assertEqual(csv_path.read_bytes() if csv_path.exists() else None, before)
+        return str(raised.exception)
 
     def test_interrupted_render_reuses_cleaned_titles_without_advancing_chart_history(self):
         self.csv_path.write_text(
@@ -201,10 +209,9 @@ class ChartTitleCleanupTest(unittest.TestCase):
 
         self.gemini.side_effect = fail_second
         with mock.patch.object(title_cleaner, "_CHUNK_SIZE", 1):
-            rows, output = self.run_chart()
+            message = self.run_chart_rejected(1)
 
-        with self.subTest(run="first"):
-            self.assertEqual(rows, [("First", "Artist", "true"), ("[MV] Second", "1theK", "false")])
+        self.assertIn("song 2: 1theK - [MV] Second", message)
         self.gemini.reset_mock(side_effect=True)
         self.gemini.side_effect = self.clean
         rows, _ = self.run_chart()
@@ -213,20 +220,16 @@ class ChartTitleCleanupTest(unittest.TestCase):
         self.assertIn("title: [MV] Second | artist: 1theK", prompt)
         self.assertNotIn("title: [MV] First |", prompt)
         self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
-        self.assert_raw_title_warning(output, 1)
 
     def test_unavailable_gemini_leaves_all_new_songs_pending_until_next_run(self):
         self.available.return_value = False
-        rows, output = self.run_chart()
+        self.run_chart_rejected(2)
         self.gemini.assert_not_called()
-        with self.subTest(run="first"):
-            self.assertEqual(rows, [("[MV] First", "1theK", "false"), ("[MV] Second", "1theK", "false")])
         self.available.return_value = True
         rows, _ = self.run_chart()
         with self.subTest(run="retry"):
             self.gemini.assert_called_once()
             self.assertEqual(rows, [("First", "Artist", "true"), ("Second", "Artist", "true")])
-        self.assert_raw_title_warning(output, 2)
 
     def test_search_with_unavailable_gemini_retries_raw_titles_next_run(self):
         data_file = self.csv_path.parent.parent / "songs.csv"
@@ -331,15 +334,15 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 self.gemini.side_effect = error
                 self.gemini.return_value = reply
 
-                rows, output = self.run_chart()
+                message = self.run_chart_rejected(1)
 
                 if available:
                     self.gemini.assert_called_once()
                     self.assertIn(f"title: {title} | artist: {formatted_artist}", self.gemini.call_args.args[0])
                 else:
                     self.gemini.assert_not_called()
-                self.assertEqual(rows, [(title, formatted_artist, "false"), ("Shadows", "WENDY", "true")])
-                self.assert_raw_title_warning(output, 1)
+                self.assertIn(f"song 1: {formatted_artist} - {title}", message)
+                self.assertIn("title has no Latin name", message)
 
     def test_cleanup_without_a_latin_name_warns_and_retries(self):
         self.gemini.side_effect = None
@@ -348,9 +351,9 @@ class ChartTitleCleanupTest(unittest.TestCase):
             {"title": "Shadows", "artist": "WENDY"},
         ])
 
-        rows, output = self.run_chart()
-        self.assertEqual(rows, [("Neol (널)", "이소라", "false"), ("Shadows", "WENDY", "true")])
-        self.assert_raw_title_warning(output, 1)
+        message = self.run_chart_rejected(1)
+        self.assertIn("song 1: 이소라 - Neol (널)", message)
+        self.assertIn("artist has no Latin name", message)
 
         self.gemini.reset_mock()
         self.gemini.return_value = json.dumps([{"title": "Neol (널)", "artist": "Lee Sora (이소라)"}])
@@ -514,16 +517,11 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 self.gemini.reset_mock(side_effect=True)
                 self.gemini.return_value = reply
 
-                rows, output = self.run_chart()
+                message = self.run_chart_rejected(1)
 
-                self.assertEqual(
-                    rows,
-                    [
-                        ("BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV", "BTS", "false"),
-                        ("Golden", "HUNTR/X", "true"),
-                    ],
-                )
-                self.assert_raw_title_warning(output, 1)
+                self.assertIn("song 1: BTS - BTS (방탄소년단) '피 땀 눈물 (Blood Sweat & Tears)' Official MV", message)
+                self.assertIn("raw video tags in the title", message)
+                self.assertNotIn("HUNTR/X", message)
 
     def test_cached_row_with_shared_label_uploader_is_not_reused(self):
         fresh_results = [
@@ -584,6 +582,52 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 ("Soda Pop", "Saja Boys", "true"),
             ],
         )
+
+    def _source_channel_results(self):
+        return [
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=UOxkGD8qRB4",
+             "title": "K/DA - POP/STARS (ft Madison Beer, (G)I-DLE, Jaira Burns) | Music Video",
+             "uploader": "League of Legends", "views": 300},
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=IsXB5eRMRno",
+             "title": "HENRY 헨리 'TRAP (Feat. Kyuhyun & Taemin)' MV", "uploader": "SMTOWN", "views": 200},
+            {**self.results[0], "url": "https://www.youtube.com/watch?v=zu0O4MgfeVg",
+             "title": "SS501 - U R Man M/V", "uploader": "DSPmedia", "views": 100},
+        ]
+
+    def test_cleanup_that_keeps_a_source_channel_as_artist_stops_before_render(self):
+        self.compute.return_value = self._source_channel_results()
+        self.gemini.side_effect = None
+        self.gemini.return_value = json.dumps([
+            {"title": "POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", "artist": "League of Legends"},
+            {"title": "TRAP (feat. Kyuhyun, Taemin)", "artist": "Henry"},
+            {"title": "U R Man", "artist": "SS501"},
+        ])
+
+        message = self.run_chart_rejected(1)
+
+        self.assertIn("song 1: League of Legends - K/DA - POP/STARS", message)
+        self.assertIn("not the performer", message)
+
+    def test_saved_performer_credits_render_without_cleanup_calls(self):
+        self.compute.return_value = self._source_channel_results()
+        with self.csv_path.open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "peak", "title_cleaned"))
+            writer.writerow(("1", "POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", "K/DA",
+                             "https://www.youtube.com/watch?v=UOxkGD8qRB4", "1", "true"))
+            writer.writerow(("2", "TRAP (feat. Kyuhyun, Taemin)", "Henry",
+                             "https://www.youtube.com/watch?v=IsXB5eRMRno", "2", "true"))
+            writer.writerow(("3", "U R Man", "SS501", "https://www.youtube.com/watch?v=zu0O4MgfeVg", "3", "true"))
+        self.available.return_value = False
+
+        rows, _ = self.run_chart()
+
+        self.gemini.assert_not_called()
+        self.assertEqual(rows, [
+            ("POP/STARS (ft. Madison Beer, (G)I-DLE, Jaira Burns)", "K/DA", "true"),
+            ("TRAP (feat. Kyuhyun, Taemin)", "Henry", "true"),
+            ("U R Man", "SS501", "true"),
+        ])
 
     def test_cached_bilingual_rows_normalize_without_gemini_calls(self):
         with self.csv_path.open("w", newline="", encoding="utf-8") as state:

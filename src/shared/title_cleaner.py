@@ -61,8 +61,8 @@ any song title prefix from artist/uploader strings (such as \
 prefixes/suffixes like "HYBE LABELS", "HYBE LABELS and", "JYP Entertainment", \
 "SM Entertainment", "YG Entertainment", "Big Hit Music", "Sony Animation", \
 "Sony Pictures Animation", and similar. Remove "Official" or "and X more".
-- Distributor, label, and studio uploader channels: when the artist field is a \
-distributor, label, or studio channel name (such as "1theK", "HYBE LABELS", \
+- Distributor, label, studio, broadcaster, game, and soundtrack uploader channels: \
+when the artist field is such a channel name (such as "1theK", "HYBE LABELS", \
 "Stone Music Entertainment", "GENIE MUSIC", "SUPER SOUND Bugs!", "VLENDING", \
 "THEBLACKLABEL", "Brand New Music", "SMTOWN", "Starship Entertainment", \
 "Cube Entertainment", "KQ ENTERTAINMENT", "Woollim Entertainment", "Antenna", \
@@ -327,32 +327,119 @@ _SUPPLEMENTAL_LABEL_UPLOADERS = (
 )
 
 
-@functools.cache
-def _load_shared_label_uploaders(channels_dir: Path) -> tuple[str, ...]:
-    """Load shared distributor/label uploader names from manual channel lists."""
-    labels = set(_SUPPLEMENTAL_LABEL_UPLOADERS)
+def _read_yaml(path: Path) -> object:
     try:
-        paths = sorted(channels_dir.glob("*_manual.yaml"))
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+
+
+def _glob_sorted(channels_dir: Path, pattern: str) -> list[Path]:
+    try:
+        return sorted(channels_dir.glob(pattern))
     except OSError:
-        paths = []
-    for path in paths:
-        try:
-            entries = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-        except (OSError, UnicodeError, yaml.YAMLError):
-            continue
+        return []
+
+
+def _uploader_key(name: object) -> str:
+    return normalize_text(str(name).strip()).lower() if isinstance(name, str) else ""
+
+
+def _names_credited(name_key: str, credit: object) -> bool:
+    if not name_key or not isinstance(credit, str):
+        return False
+    pattern = r"(?:^|(?<![a-z0-9]))" + re.escape(name_key) + r"(?:$|(?![a-z0-9]))"
+    return re.search(pattern, _uploader_key(credit)) is not None
+
+
+def _manual_video_placeholder_uploaders(channels_dir: Path) -> set[str]:
+    """
+    Channels in *_manual_videos.yaml that none of their pins credit as a
+    performer. A pin's display_name reads "Artist - Title" and its artist field
+    names the confirmed act, so a channel credited by neither (a game, film
+    studio, sports body, or VEVO channel) is only the source of the video. A
+    pin that records no credit says nothing about its channel.
+    """
+    pinned: set[str] = set()
+    credited: set[str] = set()
+    for path in _glob_sorted(channels_dir, "*_manual_videos.yaml"):
+        entries = _read_yaml(path)
         if not isinstance(entries, list):
             continue
         for entry in entries:
-            if isinstance(entry, dict) and entry.get("shared") and entry.get("display_name"):
-                name = normalize_text(str(entry["display_name"]).strip()).lower()
-                if name:
-                    labels.add(name)
-    return tuple(sorted(labels, key=len, reverse=True))
+            if not isinstance(entry, dict):
+                continue
+            channel = _uploader_key(entry.get("channel_display_name"))
+            display = entry.get("display_name")
+            credit = display.split(" - ", 1)[0] if isinstance(display, str) and " - " in display else None
+            artist = entry.get("artist")
+            if not channel or not (credit or isinstance(artist, str)):
+                continue
+            pinned.add(channel)
+            if _names_credited(channel, credit) or _names_credited(channel, artist):
+                credited.add(channel)
+    return pinned - credited
 
 
 @functools.cache
-def _uncleaned_artist_re(channels_dir: Path) -> re.Pattern[str]:
-    labels = _load_shared_label_uploaders(channels_dir)
+def _load_non_performer_uploaders(
+    channels_dir: Path,
+    db_path: Path,
+    db_sig: tuple[int, int] | None,
+) -> tuple[str, ...]:
+    """
+    Uploader names that are never the performing artist: shared channels in
+    *_manual.yaml, every *_performance_sources.yaml channel, manual-video
+    placeholder channels, and every shared channel in the registry DB.
+    """
+    labels = set(_SUPPLEMENTAL_LABEL_UPLOADERS)
+    for path in _glob_sorted(channels_dir, "*_manual.yaml"):
+        entries = _read_yaml(path)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("shared"):
+                    labels.add(_uploader_key(entry.get("display_name")))
+    for path in _glob_sorted(channels_dir, "*_performance_sources.yaml"):
+        data = _read_yaml(path)
+        entries = data.get("channels") if isinstance(data, dict) else None
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict):
+                    labels.add(_uploader_key(entry.get("display_name")))
+    labels |= _manual_video_placeholder_uploaders(channels_dir)
+
+    if db_sig is not None:
+        conn = None
+        try:
+            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+            for (display_name,) in conn.execute("SELECT display_name FROM channels WHERE is_shared = 1"):
+                labels.add(_uploader_key(display_name))
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    labels.discard("")
+    return tuple(sorted(labels, key=len, reverse=True))
+
+
+def _registry_db_sig(db_path: Path) -> tuple[int, int] | None:
+    try:
+        stat = db_path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def non_performer_uploaders() -> tuple[str, ...]:
+    """Return the lowercased uploader names that never name the performing artist."""
+    db_path = Path(config.LOCAL_WORKING_DB_PATH)
+    return _load_non_performer_uploaders(Path(config.CHANNELS_DIR), db_path, _registry_db_sig(db_path))
+
+
+@functools.cache
+def _uncleaned_artist_re(labels: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(
         r"\(\s*pinned\s+video\s+only\s*\)"
         r"|(?:^|(?<![A-Za-z0-9]))(?:"
@@ -362,14 +449,59 @@ def _uncleaned_artist_re(channels_dir: Path) -> re.Pattern[str]:
     )
 
 
+def _has_uncleaned_title(title: str) -> bool:
+    return bool(_UNCLEANED_TITLE_RE.search(normalize_text(title or "")))
+
+
+def _has_non_performer_artist(artist: str) -> bool:
+    return bool(_uncleaned_artist_re(non_performer_uploaders()).search(normalize_text(artist or "")))
+
+
 def has_uncleaned_metadata(title: str, artist: str) -> bool:
     """Return whether title or artist still carries raw video tags or label uploader names."""
-    norm_title = normalize_text(title or "")
-    norm_artist = normalize_text(artist or "")
-    return bool(
-        _UNCLEANED_TITLE_RE.search(norm_title)
-        or _uncleaned_artist_re(Path(config.CHANNELS_DIR)).search(norm_artist)
-    )
+    return _has_uncleaned_title(title) or _has_non_performer_artist(artist)
+
+
+def find_credit_issues(rows) -> list[str]:
+    """
+    Return one message per row whose finished credit is not fit to show: raw
+    video tags in the title, a label, distributor, broadcaster, studio, or
+    other source channel as the artist, or a name with no Latin letters. Act
+    chart rows show their act, so only their title counts.
+    """
+    issues = []
+    for position, row in enumerate(rows, start=1):
+        title = (row.get("title") or "").strip()
+        act = (row.get("act") or "").strip()
+        artist = act or (row.get("artist") or "").strip()
+        problems = []
+        if title and _has_uncleaned_title(title):
+            problems.append("raw video tags in the title")
+        if title and needs_latin_name(title):
+            problems.append("title has no Latin name")
+        if not act and artist:
+            if _has_non_performer_artist(artist):
+                problems.append("artist is a label or source channel, not the performer")
+            if needs_latin_name(artist, is_title=False):
+                problems.append("artist has no Latin name")
+        if problems:
+            rank = str(row.get("rank") or "").strip()
+            issues.append(
+                f"{f'rank {rank}' if rank else f'song {position}'}: {artist or '(no artist)'} - {title or '(no title)'} "
+                f"({row.get('url') or 'no url'}): {', '.join(problems)}"
+            )
+    return issues
+
+
+def require_finished_credits(rows, *, source: str) -> None:
+    """Raise ValueError naming every row of `source` that find_credit_issues rejects."""
+    issues = find_credit_issues(rows)
+    if issues:
+        raise ValueError(
+            f"{source} has {len(issues)} song(s) without a finished credit:\n  "
+            + "\n  ".join(issues)
+            + "\nFix the title and artist in the chart CSV, or rerun title cleanup, then try again."
+        )
 
 
 def needs_title_cleanup(title: str, artist: str) -> bool:
@@ -570,12 +702,7 @@ def _load_canonical_latin_artists(
 def _canonical_latin_artists() -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
     channels_dir = Path(config.CHANNELS_DIR)
     db_path = Path(config.LOCAL_WORKING_DB_PATH)
-    try:
-        stat = db_path.stat()
-        db_sig: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        db_sig = None
-    return _load_canonical_latin_artists(channels_dir, db_path, db_sig)
+    return _load_canonical_latin_artists(channels_dir, db_path, _registry_db_sig(db_path))
 
 
 def _split_x_collab_parts(text: str) -> tuple[list[str], list[str]]:
