@@ -199,6 +199,26 @@ class ChartFamilyTagsTest(unittest.TestCase):
                 vertical = str(definition.get("style") or "").startswith("style_shorts")
                 self.assertEqual("Shorts" in tags, vertical)
 
+    def test_chart_style_sets_shorts_tags_without_a_tracklist(self):
+        vertical_charts = {
+            name for name, definition in self.definitions.items()
+            if str(definition.get("style") or "").startswith("style_shorts")
+        }
+        self.assertLessEqual({
+            "kpop_released_today", "kpop_2026_top10_short", "kpop_4th_gen_girl_group_top10",
+            "kpop_4th_gen_girl_group_top_song_each", "kpop_4th_gen_boy_group_top10",
+            "kpop_4th_gen_boy_group_top_song_each",
+        }, vertical_charts)
+        for chart_name in self.definitions:
+            with self.subTest(chart_name=chart_name):
+                body, _ = youtube_upload.build_video_body(
+                    title="Top 10 Most Viewed K-Pop Songs of 2026", chart_name=chart_name,
+                    target_date=date(2026, 12, 6), allow_incomplete_date=True,
+                )
+                tags = body["snippet"]["tags"]
+                self.assertEqual("K-Pop Shorts" in tags, chart_name in vertical_charts)
+                self.assertEqual("Shorts" in tags, chart_name in vertical_charts)
+
     def test_daily_short_keeps_the_shorts_tags(self):
         tags = self._body("kpop_released_today", title="New K-Pop Releases (Dec 6, 2026) #Shorts")
         self.assertIn("K-Pop Shorts", tags)

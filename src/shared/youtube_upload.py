@@ -306,7 +306,7 @@ def default_chart_description_intro(
     ):
         return ""
 
-    ranked = True if definition.get("ranked") is None else bool(definition["ranked"])
+    ranked = _chart_ranked(definition)
     if not ranked:
         return _build_unranked_description_intro(
             genre_label,
@@ -778,6 +778,33 @@ def _style_is_vertical(style_path: Path) -> bool:
     return _read_style(style_path).get("layout") == "vertical_stack"
 
 
+def _chart_ranked(entry: dict | None) -> bool:
+    ranked = (entry or {}).get("ranked")
+    return True if ranked is None else bool(ranked)
+
+
+def _chart_style_path(
+    entry: dict | None,
+    *,
+    templates_dir: Path | None = None,
+    style_file: Path | None = None,
+) -> Path:
+    """The style file a chart renders with: its own style when it names one that exists, else the default."""
+    resolved_templates_dir = templates_dir if templates_dir is not None else config.TEMPLATES_DIR
+    chosen_style = style_file if style_file is not None else config.STYLE_FILE
+    style_ref = (entry or {}).get("style")
+    if isinstance(style_ref, str) and style_ref.strip():
+        ref = style_ref.strip()
+        candidates = [resolved_templates_dir / ref]
+        if Path(ref).suffix == "":
+            candidates.append(resolved_templates_dir / f"{ref}.json")
+        candidates.append(config.REPO_ROOT / ref)
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    return chosen_style
+
+
 def _validate_playback_order(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError(
@@ -835,8 +862,6 @@ def infer_chart_settings(
     charts_dir: Path | None = None,
 ) -> dict:
     resolved_charts_file = charts_file if charts_file is not None else config.CHARTS_FILE
-    resolved_templates_dir = templates_dir if templates_dir is not None else config.TEMPLATES_DIR
-    default_style_file = style_file if style_file is not None else config.STYLE_FILE
     resolved_charts_dir = charts_dir if charts_dir is not None else config.CHARTS_DIR
 
     resolved_name, entry = _resolve_chart_entry(
@@ -846,14 +871,13 @@ def infer_chart_settings(
         charts_dir=resolved_charts_dir,
     )
 
-    ranked = True
+    ranked = _chart_ranked(entry)
     description_links = False
     clip_duration = DEFAULT_CLIP_DURATION
-    chosen_style = default_style_file
+    chosen_style = _chart_style_path(entry, templates_dir=templates_dir, style_file=style_file)
     resolved_playback_order = DEFAULT_PLAYBACK_ORDER
 
     if entry is not None:
-        ranked = True if entry.get("ranked") is None else bool(entry["ranked"])
         description_links = entry.get("description_links") is True
         raw_clip = entry.get("clip_duration")
         if raw_clip is not None and not isinstance(raw_clip, bool):
@@ -867,18 +891,6 @@ def infer_chart_settings(
         raw_order = entry.get("playback_order")
         if raw_order is not None:
             resolved_playback_order = _validate_playback_order(raw_order)
-
-        style_ref = entry.get("style")
-        if isinstance(style_ref, str) and style_ref.strip():
-            ref = style_ref.strip()
-            candidates = [resolved_templates_dir / ref]
-            if Path(ref).suffix == "":
-                candidates.append(resolved_templates_dir / f"{ref}.json")
-            candidates.append(config.REPO_ROOT / ref)
-            for candidate in candidates:
-                if candidate.is_file():
-                    chosen_style = candidate
-                    break
 
     if playback_order is not None:
         resolved_playback_order = _validate_playback_order(playback_order)
@@ -1639,12 +1651,17 @@ def build_video_body(
         )
 
     clean_title = validate_title(resolved_title or "")
+    chart_ranked = tracklist_settings["ranked"] if "ranked" in tracklist_settings else _chart_ranked(definition)
+    chart_vertical = (
+        tracklist_settings["vertical"] if "vertical" in tracklist_settings
+        else _style_is_vertical(_chart_style_path(definition))
+    )
     if tags is None:
         clean_tags = parse_tags(build_default_tags(
             definition,
             tracklist_rows,
-            ranked=tracklist_settings.get("ranked", (definition or {}).get("ranked") is not False),
-            vertical=bool(tracklist_settings.get("vertical")) or "#shorts" in clean_title.casefold(),
+            ranked=chart_ranked,
+            vertical=chart_vertical or "#shorts" in clean_title.casefold(),
             target_day=target_day,
             release_year=chart_release_year(definition, tracklist_rows, csv_path=tracklist_csv),
         ))
@@ -1662,10 +1679,10 @@ def build_video_body(
         opener = build_description_opener(
             definition,
             tracklist_rows,
-            ranked=tracklist_settings.get("ranked", True),
+            ranked=chart_ranked,
             target_day=target_day,
             title=clean_title,
-            vertical=bool(tracklist_settings.get("vertical")),
+            vertical=chart_vertical,
             max_hashtags=MAX_YOUTUBE_HASHTAGS - existing_tags,
         )
         final_description, chapter_count, truncated_chapters, omitted_links = _compose_generated_description(
