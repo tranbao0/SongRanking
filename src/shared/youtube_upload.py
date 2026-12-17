@@ -78,6 +78,27 @@ SHORTS_HASHTAG = "#Shorts"
 MAX_YOUTUBE_HASHTAGS = 15
 RANKED_OPENER_ARTISTS = 4
 RELEASE_OPENER_ARTISTS = 3
+
+_GENRE_SEARCH_TERMS = {
+    "kpop": ("kpop", "k-pop"),
+    "jpop": ("jpop", "j-pop"),
+}
+_GENRE_SHORTS_TAGS = {
+    "kpop": "K-Pop Shorts",
+    "jpop": "J-Pop Shorts",
+}
+# act_category -> (acts, songs) as people search them: "kpop girl groups", "kpop girl group songs".
+_ACT_CATEGORY_SEARCH_TERMS = {
+    "girl_group": ("girl groups", "girl group songs"),
+    "boy_group": ("boy groups", "boy group songs"),
+    "female_solo": ("female soloists", "female solo songs"),
+    "male_solo": ("male soloists", "male solo songs"),
+    "female": ("female artists", "female artist songs"),
+    "male": ("male artists", "male artist songs"),
+}
+DEFAULT_TAG_ARTISTS = 15
+DEFAULT_TAG_SONGS = 15
+MAX_TAG_CHARS = 100
 _HASHTAG_TOKEN_RE = re.compile(r"#(\w+)")
 
 _VIDEO_KIND_LABELS = {
@@ -622,6 +643,15 @@ def validate_manual_description(description: str) -> str:
     return text
 
 
+def _tag_chars(tag: str) -> int:
+    return len(tag) + (2 if any(c.isspace() for c in tag) else 0)
+
+
+def tags_char_count(tags: list[str]) -> int:
+    """Length YouTube counts toward the 500-char tag limit: multi-word tags get quotes, plus comma separators."""
+    return sum(_tag_chars(t) for t in tags) + max(0, len(tags) - 1)
+
+
 def parse_tags(raw_tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
     if raw_tags is None:
         return []
@@ -641,11 +671,7 @@ def parse_tags(raw_tags: str | list[str] | tuple[str, ...] | None) -> list[str]:
             seen.add(key)
             tags.append(cleaned)
 
-    # YouTube quotes multi-word tags and counts comma separators toward the 500-char limit.
-    total_chars = (
-        sum(len(t) + (2 if any(c.isspace() for c in t) else 0) for t in tags)
-        + max(0, len(tags) - 1)
-    )
+    total_chars = tags_char_count(tags)
     if total_chars > MAX_TAGS_CHARS:
         raise ValueError(
             f"Combined tag length exceeds {MAX_TAGS_CHARS} characters ({total_chars})"
@@ -1267,23 +1293,36 @@ def select_artist_hashtags(
     limit: int,
 ) -> list[str]:
     """Hashtags for the top `limit` distinct lead acts, by views (rank breaks ties) or by rank."""
+    return [artist_hashtag(name) for name in select_lead_acts(rows, by_views=by_views, limit=limit)]
+
+
+def _ordered_rows(rows: list[tuple[int, dict]], *, by_views: bool) -> list[tuple[int, dict]]:
+    if by_views:
+        return sorted(rows, key=lambda item: (-_row_views(item[1]), item[0]))
+    return sorted(rows, key=lambda item: item[0])
+
+
+def select_lead_acts(
+    rows: list[tuple[int, dict]],
+    *,
+    by_views: bool,
+    limit: int,
+) -> list[str]:
+    """Names of the top `limit` distinct lead acts, by views (rank breaks ties) or by rank."""
     if limit <= 0:
         return []
-    if by_views:
-        ordered = sorted(rows, key=lambda item: (-_row_views(item[1]), item[0]))
-    else:
-        ordered = sorted(rows, key=lambda item: item[0])
-    tags: list[str] = []
+    names: list[str] = []
     seen: set[str] = set()
-    for _, row in ordered:
-        tag = artist_hashtag(primary_credited_act(row))
-        if not tag or tag.casefold() in seen:
+    for _, row in _ordered_rows(rows, by_views=by_views):
+        name = primary_credited_act(row)
+        key = artist_hashtag(name).casefold()
+        if not key or key in seen:
             continue
-        seen.add(tag.casefold())
-        tags.append(tag)
-        if len(tags) >= limit:
+        seen.add(key)
+        names.append(name)
+        if len(names) >= limit:
             break
-    return tags
+    return names
 
 
 def _full_date(day: date) -> str:
@@ -1375,6 +1414,149 @@ def build_description_opener(
     return opener
 
 
+def _clean_tag(text: str | None) -> str:
+    """Tag text YouTube keeps as one tag: no commas, quotes, hashtags, angle brackets, or em dashes."""
+    cleaned = normalize_text(text or "")
+    for ch in ',"#<>\u2014':
+        cleaned = cleaned.replace(ch, " ")
+    return " ".join(cleaned.split())
+
+
+_CREDIT_PAREN_RE = re.compile(r"^(feat|ft|featuring|with|prod)\b\.?", re.IGNORECASE)
+
+
+def _song_search_title(title: str | None) -> str:
+    """A song title as people search it: `Boy With Luv (작은 것들을 위한 시) (feat. Halsey)` gives `Boy With Luv`."""
+    text = _sanitize_tracklist_field(title)
+    while (split := title_cleaner._split_trailing_paren(text)) is not None:
+        outer, inner, _ = split
+        if not (title_cleaner._has_letters_without_latin(inner) or _CREDIT_PAREN_RE.match(inner)):
+            break
+        text = outer
+    return text
+
+
+def _release_year_of(row: dict) -> int | None:
+    raw = str(row.get("release_date") or "").strip()[:4]
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def chart_release_year(
+    definition: dict | None,
+    rows: list[tuple[int, dict]] = (),
+    *,
+    csv_path: str | Path | None = None,
+) -> int | None:
+    """The release year a release_year chart covers: its own year, the CSV's year, its songs' year, or this year."""
+    value = (definition or {}).get("release_year")
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if csv_path is not None:
+        _, year = charts.chart_name_for_csv_stem(Path(csv_path).stem)
+        if year is not None:
+            return year
+    years = {_release_year_of(row) for _, row in rows}
+    if len(years) == 1 and None not in years:
+        return years.pop()
+    return charts.today_kst().year
+
+
+def _chart_search_phrases(
+    definition: dict | None,
+    *,
+    ranked: bool,
+    vertical: bool,
+    target_day: date | None,
+    release_year: int | None,
+) -> list[str]:
+    entry = definition or {}
+    genre_key = str(entry.get("genre") or "").strip().lower()
+    if genre_key not in _GENRE_SEARCH_TERMS:
+        genre_key = "kpop"
+    genre, genre_alt = _GENRE_SEARCH_TERMS[genre_key]
+    phrases = [genre, genre_alt, f"{genre} songs", f"most viewed {genre} songs"]
+
+    acts_term, songs_term = _ACT_CATEGORY_SEARCH_TERMS.get(
+        str(entry.get("act_category") or "").strip().lower(), (None, None),
+    )
+    generation = str(entry.get("generation") or "").strip().lower().replace("_", " ")
+    act_chart = str(entry.get("entity") or "").strip().lower() == "act"
+    subject = (acts_term or "artists") if act_chart else (songs_term or "songs")
+    if acts_term:
+        phrases.append(f"{genre} {acts_term}")
+        if not act_chart:
+            phrases.append(f"{genre} {songs_term}")
+    if generation:
+        phrases.append(f"{genre} {generation}")
+        if acts_term:
+            phrases.append(f"{generation} {acts_term}")
+
+    years = entry.get("release_years")
+    metric = str(entry.get("metric") or "").strip().lower()
+    if release_year is not None:
+        phrases.append(f"{genre} {subject} {release_year}")
+    elif isinstance(years, (list, tuple)) and len(years) == 2:
+        phrases.extend([f"{genre} songs by year", f"{genre} songs {years[0]} to {years[1]}"])
+    elif _is_new_release_chart(entry, ranked):
+        phrases.extend([f"new {genre} releases", f"new {genre} songs"])
+        if target_day is not None:
+            phrases.append(f"new {genre} songs {target_day.year}")
+    elif metric == "gained":
+        phrases.append(f"trending {genre} songs")
+    elif metric == "cumulative" and entry.get("published_within_days") is not None:
+        year = target_day.year if target_day is not None else charts.today_kst().year
+        phrases.append(f"top {genre} {subject} {year}")
+    elif metric == "cumulative":
+        phrases.append(f"most popular {genre} {subject}" if act_chart else f"most viewed {genre} {subject} of all time")
+
+    if vertical:
+        phrases.extend([_GENRE_SHORTS_TAGS[genre_key], "Shorts"])
+    return phrases
+
+
+def build_default_tags(
+    definition: dict | None,
+    rows: list[tuple[int, dict]],
+    *,
+    ranked: bool = True,
+    vertical: bool = False,
+    target_day: date | None = None,
+    release_year: int | None = None,
+) -> list[str]:
+    """
+    Search tags for an upload given no tags: search phrases for the genre and the
+    chart, then the lead acts, then the song titles, within YouTube's tag limit.
+    """
+    phrases = _chart_search_phrases(
+        definition, ranked=ranked, vertical=vertical, target_day=target_day, release_year=release_year,
+    )
+    by_views = _is_new_release_chart(definition or {}, ranked) or not ranked
+    acts = select_lead_acts(rows, by_views=by_views, limit=DEFAULT_TAG_ARTISTS)
+    songs = [_song_search_title(row.get("title")) for _, row in _ordered_rows(rows, by_views=by_views)]
+
+    tags: list[str] = []
+    seen: set[str] = set()
+    song_count = 0
+    for kind, candidate in (
+        *(("phrase", text) for text in phrases),
+        *(("act", text) for text in acts),
+        *(("song", text) for text in songs),
+    ):
+        if kind == "song" and song_count >= DEFAULT_TAG_SONGS:
+            break
+        tag = _clean_tag(candidate)
+        if not tag or tag.casefold() in seen or _tag_chars(tag) > MAX_TAG_CHARS:
+            continue
+        if tags_char_count([*tags, tag]) > MAX_TAGS_CHARS:
+            continue
+        seen.add(tag.casefold())
+        tags.append(tag)
+        song_count += kind == "song"
+    return tags
+
+
 def _hashtag_line(opener: str) -> str:
     return " ".join(f"#{match.group(1)}" for match in _HASHTAG_TOKEN_RE.finditer(opener))
 
@@ -1457,7 +1639,17 @@ def build_video_body(
         )
 
     clean_title = validate_title(resolved_title or "")
-    clean_tags = parse_tags(tags)
+    if tags is None:
+        clean_tags = parse_tags(build_default_tags(
+            definition,
+            tracklist_rows,
+            ranked=tracklist_settings.get("ranked", (definition or {}).get("ranked") is not False),
+            vertical=bool(tracklist_settings.get("vertical")) or "#shorts" in clean_title.casefold(),
+            target_day=target_day,
+            release_year=chart_release_year(definition, tracklist_rows, csv_path=tracklist_csv),
+        ))
+    else:
+        clean_tags = parse_tags(tags)
     clean_category = validate_category_id(category_id)
     effective_privacy, normalized_publish_at, notices = resolve_privacy_and_schedule(
         privacy, publish_at, now=now,
