@@ -359,6 +359,11 @@ def main():
                        help="Reference end date (YYYY-MM-DD) for thumbnail date labels")
     thumb.add_argument("--no-remote", action="store_true",
                        help="Use local cached clips only and skip the YouTube thumbnail fallback")
+    thumb.add_argument("--hero", metavar="VIDEO_ID",
+                       help="Show this song of the chart on the thumbnail (default: the chart setting or the auto pick)")
+    thumb.add_argument("--exclude-hero", metavar="VIDEO_ID", action="append",
+                       help="Never show this song on the thumbnail; repeat for more songs "
+                            "(default: the chart setting)")
 
     clean_cache = commands.add_parser("clean-cache")
     clean_cache_mode = clean_cache.add_mutually_exclusive_group()
@@ -480,6 +485,8 @@ def main():
                 reference_date=reference_date,
                 allow_incomplete_date=args.allow_incomplete_date,
                 thumbnail_hero=definition.get("thumbnail_hero", "top"),
+                hero_video_id=args.hero,
+                hero_exclude=args.exclude_hero,
             )
         except (ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)
