@@ -9,7 +9,7 @@
   },
 
   "video_frame": {
-    "y":                   530,
+    "y":                   574,
     "height":              608,
     "blur_sigma":          36,
     "backdrop_tint_color": [8, 9, 18],
@@ -22,10 +22,10 @@
   "rank_ladder": {
     "max_entries":      10,
     "x":                84,
-    "y":                152,
+    "y":                362,
     "width":            912,
     "rows":             5,
-    "row_height":       42,
+    "row_height":       36,
     "row_gap":          4,
     "column_gap":       12,
     "radius":           10,
@@ -39,9 +39,9 @@
     "pad_left":         16,
     "pad_right":        16,
     "rank_gap":         14,
-    "rank_fontsize":    24,
-    "text_fontsize":    24,
-    "text_min_fontsize": 22,
+    "rank_fontsize":    22,
+    "text_fontsize":    22,
+    "text_min_fontsize": 20,
     "separator":        " - ",
     "placeholder":      "---",
     "revealed_text":    "artist_song",
@@ -54,8 +54,8 @@
   },
 
   "header": {
-    "y":                 402,
-    "height":            86,
+    "y":                 276,
+    "height":            74,
     "spine_x":           0,
     "spine_width":       0,
     "spine_alpha":       245,
@@ -95,7 +95,7 @@
   },
 
   "bar": {
-    "y":                 1186,
+    "y":                 1212,
     "solid_height":      226,
     "fade_height":       24,
     "color":             [8, 9, 18],

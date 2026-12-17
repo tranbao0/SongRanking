@@ -42,7 +42,7 @@ _BASELINE_BAR_SHA256 = {
     "style_shorts_ranked|exit|0.1": "259dc15962550949301f394e56acd5721bf7e7abdefb0111447771cb8454fa95",
     "style_shorts_ranked|exit|0.5": "54b041093e386623f4d23470efda45ec34caa41144d428bfcccddcdf49055c32",
     "style_shorts_ranked|exit|0.9": "88e9d813b0a046d0d30ca4db53999f1e2ae51781519a8e229b17b32c4877b0b2",
-    "style_shorts_ranked|static": "af8d335d7a1187a50456cad697b03fb956051e56a186eba36e8a3bc175b1f7a0",
+    "style_shorts_ranked|static": "b6722e2f88c8d08cc3e51eddbe1f73ddf0faa3c0d187ae8f59dbfa6ba986113d",
     "style_shorts|enter|0.1": "fb48ad0fb8b39f29e7713baf965f79f34a84b487c908848cb77a9586a4b480d1",
     "style_shorts|enter|0.5": "1ac4cf0ce90200b4c1317c8695b53253d4677abe860ece58d71dd3a660a31439",
     "style_shorts|enter|0.9": "45b7ed9a4d0f9b17e3e9f19c3b6db548373eb35349f1b268fa06de6824e80f14",

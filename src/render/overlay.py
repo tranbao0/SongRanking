@@ -1521,7 +1521,7 @@ def rank_ladder_slot_rect(cfg, rank):
     left column top to bottom, the next `rows` ranks fill the right column.
     """
     rows = max(1, int(cfg.get("rows", 5)))
-    row_h = int(cfg.get("row_height", 42))
+    row_h = int(cfg.get("row_height", 36))
     row_gap = int(cfg.get("row_gap", 4))
     col_gap = int(cfg.get("column_gap", 12))
     x = int(cfg.get("x", 84))
@@ -1529,7 +1529,7 @@ def rank_ladder_slot_rect(cfg, rank):
     col_w = (width - col_gap) // 2
     col, row = divmod(int(rank) - 1, rows)
     x0 = x + col * (col_w + col_gap)
-    y0 = int(cfg.get("y", 152)) + row * (row_h + row_gap)
+    y0 = int(cfg.get("y", 362)) + row * (row_h + row_gap)
     return x0, y0, x0 + col_w, y0 + row_h
 
 
@@ -1599,14 +1599,14 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     img.alpha_composite(pills, (x_min, y_min))
 
     draw = ImageDraw.Draw(img)
-    rank_font = _font(fb, int(cfg.get("rank_fontsize", 24)))
+    rank_font = _font(fb, int(cfg.get("rank_fontsize", 22)))
     # One rank cell width for every slot, so names line up from #1 to #10.
     rank_cell_w = max(_text_w(draw, rank_font, f"#{d}{d}") for d in "0123456789")
     pad_l = int(cfg.get("pad_left", 16))
     pad_r = int(cfg.get("pad_right", 16))
     rank_gap = int(cfg.get("rank_gap", 14))
-    text_size = int(cfg.get("text_fontsize", 24))
-    text_min = int(cfg.get("text_min_fontsize", 22))
+    text_size = int(cfg.get("text_fontsize", 22))
+    text_min = int(cfg.get("text_min_fontsize", 20))
     sep = str(cfg.get("separator", " - "))
     placeholder = str(cfg.get("placeholder", "---"))
     revealed_text = str(cfg.get("revealed_text", "artist")).strip().lower()
@@ -1657,7 +1657,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     and transitions so the header and frame borders stay steady across song
     boundaries. `include_borders` and `include_header` select the parts drawn.
     `rank_ladder` (`{"entries": [(rank, artist, title), ...], "active_rank": r}`,
-    entries in play order) draws the rank ladder above the header with the header.
+    entries in play order) draws the rank ladder with the header.
     """
     cw = style.get("canvas", {}).get("width", 1080)
     ch = style.get("canvas", {}).get("height", 1920)

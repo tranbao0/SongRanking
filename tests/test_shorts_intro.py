@@ -371,7 +371,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         self.assertEqual(Path(clip1_raw).parent.parent, self.clips_dir)
         return encode_calls, transition_calls, ext_calls[0], intro_calls[0], meta
 
-    def test_full_lead_in_keeps_a_ten_song_short_under_a_minute(self):
+    def test_full_lead_in_adds_to_the_natural_runtime(self):
         encode_calls, transitions, ext, clip1, meta = self._run(clip_start=60.0)
         self.assertEqual((ext[1], ext[2]), ("57.40", "66.00"))
         self.assertAlmostEqual(clip1["max_duration"], 8.6, places=6)
@@ -380,8 +380,8 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         self.assertEqual(others, [6.0] * 9)
         self.assertEqual(len(transitions), 9)
         runtime = clip1["max_duration"] + sum(others) - 9 * 0.4
+        # Nine 6 s clips plus Clip 1's 6 s chorus and 2.6 s lead-in, less nine 0.4 s fades.
         self.assertAlmostEqual(runtime, 59.0, places=6)
-        self.assertLess(runtime, 60.0)
 
     def test_offline_csv_short_keeps_the_lead_in(self):
         _, _, ext, clip1, meta = self._run(clip_start=60.0, offline=True)
@@ -431,11 +431,17 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         runtime = sum(kw["max_duration"] for kw in by_rank.values()) - 9 * 0.4
         self.assertAlmostEqual(runtime, 41.4, places=6)
 
-    def test_runtime_budget_shrinks_the_lead_in(self):
+    def test_runtime_budget_shrinks_the_lead_in_only_near_the_shorts_limit(self):
+        self.assertEqual(shorts_intro.MAX_SHORT_RUNTIME, 179.0)
         self.assertEqual(shorts_intro.pre_roll_budget(10, 6.0, 0.4), 2.6)
         self.assertEqual(shorts_intro.pre_roll_budget(1, 9.0, 0.4), 2.6)
-        self.assertAlmostEqual(shorts_intro.pre_roll_budget(10, 6.2, 0.4), 1.1, places=6)
-        self.assertEqual(shorts_intro.pre_roll_budget(10, 6.5, 0.4), 0.0)
+        # Shorts past a minute keep their natural runtime and the full lead-in.
+        self.assertEqual(shorts_intro.pre_roll_budget(10, 6.5, 0.4), 2.6)
+        self.assertEqual(shorts_intro.pre_roll_budget(15, 9.0, 0.4), 2.6)
+        # 20 x 9.3 s less 19 x 0.4 s fades runs 178.4 s, leaving 0.6 s under the limit.
+        self.assertAlmostEqual(shorts_intro.pre_roll_budget(20, 9.3, 0.4), 0.6, places=6)
+        self.assertEqual(shorts_intro.pre_roll_budget(20, 9.5, 0.4), 0.0)
+        self.assertAlmostEqual(shorts_intro.pre_roll_budget(10, 6.2, 0.4, max_runtime=59.5), 1.1, places=6)
 
 
 class IntroTitleOptionTest(unittest.TestCase):
