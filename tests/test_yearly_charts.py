@@ -164,10 +164,11 @@ class YearlyCategoryComputeTest(unittest.TestCase):
 
     def test_girl_group_songs_exclude_cross_gender_and_untyped_co_leads(self):
         titles = {r["title"] for r in self._compute(act_category="girl_group")}
+        # A featured male guest keeps the girl group song; male or untyped co-leads do not.
         self.assertEqual(titles, {
             'TWICE "Strategy" M/V', "TWICE X ITZY 'Together' M/V", "ITZY 'Wannabe (with TWICE)' M/V",
             "TWICE 'Song' (feat. ITZY) M/V", "Golden Official Lyric Video | KPop Demon Hunters",
-            "POP/STARS Official MV", "ITZY 'New Year' M/V",
+            "POP/STARS Official MV", "ITZY 'New Year' M/V", "aespa 'Dirty Work (feat. G-DRAGON)' MV",
         })
 
     def test_broad_female_and_male_songs_include_cross_gender_collabs(self):
@@ -184,12 +185,13 @@ class YearlyCategoryComputeTest(unittest.TestCase):
     def test_girl_group_acts_aggregate_year_releases_views_and_top_song(self):
         acts, rows = self._acts("girl_group")
         self.assertEqual(acts, [
+            ("aespa", 1, 3000, "aespa 'Dirty Work (feat. G-DRAGON)' MV"),
             ("TWICE", 4, 2400, 'TWICE "Strategy" M/V'),
             ("ITZY", 3, 950, "TWICE X ITZY 'Together' M/V"),
             ("HUNTR/X", 1, 900, "Golden Official Lyric Video | KPop Demon Hunters"),
             ("K/DA", 1, 50, "POP/STARS Official MV"),
         ])
-        twice = rows[0]
+        twice = rows[1]
         self.assertEqual(twice["url"], "https://www.youtube.com/watch?v=strategy_mv")
         self.assertEqual(twice["uploader"], "TWICE")
         self.assertEqual(twice["act_type"], "girl_group")
@@ -208,13 +210,13 @@ class YearlyCategoryComputeTest(unittest.TestCase):
         self.assertEqual(set(male_by_act), {"G-DRAGON", "BTS"})
 
     def test_act_limit_applies_after_aggregation(self):
-        acts, _ = self._acts("girl_group", limit=1)
-        self.assertEqual([a[0] for a in acts], ["TWICE"])
+        acts, _ = self._acts("girl_group", limit=2)
+        self.assertEqual([a[0] for a in acts], ["aespa", "TWICE"])
 
     def test_act_chart_seeds_prior_ranks_keyed_by_act(self):
         prior = (self.today - timedelta(days=7)).isoformat()
         for video_id, views in (("strategy_mv", 10), ("strategy_dp", 10), ("together", 10), ("wannabe", 380),
-                                ("song_feat", 10), ("yebNIHKAC4A", 890), ("UOxkGD8qRB4", 40), ("newyear", 40)):
+                                ("song_feat", 10), ("yebNIHKAC4A", 890), ("UOxkGD8qRB4", 40), ("newyear", 40), ("dirty", 1)):
             add_snapshot(self.conn, video_id, prior, views)
         self.conn.commit()
         definition = {"name": "t", "genre": "kpop", "metric": "cumulative", "window_days": None, "limit": 10,
@@ -224,6 +226,7 @@ class YearlyCategoryComputeTest(unittest.TestCase):
         self.assertEqual(history["ITZY"]["last_rank"], "2")
         self.assertEqual(history["K/DA"]["last_rank"], "4")
         self.assertEqual(history["TWICE"]["last_rank"], "3")
+        self.assertEqual(history["aespa"]["last_rank"], "5")
 
 
 class ActChartStateTest(unittest.TestCase):

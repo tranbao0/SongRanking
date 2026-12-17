@@ -149,10 +149,11 @@ class GenerationChartFilterTest(unittest.TestCase):
     def test_generation_and_act_category_filter_boundary_years_unknowns_and_collabs(self):
         rows = self._compute(act_category="girl_group", generation="4th_gen")
         ids = [r["id"] for r in rows]
-        self.assertEqual(ids, ["itzy_mv", "nj_mv", "idle_mv", "same_mv"])
+        # A featured male guest (feat. Bruno Mars) keeps the I-dle song in.
+        self.assertEqual(ids, ["itzy_mv", "nj_mv", "idle_mv", "same_mv", "feat_mv"])
         # Boundary 2017 (Dreamcatcher), 2023 (BABYMONSTER), unknown debut (Mystery Girls),
-        # boy_group (Stray Kids), cross-gen collab (NewJeans x BABYMONSTER), and cross-gender feat excluded.
-        for excluded in ("dc_mv", "bm_mv", "unk_mv", "skz_mv", "cross_mv", "feat_mv"):
+        # boy_group (Stray Kids), and cross-gen collab (NewJeans x BABYMONSTER) excluded.
+        for excluded in ("dc_mv", "bm_mv", "unk_mv", "skz_mv", "cross_mv"):
             self.assertNotIn(excluded, ids)
 
     def test_generation_only_includes_all_act_types_in_that_generation(self):
@@ -187,7 +188,7 @@ class GenerationChartFilterTest(unittest.TestCase):
         ids = charts._candidate_video_ids(
             self.conn, "kpop", 1, None, None, act_category="girl_group", generation="4th_gen", max_per_act=1,
         )
-        self.assertEqual(set(ids), {"itzy_mv", "nj_mv", "idle_mv", "same_mv"})
+        self.assertEqual(set(ids), {"itzy_mv", "nj_mv", "idle_mv", "same_mv", "feat_mv"})
 
     def test_max_per_act_validation(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "charts.yaml"

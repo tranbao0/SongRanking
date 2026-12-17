@@ -90,23 +90,46 @@ class CategoryRulesTest(unittest.TestCase):
             frozenset({"boy_group", "male"}),
         )
 
-        # Cross-gender collabs match both female and male and exclude all 4 strict categories.
+        # Cross-gender collabs match both female and male; a soloist with a guest is not a solo song.
         self.assertEqual(
             cats([Act("Rosé", "female_solo"), Act("Bruno Mars", "male_solo", "collaborator")]),
             frozenset({"female", "male"}),
         )
+        # A featured guest of the other gender keeps the lead group's category.
         self.assertEqual(
             cats([Act("BTS", "boy_group"), Act("Halsey", "female_solo", "collaborator")]),
-            frozenset({"female", "male"}),
+            frozenset({"boy_group", "female", "male"}),
         )
         self.assertEqual(
             cats([Act("Le Sserafim", "girl_group"), Act("j-hope", "male_solo", "collaborator")]),
+            frozenset({"girl_group", "female", "male"}),
+        )
+        # A group featured on a soloist's song does not make it a group song.
+        self.assertEqual(
+            cats([Act("Lauv", "male_solo"), Act("BTS", "boy_group", "collaborator")]),
+            frozenset({"male"}),
+        )
+        # Cross-gender co-leads (both primary) exclude all 4 strict categories.
+        self.assertEqual(
+            cats([Act("BTS", "boy_group"), Act("Halsey", "female_solo")]),
+            frozenset({"female", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("Le Sserafim", "girl_group"), Act("j-hope", "male_solo")]),
+            frozenset({"female", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("Rosé", "female_solo"), Act("Bruno Mars", "male_solo")]),
             frozenset({"female", "male"}),
         )
 
-        # Unresolved partner or primary blocks strict categories but keeps known gender.
+        # An unresolved guest keeps the lead group's category; an unresolved lead blocks it.
         self.assertEqual(
             cats([Act("BTS", "boy_group"), Act("Mystery Guest", None, "collaborator")]),
+            frozenset({"boy_group", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("BTS", "boy_group"), Act("Mystery Lead", None)]),
             frozenset({"male"}),
         )
         self.assertEqual(
@@ -395,20 +418,37 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="Le Sserafim",
             channel_act_type="girl_group",
         )
-        self.assertEqual(spaghetti.categories, frozenset({"female", "male"}))
+        self.assertEqual(spaghetti.categories, frozenset({"girl_group", "female", "male"}))
         self.assertEqual(
-            [(a.name, a.act_type) for a in spaghetti.acts],
-            [("Le Sserafim", "girl_group"), ("j-hope", "male_solo")],
+            [(a.name, a.act_type, a.role) for a in spaghetti.acts],
+            [("Le Sserafim", "girl_group", "primary"), ("j-hope", "male_solo", "collaborator")],
         )
 
-        # Cross-gender group + featured female soloist.
+        # Boy group + featured female soloist stays a boy group song.
         bwl = self.classifier.classify_song(
             canonical_title="BTS (방탄소년단) '작은 것들을 위한 시 (Boy With Luv) (feat. Halsey)' Official MV",
             channel_id="UC_bts",
             channel_display_name="BTS",
             channel_act_type="boy_group",
         )
-        self.assertEqual(bwl.categories, frozenset({"female", "male"}))
+        self.assertEqual(bwl.categories, frozenset({"boy_group", "female", "male"}))
+        self.assertEqual(
+            [(a.name, a.act_type, a.role) for a in bwl.acts],
+            [("BTS", "boy_group", "primary"), ("Halsey", "female_solo", "collaborator")],
+        )
+
+        # The same pair co-billed as leads is no boy group song.
+        bts_x_halsey = self.classifier.classify_song(
+            canonical_title="BTS X Halsey - 'Test Song' Official MV",
+            channel_id="UC_bts",
+            channel_display_name="BTS",
+            channel_act_type="boy_group",
+        )
+        self.assertEqual(bts_x_halsey.categories, frozenset({"female", "male"}))
+        self.assertEqual(
+            [(a.name, a.role) for a in bts_x_halsey.acts],
+            [("BTS", "primary"), ("Halsey", "primary")],
+        )
 
         # Two female soloists collaborating -> female only, NOT female_solo.
         extral = self.classifier.classify_song(
@@ -556,7 +596,7 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="Le Sserafim",
             channel_act_type="girl_group",
         )
-        self.assertEqual(unforgiven.categories, frozenset({"female", "male"}))
+        self.assertEqual(unforgiven.categories, frozenset({"girl_group", "female", "male"}))
         self.assertEqual(
             [(a.name, a.act_type) for a in unforgiven.acts],
             [("Le Sserafim", "girl_group"), ("Nile Rodgers", "male_solo")],
@@ -1396,14 +1436,14 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
         )
         self.assertEqual([a.name for a in rosie_bruno], ["Rosé", "Bruno Mars"])
 
-        # feat. credits only the lead act by default while preserving cross-gender category eligibility.
+        # feat. credits only the lead act by default and keeps the lead group's category.
         spaghetti_cls = self.classifier.classify_song(
             canonical_title="LE SSERAFIM (르세라핌) 'SPAGHETTI (feat. j-hope of BTS)' OFFICIAL MV",
             channel_id="UC_lsf",
             channel_display_name="Le Sserafim",
             channel_act_type="girl_group",
         )
-        self.assertEqual(spaghetti_cls.categories, frozenset({"female", "male"}))
+        self.assertEqual(spaghetti_cls.categories, frozenset({"girl_group", "female", "male"}))
         self.assertEqual([a.name for a in act_classifier.credited_acts(spaghetti_cls)], ["Le Sserafim"])
 
         bwl_cls = self.classifier.classify_song(
@@ -1412,7 +1452,7 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             channel_display_name="BTS",
             channel_act_type="boy_group",
         )
-        self.assertEqual(bwl_cls.categories, frozenset({"female", "male"}))
+        self.assertEqual(bwl_cls.categories, frozenset({"boy_group", "female", "male"}))
         self.assertEqual([a.name for a in act_classifier.credited_acts(bwl_cls)], ["BTS"])
 
         # Virtual/fictional acts classify alongside real acts.
@@ -1669,7 +1709,7 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             channel_display_name="Le Sserafim",
             channel_act_type="girl_group",
         )
-        self.assertEqual(spaghetti.categories, frozenset({"female", "male"}))
+        self.assertEqual(spaghetti.categories, frozenset({"girl_group", "female", "male"}))
         self.assertEqual(
             [(a.name, a.role) for a in spaghetti.acts],
             [("Le Sserafim", "primary"), ("j-hope", "collaborator")],
