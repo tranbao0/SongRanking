@@ -184,6 +184,109 @@ class ThumbnailPresetsAndSelectionTest(unittest.TestCase):
         self.assertEqual(thumbnail.select_hero_song(ranked_no_views)["_video_id"], "rank1111111")
 
 
+class ChartCopyFieldsTest(unittest.TestCase):
+    REF = date(2026, 12, 10)
+
+    def _write_charts(self, tmp: str, entry: str) -> Path:
+        path = Path(tmp) / "charts.yaml"
+        path.write_text(f"- {entry}\n", encoding="utf-8")
+        return path
+
+    def test_girl_group_top_song_each_reads_its_own_copy_on_thumbnail_and_intro(self):
+        from render import bookends
+
+        rows = [{"rank": str(i)} for i in range(1, 16)]
+        expected = thumbnail.ThumbnailCopy(
+            "ALL-TIME TOP 15", ("K-POP", "GIRL", "GROUPS"), "DECEMBER 2026", "TOP SONG EACH",
+        )
+        for count in (15, 0):
+            with self.subTest(count=count):
+                got = thumbnail.resolve_chart_copy(
+                    "kpop_girl_group_top_song_each_15", rows[:count], reference_date=self.REF,
+                )
+                self.assertEqual(got, expected)
+        copy_obj = thumbnail.resolve_chart_copy("kpop_girl_group_top_song_each_15", rows, reference_date=self.REF)
+        thumb_img, _ = thumbnail.render_thumbnail_image(copy_obj)
+        self.assertEqual(thumb_img.size, (1280, 720))
+        layers = bookends.build_intro_layers(copy_obj, cw=1280, ch=720)
+        self.assertGreater(int(np.array(layers["subtitle_layer"])[:, :, 3].max()), 0)
+
+    def test_chart_copy_fields_rank_after_arguments_and_before_presets(self):
+        rows = [{"rank": str(i)} for i in range(1, 4)]
+        definition = {
+            "name": "kpop_alltime",
+            "thumbnail_kicker": "YAML KICKER",
+            "thumbnail_title": ["ONE", "TWO"],
+            "thumbnail_subtitle": "YAML SUBTITLE",
+        }
+        with mock.patch.object(thumbnail.charts, "load_definition", return_value=definition):
+            from_yaml = thumbnail.resolve_chart_copy("kpop_alltime", rows, reference_date=self.REF)
+            from_args = thumbnail.resolve_chart_copy(
+                "kpop_alltime", rows, reference_date=self.REF,
+                kicker="ARG KICKER", title_lines=["A", "B", "C"], subtitle="ARG SUBTITLE",
+            )
+        self.assertEqual(
+            from_yaml,
+            thumbnail.ThumbnailCopy("YAML KICKER", ("ONE", "TWO", ""), "DECEMBER 2026", "YAML SUBTITLE"),
+        )
+        self.assertEqual(
+            from_args,
+            thumbnail.ThumbnailCopy("ARG KICKER", ("A", "B", "C"), "DECEMBER 2026", "ARG SUBTITLE"),
+        )
+
+        title_only = {"name": "kpop_alltime", "thumbnail_title": ["SOLO"]}
+        with mock.patch.object(thumbnail.charts, "load_definition", return_value=title_only):
+            partial = thumbnail.resolve_chart_copy("kpop_alltime", rows, reference_date=self.REF)
+        self.assertEqual(
+            partial,
+            thumbnail.ThumbnailCopy("ALL-TIME CHART", ("SOLO", "", ""), "DECEMBER 2026", "MOST VIEWED ALL-TIME"),
+        )
+
+    def test_charts_without_copy_fields_keep_their_copy(self):
+        rows = [{"rank": str(i)} for i in range(1, 16)]
+        cases = {
+            "kpop_alltime": ("ALL-TIME CHART", ("TOP 15", "K-POP", "SONGS"), "MOST VIEWED ALL-TIME"),
+            "kpop_4th_gen_girl_group_top10": ("MUSIC CHART", ("K-POP", "4TH", "GEN GIRL GROUP TOP10"), "15 FEATURED SONGS"),
+            "kpop_2026_top10_short": ("MUSIC CHART", ("K-POP", "2026", "TOP10 SHORT"), "15 FEATURED SONGS"),
+            "kpop_4th_gen_boy_group_acts_top20": ("ALL-TIME TOP 15", ("4TH GEN", "BOY", "GROUPS"), "15 GROUPS"),
+        }
+        for name, (kicker, lines, subtitle) in cases.items():
+            with self.subTest(chart=name):
+                self.assertEqual(
+                    thumbnail.resolve_chart_copy(name, rows, reference_date=self.REF),
+                    thumbnail.ThumbnailCopy(kicker, lines, "DECEMBER 2026", subtitle),
+                )
+
+    def test_chart_copy_fields_reject_wrong_shapes(self):
+        charts = thumbnail.charts
+        bad = {
+            "kicker_number": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_kicker: 15}",
+            "subtitle_list": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_subtitle: [A]}",
+            "title_string": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_title: K-POP}",
+            "title_empty_list": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_title: []}",
+            "title_four_lines": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_title: [A, B, C, D]}",
+            "title_blank_line": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_title: [A, '  ']}",
+            "title_number_line": "{name: bad, genre: kpop, metric: cumulative, window_days: null, limit: 10, thumbnail_title: [A, 15]}",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, entry in bad.items():
+                with self.subTest(case=label):
+                    path = self._write_charts(tmp, entry)
+                    with mock.patch.object(charts, "CHARTS_FILE", path), self.assertRaises(ValueError):
+                        charts.load_definition("bad")
+            path = self._write_charts(
+                tmp,
+                "{name: good, genre: kpop, metric: cumulative, window_days: null, limit: 10, "
+                "thumbnail_kicker: '', thumbnail_title: [ONE], thumbnail_subtitle: SUB}",
+            )
+            with mock.patch.object(charts, "CHARTS_FILE", path):
+                good = charts.load_definition("good")
+        self.assertEqual(
+            (good["thumbnail_kicker"], good["thumbnail_title"], good["thumbnail_subtitle"]),
+            ("", ["ONE"], "SUB"),
+        )
+
+
 class ThumbnailSourcePriorityTest(unittest.TestCase):
     def test_fetch_youtube_thumbnail_tries_maxres_then_sddefault_then_hqdefault(self):
         calls = []

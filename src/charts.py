@@ -372,6 +372,24 @@ def _validate_playlist_fields(out: dict) -> None:
         raise ValueError(f"Chart {name!r} upload_title_pattern is not a valid pattern: {err}") from err
 
 
+def _validate_thumbnail_copy(out: dict) -> None:
+    """Validate the optional thumbnail and intro card copy: kicker, title lines, and subtitle."""
+    name = out["name"]
+    for key in ("thumbnail_kicker", "thumbnail_subtitle"):
+        value = out.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"Chart {name!r} {key} must be a string: {value!r}")
+    title = out.get("thumbnail_title")
+    if title is None:
+        return
+    if (
+        not isinstance(title, list)
+        or not 1 <= len(title) <= 3
+        or not all(isinstance(line, str) and line.strip() for line in title)
+    ):
+        raise ValueError(f"Chart {name!r} thumbnail_title must be a list of 1 to 3 non-empty strings: {title!r}")
+
+
 def chart_csv_path(name: str, definition: dict) -> Path:
     """State CSV for a chart; a release-year chart keeps one CSV per year."""
     year = definition.get("release_year")
@@ -425,6 +443,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                     f"Chart {name!r} cannot enable both target_date_only and latest_release_date_only"
                 )
             _validate_playlist_fields(out)
+            _validate_thumbnail_copy(out)
             _validate_release_years(out)
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)

@@ -53,6 +53,9 @@ class RankedChartDefinitionsTest(unittest.TestCase):
             "style": "style.json",
             "clip_duration": 15.0,
             "thumbnail_hero": "top",
+            "thumbnail_kicker": "ALL-TIME TOP 15",
+            "thumbnail_title": ["K-POP", "GIRL", "GROUPS"],
+            "thumbnail_subtitle": "TOP SONG EACH",
             "playlist": "K-Pop Song Rankings",
         }
         for key, value in expected.items():
