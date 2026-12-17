@@ -231,6 +231,8 @@ def _validate_min_unconfirmed_distributor_views(
 
 ENTITIES = ("song", "act")
 THUMBNAIL_HERO_MODES = ("dynamic", "top")
+THUMBNAIL_LAYOUTS = ("cobalt_slab", "multi_face")
+DEFAULT_THUMBNAIL_LAYOUT = "cobalt_slab"
 _DEFAULT_ACT_LIMIT = 10
 _DEFAULT_CATEGORY_SONG_LIMIT = 50
 _DEFAULT_YEAR_SONG_LIMIT = 100
@@ -294,9 +296,35 @@ def chart_year_starts(rows) -> list[tuple[int, str]]:
     return starts
 
 
+def validate_thumbnail_layout(value, label: str) -> str:
+    """Return `value` when it is a thumbnail layout, else raise ValueError naming `label`."""
+    if value not in THUMBNAIL_LAYOUTS:
+        allowed = " or ".join(repr(layout) for layout in THUMBNAIL_LAYOUTS)
+        raise ValueError(f"{label} must be {allowed}: {value!r}")
+    return value
+
+
+def _thumbnail_layout(definition: dict) -> str:
+    """Resolve thumbnail_layout: cobalt_slab unless the chart sets multi_face."""
+    value = definition.get("thumbnail_layout")
+    if value is None:
+        return DEFAULT_THUMBNAIL_LAYOUT
+    return validate_thumbnail_layout(value, f"Chart {definition['name']!r} thumbnail_layout")
+
+
 def _thumbnail_hero(definition: dict) -> str:
-    """Resolve thumbnail_hero: dynamic on ranked all-time cumulative charts, top otherwise."""
+    """
+    Resolve thumbnail_hero: dynamic on ranked all-time cumulative charts, top
+    otherwise. A multi_face thumbnail shows four acts, so it has no single
+    hero to rotate and is always top.
+    """
     value = definition.get("thumbnail_hero")
+    if definition.get("thumbnail_layout") == "multi_face":
+        if value not in (None, "top"):
+            raise ValueError(
+                f"Chart {definition['name']!r} thumbnail_hero {value!r} needs the cobalt_slab thumbnail_layout"
+            )
+        return "top"
     if value is None:
         all_time = (
             definition.get("metric") == "cumulative"
@@ -485,6 +513,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
             _validate_release_years(out)
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)
+            out["thumbnail_layout"] = _thumbnail_layout(out)
             out["thumbnail_hero"] = _thumbnail_hero(out)
             return out
     if allow_unknown:

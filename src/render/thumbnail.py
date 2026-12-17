@@ -1,12 +1,18 @@
 """
 Automated 1280 x 720 YouTube thumbnail generator for 16:9 SongRanking charts.
 
-Renders the Broadcast Cobalt Slab + Single Hero MV design: a 4x supersampled
-Royal Cobalt left slab with gold left spine, cyan diagonal edge, micro-dot
-grid, and stacked bold typography paired with one full-height hero panel on the
-right sourced from the chart's #1 highest-profile song, or the next song with a
-single focused face or a clear face (cached local chorus clip frame first,
-official YouTube thumbnail fallback, cinema-bar auto-trimmed).
+The default cobalt_slab layout renders the Broadcast Cobalt Slab + Single Hero
+MV design: a 4x supersampled Royal Cobalt left slab with gold left spine, cyan
+diagonal edge, micro-dot grid, and stacked bold typography paired with one
+full-height hero panel on the right sourced from the chart's #1
+highest-profile song, or the next song with a single focused face or a clear
+face (cached local chorus clip frame first, official YouTube thumbnail
+fallback, cinema-bar auto-trimmed).
+
+A chart with `thumbnail_layout: multi_face` gets four edge-to-edge 320 px
+portrait columns of four distinct acts instead, split by gold dividers, with a
+bottom dark scrim holding a short headline, or each column's year on charts
+that span several years (see render_multi_face_image).
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 import charts
 from render import encoding, face_detect
@@ -558,18 +564,20 @@ def _hero_image(
     *,
     clip_paths: Mapping[str, str] | None,
     allow_remote: bool,
+    panel: bool = False,
 ) -> Image.Image | None:
     """
     Resolve one song's hero MV image: the best frame from its cached local
     chorus clip first, else the official YouTube thumbnail when
-    `allow_remote` is True.
+    `allow_remote` is True. With `panel`, the clip frame is the best one for
+    a multi_face column.
     """
     url = str(song.get("url") or "").strip()
     video_id = song["_video_id"]
     try:
         local_clip = find_local_clip(url, video_id=video_id, clip_paths=clip_paths)
         if local_clip:
-            frame = extract_best_frame(local_clip)
+            frame = extract_best_frame(local_clip, panel=True) if panel else extract_best_frame(local_clip)
             if frame is not None:
                 return frame
     except (OSError, subprocess.SubprocessError):
@@ -1245,7 +1253,7 @@ def _hero_frame_key(score: float, portrait: HeroPortrait | None, overlay: bool =
     )
 
 
-def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
+def extract_best_frame(clip_path: str | Path, *, panel: bool = False) -> Image.Image | None:
     """
     Sample evenly spaced adjacent frame pairs from a local MP4 clip in a single
     ffmpeg pass and return the best frame by _hero_frame_key: a single
@@ -1253,6 +1261,9 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
     with no clear face (see hero_portrait), and a face frame without overlay
     text beats one with it (see hero_has_overlay_text). Without a face detector the
     sharpest, steadiest centered-subject frame by score_frame wins.
+
+    With `panel`, frames rank by _panel_frame_key for a multi_face column
+    instead (see panel_portrait).
     """
     path_str = str(clip_path)
     if not os.path.isfile(path_str):
@@ -1292,6 +1303,11 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
             best_frame, best_key = None, None
             for score, path in ranked:
                 frame = _load_rgb(path)
+                if panel:
+                    key = _panel_frame_key(score, panel_portrait(frame))
+                    if best_key is None or key > best_key:
+                        best_frame, best_key = frame, key
+                    continue
                 portrait = hero_portrait(frame)
                 frame.info[_PORTRAIT_INFO_KEY] = portrait
                 overlay = portrait is not None and hero_has_overlay_text(frame, portrait)
@@ -2158,6 +2174,739 @@ def render_thumbnail_image(
     return canvas, boxes
 
 
+# ---------------------------------------------------------------------------
+# multi_face layout: four distinct acts in edge-to-edge portrait columns.
+# ---------------------------------------------------------------------------
+
+MULTI_FACE_LAYOUT = "multi_face"
+COBALT_SLAB_LAYOUT = "cobalt_slab"
+MULTI_FACE_PANELS = 4
+PANEL_WIDTH = THUMB_WIDTH // MULTI_FACE_PANELS
+DIVIDER_WIDTH = 4
+DIVIDER_STROKE_RGBA = (8, 9, 18, 110)
+# Faces sit centered in the upper-middle of each column, clear of the scrim.
+PANEL_FACE_Y = 0.34
+PANEL_FACE_TARGET_HEIGHT_PX = 170.0
+PANEL_FACE_FULL_HEIGHT_PX = (150.0, 300.0)
+PANEL_MAX_ZOOM = 1.6
+PANEL_FACE_EDGE_MARGIN_PX = 6
+PANEL_MIN_LUMA = 55.0
+PANEL_CLEAN_MIN_QUALITY = 0.5
+PANEL_SONGS_PER_ACT = 2
+PANEL_SCAN_ACTS = 10
+ERA_SCAN_ACTS = 6
+# Faces must end above this line to count as a column portrait.
+SCRIM_TOP_Y = int(round(THUMB_HEIGHT * 0.74))
+# The drawn bottom scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
+# MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y (behind the text),
+# then deepening to SCRIM_MAX_ALPHA at the bottom edge.
+MULTI_FACE_SCRIM_TOP_Y = 330
+MULTI_FACE_SCRIM_BODY_Y = 470
+MULTI_FACE_SCRIM_BODY_ALPHA = 216
+SCRIM_MAX_ALPHA = 238
+# The YouTube duration badge at its largest relative size (the 168 x 94
+# compact card), scaled to 1280 x 720. TIMESTAMP_ZONE is the slab's smaller
+# full-size zone. No multi_face text row reaching below the zone's top edge
+# may cross its left edge.
+MULTI_FACE_BADGE_ZONE = (930, 552, 1250, 696)
+MULTI_FACE_BADGE_CLEARANCE = 12
+# Headline: up to two left-aligned rows ending at MULTI_FACE_TEXT_BOTTOM_Y.
+MULTI_FACE_TEXT_LEFT_X = 48
+MULTI_FACE_TEXT_BOTTOM_Y = 600
+MULTI_FACE_HEADLINE_SIZE = (56, 120)
+MULTI_FACE_HEADLINE_GAP = 0.18
+# Year labels: one row centered per column, ending above the badge zone.
+MULTI_FACE_YEAR_BOTTOM_Y = MULTI_FACE_BADGE_ZONE[1] - 8
+MULTI_FACE_YEAR_SIZE = (40, 104)
+MULTI_FACE_YEAR_SIDE_MARGIN = 26
+MULTI_FACE_TEXT_HALO_PX = 2
+_PANEL_INFO_KEY = "songranking_panel_portrait"
+
+_ACT_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|\+|\s(?:x|X|×|feat\.?|ft\.?|featuring|with|and|vs\.?)\s)\s*"
+)
+_ACT_PAREN_RE = re.compile(r"\((?:feat|ft|with|prod)[^)]*\)", re.IGNORECASE)
+
+
+def resolve_thumbnail_layout(chart_name: str | None, layout: str | None = None) -> str:
+    """
+    Return the thumbnail layout: `layout` when given, else the chart's
+    thumbnail_layout, else cobalt_slab. Raises ValueError for an unknown layout.
+    """
+    if layout is not None:
+        return charts.validate_thumbnail_layout(layout, "Thumbnail layout")
+    name = (chart_name or "").strip().lower()
+    if not name:
+        return COBALT_SLAB_LAYOUT
+    definition = charts.load_definition(name, allow_unknown=True)
+    return definition.get("thumbnail_layout") or COBALT_SLAB_LAYOUT
+
+
+def _credited_act_keys(artist: str) -> list[str]:
+    text = _ACT_PAREN_RE.sub(" ", normalize_text(str(artist or "")))
+    keys = []
+    for part in _ACT_SPLIT_RE.split(text):
+        key = "".join(ch for ch in part.casefold() if ch.isalnum())
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def act_keys(artist: str) -> frozenset[str]:
+    """
+    Compact keys of the acts an artist credit names: "ROSÉ & Bruno Mars"
+    gives {"rosé", "brunomars"}, "(G)I-DLE" gives {"gidle"}.
+    """
+    return frozenset(_credited_act_keys(artist))
+
+
+def acts_overlap(left: frozenset[str], right: frozenset[str]) -> bool:
+    """
+    True when two credits share an act. A key that starts another key of at
+    least 3 characters counts as the same act, so a unit ("EXO-K", "NCT U")
+    matches its group.
+    """
+    for a in left:
+        for b in right:
+            if a == b:
+                return True
+            short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+            if len(short) >= 3 and long_.startswith(short):
+                return True
+    return False
+
+
+@dataclass(frozen=True)
+class PanelPortrait:
+    """
+    The main face of a multi_face column, in 320 x 720 column pixels, and the
+    column crop of the bar-trimmed frame that puts it there.
+    """
+
+    box: tuple[float, float, float, float]
+    geometry: tuple[int, int, int, int]
+    single: bool
+    quality: float
+    glyphs: int
+    luma: float
+
+    @property
+    def clean(self) -> bool:
+        return (
+            self.single
+            and self.quality >= PANEL_CLEAN_MIN_QUALITY
+            and self.glyphs < HERO_TEXT_MIN_GLYPHS
+            and self.luma >= PANEL_MIN_LUMA
+        )
+
+    @property
+    def tier(self) -> int:
+        """3 for a clean portrait, 2 for a single focused face, 1 for a clear face."""
+        if self.clean:
+            return 3
+        return 2 if self.single else 1
+
+
+def _panel_crop_geometry(
+    src_w: int,
+    src_h: int,
+    face_box: tuple[float, float, float, float] | None = None,
+    focus_x: float = 0.5,
+    *,
+    lower: bool = True,
+) -> tuple[int, int, int, int]:
+    """
+    Return `(scaled_w, scaled_h, crop_x, crop_y)` of a 320 x 720 column crop.
+    A face is centered across the column with its center at PANEL_FACE_Y,
+    zooming past a cover fit (up to PANEL_MAX_ZOOM) when the face sits too
+    low or too small, or with `lower` too high; without a face the column
+    centers on `focus_x`.
+    """
+    cover = max(PANEL_WIDTH / max(1, src_w), THUMB_HEIGHT / max(1, src_h))
+    scale = cover
+    target_y = PANEL_FACE_Y * THUMB_HEIGHT
+    if face_box is not None:
+        fx0, fy0, fx1, fy1 = face_box
+        cx, cy = (fx0 + fx1) / 2.0, (fy0 + fy1) / 2.0
+        if src_h - cy > 1.0:
+            scale = max(scale, (THUMB_HEIGHT - target_y) / (src_h - cy))
+        if lower and cy > 1.0:
+            scale = max(scale, target_y / cy)
+        scale = max(scale, PANEL_FACE_TARGET_HEIGHT_PX / max(1.0, fy1 - fy0))
+        scale = min(scale, cover * PANEL_MAX_ZOOM)
+    else:
+        cx, cy = focus_x * src_w, PANEL_FACE_Y * src_h
+    scaled_w = max(PANEL_WIDTH, int(round(src_w * scale)))
+    scaled_h = max(THUMB_HEIGHT, int(round(src_h * scale)))
+    sx, sy = scaled_w / max(1, src_w), scaled_h / max(1, src_h)
+    crop_x = max(0, min(scaled_w - PANEL_WIDTH, int(round(cx * sx - PANEL_WIDTH / 2.0))))
+    crop_y = max(0, min(scaled_h - THUMB_HEIGHT, int(round(cy * sy - target_y))))
+    return scaled_w, scaled_h, crop_x, crop_y
+
+
+def _map_to_panel(
+    box: tuple[float, float, float, float],
+    src_size: tuple[int, int],
+    geometry: tuple[int, int, int, int],
+) -> tuple[float, float, float, float]:
+    scaled_w, scaled_h, crop_x, crop_y = geometry
+    sx, sy = scaled_w / max(1, src_size[0]), scaled_h / max(1, src_size[1])
+    x0, y0, x1, y1 = box
+    return x0 * sx - crop_x, y0 * sy - crop_y, x1 * sx - crop_x, y1 * sy - crop_y
+
+
+def _face_fits_panel(box: tuple[float, float, float, float]) -> bool:
+    """True when a column-space face box sits whole in the column above the scrim."""
+    x0, y0, x1, y1 = box
+    margin = PANEL_FACE_EDGE_MARGIN_PX
+    return x0 >= margin and x1 <= PANEL_WIDTH - margin and y0 >= 0 and y1 <= SCRIM_TOP_Y
+
+
+def _panel_scale_score(face_h: float) -> float:
+    low, high = PANEL_FACE_FULL_HEIGHT_PX
+    if face_h < low:
+        return max(0.0, (face_h - HERO_FACE_MIN_HEIGHT_PX) / (low - HERO_FACE_MIN_HEIGHT_PX))
+    if face_h > high:
+        return max(0.5, 1.0 - (face_h - high) / 300.0)
+    return 1.0
+
+
+def _crop_panel(cleaned: Image.Image, geometry: tuple[int, int, int, int]) -> Image.Image:
+    scaled_w, scaled_h, crop_x, crop_y = geometry
+    resized = cleaned.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    return resized.crop((crop_x, crop_y, crop_x + PANEL_WIDTH, crop_y + THUMB_HEIGHT))
+
+
+def panel_portrait(img: Image.Image) -> PanelPortrait | None:
+    """
+    Return the portrait of the tallest clear face of `img` that fits a
+    multi_face column, or None when it shows none or no detector is available.
+
+    The face must be at least HERO_FACE_MIN_HEIGHT_PX tall in the column, sit
+    whole inside it and above the bottom scrim. Another confident face that
+    shows in the column is a rival: one nearly as tall, as sharp, or cut off
+    by the column edge makes the portrait crowded (not single). Overlay text
+    glyphs (captions, lyrics, speech bubbles, logos) and the column's mean
+    luma above the scrim are measured on the column crop.
+
+    A frame keeps its portrait, so its faces are detected once.
+    """
+    if _PANEL_INFO_KEY in img.info:
+        return img.info[_PANEL_INFO_KEY]
+    cleaned = trim_cinema_bars(img).convert("RGB")
+    faces = face_detect.detect_faces(cleaned)
+    result = None
+    if faces:
+        src_size = cleaned.size
+        chosen = None
+        for face in sorted(faces, key=lambda f: -(f.box[3] - f.box[1])):
+            if not _is_clear_face(face):
+                continue
+            # Lowering a high face zooms in, so fall back to no lowering when the face then outgrows the column.
+            for lower in (True, False):
+                geometry = _panel_crop_geometry(*src_size, face.box, lower=lower)
+                box = _map_to_panel(face.box, src_size, geometry)
+                if box[3] - box[1] >= HERO_FACE_MIN_HEIGHT_PX and _face_fits_panel(box):
+                    chosen = (face, geometry, box)
+                    break
+            if chosen is not None:
+                break
+        if chosen is not None:
+            face, geometry, box = chosen
+            face_h = box[3] - box[1]
+            gray = cleaned.convert("L")
+            scale = _focus_scale(face.box[3] - face.box[1])
+            face_sharp = _face_sharpness(gray, face.box, scale)
+            competing = False
+            rival_ratio = 0.0
+            for other in faces:
+                if other is face or other.score < HERO_RIVAL_MIN_SCORE:
+                    continue
+                rival = _map_to_panel(other.box, src_size, geometry)
+                if rival[2] <= 0 or rival[0] >= PANEL_WIDTH or rival[3] <= 0 or rival[1] >= THUMB_HEIGHT:
+                    continue
+                ratio = (rival[3] - rival[1]) / face_h
+                if ratio < HERO_RIVAL_IGNORED_RATIO:
+                    continue
+                sharp = _face_sharpness(gray, other.box, scale)
+                if (ratio >= HERO_RIVAL_COMPETING_RATIO or sharp >= HERO_RIVAL_SHARP_FRACTION * face_sharp
+                        or not _face_fits_panel(rival)):
+                    competing = True
+                rival_ratio = max(rival_ratio, ratio)
+            dominance = 0.0 if competing else 1.0 - rival_ratio / HERO_RIVAL_COMPETING_RATIO
+            sharpness = min(1.0, max(0.0, (face_sharp - HERO_FACE_MIN_SHARPNESS)
+                                     / (HERO_FACE_FULL_SHARPNESS - HERO_FACE_MIN_SHARPNESS)))
+            centre_y = (box[1] + box[3]) / 2.0 / THUMB_HEIGHT
+            placement = max(0.0, 1.0 - abs(centre_y - PANEL_FACE_Y) / 0.2)
+            quality = (0.35 * dominance + 0.25 * _panel_scale_score(face_h) + 0.25 * sharpness
+                       + 0.15 * placement)
+            single = not competing and face_sharp >= HERO_FACE_MIN_SHARPNESS
+
+            column = _crop_panel(cleaned, geometry)
+            luma = float(ImageStat.Stat(column.crop((0, 0, PANEL_WIDTH, SCRIM_TOP_Y)).convert("L")).mean[0])
+            text_scale = HERO_TEXT_SCALE
+            small = column.resize(
+                (max(1, int(round(PANEL_WIDTH * text_scale))), max(1, int(round(THUMB_HEIGHT * text_scale)))),
+                Image.Resampling.BILINEAR,
+            )
+            rows = (np.arange(small.height, dtype=np.float32) + 0.5) / text_scale
+            cols = (np.arange(small.width, dtype=np.float32) + 0.5) / text_scale
+            fx0, fy0, fx1, fy1 = box
+            visible = ~(
+                (cols[None, :] >= fx0) & (cols[None, :] <= fx1) & (rows[:, None] >= fy0) & (rows[:, None] <= fy1)
+            )
+            glyphs = _text_glyph_count(np.asarray(small), visible)
+            result = PanelPortrait(box, geometry, single, quality, glyphs, luma)
+    img.info[_PANEL_INFO_KEY] = result
+    return result
+
+
+def _panel_frame_key(score: float, portrait: PanelPortrait | None) -> tuple[int, float]:
+    """Rank a sampled frame for a column: by portrait tier, then quality, with score_frame as a smaller term."""
+    if portrait is None:
+        return 0, score
+    return portrait.tier, HERO_PORTRAIT_WEIGHT * portrait.quality + HERO_FRAME_SCORE_WEIGHT * score
+
+
+def render_panel(img: Image.Image) -> Image.Image:
+    """Crop `img` to a 320 x 720 column around panel_portrait's face, else its subject band."""
+    cleaned = trim_cinema_bars(img).convert("RGB")
+    portrait = panel_portrait(img) if face_detect.available() else None
+    if portrait is not None:
+        geometry = portrait.geometry
+    else:
+        geometry = _panel_crop_geometry(
+            cleaned.width, cleaned.height, focus_x=_detect_subject_focus_x(cleaned, PANEL_WIDTH / THUMB_WIDTH),
+        )
+    return _crop_panel(cleaned, geometry)
+
+
+@dataclass(frozen=True)
+class FacePanel:
+    song: dict
+    image: Image.Image
+    tier: int
+    quality: float = 0.0
+    year: int | None = None
+
+
+def _row_year(row: Mapping) -> int | None:
+    value = _parse_int(row.get("chart_year"))
+    return value if value > 0 else None
+
+
+def _ranked_songs(rows: Sequence[Mapping]) -> list[dict]:
+    """Active rows in chart order, one per video, each with its `_video_id`."""
+    indexed = sorted(enumerate(_active_rows(rows)), key=lambda item: _row_rank(item[1], item[0]))
+    songs: list[dict] = []
+    seen: set[str] = set()
+    for _, row in indexed:
+        video_id = _row_video_id(row)
+        if video_id and video_id not in seen:
+            seen.add(video_id)
+            songs.append({**row, "_video_id": video_id})
+    return songs
+
+
+def _act_groups(songs: Sequence[dict]) -> list[list[dict]]:
+    """
+    Group songs by their first credited act in first-appearance order, with
+    single-act credits first inside each group.
+    """
+    groups: dict[str, list[dict]] = {}
+    for song in songs:
+        credited = _credited_act_keys(song.get("artist") or "")
+        groups.setdefault(credited[0] if credited else song["_video_id"], []).append(song)
+    return [sorted(group, key=lambda s: len(s["_act_keys"]) > 1) for group in groups.values()]
+
+
+def _evaluate_song(
+    song: dict, *, clip_paths: Mapping[str, str] | None, allow_remote: bool,
+) -> FacePanel | None:
+    image = _hero_image(song, clip_paths=clip_paths, allow_remote=allow_remote, panel=True)
+    if image is None:
+        return None
+    portrait = panel_portrait(image)
+    return FacePanel(
+        song, image, portrait.tier if portrait else 0, portrait.quality if portrait else 0.0, _row_year(song),
+    )
+
+
+def _best_of_act(
+    group: Sequence[dict],
+    chosen_keys: list[frozenset[str]],
+    *,
+    clip_paths: Mapping[str, str] | None,
+    allow_remote: bool,
+    cache: dict[str, FacePanel | None],
+) -> FacePanel | None:
+    """Best panel among an act's first PANEL_SONGS_PER_ACT songs that share no act with the chosen panels."""
+    best: FacePanel | None = None
+    tried = 0
+    for song in group:
+        if any(acts_overlap(song["_act_keys"], keys) for keys in chosen_keys):
+            continue
+        if tried >= PANEL_SONGS_PER_ACT:
+            break
+        tried += 1
+        vid = song["_video_id"]
+        if vid not in cache:
+            cache[vid] = _evaluate_song(song, clip_paths=clip_paths, allow_remote=allow_remote)
+        panel = cache[vid]
+        if panel is None:
+            continue
+        if best is None or (panel.tier, panel.quality) > (best.tier, best.quality):
+            best = panel
+        if best.tier == 3:
+            break
+    return best
+
+
+def _pick_from_groups(
+    groups: Sequence[Sequence[dict]],
+    chosen: list[FacePanel],
+    wanted: int,
+    scan_acts: int,
+    *,
+    clip_paths: Mapping[str, str] | None,
+    allow_remote: bool,
+    cache: dict[str, FacePanel | None],
+) -> list[FacePanel]:
+    """
+    Pick up to `wanted` panels of acts not yet chosen: the first acts in
+    group order with a clean portrait among the first `scan_acts` acts, then
+    the best remaining scanned acts by tier, then later acts in order. A
+    panel always shows a clear face; an image without one never fills a
+    column.
+    """
+    picked: list[FacePanel] = []
+    runners: list[FacePanel] = []
+    keys = [p.song["_act_keys"] for p in chosen]
+
+    def taken(panel: FacePanel) -> bool:
+        return any(acts_overlap(panel.song["_act_keys"], k) for k in keys)
+
+    scanned = 0
+    remaining = list(groups)
+    while remaining and len(picked) < wanted and scanned < scan_acts:
+        group = remaining.pop(0)
+        best = _best_of_act(group, keys, clip_paths=clip_paths, allow_remote=allow_remote, cache=cache)
+        scanned += 1
+        if best is None:
+            continue
+        if best.tier == 3:
+            picked.append(best)
+            keys.append(best.song["_act_keys"])
+        elif best.tier > 0:
+            runners.append(best)
+    for panel in sorted(runners, key=lambda p: -p.tier):
+        if len(picked) >= wanted:
+            break
+        if not taken(panel):
+            picked.append(panel)
+            keys.append(panel.song["_act_keys"])
+    while remaining and len(picked) < wanted:
+        group = remaining.pop(0)
+        best = _best_of_act(group, keys, clip_paths=clip_paths, allow_remote=allow_remote, cache=cache)
+        if best is not None and best.tier > 0:
+            picked.append(best)
+            keys.append(best.song["_act_keys"])
+    return picked
+
+
+def _era_anchors(years: Sequence[int], count: int) -> list[int]:
+    ordered = sorted(set(years))
+    if len(ordered) <= count:
+        return ordered
+    return [ordered[round(i * (len(ordered) - 1) / (count - 1))] for i in range(count)]
+
+
+def select_face_panels(
+    rows: Sequence[Mapping],
+    *,
+    clip_paths: Mapping[str, str] | None = None,
+    allow_remote: bool = True,
+    chart_name: str | None = None,
+    hero_video_id: str | None = None,
+    hero_exclude: Sequence[str] | None = None,
+    count: int = MULTI_FACE_PANELS,
+) -> list[FacePanel]:
+    """
+    Pick up to `count` panels of distinct acts for a multi_face thumbnail.
+
+    Songs credited to an act already shown never get a second panel (see
+    acts_overlap). Acts come in chart order; each act offers its first
+    PANEL_SONGS_PER_ACT songs, single-act credits first, and its panel is
+    the one whose image shows the best column portrait (see panel_portrait).
+    The first acts with a clean portrait win; when fewer than `count` show
+    one, the next acts by portrait tier, then by chart order, fill in. Acts
+    without a clear face never get a panel, so fewer than `count` panels
+    come back when too few acts show one.
+
+    On a chart that spans several years (rows with chart_year), the panels
+    spread over the years: each takes the act nearest one of `count` evenly
+    spaced anchor years, and panels come in year order with their year.
+    Otherwise they come in chart order.
+
+    `hero_video_id` puts that song in a panel and `hero_exclude` skips
+    videos, each defaulting to the chart's thumbnail_hero_video_id and
+    thumbnail_hero_exclude as in resolve_hero.
+    """
+    fixed, excluded = _hero_overrides(chart_name, hero_video_id, hero_exclude)
+    songs = [s for s in _ranked_songs(rows) if s["_video_id"] not in excluded or s["_video_id"] == fixed]
+    for song in songs:
+        song["_act_keys"] = act_keys(song.get("artist") or "")
+    order = {s["_video_id"]: i for i, s in enumerate(songs)}
+    cache: dict[str, FacePanel | None] = {}
+    chosen: list[FacePanel] = []
+    if fixed:
+        song = next((s for s in songs if s["_video_id"] == fixed), None)
+        if song is None:
+            raise ValueError(f"Thumbnail hero {fixed} is not a song of this chart")
+        panel = _evaluate_song(song, clip_paths=clip_paths, allow_remote=allow_remote)
+        if panel is None:
+            raise ValueError(f"Thumbnail hero {fixed} has no clip or thumbnail image")
+        chosen.append(panel)
+    songs = [s for s in songs if not any(acts_overlap(s["_act_keys"], p.song["_act_keys"]) for p in chosen)]
+
+    years = [y for s in songs if (y := _row_year(s)) is not None]
+    era = len(set(years)) >= 2
+    if era:
+        anchors = _era_anchors(years + [p.year for p in chosen if p.year is not None], count)
+        taken_slots = {
+            min(range(len(anchors)), key=lambda i: (abs(anchors[i] - p.year), i))
+            for p in chosen if p.year is not None
+        }
+        for slot, anchor in enumerate(anchors):
+            if slot in taken_slots or len(chosen) >= count:
+                continue
+            members = [
+                s for s in songs
+                if (y := _row_year(s)) is not None
+                and min(range(len(anchors)), key=lambda i: (abs(anchors[i] - y), i)) == slot
+            ]
+            members.sort(key=lambda s: (
+                abs(_row_year(s) - anchor), _row_year(s), _parse_int(s.get("year_rank")) or order[s["_video_id"]],
+            ))
+            chosen += _pick_from_groups(
+                _act_groups(members), chosen, 1, ERA_SCAN_ACTS,
+                clip_paths=clip_paths, allow_remote=allow_remote, cache=cache,
+            )
+    if len(chosen) < count:
+        chosen += _pick_from_groups(
+            _act_groups(songs), chosen, count - len(chosen), PANEL_SCAN_ACTS,
+            clip_paths=clip_paths, allow_remote=allow_remote, cache=cache,
+        )
+    if era:
+        chosen.sort(key=lambda p: (p.year if p.year is not None else 10_000, order.get(p.song["_video_id"], 0)))
+    else:
+        chosen.sort(key=lambda p: order.get(p.song["_video_id"], 0))
+    for panel in chosen:
+        song = panel.song
+        print(f"Thumbnail panel: #{song.get('rank')} {song.get('title')} - {song.get('artist')}"
+              f"{f' ({panel.year})' if era and panel.year else ''}, portrait tier {panel.tier}")
+    return chosen[:count]
+
+
+def multi_face_headline(
+    chart_name: str | None,
+    copy: ThumbnailCopy,
+    *,
+    title_lines: Sequence[str] | None = None,
+    kicker: str | None = None,
+) -> tuple[str, ...]:
+    """
+    The multi_face headline lines: the title lines given or set by the chart,
+    else the kicker given or set by the chart, else the chart's own title lines.
+    """
+    definition = charts.load_definition((chart_name or "").strip().lower(), allow_unknown=True)
+    if title_lines is not None or definition.get("thumbnail_title") is not None:
+        lines = copy.title_lines
+    elif kicker is not None or definition.get("thumbnail_kicker") is not None:
+        lines = (copy.kicker,)
+    else:
+        lines = copy.title_lines
+    return tuple(text for line in lines if (text := normalize_text(str(line)).strip()))
+
+
+def _render_scrim() -> Image.Image:
+    """
+    Bottom dark-ink scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
+    MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y, then deepening
+    to SCRIM_MAX_ALPHA at the bottom edge.
+    """
+    top, body = MULTI_FACE_SCRIM_TOP_Y, MULTI_FACE_SCRIM_BODY_Y
+    y = np.arange(top, THUMB_HEIGHT, dtype=np.float32)
+    t = np.clip((y - top) / float(body - top), 0.0, 1.0)
+    eased = MULTI_FACE_SCRIM_BODY_ALPHA * t * t * (3.0 - 2.0 * t)
+    tail = np.clip((y - body) / float(THUMB_HEIGHT - 1 - body), 0.0, 1.0)
+    eased = eased + (SCRIM_MAX_ALPHA - MULTI_FACE_SCRIM_BODY_ALPHA) * tail
+    alpha = np.clip(np.round(eased), 0, 255).astype(np.uint8)
+    layer = np.zeros((THUMB_HEIGHT, THUMB_WIDTH, 4), dtype=np.uint8)
+    layer[top:, :, 0] = DARK_INK[0]
+    layer[top:, :, 1] = DARK_INK[1]
+    layer[top:, :, 2] = DARK_INK[2]
+    layer[top:, :, 3] = alpha[:, None]
+    return Image.fromarray(layer, "RGBA")
+
+
+def _divider_xs() -> list[int]:
+    """Left x of each 4 px divider, centered on the boundaries between columns."""
+    return [i * PANEL_WIDTH - DIVIDER_WIDTH // 2 for i in range(1, MULTI_FACE_PANELS)]
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw, text: str, max_width: int, start_size: int, min_size: int, font_path: str,
+) -> tuple[ImageFont.FreeTypeFont, int] | None:
+    for size in range(start_size, min_size - 1, -1):
+        font = _load_font(size, font_path)
+        if _ink_width(draw, font, text) <= max_width:
+            return font, size
+    return None
+
+
+def _row_max_width(left_x: float, bottom_y: float) -> float:
+    """Widest row (1x px) that can start at `left_x` and end at `bottom_y` without crossing the badge zone."""
+    zone_x, zone_y = MULTI_FACE_BADGE_ZONE[0], MULTI_FACE_BADGE_ZONE[1]
+    right = THUMB_WIDTH - left_x if bottom_y <= zone_y else zone_x - MULTI_FACE_BADGE_CLEARANCE
+    return right - left_x
+
+
+def _draw_multi_face_text(
+    canvas: Image.Image,
+    headline: Sequence[str],
+    year_labels: Sequence[int | None] | None,
+    *,
+    font_path: str,
+) -> dict[str, tuple[int, int, int, int]]:
+    """
+    Draw the headline or, with `year_labels`, each column's year, at 4x
+    supersampling with a tight dark halo and a soft dark drop shadow.
+
+    The headline is one row, or two when it has more than one line (first
+    line Gold, the rest White, joined), left-aligned at MULTI_FACE_TEXT_LEFT_X
+    and ending at MULTI_FACE_TEXT_BOTTOM_Y, clear of MULTI_FACE_BADGE_ZONE.
+    Years sit centered in their columns on one row ending at
+    MULTI_FACE_YEAR_BOTTOM_Y, above the badge zone.
+    """
+    ss = SUPERSAMPLE
+    w, h = THUMB_WIDTH * ss, THUMB_HEIGHT * ss
+    text_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    halo_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(text_layer)
+    halo = ImageDraw.Draw(halo_layer)
+    shadow = ImageDraw.Draw(shadow_layer)
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    shadow_dy = 5 * ss
+
+    # Each row: (box key, text, color, anchor x, centered, font size, ink bottom y, max width), all at 4x.
+    rows: list[tuple[str, str, tuple[int, int, int], float, bool, int, float, float]] = []
+    if year_labels is not None:
+        max_w = (PANEL_WIDTH - 2 * MULTI_FACE_YEAR_SIDE_MARGIN) * ss
+        labels = [(i, str(y)) for i, y in enumerate(year_labels) if y]
+        low, size = MULTI_FACE_YEAR_SIZE[0] * ss, MULTI_FACE_YEAR_SIZE[1] * ss
+        for _, text in labels:
+            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            size = fitted[1] if fitted else low
+        for i, text in labels:
+            rows.append((f"year_{i}", text, WHITE, (i + 0.5) * PANEL_WIDTH * ss, True, size,
+                         MULTI_FACE_YEAR_BOTTOM_Y * ss, max_w))
+    elif headline:
+        if len(headline) > 1:
+            lines = [(headline[0], GOLD), (" ".join(headline[1:]), WHITE)]
+        else:
+            lines = [(headline[0], WHITE)]
+        left = MULTI_FACE_TEXT_LEFT_X * ss
+        bottom = MULTI_FACE_TEXT_BOTTOM_Y * ss
+        max_w = _row_max_width(MULTI_FACE_TEXT_LEFT_X, MULTI_FACE_TEXT_BOTTOM_Y) * ss
+        low, size = MULTI_FACE_HEADLINE_SIZE[0] * ss, MULTI_FACE_HEADLINE_SIZE[1] * ss
+        for text, _ in lines:
+            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            size = fitted[1] if fitted else low
+        font = _load_font(size, font_path)
+        heights = [_ink_box(draw, font, text)[3] - _ink_box(draw, font, text)[1] for text, _ in lines]
+        gap = MULTI_FACE_HEADLINE_GAP * max(heights)
+        row_bottom = bottom
+        for index in range(len(lines) - 1, -1, -1):
+            text, color = lines[index]
+            key = "headline" if len(lines) == 1 else f"headline_{index}"
+            rows.append((key, text, color, left, False, size, row_bottom, max_w))
+            row_bottom -= heights[index] + gap
+
+    radius = MULTI_FACE_TEXT_HALO_PX * ss
+    offsets = [(dx, dy) for dx in (-radius, 0, radius) for dy in (-radius, 0, radius) if dx or dy]
+    for key, text, color, anchor_x, centered, size, row_bottom, max_w in rows:
+        font = _load_font(size, font_path)
+        if _ink_width(draw, font, text) > max_w:
+            text = ellipsize_to_fit(text, lambda s: _ink_width(draw, font, s) <= max_w, "...")
+        bx0, by0, bx1, by1 = _ink_box(draw, font, text)
+        origin_x = anchor_x - (bx1 - bx0) / 2.0 - bx0 if centered else anchor_x - bx0
+        origin_y = row_bottom - by1
+        _draw_at_origin(shadow, origin_x, origin_y + shadow_dy, text, font, SHADOW_RGBA)
+        for dx, dy in offsets:
+            _draw_at_origin(halo, origin_x + dx, origin_y + dy, text, font, (*DARK_INK, 200))
+        _draw_at_origin(draw, origin_x, origin_y, text, font, (*color, 255))
+        boxes[key] = (
+            int(math.floor((origin_x + bx0) / ss)), int(math.floor((origin_y + by0) / ss)),
+            int(math.ceil((origin_x + bx1) / ss)), int(math.ceil((origin_y + by1) / ss)),
+        )
+    if "headline_0" in boxes:
+        parts = [boxes[k] for k in boxes if k.startswith("headline_")]
+        boxes["headline"] = (min(b[0] for b in parts), min(b[1] for b in parts),
+                             max(b[2] for b in parts), max(b[3] for b in parts))
+
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(3 * ss))
+    halo_layer = halo_layer.filter(ImageFilter.GaussianBlur(ss))
+    combined = Image.alpha_composite(Image.alpha_composite(shadow_layer, halo_layer), text_layer)
+    combined = combined.resize((THUMB_WIDTH, THUMB_HEIGHT), Image.Resampling.BOX)
+    composited = Image.alpha_composite(canvas.convert("RGBA"), combined)
+    canvas.paste(composited.convert("RGB"), (0, 0))
+    return boxes
+
+
+def render_multi_face_image(
+    panel_images: Sequence[Image.Image],
+    headline: Sequence[str] = (),
+    *,
+    year_labels: Sequence[int | None] | None = None,
+    font_path: str = DEFAULT_FONT_PATH,
+) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
+    """
+    Compose the 1280 x 720 multi_face thumbnail from four MV images and
+    return `(image, layout_boxes)`.
+
+    Each image fills one edge-to-edge 320 px column (see render_panel), 4 px
+    Gold dividers with a dark hairline stroke split the columns, and a
+    bottom scrim (MULTI_FACE_SCRIM_TOP_Y down, dark ink, over the dividers)
+    holds the headline, or the column years when `year_labels` is given.
+    """
+    if len(panel_images) != MULTI_FACE_PANELS:
+        raise ValueError(f"multi_face needs {MULTI_FACE_PANELS} panel images, got {len(panel_images)}")
+    canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), DARK_INK)
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    for index, image in enumerate(panel_images):
+        x0 = index * PANEL_WIDTH
+        canvas.paste(render_panel(image), (x0, 0))
+        boxes[f"panel_{index}"] = (x0, 0, x0 + PANEL_WIDTH, THUMB_HEIGHT)
+
+    overlay = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for index, x in enumerate(_divider_xs(), start=1):
+        draw.rectangle((x - 1, 0, x - 1, THUMB_HEIGHT - 1), fill=DIVIDER_STROKE_RGBA)
+        draw.rectangle((x + DIVIDER_WIDTH, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT - 1), fill=DIVIDER_STROKE_RGBA)
+        draw.rectangle((x, 0, x + DIVIDER_WIDTH - 1, THUMB_HEIGHT - 1), fill=(*GOLD, 255))
+        boxes[f"divider_{index}"] = (x, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT)
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay)
+
+    # The scrim lies over the dividers, so they fade into the dark ink behind the text.
+    canvas = Image.alpha_composite(canvas, _render_scrim()).convert("RGB")
+    boxes["scrim"] = (0, MULTI_FACE_SCRIM_TOP_Y, THUMB_WIDTH, THUMB_HEIGHT)
+
+    boxes.update(_draw_multi_face_text(canvas, headline, year_labels, font_path=font_path))
+    return canvas, boxes
+
+
 def encode_thumbnail_jpeg(
     img: Image.Image,
     *,
@@ -2203,6 +2952,40 @@ def save_thumbnail_jpeg(
     return dest
 
 
+def _render_multi_face_for_chart(
+    rows: Sequence[Mapping],
+    copy: ThumbnailCopy,
+    *,
+    chart_name: str | None,
+    clip_paths: Mapping[str, str] | None,
+    allow_remote: bool,
+    title_lines: Sequence[str] | None,
+    kicker: str | None,
+    font_path: str,
+    hero_video_id: str | None,
+    hero_exclude: Sequence[str] | None,
+) -> Image.Image | None:
+    """Render a chart's multi_face thumbnail, or return None (with a notice) when it cannot have four panels."""
+    if not face_detect.available():
+        print("Notice: multi_face thumbnail needs the face detector, so it uses the cobalt_slab layout.")
+        return None
+    panels = select_face_panels(
+        rows, clip_paths=clip_paths, allow_remote=allow_remote, chart_name=chart_name,
+        hero_video_id=hero_video_id, hero_exclude=hero_exclude,
+    )
+    if len(panels) < MULTI_FACE_PANELS:
+        print(f"Notice: multi_face thumbnail found {len(panels)} of {MULTI_FACE_PANELS} distinct acts "
+              "with an image, so it uses the cobalt_slab layout.")
+        return None
+    era = len({y for row in _active_rows(rows) if (y := _row_year(row)) is not None}) >= 2
+    year_labels = [panel.year for panel in panels] if era else None
+    headline = () if era else multi_face_headline(chart_name, copy, title_lines=title_lines, kicker=kicker)
+    image, _ = render_multi_face_image(
+        [panel.image for panel in panels], headline, year_labels=year_labels, font_path=font_path,
+    )
+    return image
+
+
 def generate_chart_thumbnail(
     rows: Sequence[Mapping],
     output_path: str | Path,
@@ -2221,10 +3004,17 @@ def generate_chart_thumbnail(
     quality: int = DEFAULT_JPEG_QUALITY,
     hero_video_id: str | None = None,
     hero_exclude: Sequence[str] | None = None,
+    layout: str | None = None,
 ) -> Path:
     """
     End-to-end thumbnail generator from chart rows to a saved 1280 x 720 JPEG.
-    Without `hero_image`, the hero comes from collect_hero_image.
+
+    The layout is `layout` when given, else the chart's thumbnail_layout
+    (see resolve_thumbnail_layout). A cobalt_slab thumbnail shows
+    `hero_image`, else the hero from collect_hero_image. A multi_face
+    thumbnail picks its own four panels (see select_face_panels) and falls
+    back to cobalt_slab, with a notice, when no face detector is available
+    or fewer than four distinct acts have an image.
     """
     copy = resolve_chart_copy(
         chart_name,
@@ -2236,6 +3026,14 @@ def generate_chart_thumbnail(
         reference_date=reference_date,
         allow_incomplete_date=allow_incomplete_date,
     )
+    if resolve_thumbnail_layout(chart_name, layout) == MULTI_FACE_LAYOUT:
+        multi = _render_multi_face_for_chart(
+            rows, copy, chart_name=chart_name, clip_paths=clip_paths, allow_remote=allow_remote,
+            title_lines=title_lines, kicker=kicker, font_path=font_path,
+            hero_video_id=hero_video_id, hero_exclude=hero_exclude,
+        )
+        if multi is not None:
+            return save_thumbnail_jpeg(multi, output_path, quality=quality)
     image = (
         hero_image
         if hero_image is not None
@@ -2269,12 +3067,14 @@ def generate_chart_thumbnail_from_csv(
     thumbnail_hero: str = "top",
     hero_video_id: str | None = None,
     hero_exclude: Sequence[str] | None = None,
+    layout: str | None = None,
 ) -> Path:
     """
     Load rows from `csv_path` and generate a 1280 x 720 JPEG thumbnail. With
     `thumbnail_hero` dynamic, the hero is the song the CSV records as its
     episode's thumbnail hero when it has one. `hero_video_id` and
-    `hero_exclude` work as in resolve_hero.
+    `hero_exclude` work as in resolve_hero, and `layout` as in
+    generate_chart_thumbnail.
     """
     rows = load_chart_rows(csv_path)
     recorded = next(
@@ -2283,7 +3083,7 @@ def generate_chart_thumbnail_from_csv(
     hero = resolve_hero(
         rows, dynamic=True, current_hero=recorded, allow_remote=allow_remote,
         chart_name=chart_name, hero_video_id=hero_video_id, hero_exclude=hero_exclude,
-    ) if thumbnail_hero == "dynamic" else None
+    ) if thumbnail_hero == "dynamic" and resolve_thumbnail_layout(chart_name, layout) == COBALT_SLAB_LAYOUT else None
     return generate_chart_thumbnail(
         rows,
         output_path,
@@ -2300,4 +3100,5 @@ def generate_chart_thumbnail_from_csv(
         quality=quality,
         hero_video_id=hero_video_id,
         hero_exclude=hero_exclude,
+        layout=layout,
     )

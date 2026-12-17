@@ -364,6 +364,8 @@ def main():
     thumb.add_argument("--exclude-hero", metavar="VIDEO_ID", action="append",
                        help="Never show this song on the thumbnail; repeat for more songs "
                             "(default: the chart setting)")
+    thumb.add_argument("--layout", choices=("cobalt_slab", "multi_face"),
+                       help="Thumbnail layout (default: the chart setting, else cobalt_slab)")
 
     clean_cache = commands.add_parser("clean-cache")
     clean_cache_mode = clean_cache.add_mutually_exclusive_group()
@@ -487,6 +489,7 @@ def main():
                 thumbnail_hero=definition.get("thumbnail_hero", "top"),
                 hero_video_id=args.hero,
                 hero_exclude=args.exclude_hero,
+                layout=args.layout,
             )
         except (ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)
