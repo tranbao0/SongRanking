@@ -185,8 +185,13 @@ def validate_collab_attribution(mode: str) -> str:
 
 
 def categories_for_acts(acts: Sequence[CreditedAct]) -> frozenset[str]:
-    """Compute matching chart categories from a song's credited acts."""
-    if not acts or not any(act.role == "primary" for act in acts):
+    """
+    Compute matching chart categories from a song's credited acts.
+    Every act counts toward female and male. Girl group and boy group look only at the
+    primary acts, so a featured guest (feat.) never removes a lead group's category.
+    """
+    primary = [act for act in acts if act.role == "primary"]
+    if not primary:
         return frozenset()
     resolved_types = {act.act_type for act in acts if act.act_type is not None}
     if not resolved_types:
@@ -197,10 +202,11 @@ def categories_for_acts(acts: Sequence[CreditedAct]) -> frozenset[str]:
         categories.add("female")
     if resolved_types & _MALE_ACT_TYPES:
         categories.add("male")
-    if all(act.act_type is not None for act in acts):
-        if "girl_group" in resolved_types and resolved_types <= {"girl_group", "female_solo"}:
+    primary_types = {act.act_type for act in primary}
+    if None not in primary_types:
+        if "girl_group" in primary_types and primary_types <= {"girl_group", "female_solo"}:
             categories.add("girl_group")
-        elif "boy_group" in resolved_types and resolved_types <= {"boy_group", "male_solo"}:
+        elif "boy_group" in primary_types and primary_types <= {"boy_group", "male_solo"}:
             categories.add("boy_group")
         elif len(acts) == 1 and acts[0].act_type in _SOLO_ACT_TYPES:
             categories.add(acts[0].act_type)
