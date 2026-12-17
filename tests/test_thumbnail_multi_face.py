@@ -12,6 +12,7 @@ from shared import youtube_upload
 
 COLORS = [(200, 40, 40), (40, 160, 60), (40, 70, 200), (200, 170, 40), (150, 60, 170), (40, 170, 170),
           (230, 120, 30), (120, 120, 120), (90, 40, 20), (20, 90, 40)]
+MULTI_FACE_CHARTS = {"kpop_boy_group_top50", "kpop_girl_group_top50", "kpop_3rd_gen_top50"}
 
 
 def _row(rank, artist, vid_char, **extra):
@@ -39,13 +40,13 @@ def _face(x0, y0, x1, y1, score=0.95):
 
 
 class LayoutConfigTest(unittest.TestCase):
-    def test_every_chart_defaults_to_cobalt_slab_except_the_boy_group_top50(self):
+    def test_every_chart_defaults_to_cobalt_slab_except_the_top50_multi_face_charts(self):
         import yaml
 
         names = [entry["name"] for entry in yaml.safe_load(charts.CHARTS_FILE.read_text(encoding="utf-8"))]
         for name in names:
             with self.subTest(name=name):
-                expected = "multi_face" if name == "kpop_boy_group_top50" else "cobalt_slab"
+                expected = "multi_face" if name in MULTI_FACE_CHARTS else "cobalt_slab"
                 self.assertEqual(charts.load_definition(name)["thumbnail_layout"], expected)
 
     def test_boy_group_top50_uses_multi_face_with_a_short_headline(self):
@@ -59,6 +60,24 @@ class LayoutConfigTest(unittest.TestCase):
         self.assertEqual(thumbnail.multi_face_headline("kpop_boy_group_top50", copy), ("TOP 50", "BOY GROUPS"))
         # The intro card reads the same copy, so its kicker must not repeat the title.
         self.assertNotIn("TOP 50", copy.kicker)
+
+    def test_new_top50_charts_use_multi_face_with_a_short_headline(self):
+        for name, category, generation, headline, exclude in (
+            ("kpop_girl_group_top50", "girl_group", None, ("TOP 50", "GIRL GROUPS"), ["yebNIHKAC4A"]),
+            ("kpop_3rd_gen_top50", None, "3rd_gen", ("TOP 50", "3RD GEN"), None),
+        ):
+            with self.subTest(name=name):
+                definition = charts.load_definition(name)
+                self.assertEqual(definition["thumbnail_layout"], "multi_face")
+                self.assertEqual(definition["thumbnail_hero"], "top")
+                self.assertEqual(definition.get("act_category"), category)
+                self.assertEqual(definition.get("generation"), generation)
+                self.assertEqual(definition.get("thumbnail_hero_exclude"), exclude)
+                self.assertEqual((definition["limit"], definition["style"]), (50, "style.json"))
+                self.assertEqual(definition["playlist"], "K-Pop Song Rankings")
+                copy = thumbnail.resolve_chart_copy(name, [])
+                self.assertEqual(thumbnail.multi_face_headline(name, copy), headline)
+                self.assertNotIn("TOP 50", copy.kicker)
 
     def _load(self, extra):
         text = "- name: probe\n  genre: kpop\n  metric: cumulative\n  limit: 10\n" + extra
