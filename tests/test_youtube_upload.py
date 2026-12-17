@@ -751,6 +751,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "overlap": 0.6,
                 "playback_order": "reverse",
                 "intro": False,
+                "vertical": False,
             })
 
             explicit = youtube_upload.infer_chart_settings(
@@ -769,6 +770,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "overlap": 0.4,
                 "playback_order": "reverse",
                 "intro": True,
+                "vertical": True,
             })
 
             # Unknown CSV outside CHARTS_DIR falls back gracefully.
@@ -787,6 +789,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                 "overlap": 0.6,
                 "playback_order": "reverse",
                 "intro": False,
+                "vertical": False,
             })
 
             # Explicit unknown chart_name raises ValueError.
@@ -1004,11 +1007,13 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     )
                     desc = body["snippet"]["description"]
                     intro = youtube_upload.default_chart_description_intro(chart_name)
+                    opener, _, rest = desc.partition("\n\n")
+                    self.assertTrue(opener.startswith("New releases from #Artist and more. These "))
                     if intro:
-                        self.assertTrue(desc.startswith(intro + "\n\n"))
-                        lines = desc.split("\n\n", 1)[1].splitlines()
+                        self.assertTrue(rest.startswith(intro + "\n\n"))
+                        lines = rest.split("\n\n", 1)[1].splitlines()
                     else:
-                        lines = desc.splitlines()
+                        lines = rest.splitlines()
                     self.assertEqual(lines[1], "https://youtu.be/Abcde-_0123")
                     self.assertEqual(lines[3], "https://youtu.be/zyxwvutsrq0")
                     self.assertEqual(
@@ -1620,17 +1625,17 @@ class RunCliUploadTest(unittest.TestCase):
 
 class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
     EXPECTED_WEEKLY_BLURB = (
-        "This unranked showcase features official K-pop music videos and live clips "
+        "The list covers official K-pop music videos and live clips "
         "released in the last 7 days. Tracks come from artist, label, and distributor "
         "channels. The video plays up to 100 tracks from oldest to newest."
     )
     EXPECTED_DAILY_DATED_BLURB = (
-        "This unranked showcase features official K-pop music videos and live clips "
+        "The list covers official K-pop music videos and live clips "
         "released on Dec 6, 2026. Tracks come from artist, label, and distributor "
         "channels. The video plays up to 6 tracks from highest to lowest total YouTube views."
     )
     EXPECTED_DAILY_UNDATED_BLURB = (
-        "This unranked showcase features official K-pop music videos and live clips "
+        "The list covers official K-pop music videos and live clips "
         "released on that day. Tracks come from artist, label, and distributor "
         "channels. The video plays up to 6 tracks from highest to lowest total YouTube views."
     )
@@ -1654,8 +1659,10 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                 chart_name="kpop_new_week",
             )
             desc = body["snippet"]["description"]
-            self.assertTrue(desc.startswith(self.EXPECTED_WEEKLY_BLURB + "\n\n"))
-            tracklist = desc.split("\n\n", 1)[1].splitlines()
+            opener, _, rest = desc.partition("\n\n")
+            self.assertTrue(opener.startswith("New releases from #ArtistA and #ArtistB. These #KPop songs came out from "))
+            self.assertTrue(rest.startswith(self.EXPECTED_WEEKLY_BLURB + "\n\n"))
+            tracklist = rest.split("\n\n", 1)[1].splitlines()
             self.assertEqual(tracklist, [
                 "0:00 Artist B - Earlier Track",
                 "https://youtu.be/abcdefghij2",
@@ -1698,8 +1705,12 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                 target_date="2026-12-06",
             )
             desc = body["snippet"]["description"]
-            self.assertTrue(desc.startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
-            tracklist = desc.split("\n\n", 1)[1].splitlines()
+            opener, _, rest = desc.partition("\n\n")
+            self.assertEqual(
+                opener, "New releases from #ArtistA and #ArtistB. These #KPop songs came out on December 6, 2026.",
+            )
+            self.assertTrue(rest.startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
+            tracklist = rest.split("\n\n", 1)[1].splitlines()
             self.assertEqual(tracklist, [
                 "0:00 Artist A - Top Release",
                 "https://youtu.be/abcdefghij1",
@@ -1825,7 +1836,15 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                 chart_name="kpop_new_week",
             )
             weekly_desc = weekly_body["snippet"]["description"]
-            self.assertTrue(weekly_desc.startswith(self.EXPECTED_WEEKLY_BLURB + "\n\n"))
+            weekly_opener, _, weekly_rest = weekly_desc.partition("\n\n")
+            self.assertTrue(weekly_opener.startswith("New releases from #ArtistGroup001, #ArtistGroup002, "))
+            # The opener may not cost chapters, so the blurb gives way when the chapters overflow.
+            intro_only_kept = youtube_upload.compose_description(
+                self.EXPECTED_WEEKLY_BLURB,
+                youtube_upload.build_tracklist_lines(weekly_csv, chart_name="kpop_new_week"),
+            )[1]
+            self.assertGreaterEqual(weekly_info["chapter_count"], intro_only_kept)
+            self.assertTrue(weekly_rest.startswith("0:00 "))
             self.assertLessEqual(len(weekly_desc.encode("utf-8")), 5000)
             self.assertLessEqual(weekly_info["description_bytes"], 5000)
             self.assertGreater(weekly_info["chapter_count"], 0)
@@ -1848,7 +1867,7 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                 target_date="2026-12-06",
             )
             daily_desc = daily_body["snippet"]["description"]
-            self.assertTrue(daily_desc.startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
+            self.assertTrue(daily_desc.partition("\n\n")[2].startswith(self.EXPECTED_DAILY_DATED_BLURB + "\n\n"))
             self.assertLessEqual(len(daily_desc.encode("utf-8")), 5000)
             self.assertLessEqual(daily_info["description_bytes"], 5000)
             self.assertEqual(daily_info["chapter_count"], 6)
@@ -1923,7 +1942,9 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                     )
                     desc = body["snippet"]["description"]
                     intro = youtube_upload.default_chart_description_intro(chart_name)
-                    self.assertTrue(desc.startswith(intro + "\n\n"))
+                    opener, _, rest = desc.partition("\n\n")
+                    self.assertTrue(opener.startswith("Featuring #"))
+                    self.assertTrue(rest.startswith(intro + "\n\n"))
                     self.assertLessEqual(len(desc.encode("utf-8")), 5000)
                     self.assertLessEqual(info["description_bytes"], 5000)
                     self.assertEqual(info["chapter_count"], count)

@@ -116,7 +116,10 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                         title=title, tracklist_csv=csv_path, chart_name=chart_name,
                     )
                     self.assertEqual(body["snippet"]["title"], title)
-                    self.assertTrue(body["snippet"]["description"].startswith("0:00 "))
+                    self.assertEqual(
+                        body["snippet"]["description"].split("\n\n"),
+                        ["Featuring #ArtistOne across #KPop.", "0:00 1. Artist One - Song One"],
+                    )
 
 
 if __name__ == "__main__":

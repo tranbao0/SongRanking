@@ -16,16 +16,17 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import webbrowser
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
 import charts
-from shared import config, render_meta, shutdown, youtube_playlists
-from shared.text_norm import format_act_display_name
+from shared import config, render_meta, shutdown, title_cleaner, youtube_playlists
+from shared.text_norm import format_act_display_name, normalize_text
 from shared.title_cleaner import require_finished_credits
 
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
@@ -67,6 +68,17 @@ _GENRE_LABELS = {
     "kpop": "K-pop",
     "jpop": "J-pop",
 }
+
+_GENRE_HASHTAGS = {
+    "kpop": "#KPop",
+    "jpop": "#JPop",
+}
+DEFAULT_GENRE_HASHTAG = "#KPop"
+SHORTS_HASHTAG = "#Shorts"
+MAX_YOUTUBE_HASHTAGS = 15
+RANKED_OPENER_ARTISTS = 4
+RELEASE_OPENER_ARTISTS = 3
+_HASHTAG_TOKEN_RE = re.compile(r"#(\w+)")
 
 _VIDEO_KIND_LABELS = {
     "mv": "music videos",
@@ -223,7 +235,7 @@ def _build_unranked_description_intro(
         return ""
 
     return (
-        f"This unranked showcase features official {genre_label} {kinds_phrase}{window_clause}. "
+        f"The list covers official {genre_label} {kinds_phrase}{window_clause}. "
         "Tracks come from artist, label, and distributor channels. "
         f"The video plays {cap_phrase} {order_phrase}."
     )
@@ -718,19 +730,26 @@ def _read_style_overlap(style_path: Path) -> float:
     return DEFAULT_OVERLAP_SECONDS
 
 
+def _read_style(style_path: Path) -> dict:
+    try:
+        data = json.loads(style_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _style_has_intro(style_path: Path) -> bool:
     """
     Mirror of render.overlay.is_vertical_stack and render.bookends.is_bookends_enabled:
     Shorts and landscape bookends both open with an intro pre-roll.
     """
-    try:
-        data = json.loads(style_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
+    data = _read_style(style_path)
     bookends = data.get("bookends")
     return data.get("layout") == "vertical_stack" or bool(isinstance(bookends, dict) and bookends.get("enabled"))
+
+
+def _style_is_vertical(style_path: Path) -> bool:
+    return _read_style(style_path).get("layout") == "vertical_stack"
 
 
 def _validate_playback_order(value: str) -> str:
@@ -847,6 +866,7 @@ def infer_chart_settings(
         "overlap": overlap,
         "playback_order": resolved_playback_order,
         "intro": _style_has_intro(chosen_style),
+        "vertical": _style_is_vertical(chosen_style),
     }
 
 
@@ -956,6 +976,39 @@ def build_tracklist_lines(
     intro_duration: float | None = None,
     video_path: str | Path | None = None,
 ) -> list[tuple[str, str | None]]:
+    lines, _, _ = _build_tracklist(
+        csv_path,
+        chart_name=chart_name,
+        ranked=ranked,
+        clip_duration=clip_duration,
+        overlap=overlap,
+        playback_order=playback_order,
+        charts_file=charts_file,
+        templates_dir=templates_dir,
+        style_file=style_file,
+        charts_dir=charts_dir,
+        intro_duration=intro_duration,
+        video_path=video_path,
+    )
+    return lines
+
+
+def _build_tracklist(
+    csv_path: str | Path,
+    *,
+    chart_name: str | None = None,
+    ranked: bool | None = None,
+    clip_duration: float | None = None,
+    overlap: float | None = None,
+    playback_order: str | None = None,
+    charts_file: Path | None = None,
+    templates_dir: Path | None = None,
+    style_file: Path | None = None,
+    charts_dir: Path | None = None,
+    intro_duration: float | None = None,
+    video_path: str | Path | None = None,
+) -> tuple[list[tuple[str, str | None]], list[tuple[int, dict]], dict]:
+    """Return the chapter lines, the (rank, row) pairs that got a chapter, and the chart settings used."""
     if playback_order is not None:
         _validate_playback_order(playback_order)
 
@@ -1047,8 +1100,9 @@ def build_tracklist_lines(
 
     require_finished_credits([row for _, row in active_rows], source=str(path))
 
+    settings = {**inferred, "ranked": effective_ranked}
     if year_chart:
-        return _year_chapter_lines(active_rows, chapter_starts)
+        return _year_chapter_lines(active_rows, chapter_starts), active_rows, settings
 
     lines: list[tuple[str, str | None]] = []
     for (rank_num, row), chapter_start in zip(active_rows, chapter_starts):
@@ -1071,7 +1125,7 @@ def build_tracklist_lines(
         link = _tracklist_video_link(row.get("url")) if inferred["description_links"] else None
         lines.append((line, link))
 
-    return lines
+    return lines, active_rows, settings
 
 
 def _year_chapter_lines(
@@ -1154,6 +1208,202 @@ def compose_description(
     return final_desc, chapter_count, truncated_chapters, omitted_links
 
 
+def artist_hashtag(name: str | None) -> str:
+    """
+    Turn an artist name into a YouTube hashtag: `(G)I-DLE` gives `#GIDLE`.
+    Only letters (any script) and digits stay; a name that leaves nothing or only digits gives "".
+    """
+    text = normalize_text(name or "")
+    kept = "".join(ch for ch in text if unicodedata.category(ch).startswith("L") or unicodedata.category(ch) == "Nd")
+    if not kept or all(unicodedata.category(ch) == "Nd" for ch in kept):
+        return ""
+    return f"#{kept}"
+
+
+def count_hashtags(text: str) -> int:
+    """Count the hashtags YouTube reads in `text`; digit-only tags like `#1` are not hashtags."""
+    return sum(
+        any(not ch.isdigit() and ch != "_" for ch in match.group(1))
+        for match in _HASHTAG_TOKEN_RE.finditer(text or "")
+    )
+
+
+def primary_credited_act(row: dict) -> str:
+    """The first credited act of a chart row: the `act` column, else the lead name of the `artist` credit."""
+    raw_act = normalize_text(row.get("act") or "").strip()
+    name = raw_act or normalize_text(row.get("artist") or "").strip()
+    if not raw_act and name:
+        segments = title_cleaner._split_top_level_commas(name) or [name]
+        parts, _ = title_cleaner._split_top_level_artist_credits(segments[0])
+        core, _ = title_cleaner._peel_group_tags(parts[0])
+        x_parts, _ = title_cleaner._split_x_collab_parts(core)
+        name = title_cleaner._peel_group_tags(x_parts[0])[0].strip() or name
+    # A bilingual name keeps its romanized half: "HanChaeMin (한채민)" and "한채민 (HanChaeMin)" both give HanChaeMin.
+    gloss = title_cleaner._split_trailing_paren(name)
+    if gloss:
+        outer, inner, _ = gloss
+        if title_cleaner._has_latin(outer):
+            name = outer
+        elif title_cleaner._has_latin(inner) and not title_cleaner._has_hangul(inner):
+            name = inner
+    return name.strip()
+
+
+def _row_views(row: dict) -> int:
+    for key in ("views", "last_views"):
+        raw = str(row.get(key) or "").strip().replace(",", "")
+        if raw.isascii() and raw.isdigit() and int(raw) > 0:
+            return int(raw)
+    return 0
+
+
+def select_artist_hashtags(
+    rows: list[tuple[int, dict]],
+    *,
+    by_views: bool,
+    limit: int,
+) -> list[str]:
+    """Hashtags for the top `limit` distinct lead acts, by views (rank breaks ties) or by rank."""
+    if limit <= 0:
+        return []
+    if by_views:
+        ordered = sorted(rows, key=lambda item: (-_row_views(item[1]), item[0]))
+    else:
+        ordered = sorted(rows, key=lambda item: item[0])
+    tags: list[str] = []
+    seen: set[str] = set()
+    for _, row in ordered:
+        tag = artist_hashtag(primary_credited_act(row))
+        if not tag or tag.casefold() in seen:
+            continue
+        seen.add(tag.casefold())
+        tags.append(tag)
+        if len(tags) >= limit:
+            break
+    return tags
+
+
+def _full_date(day: date) -> str:
+    return f"{_MONTH_TITLE_FULL[day.month - 1]} {day.day}, {day.year}"
+
+
+def _date_span(start: date, end: date) -> str:
+    if start.year == end.year:
+        return f"{_MONTH_TITLE_FULL[start.month - 1]} {start.day} to {_full_date(end)}"
+    return f"{_full_date(start)} to {_full_date(end)}"
+
+
+def _is_new_release_chart(definition: dict, ranked: bool) -> bool:
+    metric = str(definition.get("metric") or "").strip().lower()
+    return (
+        metric == "newest"
+        or bool(definition.get("target_date_only"))
+        or bool(definition.get("latest_release_date_only"))
+        or (not ranked and definition.get("published_within_days") is not None)
+    )
+
+
+def _release_window_sentence(definition: dict, genre_tag: str, target_day: date | None) -> str:
+    days = definition.get("published_within_days")
+    if target_day is not None and definition.get("target_date_only"):
+        return f"These {genre_tag} songs came out on {_full_date(target_day)}."
+    if (
+        target_day is not None
+        and isinstance(days, int)
+        and not isinstance(days, bool)
+        and days > 0
+        and not definition.get("latest_release_date_only")
+    ):
+        if days == 1:
+            return f"These {genre_tag} songs came out on {_full_date(target_day)}."
+        start = target_day - timedelta(days=days - 1)
+        return f"These {genre_tag} songs came out from {_date_span(start, target_day)}."
+    if definition.get("latest_release_date_only"):
+        return f"These are the latest {genre_tag} releases."
+    return f"These are the newest {genre_tag} releases."
+
+
+def _join_hashtags(tags: list[str], *, more: bool) -> str:
+    if more:
+        return f"{', '.join(tags)} and more"
+    if len(tags) == 1:
+        return tags[0]
+    return f"{', '.join(tags[:-1])} and {tags[-1]}"
+
+
+def build_description_opener(
+    definition: dict | None,
+    rows: list[tuple[int, dict]],
+    *,
+    ranked: bool = True,
+    target_day: date | None = None,
+    title: str = "",
+    vertical: bool = False,
+    max_hashtags: int = MAX_YOUTUBE_HASHTAGS,
+) -> str:
+    """
+    Opening line for a generated description: the chart's lead acts as hashtags,
+    then the genre hashtag, plus #Shorts on a vertical video whose title lacks it.
+    """
+    entry = definition or {}
+    genre_tag = _GENRE_HASHTAGS.get(str(entry.get("genre") or "").strip().lower(), DEFAULT_GENRE_HASHTAG)
+    shorts_tag = vertical and SHORTS_HASHTAG.casefold() not in (title or "").casefold() and max_hashtags >= 2
+    if max_hashtags < 1:
+        return ""
+    new_release = _is_new_release_chart(entry, ranked)
+    artist_limit = min(
+        RELEASE_OPENER_ARTISTS if new_release else RANKED_OPENER_ARTISTS,
+        max_hashtags - 1 - int(shorts_tag),
+    )
+    by_views = new_release or not ranked
+    tags = select_artist_hashtags(rows, by_views=by_views, limit=artist_limit)
+    more = len(rows) > len(tags)
+
+    if new_release:
+        window = _release_window_sentence(entry, genre_tag, target_day)
+        opener = f"New releases from {_join_hashtags(tags, more=more)}. {window}" if tags else window
+    elif tags:
+        opener = f"Featuring {_join_hashtags(tags, more=more)} across {genre_tag}."
+    else:
+        opener = f"Featuring songs across {genre_tag}."
+    if shorts_tag:
+        opener = f"{opener} {SHORTS_HASHTAG}"
+    return opener
+
+
+def _hashtag_line(opener: str) -> str:
+    return " ".join(f"#{match.group(1)}" for match in _HASHTAG_TOKEN_RE.finditer(opener))
+
+
+def _compose_generated_description(
+    opener: str,
+    intro: str,
+    tracklist_lines: list[tuple[str, str | None]],
+) -> tuple[str, int, int, int]:
+    """
+    Compose the opener, the chart intro, and the chapters. When the opener would
+    cost chapters, the intro goes first, then the opener shrinks to its hashtags.
+    """
+    baseline_kept = compose_description(intro, tracklist_lines)[1]
+    short_opener = _hashtag_line(opener)
+    candidates = []
+    for head, tail in ((opener, intro), (opener, ""), (short_opener, intro), (short_opener, "")):
+        text = "\n\n".join(part for part in (head, tail) if part)
+        if text and text not in candidates:
+            candidates.append(text)
+    best = None
+    for text in candidates:
+        try:
+            result = compose_description(text, tracklist_lines)
+        except ValueError:
+            continue
+        if result[1] >= baseline_kept:
+            return result
+        if best is None or result[1] > best[1]:
+            best = result
+    return best if best is not None else compose_description(intro, tracklist_lines)
+
+
 def build_video_body(
     *,
     title: str | None = None,
@@ -1174,16 +1424,16 @@ def build_video_body(
     target_day = charts.resolve_chart_target_date(
         definition or {}, target_date, allow_incomplete_date=allow_incomplete_date,
     )
-    tracklist_lines = (
-        build_tracklist_lines(
+    tracklist_lines = None
+    tracklist_rows: list[tuple[int, dict]] = []
+    tracklist_settings: dict = {}
+    if tracklist_csv is not None:
+        tracklist_lines, tracklist_rows, tracklist_settings = _build_tracklist(
             tracklist_csv,
             chart_name=chart_name,
             video_path=video_path,
             intro_duration=intro_duration,
         )
-        if tracklist_csv is not None
-        else None
-    )
     resolved_title = title
     resolved_description = description
     if resolved_title is None or not str(resolved_title).strip():
@@ -1194,14 +1444,13 @@ def build_video_body(
         )
         if inferred_title:
             resolved_title = inferred_title
-    if not resolved_description.strip() and tracklist_lines:
-        inferred_intro = default_chart_description_intro(
+    generate_description = not resolved_description.strip() and bool(tracklist_lines)
+    if generate_description:
+        resolved_description = default_chart_description_intro(
             resolved_chart_name or chart_name,
             definition,
             target_date=target_day,
         )
-        if inferred_intro:
-            resolved_description = inferred_intro
 
     clean_title = validate_title(resolved_title or "")
     clean_tags = parse_tags(tags)
@@ -1210,9 +1459,26 @@ def build_video_body(
         privacy, publish_at, now=now,
     )
 
-    final_description, chapter_count, truncated_chapters, omitted_links = compose_description(
-        resolved_description, tracklist_lines,
-    )
+    if generate_description:
+        existing_tags = count_hashtags(resolved_description) + sum(
+            count_hashtags(f"{line} {link or ''}") for line, link in tracklist_lines
+        )
+        opener = build_description_opener(
+            definition,
+            tracklist_rows,
+            ranked=tracklist_settings.get("ranked", True),
+            target_day=target_day,
+            title=clean_title,
+            vertical=bool(tracklist_settings.get("vertical")),
+            max_hashtags=MAX_YOUTUBE_HASHTAGS - existing_tags,
+        )
+        final_description, chapter_count, truncated_chapters, omitted_links = _compose_generated_description(
+            opener, resolved_description, tracklist_lines,
+        )
+    else:
+        final_description, chapter_count, truncated_chapters, omitted_links = compose_description(
+            resolved_description, tracklist_lines,
+        )
     if truncated_chapters > 0:
         notices.append(
             f"Notice: truncated {truncated_chapters} tracklist chapter(s) to stay within "
