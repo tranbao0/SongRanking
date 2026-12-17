@@ -835,3 +835,100 @@ class ChartTitleCleanupTest(unittest.TestCase):
                 ("White Snow (흰눈) (2027)", "BTS"),
             ],
         )
+
+
+class SharedTitlePrecedenceTest(unittest.TestCase):
+    IDS = ("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3")
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.charts_dir = root / "charts"
+        self.charts_dir.mkdir()
+        charts_file = root / "charts.yaml"
+        charts_file.write_text(
+            "- name: aaa_old\n- name: zzz_reviewed\n  reviewed_titles: true\n", encoding="utf-8",
+        )
+        self.enterContext(mock.patch.object(config, "CHARTS_DIR", self.charts_dir))
+        self.enterContext(mock.patch.object(charts, "CHARTS_FILE", charts_file))
+
+    def write_chart(self, name, rows):
+        with (self.charts_dir / f"{name}.csv").open("w", newline="", encoding="utf-8") as state:
+            writer = csv.writer(state)
+            writer.writerow(("rank", "title", "artist", "url", "title_cleaned"))
+            for rank, (video_id, title, artist) in enumerate(rows, start=1):
+                writer.writerow((rank, title, artist, f"https://www.youtube.com/watch?v={video_id}", "true"))
+
+    def resolve(self, pending_titles=None):
+        songs = [
+            {"url": f"https://www.youtube.com/watch?v={video_id}", "title": "[MV] raw", "artist": "1theK"}
+            for video_id in self.IDS
+        ]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            pending = pipeline._songs_needing_title_cleanup(
+                songs, str(self.charts_dir / "new_chart.csv"), pending_titles or {}, include_act_rows=False,
+            )
+        title_cleaner.normalize_chart_artists(songs, only_cleaned=True)
+        return [(s["artist"], s["title"]) for s in songs], pending, output.getvalue()
+
+    def test_reviewed_chart_wins_over_a_chart_that_sorts_first(self):
+        self.write_chart("aaa_old", [
+            (self.IDS[0], "It’s Me", "ILLIT"), (self.IDS[1], "REDRED", "Cortis"), (self.IDS[2], "Same", "Act"),
+        ])
+        self.write_chart("zzz_reviewed-2026", [
+            (self.IDS[0], "It's Me", "ILLIT"), (self.IDS[1], "REDRED", "CORTIS"), (self.IDS[2], "Same", "Act"),
+        ])
+
+        songs, pending, log = self.resolve()
+
+        self.assertEqual(pending, [])
+        self.assertEqual(songs, [("ILLIT", "It's Me"), ("CORTIS", "REDRED"), ("Act", "Same")])
+        conflicts = [line.strip() for line in log.splitlines() if "Title conflict" in line]
+        self.assertEqual(conflicts, [
+            f"Title conflict for {self.IDS[0]}: zzz_reviewed-2026.csv: \"ILLIT - It's Me\" | "
+            f"aaa_old.csv: 'ILLIT - It’s Me'; using \"ILLIT - It's Me\"",
+            f"Title conflict for {self.IDS[1]}: zzz_reviewed-2026.csv: 'CORTIS - REDRED' | "
+            f"aaa_old.csv: 'Cortis - REDRED'; using 'CORTIS - REDRED'",
+        ])
+
+    def test_matching_charts_reuse_the_title_without_a_conflict_line(self):
+        rows = [(self.IDS[0], "It's Me", "ILLIT"), (self.IDS[1], "REDRED", "CORTIS")]
+        self.write_chart("aaa_old", rows)
+        self.write_chart("bbb_other", rows)
+
+        songs, pending, log = self.resolve()
+
+        self.assertEqual(songs[:2], [("ILLIT", "It's Me"), ("CORTIS", "REDRED")])
+        self.assertEqual([s["url"][-11:] for s in pending], [self.IDS[2]])
+        self.assertNotIn("Title conflict", log)
+
+    def test_unreviewed_charts_keep_file_name_order(self):
+        self.write_chart("bbb_other", [(self.IDS[0], "Second", "Act")])
+        self.write_chart("aaa_old", [(self.IDS[0], "First", "Act")])
+
+        songs, _, log = self.resolve()
+
+        self.assertEqual(songs[0], ("Act", "First"))
+        self.assertIn(f"Title conflict for {self.IDS[0]}: aaa_old.csv: 'Act - First' | bbb_other.csv: 'Act - Second'", log)
+
+    def test_reviewed_chart_beats_pending_titles_and_pending_titles_beat_other_charts(self):
+        self.write_chart("aaa_old", [(self.IDS[0], "Old", "Act"), (self.IDS[1], "Old", "Act")])
+        self.write_chart("zzz_reviewed", [(self.IDS[0], "Reviewed", "Act")])
+        pending_titles = {
+            f"https://www.youtube.com/watch?v={video_id}": {"title": "Pending", "artist": "Act", "title_cleaned": "true"}
+            for video_id in self.IDS[:2]
+        }
+
+        songs, _, _ = self.resolve(pending_titles)
+
+        self.assertEqual(songs[:2], [("Act", "Reviewed"), ("Act", "Pending")])
+
+    def test_marathon_chart_titles_are_marked_reviewed(self):
+        with mock.patch.object(charts, "CHARTS_FILE", config.CHARTS_FILE):
+            self.assertIn("kpop_top10_by_year_2006_2026", charts.reviewed_title_charts())
+
+    def test_reviewed_titles_must_be_a_boolean(self):
+        charts.CHARTS_FILE.write_text("- name: bad\n  genre: kpop\n  metric: cumulative\n  reviewed_titles: 'yes'\n",
+                                      encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "reviewed_titles must be a boolean"):
+            charts.load_definition("bad")

@@ -404,6 +404,15 @@ def chart_name_for_csv_stem(stem: str) -> tuple[str, int | None]:
     return stem, None
 
 
+def reviewed_title_charts() -> frozenset[str]:
+    """Names of the charts with `reviewed_titles: true` in data/charts.yaml."""
+    definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8")) or []
+    return frozenset(
+        entry["name"] for entry in definitions
+        if isinstance(entry, dict) and entry.get("reviewed_titles") is True
+    )
+
+
 def load_definition(name: str, *, allow_unknown: bool = False, release_year: int | None = None) -> dict:
     """Return the named chart entry from data/charts.yaml, with release_year resolved."""
     definitions = yaml.safe_load(CHARTS_FILE.read_text(encoding="utf-8"))
@@ -434,7 +443,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                 out["min_unconfirmed_distributor_views"] = _validate_min_unconfirmed_distributor_views(
                     out["min_unconfirmed_distributor_views"], chart_name=name
                 )
-            for flag in ("target_date_only", "latest_release_date_only", "overrides"):
+            for flag in ("target_date_only", "latest_release_date_only", "overrides", "reviewed_titles"):
                 if out.get(flag) is not None and not isinstance(out[flag], bool):
                     raise ValueError(f"Chart {name!r} {flag} must be a boolean: {out[flag]!r}")
             _completed_days_only(out)
