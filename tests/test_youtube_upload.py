@@ -1008,7 +1008,7 @@ class TracklistAndInferenceTest(unittest.TestCase):
                     desc = body["snippet"]["description"]
                     intro = youtube_upload.default_chart_description_intro(chart_name)
                     opener, _, rest = desc.partition("\n\n")
-                    self.assertTrue(opener.startswith("New releases from #Artist and more. These "))
+                    self.assertTrue(opener.startswith("New releases from #Artist. These "))
                     if intro:
                         self.assertTrue(rest.startswith(intro + "\n\n"))
                         lines = rest.split("\n\n", 1)[1].splitlines()

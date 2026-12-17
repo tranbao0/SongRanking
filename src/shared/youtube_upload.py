@@ -1238,13 +1238,16 @@ def primary_credited_act(row: dict) -> str:
         core, _ = title_cleaner._peel_group_tags(parts[0])
         x_parts, _ = title_cleaner._split_x_collab_parts(core)
         name = title_cleaner._peel_group_tags(x_parts[0])[0].strip() or name
-    # A bilingual name keeps its romanized half: "HanChaeMin (한채민)" and "한채민 (HanChaeMin)" both give HanChaeMin.
-    gloss = title_cleaner._split_trailing_paren(name)
-    if gloss:
+    # A bilingual name keeps its romanized half: "HanChaeMin (한채민)" and "한채민 (HanChaeMin)" both give
+    # HanChaeMin. Parentheses that are part of the name stay: f(x), (G)I-DLE.
+    spaced = title_cleaner._normalize_paren_spacing(name)
+    gloss = title_cleaner._split_trailing_paren(spaced)
+    if gloss and not spaced.startswith(f"{gloss[0]}("):
         outer, inner, _ = gloss
-        if title_cleaner._has_latin(outer):
-            name = outer
-        elif title_cleaner._has_latin(inner) and not title_cleaner._has_hangul(inner):
+        if title_cleaner._has_latin(outer) and any(title_cleaner._has_letters_without_latin(ch) for ch in inner):
+            # The gloss can hide a group tag: "SUNGTAE(POSTMEN)(성태(포스트맨))" gives SUNGTAE.
+            name = title_cleaner._peel_group_tags(outer)[0]
+        elif title_cleaner._has_letters_without_latin(outer) and title_cleaner._has_latin(inner):
             name = inner
     return name.strip()
 
@@ -1357,7 +1360,8 @@ def build_description_opener(
     )
     by_views = new_release or not ranked
     tags = select_artist_hashtags(rows, by_views=by_views, limit=artist_limit)
-    more = len(rows) > len(tags)
+    listed = {tag.casefold() for tag in tags}
+    more = any(artist_hashtag(primary_credited_act(row)).casefold() not in listed for _, row in rows)
 
     if new_release:
         window = _release_window_sentence(entry, genre_tag, target_day)

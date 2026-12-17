@@ -85,6 +85,10 @@ class ArtistHashtagTest(unittest.TestCase):
             "한채민 (HanChaeMin)": "HanChaeMin",
             "(G)I-DLE ((여자)아이들)": "(G)I-DLE",
             "아이유": "아이유",
+            "f(x)": "f(x)",
+            "KIM JAE WON (김재원 (Kimis06))": "KIM JAE WON",
+            "SUNGTAE(POSTMEN)(성태(포스트맨))": "SUNGTAE",
+            "YEJAN (Gavy NJ)(예잔 (가비엔제이))": "YEJAN",
         }
         for artist, expected in cases.items():
             with self.subTest(artist=artist):
@@ -92,6 +96,21 @@ class ArtistHashtagTest(unittest.TestCase):
         self.assertEqual(
             youtube_upload.primary_credited_act({"artist": "aespa x Someone", "act": "aespa"}), "aespa",
         )
+
+    def test_parentheses_in_an_act_name_stay_in_its_hashtag(self):
+        cases = {
+            "f(x)": "#fx",
+            "(G)I-DLE": "#GIDLE",
+            "(G)I-DLE ((여자)아이들)": "#GIDLE",
+            "HanChaeMin (한채민)": "#HanChaeMin",
+            "Narsha(나르샤)": "#Narsha",
+        }
+        for name, expected in cases.items():
+            for column in ("artist", "act"):
+                with self.subTest(name=name, column=column):
+                    self.assertEqual(
+                        youtube_upload.artist_hashtag(youtube_upload.primary_credited_act({column: name})), expected,
+                    )
 
     def test_dedupes_acts_case_insensitively_and_by_lead_act(self):
         rows = [
@@ -215,6 +234,43 @@ class DescriptionOpenerTest(unittest.TestCase):
     def test_and_more_only_when_more_songs_follow(self):
         body, _ = self._body("kpop_alltime", rows=[(1, "IVE", 10), (2, "aespa", 5)])
         self.assertEqual(body["snippet"]["description"].split("\n\n", 1)[0], "Featuring #IVE and #aespa across #KPop.")
+
+    def test_no_and_more_when_repeated_artists_cover_every_song(self):
+        rows = [(1, "IVE", 50), (2, "aespa", 40), (3, "ive", 30), (4, "IVE x aespa", 20), (5, "aespa", 10)]
+        body, _ = self._body("kpop_alltime", rows=rows)
+        self.assertEqual(body["snippet"]["description"].split("\n\n", 1)[0], "Featuring #IVE and #aespa across #KPop.")
+        body, _ = self._body(
+            "kpop_released_today", rows=[(1, "Artist A", 30), (2, "Artist A", 20), (3, "Artist B", 10)],
+            title="New K-Pop Releases #Shorts", target_date="2026-12-06",
+        )
+        self.assertEqual(
+            body["snippet"]["description"].split("\n\n", 1)[0],
+            "New releases from #ArtistA and #ArtistB. These #KPop songs came out on December 6, 2026.",
+        )
+
+    def test_and_more_when_an_unlisted_act_remains(self):
+        body, _ = self._body("kpop_alltime", rows=[(1, "IVE", 30), (2, "aespa", 20), (3, "IVE", 15), (4, "100%", 10)])
+        self.assertEqual(
+            body["snippet"]["description"].split("\n\n", 1)[0], "Featuring #IVE, #aespa and more across #KPop.",
+        )
+        rows = [(rank, f"Act {chr(64 + rank)}", 100 - rank) for rank in range(1, 6)]
+        body, _ = self._body("kpop_alltime", rows=rows)
+        self.assertEqual(
+            body["snippet"]["description"].split("\n\n", 1)[0],
+            "Featuring #ActA, #ActB, #ActC, #ActD and more across #KPop.",
+        )
+
+    def test_function_notation_act_keeps_its_hashtag_in_a_year_chart(self):
+        rows = [
+            (1, "PSY", 6559568221), (2, "PSY", 856920392), (3, "BIGBANG", 816659856), (4, "BIGBANG", 261874815),
+            (5, "BIGBANG", 233994131), (6, "SISTAR", 203573479), (7, "f(x)", 179037904), (8, "EXO-K", 159329247),
+            (9, "EXO-K", 153481283), (10, "G-DRAGON", 137995369),
+        ]
+        body, _ = self._body("kpop_songs_of_year", rows=rows)
+        self.assertEqual(
+            body["snippet"]["description"].split("\n\n", 1)[0],
+            "Featuring #PSY, #BIGBANG, #SISTAR, #fx and more across #KPop.",
+        )
 
     def test_falls_back_to_the_genre_hashtag_when_no_artist_tag_is_valid(self):
         rows = [(1, "🔥", 10), (2, "1999", 5)]
