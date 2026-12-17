@@ -312,6 +312,21 @@ def _thumbnail_hero(definition: dict) -> str:
     return value
 
 
+def _validate_thumbnail_hero_videos(out: dict) -> None:
+    """Validate thumbnail_hero_video_id (a video id) and thumbnail_hero_exclude (a list of video ids)."""
+    name = out["name"]
+    hero = out.get("thumbnail_hero_video_id")
+    if hero is not None and (not isinstance(hero, str) or not _VIDEO_ID.fullmatch(hero)):
+        raise ValueError(f"Chart {name!r} thumbnail_hero_video_id must be a YouTube video id: {hero!r}")
+    exclude = out.get("thumbnail_hero_exclude")
+    if exclude is None:
+        return
+    if not isinstance(exclude, list) or not all(isinstance(v, str) and _VIDEO_ID.fullmatch(v) for v in exclude):
+        raise ValueError(f"Chart {name!r} thumbnail_hero_exclude must be a list of YouTube video ids: {exclude!r}")
+    if hero is not None and hero in exclude:
+        raise ValueError(f"Chart {name!r} thumbnail_hero_exclude lists the thumbnail_hero_video_id {hero!r}")
+
+
 def _validate_max_per_act(value, *, chart_name: str | None = None) -> int | None:
     if value is None:
         return None
@@ -453,6 +468,7 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
                 )
             _validate_playlist_fields(out)
             _validate_thumbnail_copy(out)
+            _validate_thumbnail_hero_videos(out)
             _validate_release_years(out)
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)

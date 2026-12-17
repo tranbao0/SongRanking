@@ -113,6 +113,21 @@ HERO_PORTRAIT_WEIGHT = 400.0
 HERO_FRAME_SCORE_WEIGHT = 0.25
 _PORTRAIT_INFO_KEY = "songranking_hero_portrait"
 
+# A clean hero: a single focused face of at least this portrait quality, with no overlay text.
+HERO_CLEAN_MIN_QUALITY = 0.55
+# Overlay text (captions, lyrics, speech bubbles, corner logos) is found on the hero panel
+# at half scale: bright glyphs that a white top-hat filter isolates, grouped into lines.
+HERO_TEXT_SCALE = 0.5
+HERO_TEXT_KERNEL = 13
+HERO_TEXT_CONTRAST = 60.0
+HERO_TEXT_MIN_LUMA = 190.0
+HERO_TEXT_MAX_CHROMA = 40.0
+HERO_TEXT_MAX_STD = 18.0
+HERO_TEXT_GLYPH_HEIGHT = (4, 45)
+HERO_TEXT_LINE_GLYPHS = 3
+HERO_TEXT_MIN_GLYPHS = 5
+_OVERLAY_INFO_KEY = "songranking_hero_overlay"
+
 
 DEFAULT_TITLE_MIN_SIZE = 68
 MULTI_YEAR_TITLE_MIN_SIZE = 56
@@ -565,6 +580,34 @@ def _hero_image(
     return None
 
 
+CHART_HERO_REASON = "chart setting"
+
+
+def _hero_overrides(
+    chart_name: str | None,
+    hero_video_id: str | None,
+    hero_exclude: Sequence[str] | None,
+) -> tuple[str, frozenset[str]]:
+    """
+    Resolve the fixed hero and the skipped videos: explicit arguments first,
+    then the chart's thumbnail_hero_video_id and thumbnail_hero_exclude.
+    """
+    if (hero_video_id is None or hero_exclude is None) and (chart_name or "").strip():
+        definition = charts.load_definition(chart_name.strip().lower(), allow_unknown=True)
+        if hero_video_id is None:
+            hero_video_id = definition.get("thumbnail_hero_video_id")
+        if hero_exclude is None:
+            hero_exclude = definition.get("thumbnail_hero_exclude")
+    fixed = (hero_video_id or "").strip()
+    excluded = frozenset(str(v).strip() for v in hero_exclude or ())
+    for video_id in (fixed, *excluded):
+        if video_id and not _VIDEO_ID_RE.fullmatch(video_id):
+            raise ValueError(f"Thumbnail hero setting is not a YouTube video id: {video_id!r}")
+    if fixed and fixed in excluded:
+        raise ValueError(f"Thumbnail hero {fixed} is also in the hero exclude list")
+    return fixed, excluded
+
+
 def resolve_hero(
     rows: Sequence[Mapping],
     *,
@@ -573,19 +616,41 @@ def resolve_hero(
     current_hero: str = "",
     clip_paths: Mapping[str, str] | None = None,
     allow_remote: bool = True,
+    chart_name: str | None = None,
+    hero_video_id: str | None = None,
+    hero_exclude: Sequence[str] | None = None,
 ) -> HeroChoice | None:
     """
     Pick the thumbnail hero song and its MV image, and log the choice.
 
-    Candidates come in dynamic_hero_candidates order with `dynamic`, else by
-    views with the #1 highest-profile song first. Of the first
-    HERO_FACE_SCAN_SONGS candidates, the hero is the first whose image shows
-    a single focused face, else the first whose image shows a clear face (see
-    hero_portrait). When none does, the hero is the first candidate with an
-    image in `dynamic` order, or the #1 song without `dynamic`. Without a face
-    detector, only that last rule applies. Returns None when no such image
-    exists.
+    `hero_video_id` fixes the hero to that video, which must be a song of the
+    chart with an image, and `hero_exclude` lists videos that are never the
+    hero. Each one left as None comes from the `chart_name` chart's
+    thumbnail_hero_video_id or thumbnail_hero_exclude.
+
+    Otherwise candidates come in dynamic_hero_candidates order with
+    `dynamic`, else by views with the #1 highest-profile song first. Of the
+    first HERO_FACE_SCAN_SONGS candidates, the hero is the first whose image
+    shows a clean portrait: a single focused face of at least
+    HERO_CLEAN_MIN_QUALITY with no overlay text (see hero_portrait and
+    hero_has_overlay_text). Else it is the first with a single focused face,
+    else the first with a clear face. When none shows a face, the hero is the
+    first candidate with an image in `dynamic` order, or the #1 song without
+    `dynamic`. Without a face detector, only that last rule applies. Returns
+    None when no such image exists.
     """
+    fixed, excluded = _hero_overrides(chart_name, hero_video_id, hero_exclude)
+    if fixed:
+        song = next((s for s in select_hero_songs(rows) if s["_video_id"] == fixed), None)
+        if song is None:
+            raise ValueError(f"Thumbnail hero {fixed} is not a song of this chart")
+        image = _hero_image(song, clip_paths=clip_paths, allow_remote=allow_remote)
+        if image is None:
+            raise ValueError(f"Thumbnail hero {fixed} has no clip or thumbnail image")
+        hero = HeroChoice(song, CHART_HERO_REASON, image)
+        print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({hero.reason})")
+        return hero
+
     if dynamic:
         candidates = dynamic_hero_candidates(rows, prior_hero=prior_hero, current_hero=current_hero)
     else:
@@ -593,7 +658,9 @@ def resolve_hero(
             (song, TOP_HERO_REASON if place == 1 else f"#{place} by views")
             for place, song in enumerate(select_hero_songs(rows), start=1)
         ]
+    candidates = [c for c in candidates if c[0]["_video_id"] not in excluded]
     use_faces = face_detect.available()
+    clean: HeroChoice | None = None
     single: HeroChoice | None = None
     clear: HeroChoice | None = None
     default: HeroChoice | None = None
@@ -609,12 +676,16 @@ def resolve_hero(
         if not scanning:
             continue
         portrait = hero_portrait(image)
-        if portrait is not None and portrait.single:
-            single = HeroChoice(song, reason if index == 0 else f"{reason}, first with a single focused face", image)
+        if _is_clean_portrait(image, portrait):
+            clean = HeroChoice(song, reason if index == 0 else f"{reason}, first with a single focused face", image)
             break
+        if portrait is not None and portrait.single and single is None:
+            single = HeroChoice(
+                song, reason if index == 0 else f"{reason}, first with a single focused face, none clean", image,
+            )
         if portrait is not None and clear is None:
             clear = HeroChoice(song, reason if index == 0 else f"{reason}, first with a clear face", image)
-    hero = single or clear or default
+    hero = clean or single or clear or default
     if hero is not None:
         song = hero.song
         print(f"Thumbnail hero: #{song.get('rank')} {song.get('title')} - {song.get('artist')} ({hero.reason})")
@@ -1153,16 +1224,17 @@ def _extract_single_pass_pairs(
     return pairs, False
 
 
-def _hero_frame_key(score: float, portrait: HeroPortrait | None) -> tuple[int, float]:
+def _hero_frame_key(score: float, portrait: HeroPortrait | None, overlay: bool = False) -> tuple[int, int, float]:
     """
     Rank a sampled frame: a single focused face first, then any clear face,
-    then no face. Faces rank mainly by portrait quality, with score_frame
-    (exposure, steadiness) as a smaller term; frames without a face rank by
-    score_frame alone.
+    then no face. Inside each face rank a frame without overlay text comes
+    first. Faces rank mainly by portrait quality, with score_frame (exposure,
+    steadiness) as a smaller term; frames without a face rank by score_frame
+    alone.
     """
     if portrait is None:
-        return 0, score
-    return (2 if portrait.single else 1), (
+        return 0, 0, score
+    return (2 if portrait.single else 1), (0 if overlay else 1), (
         HERO_PORTRAIT_WEIGHT * portrait.quality + HERO_FRAME_SCORE_WEIGHT * score
     )
 
@@ -1172,7 +1244,8 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
     Sample evenly spaced adjacent frame pairs from a local MP4 clip in a single
     ffmpeg pass and return the best frame by _hero_frame_key: a single
     dominant face in focus beats a crowded clear face, which beats a frame
-    with no clear face (see hero_portrait). Without a face detector the
+    with no clear face (see hero_portrait), and a face frame without overlay
+    text beats one with it (see hero_has_overlay_text). Without a face detector the
     sharpest, steadiest centered-subject frame by score_frame wins.
     """
     path_str = str(clip_path)
@@ -1215,7 +1288,8 @@ def extract_best_frame(clip_path: str | Path) -> Image.Image | None:
                 frame = _load_rgb(path)
                 portrait = hero_portrait(frame)
                 frame.info[_PORTRAIT_INFO_KEY] = portrait
-                key = _hero_frame_key(score, portrait)
+                overlay = portrait is not None and hero_has_overlay_text(frame, portrait)
+                key = _hero_frame_key(score, portrait, overlay)
                 if best_key is None or key > best_key:
                     best_frame, best_key = frame, key
             return best_frame
@@ -1308,18 +1382,24 @@ def collect_hero_image(
     *,
     clip_paths: Mapping[str, str] | None = None,
     allow_remote: bool = True,
+    chart_name: str | None = None,
+    hero_video_id: str | None = None,
+    hero_exclude: Sequence[str] | None = None,
 ) -> Image.Image | None:
     """
-    Resolve the single hero MV image: the #1 highest-profile song's, or the
-    next song by views whose image shows a single focused face or a clear
-    face (see resolve_hero).
+    Resolve the single hero MV image: the chart's fixed hero, else the #1
+    highest-profile song's or the next song by views whose image shows a
+    clean portrait, a single focused face or a clear face (see resolve_hero).
 
     Each song's image is the best frame of its cached local chorus clip via
     ffmpeg, else the official YouTube thumbnail (`maxresdefault.jpg` /
     `sddefault.jpg` / `hqdefault.jpg`) when `allow_remote` is True. Returns None
     when no song qualifies.
     """
-    hero = resolve_hero(rows, clip_paths=clip_paths, allow_remote=allow_remote)
+    hero = resolve_hero(
+        rows, clip_paths=clip_paths, allow_remote=allow_remote,
+        chart_name=chart_name, hero_video_id=hero_video_id, hero_exclude=hero_exclude,
+    )
     return hero.image if hero else None
 
 
@@ -1614,6 +1694,181 @@ def hero_face_box(img: Image.Image) -> tuple[float, float, float, float] | None:
     """Return the thumbnail box of hero_portrait's face, or None."""
     portrait = hero_portrait(img)
     return portrait.box if portrait else None
+
+
+def _window_filter(values: np.ndarray, size: int, reduce) -> np.ndarray:
+    """Square `size` x `size` min or max filter (`reduce` is np.min or np.max), edges padded."""
+    pad = size // 2
+    padded = np.pad(values, pad, mode="edge")
+    rows = reduce(np.lib.stride_tricks.sliding_window_view(padded, size, axis=1), axis=-1)
+    return reduce(np.lib.stride_tricks.sliding_window_view(rows, size, axis=0), axis=-1)
+
+
+def _mask_components(mask: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Bounding boxes `(x0, y0, x1, y1)` of the 8-connected components of `mask`."""
+    parent: list[int] = []
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    runs: list[tuple[int, int, int, int]] = []
+    previous: list[tuple[int, int, int]] = []
+    for y in range(mask.shape[0]):
+        row = mask[y]
+        if not row.any():
+            previous = []
+            continue
+        edges = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+        current = []
+        j = 0
+        for start, end in zip(np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist()):
+            label = len(parent)
+            parent.append(label)
+            # Runs touch across rows when they overlap or meet at a corner.
+            while j < len(previous) and previous[j][1] < start:
+                j += 1
+            k = j
+            while k < len(previous) and previous[k][0] <= end:
+                a, b = root(previous[k][2]), root(label)
+                if a != b:
+                    parent[b] = a
+                k += 1
+            current.append((start, end, label))
+            runs.append((y, start, end, label))
+        previous = current
+    boxes: dict[int, list[int]] = {}
+    for y, start, end, label in runs:
+        box = boxes.setdefault(root(label), [start, y, end, y + 1])
+        box[0], box[1] = min(box[0], start), min(box[1], y)
+        box[2], box[3] = max(box[2], end), y + 1
+    return [tuple(box) for box in boxes.values()]
+
+
+def _text_glyph_count(rgb: np.ndarray, visible: np.ndarray) -> int:
+    """
+    Count the glyphs of overlay text lines in `rgb` (an H x W x 3 array) where
+    `visible` is True.
+
+    A glyph is a bright, flat, near-neutral component that stands out from its
+    surroundings (white top-hat). A text line is at least HERO_TEXT_LINE_GLYPHS
+    glyphs of similar height, side by side on one horizontal baseline or
+    top line, so lettering on tilted or curved surfaces in the scene rarely
+    forms one.
+    """
+    rgb = rgb.astype(np.float32)
+    gray = rgb @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    chroma = rgb.max(axis=2) - rgb.min(axis=2)
+    size = HERO_TEXT_KERNEL
+    opened = _window_filter(_window_filter(gray, size, np.min), size, np.max)
+    mask = (gray - opened > HERO_TEXT_CONTRAST) & (gray > HERO_TEXT_MIN_LUMA) & visible
+
+    low, high = HERO_TEXT_GLYPH_HEIGHT
+    glyphs = []
+    for x0, y0, x1, y1 in _mask_components(mask):
+        w, h = x1 - x0, y1 - y0
+        if not low <= h <= high or w > 2 * h:
+            continue
+        inside = mask[y0:y1, x0:x1]
+        count = int(inside.sum())
+        if count < 8 or not 0.12 <= count / (w * h) <= 0.9:
+            continue
+        if float(np.median(chroma[y0:y1, x0:x1][inside])) > HERO_TEXT_MAX_CHROMA:
+            continue
+        if float(np.std(gray[y0:y1, x0:x1][inside])) > HERO_TEXT_MAX_STD:
+            continue
+        glyphs.append((x0, y0, x1, y1))
+    glyphs.sort()
+
+    parent = list(range(len(glyphs)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(glyphs):
+        ha = a[3] - a[1]
+        for j in range(i + 1, len(glyphs)):
+            b = glyphs[j]
+            hb = b[3] - b[1]
+            tall = max(ha, hb)
+            gap = b[0] - a[2]
+            if gap > 3 * tall:
+                break
+            if not -0.3 * tall <= gap <= 1.2 * tall or tall / min(ha, hb) > 1.6:
+                continue
+            if abs(b[3] - a[3]) > 0.15 * tall and abs(b[1] - a[1]) > 0.15 * tall:
+                continue
+            parent[root(j)] = root(i)
+
+    lines: dict[int, list[tuple[int, int, int, int]]] = {}
+    for i, glyph in enumerate(glyphs):
+        lines.setdefault(root(i), []).append(glyph)
+    total = 0
+    for line in lines.values():
+        if len(line) < HERO_TEXT_LINE_GLYPHS:
+            continue
+        height = float(np.median([g[3] - g[1] for g in line]))
+        bottom = float(np.median([g[3] for g in line]))
+        top = float(np.median([g[1] for g in line]))
+        aligned = [g for g in line if abs(g[3] - bottom) <= 0.2 * height or abs(g[1] - top) <= 0.2 * height]
+        wide = sum(1 for g in aligned if g[2] - g[0] >= 0.4 * (g[3] - g[1]))
+        if len(aligned) >= HERO_TEXT_LINE_GLYPHS and wide >= 2:
+            total += len(aligned)
+    return total
+
+
+def hero_overlay_glyphs(img: Image.Image, portrait: HeroPortrait | None = None) -> int:
+    """
+    Count the overlay text glyphs (captions, lyrics, speech bubbles, logos)
+    that `img` shows in the visible hero panel, outside the face of
+    `portrait` (by default hero_portrait's). See _text_glyph_count.
+
+    A frame from extract_best_frame carries its count, so it is measured once.
+    """
+    if _OVERLAY_INFO_KEY in img.info:
+        return img.info[_OVERLAY_INFO_KEY]
+    if portrait is None and face_detect.available():
+        portrait = hero_portrait(img)
+    x0, panel_w, subject_dst_x = _hero_panel_geometry()
+    panel = cover_crop_panel(img, panel_w, THUMB_HEIGHT, subject_dst_x=subject_dst_x, focus_y=HERO_FOCUS_Y)
+    scale = HERO_TEXT_SCALE
+    small = panel.resize(
+        (max(1, int(round(panel_w * scale))), max(1, int(round(THUMB_HEIGHT * scale)))),
+        Image.Resampling.BILINEAR,
+    )
+    h, w = small.height, small.width
+    rows = (np.arange(h, dtype=np.float32) + 0.5) / scale
+    cols = (np.arange(w, dtype=np.float32) + 0.5) / scale + x0
+    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + CYAN_EDGE_WIDTH / 2.0
+    visible = cols[None, :] > slab_edge[:, None]
+    if portrait is not None:
+        fx0, fy0, fx1, fy1 = portrait.box
+        visible &= ~(
+            (cols[None, :] >= fx0) & (cols[None, :] <= fx1) & (rows[:, None] >= fy0) & (rows[:, None] <= fy1)
+        )
+    count = _text_glyph_count(np.asarray(small), visible)
+    img.info[_OVERLAY_INFO_KEY] = count
+    return count
+
+
+def hero_has_overlay_text(img: Image.Image, portrait: HeroPortrait | None = None) -> bool:
+    """True when `img` shows at least HERO_TEXT_MIN_GLYPHS overlay text glyphs (see hero_overlay_glyphs)."""
+    return hero_overlay_glyphs(img, portrait) >= HERO_TEXT_MIN_GLYPHS
+
+
+def _is_clean_portrait(img: Image.Image, portrait: HeroPortrait | None) -> bool:
+    """True for a single focused face of HERO_CLEAN_MIN_QUALITY or better without overlay text."""
+    return (
+        portrait is not None
+        and portrait.single
+        and portrait.quality >= HERO_CLEAN_MIN_QUALITY
+        and not hero_has_overlay_text(img, portrait)
+    )
 
 
 def _render_geometric_fallback(width: int, height: int) -> Image.Image:
@@ -1958,8 +2213,13 @@ def generate_chart_thumbnail(
     allow_incomplete_date: bool = False,
     font_path: str = DEFAULT_FONT_PATH,
     quality: int = DEFAULT_JPEG_QUALITY,
+    hero_video_id: str | None = None,
+    hero_exclude: Sequence[str] | None = None,
 ) -> Path:
-    """End-to-end thumbnail generator from chart rows to a saved 1280 x 720 JPEG."""
+    """
+    End-to-end thumbnail generator from chart rows to a saved 1280 x 720 JPEG.
+    Without `hero_image`, the hero comes from collect_hero_image.
+    """
     copy = resolve_chart_copy(
         chart_name,
         rows,
@@ -1977,6 +2237,9 @@ def generate_chart_thumbnail(
             rows,
             clip_paths=clip_paths,
             allow_remote=allow_remote,
+            chart_name=chart_name,
+            hero_video_id=hero_video_id,
+            hero_exclude=hero_exclude,
         )
     )
     rendered, _ = render_thumbnail_image(copy, image, font_path=font_path)
@@ -1998,11 +2261,14 @@ def generate_chart_thumbnail_from_csv(
     font_path: str = DEFAULT_FONT_PATH,
     quality: int = DEFAULT_JPEG_QUALITY,
     thumbnail_hero: str = "top",
+    hero_video_id: str | None = None,
+    hero_exclude: Sequence[str] | None = None,
 ) -> Path:
     """
     Load rows from `csv_path` and generate a 1280 x 720 JPEG thumbnail. With
     `thumbnail_hero` dynamic, the hero is the song the CSV records as its
-    episode's thumbnail hero when it has one.
+    episode's thumbnail hero when it has one. `hero_video_id` and
+    `hero_exclude` work as in resolve_hero.
     """
     rows = load_chart_rows(csv_path)
     recorded = next(
@@ -2010,6 +2276,7 @@ def generate_chart_thumbnail_from_csv(
     )
     hero = resolve_hero(
         rows, dynamic=True, current_hero=recorded, allow_remote=allow_remote,
+        chart_name=chart_name, hero_video_id=hero_video_id, hero_exclude=hero_exclude,
     ) if thumbnail_hero == "dynamic" else None
     return generate_chart_thumbnail(
         rows,
@@ -2025,4 +2292,6 @@ def generate_chart_thumbnail_from_csv(
         allow_incomplete_date=allow_incomplete_date,
         font_path=font_path,
         quality=quality,
+        hero_video_id=hero_video_id,
+        hero_exclude=hero_exclude,
     )

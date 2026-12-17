@@ -1756,6 +1756,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     current_hero=stored_id if same_episode else "",
                     clip_paths=clip_paths_by_id,
                     allow_remote=not offline,
+                    chart_name=chart_name,
                 ) if dynamic_hero else None
                 generate_chart_thumbnail(
                     surviving,

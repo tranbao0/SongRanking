@@ -65,6 +65,12 @@
 #   highest new entry or re-entry, or newest release in the Top 25, and it skips
 #   the previous episode's song. Defaults to dynamic on ranked cumulative charts
 #   without release_year or published_within_days, and to top on other charts.
+#   Both modes prefer a song whose clip shows one clear face without caption,
+#   lyric, speech bubble or logo text.
+# thumbnail_hero_video_id: optional YouTube video id of a song in the chart. The thumbnail
+#   always shows this song, and the render stops making the thumbnail when the song
+#   is not in the chart.
+# thumbnail_hero_exclude: optional list of YouTube video ids that the thumbnail never shows.
 # thumbnail_kicker: optional text above the title on the thumbnail and intro card.
 # thumbnail_title: optional list of 1 to 3 title lines for the thumbnail and intro card.
 # thumbnail_subtitle: optional text below the date on the thumbnail and intro card.
