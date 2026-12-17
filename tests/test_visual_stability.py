@@ -245,6 +245,8 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             "kpop_4th_gen_girl_group_top_song_each": {"empty": True},
             "kpop_4th_gen_boy_group_top10": {"empty": True},
             "kpop_4th_gen_boy_group_top_song_each": {"empty": True},
+            "kpop_2026_top10_short": {"empty": True},
+            "kpop_girl_group_top_song_each_15": {"empty": True},
             "kpop_3rd_gen_girl_group_acts_top20": {"empty": True},
             "kpop_4th_gen_girl_group_acts_top20": {"empty": True},
             "kpop_5th_gen_girl_group_acts_top20": {"empty": True},
