@@ -422,7 +422,7 @@ def main():
     upload.add_argument("--chart-name", metavar="CHART_NAME", help="Chart name from data/charts.yaml")
     upload.add_argument("--date", metavar="YYYY-MM-DD",
                         help="Target release date (YYYY-MM-DD) for chart upload metadata")
-    upload.add_argument("--tags", action="append", metavar="TAGS", help="Comma-separated video tags. Repeat to add more.")
+    upload.add_argument("--tags", action="append", metavar="TAGS", help="Comma-separated video tags. Repeat to add more. Without it, the upload gets search tags from the chart.")
     upload.add_argument("--category-id", metavar="ID", default="10", help="YouTube category ID (default: 10)")
     upload.add_argument("--privacy", choices=["unlisted", "private", "public"], default="unlisted",
                         help="YouTube privacy status (default: unlisted)")
