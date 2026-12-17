@@ -284,6 +284,22 @@
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
 
+- name: kpop_2025_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2025
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2025"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2025"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
 - name: kpop_3rd_gen_girl_group_acts_top20
   genre: kpop
   metric: cumulative
