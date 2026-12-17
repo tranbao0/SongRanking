@@ -44,7 +44,7 @@
     "text_min_fontsize": 22,
     "separator":        " - ",
     "placeholder":      "---",
-    "revealed_text":    "artist",
+    "revealed_text":    "artist_song",
     "unrevealed_rank_color": [255, 199, 46],
     "placeholder_color":     [120, 128, 150],
     "active_rank_color":     [0, 229, 255],

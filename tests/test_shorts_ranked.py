@@ -450,15 +450,28 @@ class RankLadderTest(unittest.TestCase):
         self.assertLessEqual(abs(min(active) - lefts[1]), 1)
         self.assertLessEqual(max(active), x1 - pad_r)
 
-    def test_revealed_artist_song_option_stays_inside_each_pill(self):
+    def test_revealed_rows_show_artist_and_song_by_default_and_stay_inside_each_pill(self):
+        self.assertEqual(self.cfg["revealed_text"], "artist_song")
         probe = copy.deepcopy(self.style)
-        probe["rank_ladder"]["revealed_text"] = "artist_song"
         probe["rank_ladder"]["revealed_text_color"] = [0, 255, 0]
+        artist_probe = copy.deepcopy(self.style)
+        artist_probe["rank_ladder"]["revealed_text"] = "artist"
         long_entries = tuple(
             (r, f"Artist With A Long Name {r}", f"A Very Long Song Title Number {r}") for r in range(10, 0, -1)
         )
         img = self._frame(probe, entries=long_entries, active_rank=1)
-        artist_only = self._frame(entries=long_entries, active_rank=1)
+        self.assertNotEqual(
+            self._frame(entries=long_entries, active_rank=1).tobytes(),
+            self._frame(artist_probe, entries=long_entries, active_rank=1).tobytes(),
+        )
+        # Same artist on several rows still reads as different songs.
+        same_artist = tuple((r, "BABYMONSTER", f"Song {r}") for r in range(10, 0, -1))
+        a, b = (overlay.rank_ladder_slot_rect(self.cfg, rank) for rank in (2, 3))
+        name = lambda img, r: img.crop((r[0] + 80, r[1], r[2], r[3])).tobytes()
+        shown = self._frame(entries=same_artist, active_rank=1)
+        self.assertNotEqual(name(shown, a), name(shown, b))
+        artist_only = self._frame(artist_probe, entries=same_artist, active_rank=1)
+        self.assertEqual(name(artist_only, a), name(artist_only, b))
         self.assertNotEqual(img.tobytes(), artist_only.tobytes())
         for rank in range(2, 11):
             x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
