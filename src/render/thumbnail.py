@@ -2195,12 +2195,31 @@ PANEL_CLEAN_MIN_QUALITY = 0.5
 PANEL_SONGS_PER_ACT = 2
 PANEL_SCAN_ACTS = 10
 ERA_SCAN_ACTS = 6
+# Faces must end above this line to count as a column portrait.
 SCRIM_TOP_Y = int(round(THUMB_HEIGHT * 0.74))
-SCRIM_MAX_ALPHA = 236
-# Text ends above the YouTube timestamp badge row (TIMESTAMP_ZONE y).
-MULTI_FACE_TEXT_BOTTOM_Y = 646
-MULTI_FACE_TEXT_SIDE_MARGIN = 170
+# The drawn bottom scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
+# MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y (behind the text),
+# then deepening to SCRIM_MAX_ALPHA at the bottom edge.
+MULTI_FACE_SCRIM_TOP_Y = 330
+MULTI_FACE_SCRIM_BODY_Y = 470
+MULTI_FACE_SCRIM_BODY_ALPHA = 216
+SCRIM_MAX_ALPHA = 238
+# The YouTube duration badge at its largest relative size (the 168 x 94
+# compact card), scaled to 1280 x 720. TIMESTAMP_ZONE is the slab's smaller
+# full-size zone. No multi_face text row reaching below the zone's top edge
+# may cross its left edge.
+MULTI_FACE_BADGE_ZONE = (930, 552, 1250, 696)
+MULTI_FACE_BADGE_CLEARANCE = 12
+# Headline: up to two left-aligned rows ending at MULTI_FACE_TEXT_BOTTOM_Y.
+MULTI_FACE_TEXT_LEFT_X = 48
+MULTI_FACE_TEXT_BOTTOM_Y = 600
+MULTI_FACE_HEADLINE_SIZE = (56, 120)
+MULTI_FACE_HEADLINE_GAP = 0.18
+# Year labels: one row centered per column, ending above the badge zone.
+MULTI_FACE_YEAR_BOTTOM_Y = MULTI_FACE_BADGE_ZONE[1] - 8
+MULTI_FACE_YEAR_SIZE = (40, 104)
 MULTI_FACE_YEAR_SIDE_MARGIN = 26
+MULTI_FACE_TEXT_HALO_PX = 2
 _PANEL_INFO_KEY = "songranking_panel_portrait"
 
 _ACT_SPLIT_RE = re.compile(
@@ -2711,16 +2730,23 @@ def multi_face_headline(
 
 
 def _render_scrim() -> Image.Image:
-    """Bottom dark-ink scrim: transparent at SCRIM_TOP_Y easing to SCRIM_MAX_ALPHA at the bottom edge."""
-    height = THUMB_HEIGHT - SCRIM_TOP_Y
-    t = np.linspace(0.0, 1.0, height, dtype=np.float32)
-    eased = t * t * (3.0 - 2.0 * t)
-    alpha = np.clip(np.round(SCRIM_MAX_ALPHA * eased), 0, 255).astype(np.uint8)
+    """
+    Bottom dark-ink scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
+    MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y, then deepening
+    to SCRIM_MAX_ALPHA at the bottom edge.
+    """
+    top, body = MULTI_FACE_SCRIM_TOP_Y, MULTI_FACE_SCRIM_BODY_Y
+    y = np.arange(top, THUMB_HEIGHT, dtype=np.float32)
+    t = np.clip((y - top) / float(body - top), 0.0, 1.0)
+    eased = MULTI_FACE_SCRIM_BODY_ALPHA * t * t * (3.0 - 2.0 * t)
+    tail = np.clip((y - body) / float(THUMB_HEIGHT - 1 - body), 0.0, 1.0)
+    eased = eased + (SCRIM_MAX_ALPHA - MULTI_FACE_SCRIM_BODY_ALPHA) * tail
+    alpha = np.clip(np.round(eased), 0, 255).astype(np.uint8)
     layer = np.zeros((THUMB_HEIGHT, THUMB_WIDTH, 4), dtype=np.uint8)
-    layer[SCRIM_TOP_Y:, :, 0] = DARK_INK[0]
-    layer[SCRIM_TOP_Y:, :, 1] = DARK_INK[1]
-    layer[SCRIM_TOP_Y:, :, 2] = DARK_INK[2]
-    layer[SCRIM_TOP_Y:, :, 3] = alpha[:, None]
+    layer[top:, :, 0] = DARK_INK[0]
+    layer[top:, :, 1] = DARK_INK[1]
+    layer[top:, :, 2] = DARK_INK[2]
+    layer[top:, :, 3] = alpha[:, None]
     return Image.fromarray(layer, "RGBA")
 
 
@@ -2739,6 +2765,13 @@ def _fit_font(
     return None
 
 
+def _row_max_width(left_x: float, bottom_y: float) -> float:
+    """Widest row (1x px) that can start at `left_x` and end at `bottom_y` without crossing the badge zone."""
+    zone_x, zone_y = MULTI_FACE_BADGE_ZONE[0], MULTI_FACE_BADGE_ZONE[1]
+    right = THUMB_WIDTH - left_x if bottom_y <= zone_y else zone_x - MULTI_FACE_BADGE_CLEARANCE
+    return right - left_x
+
+
 def _draw_multi_face_text(
     canvas: Image.Image,
     headline: Sequence[str],
@@ -2747,75 +2780,86 @@ def _draw_multi_face_text(
     font_path: str,
 ) -> dict[str, tuple[int, int, int, int]]:
     """
-    Draw the headline (first line Gold, the rest White, one row when it
-    fits) or, with `year_labels`, each column's year, centered and ending at
-    MULTI_FACE_TEXT_BOTTOM_Y, at 4x supersampling with a soft dark drop shadow.
+    Draw the headline or, with `year_labels`, each column's year, at 4x
+    supersampling with a tight dark halo and a soft dark drop shadow.
+
+    The headline is one row, or two when it has more than one line (first
+    line Gold, the rest White, joined), left-aligned at MULTI_FACE_TEXT_LEFT_X
+    and ending at MULTI_FACE_TEXT_BOTTOM_Y, clear of MULTI_FACE_BADGE_ZONE.
+    Years sit centered in their columns on one row ending at
+    MULTI_FACE_YEAR_BOTTOM_Y, above the badge zone.
     """
     ss = SUPERSAMPLE
     w, h = THUMB_WIDTH * ss, THUMB_HEIGHT * ss
     text_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    halo_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(text_layer)
+    halo = ImageDraw.Draw(halo_layer)
     shadow = ImageDraw.Draw(shadow_layer)
     boxes: dict[str, tuple[int, int, int, int]] = {}
-    bottom = MULTI_FACE_TEXT_BOTTOM_Y * ss
     shadow_dy = 5 * ss
 
-    # Each row: (box key, [(text, color)], center x, font size, ink bottom y, max width), all at 4x.
-    rows: list[tuple[str, list[tuple[str, tuple[int, int, int]]], float, int, int, int]] = []
+    # Each row: (box key, text, color, anchor x, centered, font size, ink bottom y, max width), all at 4x.
+    rows: list[tuple[str, str, tuple[int, int, int], float, bool, int, float, float]] = []
     if year_labels is not None:
         max_w = (PANEL_WIDTH - 2 * MULTI_FACE_YEAR_SIDE_MARGIN) * ss
         labels = [(i, str(y)) for i, y in enumerate(year_labels) if y]
-        size = 92 * ss
+        low, size = MULTI_FACE_YEAR_SIZE[0] * ss, MULTI_FACE_YEAR_SIZE[1] * ss
         for _, text in labels:
-            fitted = _fit_font(draw, text, max_w, size, 40 * ss, font_path)
-            size = fitted[1] if fitted else 40 * ss
+            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            size = fitted[1] if fitted else low
         for i, text in labels:
-            rows.append((f"year_{i}", [(text, WHITE)], (i + 0.5) * PANEL_WIDTH * ss, size, bottom, max_w))
+            rows.append((f"year_{i}", text, WHITE, (i + 0.5) * PANEL_WIDTH * ss, True, size,
+                         MULTI_FACE_YEAR_BOTTOM_Y * ss, max_w))
     elif headline:
-        max_w = (THUMB_WIDTH - 2 * MULTI_FACE_TEXT_SIDE_MARGIN) * ss
-        segments = [(headline[0], GOLD if len(headline) > 1 else WHITE)]
         if len(headline) > 1:
-            segments.append((" ".join(headline[1:]), WHITE))
-        one_row = " ".join(text for text, _ in segments)
-        fitted = _fit_font(draw, one_row, max_w, 112 * ss, 68 * ss, font_path)
-        if fitted is not None or len(segments) == 1:
-            size = fitted[1] if fitted else 68 * ss
-            rows.append(("headline", segments, THUMB_WIDTH * ss / 2.0, size, bottom, max_w))
+            lines = [(headline[0], GOLD), (" ".join(headline[1:]), WHITE)]
         else:
-            size = 96 * ss
-            for text, _ in segments:
-                got = _fit_font(draw, text, max_w, size, 36 * ss, font_path)
-                size = got[1] if got else 36 * ss
-            font = _load_font(size, font_path)
-            _, lower_top, _, _ = _ink_box(draw, font, segments[1][0])
-            lower_h = _ink_box(draw, font, segments[1][0])[3] - lower_top
-            gap = 14 * ss
-            rows.append(("headline_0", [segments[0]], THUMB_WIDTH * ss / 2.0, size, bottom - lower_h - gap, max_w))
-            rows.append(("headline_1", [segments[1]], THUMB_WIDTH * ss / 2.0, size, bottom, max_w))
-
-    for key, segments, center_x, size, row_bottom, max_w in rows:
+            lines = [(headline[0], WHITE)]
+        left = MULTI_FACE_TEXT_LEFT_X * ss
+        bottom = MULTI_FACE_TEXT_BOTTOM_Y * ss
+        max_w = _row_max_width(MULTI_FACE_TEXT_LEFT_X, MULTI_FACE_TEXT_BOTTOM_Y) * ss
+        low, size = MULTI_FACE_HEADLINE_SIZE[0] * ss, MULTI_FACE_HEADLINE_SIZE[1] * ss
+        for text, _ in lines:
+            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            size = fitted[1] if fitted else low
         font = _load_font(size, font_path)
-        full = " ".join(text for text, _ in segments)
-        if _ink_width(draw, font, full) > max_w:
-            full = ellipsize_to_fit(full, lambda s: _ink_width(draw, font, s) <= max_w, "...")
-            segments = [(full, segments[0][1])]
-        bx0, by0, bx1, by1 = _ink_box(draw, font, full)
-        origin_x = center_x - (bx1 - bx0) / 2.0 - bx0
+        heights = [_ink_box(draw, font, text)[3] - _ink_box(draw, font, text)[1] for text, _ in lines]
+        gap = MULTI_FACE_HEADLINE_GAP * max(heights)
+        row_bottom = bottom
+        for index in range(len(lines) - 1, -1, -1):
+            text, color = lines[index]
+            key = "headline" if len(lines) == 1 else f"headline_{index}"
+            rows.append((key, text, color, left, False, size, row_bottom, max_w))
+            row_bottom -= heights[index] + gap
+
+    radius = MULTI_FACE_TEXT_HALO_PX * ss
+    offsets = [(dx, dy) for dx in (-radius, 0, radius) for dy in (-radius, 0, radius) if dx or dy]
+    for key, text, color, anchor_x, centered, size, row_bottom, max_w in rows:
+        font = _load_font(size, font_path)
+        if _ink_width(draw, font, text) > max_w:
+            text = ellipsize_to_fit(text, lambda s: _ink_width(draw, font, s) <= max_w, "...")
+        bx0, by0, bx1, by1 = _ink_box(draw, font, text)
+        origin_x = anchor_x - (bx1 - bx0) / 2.0 - bx0 if centered else anchor_x - bx0
         origin_y = row_bottom - by1
-        cursor = origin_x
-        for index, (text, color) in enumerate(segments):
-            _draw_at_origin(shadow, cursor, origin_y + shadow_dy, text, font, SHADOW_RGBA)
-            _draw_at_origin(draw, cursor, origin_y, text, font, (*color, 255))
-            if index + 1 < len(segments):
-                cursor += draw.textlength(text + " ", font=font)
+        _draw_at_origin(shadow, origin_x, origin_y + shadow_dy, text, font, SHADOW_RGBA)
+        for dx, dy in offsets:
+            _draw_at_origin(halo, origin_x + dx, origin_y + dy, text, font, (*DARK_INK, 200))
+        _draw_at_origin(draw, origin_x, origin_y, text, font, (*color, 255))
         boxes[key] = (
             int(math.floor((origin_x + bx0) / ss)), int(math.floor((origin_y + by0) / ss)),
             int(math.ceil((origin_x + bx1) / ss)), int(math.ceil((origin_y + by1) / ss)),
         )
+    if "headline_0" in boxes:
+        parts = [boxes[k] for k in boxes if k.startswith("headline_")]
+        boxes["headline"] = (min(b[0] for b in parts), min(b[1] for b in parts),
+                             max(b[2] for b in parts), max(b[3] for b in parts))
 
     shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(3 * ss))
-    combined = Image.alpha_composite(shadow_layer, text_layer).resize((THUMB_WIDTH, THUMB_HEIGHT), Image.Resampling.BOX)
+    halo_layer = halo_layer.filter(ImageFilter.GaussianBlur(ss))
+    combined = Image.alpha_composite(Image.alpha_composite(shadow_layer, halo_layer), text_layer)
+    combined = combined.resize((THUMB_WIDTH, THUMB_HEIGHT), Image.Resampling.BOX)
     composited = Image.alpha_composite(canvas.convert("RGBA"), combined)
     canvas.paste(composited.convert("RGB"), (0, 0))
     return boxes
@@ -2834,8 +2878,8 @@ def render_multi_face_image(
 
     Each image fills one edge-to-edge 320 px column (see render_panel), 4 px
     Gold dividers with a dark hairline stroke split the columns, and a
-    bottom scrim (SCRIM_TOP_Y down, dark ink) holds the headline, or the
-    column years when `year_labels` is given.
+    bottom scrim (MULTI_FACE_SCRIM_TOP_Y down, dark ink, over the dividers)
+    holds the headline, or the column years when `year_labels` is given.
     """
     if len(panel_images) != MULTI_FACE_PANELS:
         raise ValueError(f"multi_face needs {MULTI_FACE_PANELS} panel images, got {len(panel_images)}")
@@ -2846,9 +2890,6 @@ def render_multi_face_image(
         canvas.paste(render_panel(image), (x0, 0))
         boxes[f"panel_{index}"] = (x0, 0, x0 + PANEL_WIDTH, THUMB_HEIGHT)
 
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), _render_scrim()).convert("RGB")
-    boxes["scrim"] = (0, SCRIM_TOP_Y, THUMB_WIDTH, THUMB_HEIGHT)
-
     overlay = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     for index, x in enumerate(_divider_xs(), start=1):
@@ -2856,7 +2897,11 @@ def render_multi_face_image(
         draw.rectangle((x + DIVIDER_WIDTH, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT - 1), fill=DIVIDER_STROKE_RGBA)
         draw.rectangle((x, 0, x + DIVIDER_WIDTH - 1, THUMB_HEIGHT - 1), fill=(*GOLD, 255))
         boxes[f"divider_{index}"] = (x, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT)
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay)
+
+    # The scrim lies over the dividers, so they fade into the dark ink behind the text.
+    canvas = Image.alpha_composite(canvas, _render_scrim()).convert("RGB")
+    boxes["scrim"] = (0, MULTI_FACE_SCRIM_TOP_Y, THUMB_WIDTH, THUMB_HEIGHT)
 
     boxes.update(_draw_multi_face_text(canvas, headline, year_labels, font_path=font_path))
     return canvas, boxes

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from . import context  # noqa: F401
 import charts
@@ -227,8 +227,28 @@ class MultiFaceRenderTest(unittest.TestCase):
         with mock.patch.object(face_detect, "available", return_value=False):
             return thumbnail.render_multi_face_image(images, **kwargs)
 
+    def _assert_clear_of_badge(self, boxes):
+        zone_x0, zone_y0, _, _ = thumbnail.MULTI_FACE_BADGE_ZONE
+        keys = [k for k in boxes if k.startswith(("headline", "year_"))]
+        self.assertTrue(keys)
+        for key in keys:
+            x0, y0, x1, y1 = boxes[key]
+            self.assertLessEqual(y1, thumbnail.MULTI_FACE_TEXT_BOTTOM_Y + 1, key)
+            if y1 > zone_y0:
+                self.assertLessEqual(x1, zone_x0 - thumbnail.MULTI_FACE_BADGE_CLEARANCE + 1, key)
+
+    def _badge_zone_diff(self, **kwargs):
+        """Largest pixel change text makes inside the badge zone, on white columns."""
+        images = [Image.new("RGB", (1280, 720), (255, 255, 255))] * 4
+        with mock.patch.object(face_detect, "available", return_value=False):
+            bare, _ = thumbnail.render_multi_face_image(images)
+            text, _ = thumbnail.render_multi_face_image(images, **kwargs)
+        x0, y0, x1, y1 = thumbnail.MULTI_FACE_BADGE_ZONE
+        diff = ImageChops.difference(bare.crop((x0, y0, x1, y1)), text.crop((x0, y0, x1, y1)))
+        return max(high for _, high in diff.getextrema())
+
     def test_four_columns_dividers_and_scrim_geometry(self):
-        img, boxes = self._render(headline=("TOP 50", "BOY GROUPS"))
+        img, boxes = self._render()
         self.assertEqual(img.size, (1280, 720))
         for i in range(4):
             self.assertEqual(boxes[f"panel_{i}"], (i * 320, 0, i * 320 + 320, 720))
@@ -239,45 +259,84 @@ class MultiFaceRenderTest(unittest.TestCase):
                 self.assertEqual(img.getpixel((x + dx, 100)), thumbnail.GOLD)
             self.assertNotEqual(img.getpixel((x - 2, 100)), thumbnail.GOLD)
             self.assertNotEqual(img.getpixel((x + 5, 100)), thumbnail.GOLD)
-        self.assertEqual(boxes["scrim"], (0, 533, 1280, 720))
+        top = thumbnail.MULTI_FACE_SCRIM_TOP_Y
+        self.assertEqual(boxes["scrim"], (0, top, 1280, 720))
         # Above the scrim the column is untouched; the scrim darkens toward the bottom edge.
-        self.assertEqual(img.getpixel((40, 530)), COLORS[0])
-        mid = sum(img.getpixel((40, 600)))
-        low = sum(img.getpixel((40, 718)))
-        self.assertLess(mid, sum(COLORS[0]))
-        self.assertLess(low, 60)
+        self.assertEqual(img.getpixel((40, top - 1)), COLORS[0])
+        body = sum(img.getpixel((40, thumbnail.MULTI_FACE_SCRIM_BODY_Y)))
+        self.assertLess(body, 0.3 * sum(COLORS[0]))
+        self.assertLess(sum(img.getpixel((40, 718))), 60)
 
-    def test_headline_sits_in_the_scrim_clear_of_the_timestamp_badge(self):
+    def test_the_scrim_lies_over_the_dividers(self):
+        img, _ = self._render()
+        top = thumbnail.MULTI_FACE_SCRIM_TOP_Y
+        self.assertLess(top, 400)
+        for x in (318, 638, 958):
+            # Full Gold above the scrim, fading into the dark ink behind the text rows.
+            self.assertEqual(img.getpixel((x + 1, top - 1)), thumbnail.GOLD)
+            for y in (thumbnail.MULTI_FACE_SCRIM_BODY_Y, 560, 700):
+                self.assertLess(sum(img.getpixel((x + 1, y))), 0.25 * sum(thumbnail.GOLD), (x, y))
+            self.assertGreater(sum(img.getpixel((x + 1, 400))), sum(img.getpixel((x + 1, 560))))
+
+    def test_headline_stacks_two_left_aligned_rows_clear_of_the_badge(self):
         img, boxes = self._render(headline=("TOP 50", "BOY GROUPS"))
-        x0, y0, x1, y1 = boxes["headline"]
-        self.assertGreaterEqual(y0, thumbnail.SCRIM_TOP_Y)
-        self.assertLessEqual(y1, thumbnail.MULTI_FACE_TEXT_BOTTOM_Y + 1)
-        self.assertGreaterEqual(x0, thumbnail.MULTI_FACE_TEXT_SIDE_MARGIN - 1)
-        self.assertLessEqual(x1, thumbnail.TIMESTAMP_ZONE[0])
-        self.assertGreater(x1 - x0, 600)
+        top, low = boxes["headline_0"], boxes["headline_1"]
+        self.assertEqual(boxes["headline"], (top[0], top[1], max(top[2], low[2]), low[3]))
+        self.assertLess(top[3], low[1])
+        for x0, y0, x1, y1 in (top, low):
+            self.assertAlmostEqual(x0, thumbnail.MULTI_FACE_TEXT_LEFT_X, delta=4)
+            self.assertGreaterEqual(y0, thumbnail.MULTI_FACE_SCRIM_TOP_Y)
+            # Tall enough to read on a phone feed card.
+            self.assertGreaterEqual(y1 - y0, 80)
+        self.assertAlmostEqual(low[3], thumbnail.MULTI_FACE_TEXT_BOTTOM_Y, delta=1)
+        self._assert_clear_of_badge(boxes)
+        self.assertEqual(self._badge_zone_diff(headline=("TOP 50", "BOY GROUPS")), 0)
         self.assertNotIn("year_0", boxes)
-        # Gold accent on the first line, white on the rest.
-        gold = [img.getpixel((x, y)) for x in range(x0, x0 + 200) for y in range(y0, y1)]
+        # Gold on the first line, white on the rest.
+        gold = [img.getpixel((x, y)) for x in range(top[0], top[2]) for y in range(top[1], top[3], 2)]
         self.assertTrue(any(p[0] > 230 and 170 < p[1] < 220 and p[2] < 90 for p in gold))
-        white = [img.getpixel((x, y)) for x in range(x1 - 200, x1) for y in range(y0, y1)]
+        white = [img.getpixel((x, y)) for x in range(low[0], low[2]) for y in range(low[1], low[3], 2)]
         self.assertTrue(any(min(p) > 240 for p in white))
 
-    def test_year_labels_center_in_each_column_above_the_timestamp_row(self):
+    def test_a_one_line_headline_is_one_white_row(self):
+        img, boxes = self._render(headline=("ALL-TIME K-POP",))
+        self.assertNotIn("headline_0", boxes)
+        x0, y0, x1, y1 = boxes["headline"]
+        self.assertAlmostEqual(x0, thumbnail.MULTI_FACE_TEXT_LEFT_X, delta=4)
+        self.assertAlmostEqual(y1, thumbnail.MULTI_FACE_TEXT_BOTTOM_Y, delta=1)
+        white = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1, 2)]
+        self.assertTrue(any(min(p) > 240 for p in white))
+        self._assert_clear_of_badge(boxes)
+
+    def test_long_headlines_shrink_or_shorten_but_never_reach_the_badge(self):
+        for headline in (("TOP 100 MOST VIEWED", "BOY GROUP SONGS EVER"),
+                         ("TOP 15", "GIRL GROUPS", "OF ALL TIME AND EVER AND EVER AND EVER"),
+                         ("THE MOST VIEWED K-POP SONGS OF EVERY SINGLE YEAR SINCE 2006",)):
+            with self.subTest(headline=headline):
+                _, boxes = self._render(headline=headline)
+                self._assert_clear_of_badge(boxes)
+                self.assertEqual(self._badge_zone_diff(headline=headline), 0)
+
+    def test_year_labels_share_one_row_above_the_badge(self):
         img, boxes = self._render(year_labels=[2006, 2012, 2019, 2026])
         self.assertNotIn("headline", boxes)
+        bottoms = set()
         for i in range(4):
             x0, y0, x1, y1 = boxes[f"year_{i}"]
             self.assertAlmostEqual((x0 + x1) / 2, i * 320 + 160, delta=4)
             self.assertGreater(x0, i * 320)
             self.assertLess(x1, i * 320 + 320)
-            self.assertGreaterEqual(y0, thumbnail.SCRIM_TOP_Y)
-            self.assertLessEqual(y1, thumbnail.TIMESTAMP_ZONE[1])
+            self.assertGreaterEqual(y0, thumbnail.MULTI_FACE_SCRIM_TOP_Y)
+            self.assertLessEqual(y1, thumbnail.MULTI_FACE_BADGE_ZONE[1] - 6)
+            bottoms.add(y1)
+        self.assertLessEqual(max(bottoms) - min(bottoms), 1)
+        self._assert_clear_of_badge(boxes)
+        self.assertLessEqual(self._badge_zone_diff(year_labels=[2006, 2012, 2019, 2026]), 8)
 
-    def test_a_long_headline_breaks_into_two_rows(self):
-        _, boxes = self._render(headline=("TOP 100 MOST VIEWED", "BOY GROUP SONGS EVER"))
-        self.assertIn("headline_0", boxes)
-        self.assertLess(boxes["headline_0"][3], boxes["headline_1"][1])
-        self.assertLessEqual(boxes["headline_1"][3], thumbnail.MULTI_FACE_TEXT_BOTTOM_Y + 1)
+    def test_the_slab_timestamp_zone_and_panel_face_limit_stay_put(self):
+        # multi_face text uses its own badge zone and scrim; the slab and panel picks keep theirs.
+        self.assertEqual(thumbnail.TIMESTAMP_ZONE, (1120, 650))
+        self.assertEqual(thumbnail.SCRIM_TOP_Y, 533)
 
     def test_needs_exactly_four_images(self):
         with self.assertRaises(ValueError):
