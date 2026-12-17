@@ -3083,6 +3083,7 @@ def build_song_filter_complex(
       input 1 = static hold bar PNG  [in_end_frame, out_start_frame)
       input 2 = bar entrance clip    [in_start_frame, in_end_frame)
       input 3 = bar exit clip        [out_start_frame, out_end_frame)
+                (an empty window holds the bar to the last frame)
       input 4 = optional badge clip  [badge_start_frame, badge_end_frame)
       next    = optional static frame overlay PNG (vertical_stack header + borders)
       next    = optional cold-open intro RGBA clip [0, intro_frames)
@@ -3157,16 +3158,24 @@ def build_song_filter_complex(
     else:
         # An empty entrance window shows the static bar from in_end_frame with no entrance.
         parts.extend(["[v0]null[v1]", "[barin]nullsink"])
+    has_exit = out_end_frame > out_start_frame
+    # With no exit the hold runs to the last frame; repeat keeps it there if the
+    # looped hold PNG ends a frame early.
+    hold_eof = "pass" if has_exit else "repeat"
     parts.append(
         f"[v1][ovhold]overlay=x=0:y=0:"
         f"enable='between(n,{in_end_frame},{out_start_frame - 1})':"
-        f"eof_action=pass:format=auto[v2]"
+        f"eof_action={hold_eof}:format=auto[v2]"
     )
     bar_final_tag = "vbar" if badge_pos is not None else "vout"
-    parts.append(
-        f"[v2][barout]overlay=x=0:y={bar_y}:"
-        f"eof_action=pass:format=auto[{bar_final_tag}]"
-    )
+    if has_exit:
+        parts.append(
+            f"[v2][barout]overlay=x=0:y={bar_y}:"
+            f"eof_action=pass:format=auto[{bar_final_tag}]"
+        )
+    else:
+        # An empty exit window keeps the static bar through the last frame.
+        parts.extend([f"[v2]null[{bar_final_tag}]", "[barout]nullsink"])
     if badge_pos is not None:
         bx, by = badge_pos
         parts.append(f"[{badge_idx}:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{badge_start_frame}[bdg]")
