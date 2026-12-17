@@ -41,6 +41,8 @@
 #   and the upload description gets one chapter per year.
 # overrides: optional boolean; true applies data/release_date_overrides.yaml: release dates,
 #   song merges, and clip picks.
+# reviewed_titles: optional boolean; true marks the titles and artists in this chart's saved
+#   CSV as checked by hand. Other charts reuse a video's cleaned title from these CSVs first.
 # act_category: optional; keeps only songs credited to an act of this category
 #   (girl_group, boy_group, female, male, female_solo, male_solo). Collaborations
 #   across genders count only for female and male.
@@ -142,6 +144,7 @@
   window_days: null
   release_years: [2006, 2026]
   overrides: true
+  reviewed_titles: true
   ranked: false
   limit: 10
   playlist: "K-Pop Song Rankings"

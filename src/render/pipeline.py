@@ -314,21 +314,58 @@ def _save_pending_titles(csv_path, pending_titles, songs) -> None:
             print(f"WARNING - Could not save cleaned titles to {path}: {exc}")
 
 
+def _shared_cleaned_titles(include_act_rows) -> dict[str, list[tuple[bool, str, dict]]]:
+    """
+    Cleaned rows of every saved chart CSV by video id, as (reviewed, file name,
+    row), best source first: charts with `reviewed_titles: true` in
+    data/charts.yaml, then the rest, each group in file name order. A
+    release-year CSV (<name>-<year>.csv) belongs to its chart.
+    """
+    from charts import chart_name_for_csv_stem, reviewed_title_charts
+    reviewed_charts = reviewed_title_charts()
+
+    def is_reviewed(path: Path) -> bool:
+        return path.stem in reviewed_charts or chart_name_for_csv_stem(path.stem)[0] in reviewed_charts
+
+    shared: dict[str, list[tuple[bool, str, dict]]] = {}
+    chart_csvs = sorted(Path(config.CHARTS_DIR).glob("*.csv"), key=lambda path: (not is_reviewed(path), path.name))
+    for chart_csv in chart_csvs:
+        reviewed = is_reviewed(chart_csv)
+        for row in load_songs(chart_csv):
+            video_id = extract_video_id(row.get("url"))
+            if video_id and row.get("title_cleaned") == "true" and (include_act_rows or not row.get("act")):
+                shared.setdefault(video_id, []).append((reviewed, chart_csv.name, row))
+    return shared
+
+
+def _credit_text(entry: dict) -> str:
+    artist = format_bilingual_name(entry.get("artist") or "", is_title=False)
+    return f"{artist} - {format_bilingual_name(entry.get('title') or '', is_title=True)}"
+
+
+def _report_title_conflicts(songs, shared_titles) -> None:
+    """Print one line for each video of this run whose chart CSVs disagree on its cleaned title or artist."""
+    for song in songs:
+        video_id = extract_video_id(song["url"])
+        variants: dict[str, list[str]] = {}
+        for _, source, row in shared_titles.get(video_id, ()):
+            variants.setdefault(_credit_text(row), []).append(source)
+        if len(variants) > 1:
+            listed = " | ".join(f"{', '.join(sources)}: {text!r}" for text, sources in variants.items())
+            print(f"  Title conflict for {video_id}: {listed}; using {_credit_text(song)!r}")
+
+
 def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act_rows) -> list[dict]:
     """
     Give each song an already cleaned title and artist where one is known,
     and return the songs that still need Gemini. Sources, first match wins:
-    this chart's CSV row, this chart's pending titles, then every saved chart
-    CSV by video id, so one video gets one title on every chart. Act chart
-    rows hold the act in `artist`, so only act charts reuse them.
+    this chart's CSV row, reviewed chart CSVs by video id, this chart's
+    pending titles, then every other saved chart CSV by video id, so one
+    video gets one title on every chart. Act chart rows hold the act in
+    `artist`, so only act charts reuse them.
     """
     cached_rows = {row["url"]: row for row in load_songs(csv_path)} if os.path.exists(csv_path) else {}
-    shared_titles: dict[str, list[dict]] = {}
-    for chart_csv in sorted(Path(config.CHARTS_DIR).glob("*.csv")):
-        for row in load_songs(chart_csv):
-            video_id = extract_video_id(row.get("url"))
-            if video_id and (include_act_rows or not row.get("act")):
-                shared_titles.setdefault(video_id, []).append(row)
+    shared_titles = _shared_cleaned_titles(include_act_rows)
 
     pending_cleanup = []
     for song in songs:
@@ -351,7 +388,12 @@ def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act
                 if was_cleaned and not missing_name:
                     song["title_cleaned"] = "true"
                     continue
-        known = [pending_titles.get(song["url"]), *shared_titles.get(extract_video_id(song["url"]), ())]
+        shared = shared_titles.get(extract_video_id(song["url"]), ())
+        known = [
+            *(row for reviewed, _, row in shared if reviewed),
+            pending_titles.get(song["url"]),
+            *(row for reviewed, _, row in shared if not reviewed),
+        ]
         for entry in known:
             if not isinstance(entry, dict) or entry.get("title_cleaned") != "true":
                 continue
@@ -368,6 +410,7 @@ def _songs_needing_title_cleanup(songs, csv_path, pending_titles, *, include_act
                     break
         else:
             pending_cleanup.append(song)
+    _report_title_conflicts(songs, shared_titles)
     return pending_cleanup
 
 
