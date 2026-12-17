@@ -258,7 +258,10 @@ def _sha_tree(folder):
 
 @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg not available")
 class ShortsLeadInPipelineTest(unittest.TestCase):
-    """Clip 1 of a 10-song ranked Short gains a cache-safe pre-chorus lead-in."""
+    """
+    Clip 1 of a 10-song Short in a style with the cold-open intro gains a
+    cache-safe pre-chorus lead-in. The ranked Shorts style opens with no intro.
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -279,7 +282,7 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         for folder in (self.raw_dir, self.clips_dir, self.charts_dir):
             folder.mkdir()
 
-    def _run(self, clip_start, intro_title=None, offline=False):
+    def _run(self, clip_start, intro_title=None, offline=False, style_path="style_shorts.json", clip_duration=6):
         """Render a 10-song ranked Short with mocked encoders; every clip starts at `clip_start`."""
         rows = []
         for rank in range(1, 11):
@@ -342,13 +345,18 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
             patch(mock.patch.object(pipeline, "save_run_state"))
             with contextlib.redirect_stdout(io.StringIO()):
                 pipeline.run_pipeline(
-                    csv_file=str(csv_path), style_path="style_shorts_ranked.json", clip_duration=6,
+                    csv_file=str(csv_path), style_path=style_path, clip_duration=clip_duration,
                     header_title="4TH GEN GIRL GROUPS", offline=offline, download_workers=1, encode_workers=1,
                     intro_title=intro_title,
                 )
 
         # The shared raw clips and their .window sidecars stay byte-identical.
         self.assertEqual(_sha_tree(self.raw_dir), raw_before)
+        meta = json.loads(next(self.clips_dir.rglob("render_meta.json")).read_text())
+        self.assertEqual(concat.call_args.kwargs["metadata"], render_meta.container_tags(meta))
+        self.concat = concat
+        if style_path == "style_shorts_ranked.json":
+            return encode_calls, transition_calls, ext_calls, concat, meta
         intro_calls = [kw for _, kw in encode_calls if kw.get("shorts_intro") is not None]
         self.assertEqual(len(intro_calls), 1)
         self.assertEqual(concat.call_args.args[0][0].video_path, f"seg_{intro_calls[0]['rank']}.mp4")
@@ -361,8 +369,6 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         self.assertEqual(Path(ext_calls[0][3]).parent.parent, self.clips_dir)
         clip1_raw = next(raw for raw, kw in encode_calls if kw.get("shorts_intro") is not None)
         self.assertEqual(Path(clip1_raw).parent.parent, self.clips_dir)
-        meta = json.loads(next(self.clips_dir.rglob("render_meta.json")).read_text())
-        self.assertEqual(concat.call_args.kwargs["metadata"], render_meta.container_tags(meta))
         return encode_calls, transition_calls, ext_calls[0], intro_calls[0], meta
 
     def test_full_lead_in_keeps_a_ten_song_short_under_a_minute(self):
@@ -393,6 +399,37 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         lines = ["K-POP SONGS WHERE", "NON-MV BEAT THE MV"]
         _, _, _, clip1, _ = self._run(clip_start=60.0, intro_title=lines)
         self.assertEqual(clip1["header_title"], "4TH GEN GIRL GROUPS")
+
+    def test_shorts_without_a_cold_open_block_keep_the_intro_edge_fades(self):
+        encode_calls, _, _, _, _ = self._run(clip_start=60.0)
+        self.assertNotIn("cold_open", overlay.load_style(config.TEMPLATES_DIR / "style_shorts.json"))
+        by_rank = {int(kw["rank"]): kw for _, kw in encode_calls}
+        self.assertEqual(by_rank[10]["video_fade_in_duration"], pipeline.DEFAULT_VIDEO_FADE_IN)
+        self.assertEqual(by_rank[1]["video_fade_out_duration"], pipeline.DEFAULT_VIDEO_FADE_OUT)
+        self.assertEqual(self.concat.call_args.kwargs["fade_in_duration"], shorts_intro.AUDIO_FADE_IN)
+        self.assertEqual(self.concat.call_args.kwargs["fade_out_duration"], pipeline.DEFAULT_AUDIO_FADE_OUT)
+
+    def test_ranked_short_opens_on_the_chorus_with_no_intro_and_hard_edges(self):
+        encode_calls, transitions, ext_calls, concat, meta = self._run(
+            clip_start=60.0, style_path="style_shorts_ranked.json", clip_duration=4.5,
+        )
+        # No lead-in download, no intro chrome, no blur: Clip 1 starts on its chorus.
+        self.assertEqual(ext_calls, [])
+        self.assertTrue(all("shorts_intro" not in kw for _, kw in encode_calls))
+        self.assertEqual(meta["intro_duration"], 0.0)
+        self.assertEqual(meta["intro_overlay_duration"], 0.0)
+        by_rank = {int(kw["rank"]): kw for _, kw in encode_calls}
+        self.assertEqual(set(by_rank), set(range(1, 11)))
+        self.assertTrue(all(kw["max_duration"] == 4.5 for kw in by_rank.values()))
+        # Rank 10 opens and rank 1 closes with no video fade; audio keeps a 0.05 s click guard.
+        self.assertEqual(concat.call_args.args[0][0].video_path, "seg_10.mp4")
+        self.assertNotIn("video_fade_in_duration", by_rank[10])
+        self.assertNotIn("video_fade_out_duration", by_rank[1])
+        self.assertEqual(concat.call_args.kwargs["fade_in_duration"], 0.05)
+        self.assertEqual(concat.call_args.kwargs["fade_out_duration"], 0.05)
+        self.assertEqual(len(transitions), 9)
+        runtime = sum(kw["max_duration"] for kw in by_rank.values()) - 9 * 0.4
+        self.assertAlmostEqual(runtime, 41.4, places=6)
 
     def test_runtime_budget_shrinks_the_lead_in(self):
         self.assertEqual(shorts_intro.pre_roll_budget(10, 6.0, 0.4), 2.6)

@@ -27,7 +27,7 @@ class RankedChartDefinitionsTest(unittest.TestCase):
             "limit": 10,
             "entity": "song",
             "style": "style_shorts_ranked.json",
-            "clip_duration": 6.0,
+            "clip_duration": 4.5,
             "header_title": "K-POP SONGS OF 2026",
             "header_subtitle": "TOP 10",
             "intro_title": ["MOST VIEWED", "K-POP SONGS", "OF 2026"],
@@ -78,7 +78,7 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                 self.assertEqual(definition["generation"], "4th_gen")
                 self.assertEqual(definition["limit"], 10)
                 self.assertEqual(definition["style"], "style_shorts_ranked.json")
-                self.assertEqual(definition["clip_duration"], 6.0)
+                self.assertEqual(definition["clip_duration"], 4.5)
                 self.assertEqual(definition["header_subtitle"], header_subtitle)
                 self.assertEqual(definition.get("max_per_act"), max_per_act)
                 self.assertEqual(definition["playlist"], "Top 10 K-Pop Shorts")

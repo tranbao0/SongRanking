@@ -23,7 +23,7 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from . import context  # noqa: F401  (puts src/ on sys.path)
 
@@ -291,8 +291,34 @@ def _scaled_shorts_style():
     return style
 
 
-@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg and ffprobe are required for fade E2E tests")
-class StartEndFadeE2ETest(unittest.TestCase):
+def _frame_rgb(mp4_path, frame_idx, out_png):
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", mp4_path,
+        "-vf", f"select=eq(n\\,{frame_idx})", "-vsync", "0", "-frames:v", "1", out_png,
+    ], check=True)
+    return Image.open(out_png).convert("RGB")
+
+
+def _scaled_ranked_shorts_style():
+    style = copy.deepcopy(load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json"))
+    style["canvas"] = {"width": 270, "height": 480, "fps": 30}
+    for section, keys in (
+        ("video_frame", ("y", "height")),
+        ("header", ("y", "height", "spine_x", "spine_width", "margin_left", "margin_right")),
+        ("bar", ("y", "solid_height", "fade_height", "spine_x", "spine_width", "margin_left", "right_safe_pad")),
+    ):
+        for k in keys:
+            val = style[section][k]
+            style[section][k] = 0 if val == 0 else max(2, int(val * 0.25))
+    style["video_frame"]["blur_sigma"] = 6
+    style["header"].update(fontsize=12, min_fontsize=8, date_fontsize=11, counter_fontsize=10)
+    style["rank"]["fontsize"] = 18
+    style["title"].update(fontsize=12, min_fontsize=8, artist_fontsize=9, artist_min_fontsize=7)
+    style["views"].update(fontsize=9, min_fontsize=7)
+    return style
+
+
+class _OfflineRenderMixin:
     def _run_offline_render(self, style, song_count, clip_dur, *, bookends=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -339,6 +365,9 @@ class StartEndFadeE2ETest(unittest.TestCase):
                 )
         return root, str(clips_dir / "fade_test" / "final_compilation.mp4")
 
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg and ffprobe are required for fade E2E tests")
+class StartEndFadeE2ETest(_OfflineRenderMixin, unittest.TestCase):
     def _assert_smooth_edges(self, root, final_mp4, expected_frames):
         frames = _count_video_frames(final_mp4)
         self.assertEqual(frames, expected_frames)
@@ -374,6 +403,47 @@ class StartEndFadeE2ETest(unittest.TestCase):
         style["canvas"] = {"width": 320, "height": 180, "fps": 30}
         root, final_mp4 = self._run_offline_render(style, song_count=1, clip_dur=5.0, bookends=False)
         self._assert_smooth_edges(root, final_mp4, expected_frames=150)
+
+
+@unittest.skipUnless(_HAS_FFMPEG, "ffmpeg and ffprobe are required for fade E2E tests")
+class RankedShortsHardEdgesE2ETest(_OfflineRenderMixin, unittest.TestCase):
+    """Ranked Shorts open bright on Clip 1 with header and bar showing, and cut hard at the end."""
+
+    def test_two_song_ranked_short_opens_and_ends_on_bright_full_frames(self):
+        style = _scaled_ranked_shorts_style()
+        self.assertFalse(style["cold_open"]["intro"])
+        root, final_mp4 = self._run_offline_render(style, song_count=2, clip_dur=4.0)
+        frames = _count_video_frames(final_mp4)
+        # No lead-in: two 4.0 s clips joined by one crossfade.
+        self.assertEqual(frames, round((8.0 - style["transition"]["duration"]) * 30))
+
+        first = _frame_rgb(final_mp4, 0, str(root / "first.png"))
+        # Frame 45 (1.5 s) sits in Clip 1's static bar hold, past any entrance.
+        hold = _frame_rgb(final_mp4, 45, str(root / "hold.png"))
+        last = _frame_rgb(final_mp4, frames - 1, str(root / "last.png"))
+        lum = lambda im: sum(im.convert("L").tobytes()) / (im.width * im.height)
+        self.assertGreater(lum(hold), 45.0)
+        self.assertGreater(lum(first), 0.97 * lum(hold), f"frame 0 is darker than the hold: {lum(first):.2f}")
+        self.assertGreater(lum(last), 0.85 * lum(hold), f"last frame faded: {lum(last):.2f}")
+        # Frame 0 already shows the header, crisp picture, and lower-third bar of the hold.
+        diff = ImageChops.difference(first.convert("L"), hold.convert("L"))
+        mean_diff = sum(diff.tobytes()) / (diff.width * diff.height)
+        self.assertLess(mean_diff, 1.5, f"frame 0 differs from the bar hold: {mean_diff:.2f}")
+        bar_y, bar_h = style["bar"]["y"], style["bar"]["solid_height"]
+        bar_box = (0, bar_y, first.width, bar_y + bar_h)
+        bar_diff = diff.crop(bar_box)
+        self.assertLess(sum(bar_diff.tobytes()) / (bar_diff.width * bar_diff.height), 1.5)
+
+        sr, samples = _decode_mono_pcm(final_mp4, str(root / "decoded.wav"))
+        w50 = int(0.050 * sr)
+        rms = lambda sl: math.sqrt(sum(v * v for v in sl) / max(1, len(sl)))
+        mid_rms = rms(samples[len(samples) // 2 - w50 : len(samples) // 2 + w50])
+        self.assertGreater(mid_rms, 2000.0)
+        # A 0.05 s click guard at each end, full level right after it.
+        self.assertGreater(rms(samples[:w50]), 0.30 * mid_rms)
+        self.assertGreater(rms(samples[w50 : 2 * w50]), 0.80 * mid_rms)
+        self.assertGreater(rms(samples[-2 * w50 : -w50]), 0.80 * mid_rms)
+        self.assertLess(rms(samples[-int(0.005 * sr):]), 0.50 * mid_rms)
 
 
 if __name__ == "__main__":

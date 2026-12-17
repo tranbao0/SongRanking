@@ -1316,6 +1316,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     On a ranked chart, `views_label` replaces the style's Row 2 views label.
     On a vertical stack, `shorts_intro` (a shorts_intro.IntroCopy) opens the
     segment with the Shorts cold-open intro and delays the bar entrance to it.
+    A Short whose style has no cold-open intro (shorts_intro.opens_with_intro)
+    shows the bar from the first frame of its opening clip, with no entrance.
     `chart_year` puts the year tag in the bar, which then shows `year_rank`
     and the view sources. `narrow_backdrop` fills the sides of a landscape
     picture narrower than the canvas with its own blur.
@@ -1409,11 +1411,18 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 use_intro = True
             else:
                 _log(f"  [rank {rank}] Clip too short for the Shorts intro; rendering it without one.")
+        bar_from_first_frame = bool(
+            vertical and not use_intro and head_trim == 0
+            and not shorts_intro_mod.opens_with_intro(style)
+        )
         if use_intro:
             in_start_frame = int(intro_frames) if not vertical else shorts_intro_mod.bar_enter_frame(fps)
+        elif bar_from_first_frame:
+            in_start_frame = 0
         else:
             in_start_frame = round(lead_bare * fps)
-        in_end_frame    = in_start_frame + in_frames
+        # An empty entrance window holds the static bar from in_start_frame.
+        in_end_frame    = in_start_frame + (0 if bar_from_first_frame else in_frames)
         if out_start_frame <= in_end_frame:
             raise RuntimeError(
                 f"OVERLAY failed: clip for rank {rank} ({full_dur:.2f}s) is too short "

@@ -3152,17 +3152,16 @@ def build_song_filter_complex(
     # PTS-shifted finite bar_in/bar_out/badge clips gate themselves cleanly via
     # eof_action=pass across FFmpeg 6.x and 8.x (FFmpeg 6.1 offsets timeline
     # `n` on delayed secondary inputs when `enable='between(n,...)'` is set).
-    parts.extend([
-        (
-            f"[v0][barin]overlay=x=0:y={bar_y}:"
-            f"eof_action=pass:format=auto[v1]"
-        ),
-        (
-            f"[v1][ovhold]overlay=x=0:y=0:"
-            f"enable='between(n,{in_end_frame},{out_start_frame - 1})':"
-            f"eof_action=pass:format=auto[v2]"
-        ),
-    ])
+    if in_end_frame > in_start_frame:
+        parts.append(f"[v0][barin]overlay=x=0:y={bar_y}:eof_action=pass:format=auto[v1]")
+    else:
+        # An empty entrance window shows the static bar from in_end_frame with no entrance.
+        parts.extend(["[v0]null[v1]", "[barin]nullsink"])
+    parts.append(
+        f"[v1][ovhold]overlay=x=0:y=0:"
+        f"enable='between(n,{in_end_frame},{out_start_frame - 1})':"
+        f"eof_action=pass:format=auto[v2]"
+    )
     bar_final_tag = "vbar" if badge_pos is not None else "vout"
     parts.append(
         f"[v2][barout]overlay=x=0:y={bar_y}:"
