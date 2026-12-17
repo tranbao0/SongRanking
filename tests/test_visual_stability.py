@@ -200,7 +200,9 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
                 "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)",
             )
             desc = body["snippet"]["description"]
-            self.assertTrue(desc.startswith(youtube_upload.RANKED_DESCRIPTION_INTRO))
+            opener, _, rest = desc.partition("\n\n")
+            self.assertEqual(opener, "Featuring #ArtistGroup1, #ArtistGroup2, #ArtistGroup3, #ArtistGroup4 and more across #KPop.")
+            self.assertTrue(rest.startswith(youtube_upload.RANKED_DESCRIPTION_INTRO))
             self.assertEqual(info["chapter_count"], 200)
             self.assertEqual(info["truncated_chapters"], 0)
             self.assertIn("\n0:00 200.\n", desc)
@@ -284,7 +286,10 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
                         chart_name=chart_id,
                         target_date=target,
                     )
-                    desc = body["snippet"]["description"]
+                    opener, _, desc = body["snippet"]["description"].partition("\n\n")
+                    genre_tag = "#JPop" if definitions[chart_id]["genre"] == "jpop" else "#KPop"
+                    self.assertIn("#ArtistOne", opener)
+                    self.assertIn(genre_tag, opener)
                     if spec.get("empty"):
                         self.assertEqual(intro, "")
                         self.assertTrue(desc.startswith("0:00 "))
