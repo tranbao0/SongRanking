@@ -63,6 +63,10 @@
 #   highest new entry or re-entry, or newest release in the Top 25, and it skips
 #   the previous episode's song. Defaults to dynamic on ranked cumulative charts
 #   without release_year or published_within_days, and to top on other charts.
+# thumbnail_kicker: optional text above the title on the thumbnail and intro card.
+# thumbnail_title: optional list of 1 to 3 title lines for the thumbnail and intro card.
+# thumbnail_subtitle: optional text below the date on the thumbnail and intro card.
+#   Each field replaces the copy the chart name gives.
 # playlist: optional YouTube playlist title. `run.py upload` adds the uploaded video to it,
 #   and creates the playlist when the channel does not have it.
 # upload_title_pattern: optional regular expression (case-insensitive) that matches the
@@ -181,6 +185,9 @@
   style: style.json
   clip_duration: 15.0
   thumbnail_hero: top
+  thumbnail_kicker: "ALL-TIME TOP 15"
+  thumbnail_title: ["K-POP", "GIRL", "GROUPS"]
+  thumbnail_subtitle: "TOP SONG EACH"
   playlist: "K-Pop Song Rankings"
 
 - name: kpop_4th_gen_girl_group_top10

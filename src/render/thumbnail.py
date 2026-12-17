@@ -409,6 +409,13 @@ def resolve_chart_copy(
         noun = "FEATURED SONG" if count == 1 else "FEATURED SONGS"
         default_subtitle = f"{count} {noun}" if count > 0 else "FEATURED SONGS"
 
+    if definition.get("thumbnail_kicker") is not None:
+        default_kicker = definition["thumbnail_kicker"]
+    if definition.get("thumbnail_title") is not None:
+        title_lines = definition["thumbnail_title"] if title_lines is None else title_lines
+    if definition.get("thumbnail_subtitle") is not None:
+        default_subtitle = definition["thumbnail_subtitle"]
+
     if title_lines is not None:
         raw_lines = [str(line).strip() for line in title_lines]
         while len(raw_lines) < 3:
