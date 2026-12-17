@@ -1502,10 +1502,152 @@ def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha
             layer.alpha_composite(rail, (x, y))
 
 
+def rank_ladder_applies(style, entry_count) -> bool:
+    """
+    True when a ranked 9:16 Short in `style` shows the rank ladder for a
+    lineup of `entry_count` songs: the style has a `rank_ladder` block and the
+    lineup fits its slots (`max_entries`, 10 by default).
+    """
+    cfg = (style or {}).get("rank_ladder")
+    if not is_vertical_stack(style) or not isinstance(cfg, dict) or cfg.get("enabled", True) is False:
+        return False
+    n = int(entry_count or 0)
+    return 1 <= n <= int(cfg.get("max_entries", 10))
+
+
+def rank_ladder_slot_rect(cfg, rank):
+    """
+    `(x0, y0, x1, y1)` of the ladder pill for `rank`: ranks 1..rows fill the
+    left column top to bottom, the next `rows` ranks fill the right column.
+    """
+    rows = max(1, int(cfg.get("rows", 5)))
+    row_h = int(cfg.get("row_height", 42))
+    row_gap = int(cfg.get("row_gap", 4))
+    col_gap = int(cfg.get("column_gap", 12))
+    x = int(cfg.get("x", 84))
+    width = int(cfg.get("width", 912))
+    col_w = (width - col_gap) // 2
+    col, row = divmod(int(rank) - 1, rows)
+    x0 = x + col * (col_w + col_gap)
+    y0 = int(cfg.get("y", 152)) + row * (row_h + row_gap)
+    return x0, y0, x0 + col_w, y0 + row_h
+
+
+def rank_ladder_states(entries, active_rank):
+    """
+    Map each ladder rank to `unrevealed`, `active`, or `revealed`. `entries`
+    lists `(rank, artist, title)` in play order; songs played before the
+    active one are revealed.
+    """
+    ranks = [int(entry[0]) for entry in entries]
+    active = int(active_rank) if active_rank is not None else None
+    pos = ranks.index(active) if active in ranks else -1
+    return {
+        rank: ("active" if i == pos else "revealed" if i < pos else "unrevealed")
+        for i, rank in enumerate(ranks)
+    }
+
+
+def draw_rank_ladder(img, style, entries, active_rank, scale=4):
+    """
+    Draw the open-loop rank ladder of a ranked 9:16 Short onto `img`: one dark
+    pill per rank, the playing song outlined, earlier songs named, and later
+    ranks held back behind a placeholder. Does nothing when the style or the
+    lineup size has no ladder (see rank_ladder_applies).
+    """
+    entries = [tuple(entry) for entry in (entries or ())]
+    if not rank_ladder_applies(style, len(entries)):
+        return img
+    cfg = style["rank_ladder"]
+    fb = style["font_bold"]
+    rows = max(1, int(cfg.get("rows", 5)))
+    max_rank = 2 * rows
+    states = rank_ladder_states(entries, active_rank)
+    by_rank = {int(rank): (artist, title) for rank, artist, title in entries if 1 <= int(rank) <= max_rank}
+    if not by_rank:
+        return img
+
+    radius = int(cfg.get("radius", 10))
+    fill = _rgba(cfg.get("fill", [8, 9, 18]), int(round(float(cfg.get("fill_alpha", 0.78)) * 255)))
+    border = _rgba(cfg.get("border_color", [255, 255, 255]), int(cfg.get("border_alpha", 56)))
+    border_w = max(0, int(cfg.get("border_width", 1)))
+    active_border = _rgba(cfg.get("active_border_color", [0, 229, 255]))
+    active_border_w = max(1, int(cfg.get("active_border_width", 2)))
+
+    # Pills are drawn supersampled so the rounded corners stay smooth.
+    x_min = min(rank_ladder_slot_rect(cfg, r)[0] for r in by_rank)
+    y_min = min(rank_ladder_slot_rect(cfg, r)[1] for r in by_rank)
+    x_max = max(rank_ladder_slot_rect(cfg, r)[2] for r in by_rank)
+    y_max = max(rank_ladder_slot_rect(cfg, r)[3] for r in by_rank)
+    pills = Image.new("RGBA", ((x_max - x_min) * scale, (y_max - y_min) * scale), (0, 0, 0, 0))
+    pill_draw = ImageDraw.Draw(pills)
+    for rank in sorted(by_rank):
+        x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
+        box = [(x0 - x_min) * scale, (y0 - y_min) * scale, (x1 - x_min) * scale - 1, (y1 - y_min) * scale - 1]
+        active = states.get(rank) == "active"
+        bw = active_border_w if active else border_w
+        outline = active_border if active else border
+        if bw > 0 and outline[3] > 0:
+            pill_draw.rounded_rectangle(box, radius=radius * scale, fill=outline)
+            inset = bw * scale
+            inner = [box[0] + inset, box[1] + inset, box[2] - inset, box[3] - inset]
+            # The fill replaces the inside of the outline, so the hairline stays crisp.
+            pill_draw.rounded_rectangle(inner, radius=max(0, (radius - bw) * scale), fill=fill)
+        else:
+            pill_draw.rounded_rectangle(box, radius=radius * scale, fill=fill)
+    pills = pills.resize((x_max - x_min, y_max - y_min), Image.LANCZOS)
+    img.alpha_composite(pills, (x_min, y_min))
+
+    draw = ImageDraw.Draw(img)
+    rank_font = _font(fb, int(cfg.get("rank_fontsize", 24)))
+    # One rank cell width for every slot, so names line up from #1 to #10.
+    rank_cell_w = max(_text_w(draw, rank_font, f"#{d}{d}") for d in "0123456789")
+    pad_l = int(cfg.get("pad_left", 16))
+    pad_r = int(cfg.get("pad_right", 16))
+    rank_gap = int(cfg.get("rank_gap", 14))
+    text_size = int(cfg.get("text_fontsize", 24))
+    text_min = int(cfg.get("text_min_fontsize", 22))
+    sep = str(cfg.get("separator", " - "))
+    placeholder = str(cfg.get("placeholder", "---"))
+    revealed_text = str(cfg.get("revealed_text", "artist")).strip().lower()
+    for rank in sorted(by_rank):
+        artist, title = by_rank[rank]
+        artist = normalize_text(artist or "").strip()
+        title = normalize_text(title or "").strip()
+        state = states.get(rank, "unrevealed")
+        x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
+        cy = (y0 + y1) / 2.0
+        if state == "active":
+            rank_color = cfg.get("active_rank_color", [0, 229, 255])
+            text_color = cfg.get("active_text_color", [255, 255, 255])
+            text = f"{artist}{sep}{title}" if artist and title else (artist or title)
+        elif state == "revealed":
+            rank_color = cfg.get("revealed_rank_color", [255, 255, 255])
+            text_color = cfg.get("revealed_text_color", [220, 223, 235])
+            if revealed_text == "artist_song" and artist and title:
+                text = f"{artist}{sep}{title}"
+            else:
+                text = artist or title
+        else:
+            rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
+            text_color = cfg.get("placeholder_color", [120, 128, 150])
+            text = placeholder
+        rx = x0 + pad_l
+        _draw_fixed_centered_text(draw, rx, cy, f"#{rank}", rank_font, _rgba(rank_color))
+        tx = rx + rank_cell_w + rank_gap
+        max_w = max(1, x1 - pad_r - tx)
+        if not text:
+            continue
+        font, shown = _fit_line_text(draw, fb, text, max_w, text_size, text_min)
+        if shown:
+            _draw_fixed_centered_text(draw, tx, cy, shown, font, _rgba(text_color))
+    return img
+
+
 def build_frame_overlay_image(style, *, header_title=None, header_date=None,
                               item_index=None, total_items=None,
                               header_subtitle=None, source_crop=None,
-                              include_borders=True, include_header=True):
+                              include_borders=True, include_header=True, rank_ladder=None):
     """
     Render the static vertical-stack frame overlay: crisp 2 px top/bottom MV
     hairline borders plus the full-width top broadcast header strip (title,
@@ -1514,6 +1656,8 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     edges (see vertical_picture_rect). Composited over every frame of both song segments
     and transitions so the header and frame borders stay steady across song
     boundaries. `include_borders` and `include_header` select the parts drawn.
+    `rank_ladder` (`{"entries": [(rank, artist, title), ...], "active_rank": r}`,
+    entries in play order) draws the rank ladder above the header with the header.
     """
     cw = style.get("canvas", {}).get("width", 1080)
     ch = style.get("canvas", {}).get("height", 1920)
@@ -1537,6 +1681,9 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             img.alpha_composite(side, (px - bw, py))
         if px + pw + bw <= cw:
             img.alpha_composite(side, (px + pw, py))
+
+    if include_header and rank_ladder:
+        draw_rank_ladder(img, style, rank_ladder.get("entries"), rank_ladder.get("active_rank"))
 
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
@@ -2858,10 +3005,10 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
                          item_index=None, total_items=None,
                          header_title=None, header_date=None, header_subtitle=None,
                          include_frame=True, view_sources=None, act=None,
-                         views_label=None, chart_year=None):
+                         views_label=None, chart_year=None, rank_ladder=None):
     """
     Render the full overlay as an RGBA PNG-ready image, sized to the style's
-    canvas. Uses the shared bar layer builder so the static hold matches the
+    canvas. `rank_ladder` passes through to build_frame_overlay_image. Uses the shared bar layer builder so the static hold matches the
     choreographed entrance and exit animations pixel-for-pixel.
     """
     layers = _build_bar_layers(
@@ -2891,6 +3038,7 @@ def build_overlay_image(style, *, rank, title, artist, peak, release_date, month
             style, header_title=header_title, header_date=resolved_date,
             header_subtitle=header_subtitle,
             item_index=item_index, total_items=total_items,
+            rank_ladder=rank_ladder,
         )
         img.alpha_composite(frame_img, (0, 0))
     img.alpha_composite(strip, (0, band_top))

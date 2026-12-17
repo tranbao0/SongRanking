@@ -1298,7 +1298,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
                 views_label=None, shorts_intro=None, chart_year=None, year_rank=None,
-                narrow_backdrop=False):
+                narrow_backdrop=False, rank_ladder=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1321,7 +1321,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     A hard-loop Short (shorts_intro.loops_hard) also holds the bar to the last
     frame of its closing clip, with no exit.
     `chart_year` puts the year tag in the bar, which then shows `year_rank`
-    and the view sources. `narrow_backdrop` fills the sides of a landscape
+    and the view sources. `rank_ladder` lists the lineup as `(rank, artist,
+    title)` in play order for the ranked Short rank ladder, with this song active. `narrow_backdrop` fills the sides of a landscape
     picture narrower than the canvas with its own blur.
     """
     vertical    = is_vertical_stack(style)
@@ -1332,7 +1333,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
     # Unset optional inputs stay out of the cache key, so segments cached without them still match.
-    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank"):
+    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank", "rank_ladder"):
         if inputs[optional] is None:
             del inputs[optional]
     if not narrow_backdrop:
@@ -1448,6 +1449,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             }
             if header_subtitle is not None:
                 frame_kwargs["header_subtitle"] = header_subtitle
+            if rank_ladder is not None:
+                frame_kwargs["rank_ladder"] = {"entries": rank_ladder, "active_rank": rank}
             build_frame_overlay_image(style, include_header=not use_intro, **frame_kwargs).save(frame_overlay_png)
             if use_intro:
                 layout = shorts_intro_mod.build_intro_layout(
@@ -1588,18 +1591,23 @@ def encode_transition(
     video_transition="fade", duration=1.0, max_duration=None,
     style=None, header_title=None, header_date=None, header_subtitle=None,
     item_index_a=None, item_index_b=None, total_items=None, use_cache=False,
-    narrow_backdrop=False,
+    narrow_backdrop=False, rank_ladder=None, ladder_ranks=None,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
     bare footage (see build_transition_filter_complex). With `use_cache`, an
     identical earlier encode is reused from the segment cache.
     `narrow_backdrop` fills the sides of a landscape picture narrower than the
-    canvas with its own blur.
+    canvas with its own blur. `rank_ladder` (see encode_song) crossfades the
+    ranked Short rank ladder from clip A's song to clip B's, the ranks in
+    `ladder_ranks`.
     """
     inputs = dict(locals())
     if not narrow_backdrop:
         del inputs["narrow_backdrop"]
+    for optional in ("rank_ladder", "ladder_ranks"):
+        if inputs[optional] is None:
+            del inputs[optional]
     cache_files = ("clip_a", "clip_b")
     if use_cache and segment_cache.fetch(_piece_key("transition", inputs, codec, cache_files), out_path):
         return out_path
@@ -1621,23 +1629,32 @@ def encode_transition(
             subtitle_kw = {"header_subtitle": header_subtitle} if header_subtitle is not None else {}
             crop_a, crop_b = cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)
             single_index = item_index_a if item_index_a is not None else item_index_b
-            if has_distinct_counters or vertical_picture_rect(style, crop_a) != vertical_picture_rect(style, crop_b):
+            rank_a, rank_b = ladder_ranks if ladder_ranks is not None else (None, None)
+            ladder_a = ladder_b = {}
+            if rank_ladder is not None:
+                ladder_a = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_a}}
+                ladder_b = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_b}}
+            has_distinct_ladders = ladder_a != ladder_b
+            if (
+                has_distinct_counters or has_distinct_ladders
+                or vertical_picture_rect(style, crop_a) != vertical_picture_rect(style, crop_b)
+            ):
                 index_a, index_b = (item_index_a, item_index_b) if has_distinct_counters else (single_index,) * 2
                 frame_overlay_png = f"{out_path}.frame_a.png"
                 frame_overlay_b_png = f"{out_path}.frame_b.png"
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=index_a, total_items=total_items, source_crop=crop_a, **subtitle_kw,
+                    item_index=index_a, total_items=total_items, source_crop=crop_a, **subtitle_kw, **ladder_a,
                 ).save(frame_overlay_png)
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=index_b, total_items=total_items, source_crop=crop_b, **subtitle_kw,
+                    item_index=index_b, total_items=total_items, source_crop=crop_b, **subtitle_kw, **ladder_b,
                 ).save(frame_overlay_b_png)
             else:
                 frame_overlay_png = f"{out_path}.frame.png"
                 build_frame_overlay_image(
                     style, header_title=header_title, header_date=resolved_date,
-                    item_index=single_index, total_items=total_items, source_crop=crop_a, **subtitle_kw,
+                    item_index=single_index, total_items=total_items, source_crop=crop_a, **subtitle_kw, **ladder_a,
                 ).save(frame_overlay_png)
         args = (clip_a, clip_b, cw, ch, fps, video_transition, duration, out_path, max_duration)
         if vertical:

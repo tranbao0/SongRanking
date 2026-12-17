@@ -320,6 +320,233 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
                 self.assertEqual(captured_frame[0].get("header_subtitle"), "TOP 10")
 
 
+_LADDER_ENTRIES = tuple(
+    (rank, f"Artist {rank}", f"Song {rank}") for rank in range(10, 0, -1)
+)
+
+
+def _is_cyan(px):
+    return px[0] < 90 and px[1] > 170 and px[2] > 200 and px[3] > 50
+
+
+class RankLadderTest(unittest.TestCase):
+    """The open-loop rank ladder above the header of ranked 9:16 Shorts."""
+
+    def setUp(self):
+        self.style = overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")
+        self.cfg = self.style["rank_ladder"]
+
+    def _frame(self, style=None, entries=_LADDER_ENTRIES, active_rank=10, **kwargs):
+        return overlay.build_frame_overlay_image(
+            style or self.style, header_title="FEMALE SOLOISTS", header_subtitle="TOP 10",
+            header_date="DEC 2026",
+            rank_ladder={"entries": entries, "active_rank": active_rank}, **kwargs,
+        )
+
+    def test_slots_fill_two_columns_inside_the_safe_area_above_the_header(self):
+        rects = {rank: overlay.rank_ladder_slot_rect(self.cfg, rank) for rank in range(1, 11)}
+        for rank, (x0, y0, x1, y1) in rects.items():
+            self.assertGreaterEqual(x0, 84)
+            self.assertLessEqual(x1, 996)
+            self.assertGreaterEqual(y0, 152)
+            self.assertLessEqual(y1, 382)
+            self.assertEqual(y1 - y0, 42)
+        self.assertLess(rects[5][3] + 20, self.style["header"]["y"])
+        # Ranks 1..5 run down the left column, 6..10 down the right.
+        self.assertEqual(rects[1][:2], (84, 152))
+        self.assertEqual(rects[6][1], 152)
+        self.assertEqual(rects[6][2], 996)
+        for rank in (2, 3, 4, 5, 7, 8, 9, 10):
+            self.assertEqual(rects[rank][1] - rects[rank - 1][3], 4)
+            self.assertEqual(rects[rank][0], rects[rank - 1][0])
+        self.assertLess(rects[1][2], rects[6][0])
+
+    def test_only_ranked_short_styles_with_ten_or_fewer_songs_get_a_ladder(self):
+        self.assertTrue(overlay.rank_ladder_applies(self.style, 10))
+        self.assertTrue(overlay.rank_ladder_applies(self.style, 3))
+        self.assertFalse(overlay.rank_ladder_applies(self.style, 11))
+        self.assertFalse(overlay.rank_ladder_applies(self.style, 0))
+        for name in ("style_shorts.json", "style.json", "style_gen_acts.json"):
+            with self.subTest(style=name):
+                other = overlay.load_style(config.TEMPLATES_DIR / name)
+                self.assertFalse(overlay.rank_ladder_applies(other, 10))
+        off = copy.deepcopy(self.style)
+        off["rank_ladder"]["enabled"] = False
+        self.assertFalse(overlay.rank_ladder_applies(off, 10))
+
+    def test_states_follow_play_order(self):
+        states = overlay.rank_ladder_states(_LADDER_ENTRIES, 5)
+        self.assertEqual({r for r, s in states.items() if s == "revealed"}, {10, 9, 8, 7, 6})
+        self.assertEqual([r for r, s in states.items() if s == "active"], [5])
+        self.assertEqual({r for r, s in states.items() if s == "unrevealed"}, {4, 3, 2, 1})
+        forward = tuple(reversed(_LADDER_ENTRIES))
+        states = overlay.rank_ladder_states(forward, 3)
+        self.assertEqual({r for r, s in states.items() if s == "revealed"}, {1, 2})
+        self.assertEqual(set(overlay.rank_ladder_states(_LADDER_ENTRIES, None).values()), {"unrevealed"})
+        # Chart CSVs hand ranks over as text.
+        text_entries = tuple((str(r), a, t) for r, a, t in _LADDER_ENTRIES)
+        self.assertEqual(overlay.rank_ladder_states(text_entries, "5"), overlay.rank_ladder_states(_LADDER_ENTRIES, 5))
+        self.assertEqual(
+            self._frame(entries=text_entries, active_rank="5").tobytes(),
+            self._frame(active_rank=5).tobytes(),
+        )
+
+    def test_ladder_ink_stays_in_its_box_and_leaves_the_rest_of_the_frame_unchanged(self):
+        plain = overlay.build_frame_overlay_image(
+            self.style, header_title="FEMALE SOLOISTS", header_subtitle="TOP 10", header_date="DEC 2026",
+        )
+        for active in (10, 5, 1):
+            with self.subTest(active=active):
+                img = self._frame(active_rank=active)
+                self.assertEqual(ImageChops.difference(img, plain).getbbox(), (84, 152, 996, 378))
+        # Without the ladder the space above the header stays empty.
+        self.assertIsNone(plain.crop((0, 0, 1080, self.style["header"]["y"])).getbbox())
+
+    def test_frame_zero_shows_gold_ranks_and_the_active_outline(self):
+        img = self._frame(active_rank=10)
+        for rank in range(1, 10):
+            x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
+            gold = [x for y in range(y0, y1) for x in range(x0, x0 + 70) if _is_gold(img.getpixel((x, y)))]
+            self.assertTrue(gold, f"rank {rank} number is not gold before it plays")
+        x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, 10)
+        self.assertTrue(_is_cyan(img.getpixel(((x0 + x1) // 2, y0))))
+        self.assertTrue(_is_cyan(img.getpixel(((x0 + x1) // 2, y1 - 1))))
+        x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, 9)
+        self.assertFalse(_is_cyan(img.getpixel(((x0 + x1) // 2, y0))))
+
+    def test_revealed_ranks_turn_white_and_later_ranks_stay_gold(self):
+        img = self._frame(active_rank=1)
+        for rank in range(2, 11):
+            x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
+            gold = [x for y in range(y0, y1) for x in range(x0, x0 + 70) if _is_gold(img.getpixel((x, y)))]
+            white = [
+                x for y in range(y0, y1) for x in range(x0, x0 + 70)
+                if min(img.getpixel((x, y))[:3]) > 235 and img.getpixel((x, y))[3] > 200
+            ]
+            self.assertEqual(gold, [], f"revealed rank {rank} is still gold")
+            self.assertTrue(white, f"revealed rank {rank} is not white")
+
+    def test_names_start_at_one_x_in_every_row_and_long_names_never_leave_the_pill(self):
+        probe = copy.deepcopy(self.style)
+        probe["rank_ladder"]["placeholder_color"] = [0, 255, 0]
+        probe["rank_ladder"]["active_text_color"] = [0, 255, 0]
+        long_entries = list(_LADDER_ENTRIES)
+        long_entries[5] = (5, "아이유 IU with a Very Long Featured Guest Credit", "Love wins all (Remastered Edition)")
+        img = self._frame(probe, entries=tuple(long_entries), active_rank=5)
+        pad_r = self.cfg["pad_right"]
+
+        def green_xs(rank):
+            x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
+            return [
+                x for y in range(y0, y1) for x in range(x0, x1)
+                if (lambda p: p[1] > 150 and p[0] < 100 and p[2] < 100)(img.getpixel((x, y)))
+            ]
+
+        lefts = {rank: min(green_xs(rank)) for rank in (1, 2, 3, 4)}
+        self.assertEqual(len(set(lefts.values())), 1, lefts)
+        x0, _, x1, _ = overlay.rank_ladder_slot_rect(self.cfg, 5)
+        active = green_xs(5)
+        # Ink edges of different glyphs land within a pixel of the shared text x.
+        self.assertLessEqual(abs(min(active) - lefts[1]), 1)
+        self.assertLessEqual(max(active), x1 - pad_r)
+
+    def test_revealed_rows_show_artist_and_song_by_default_and_stay_inside_each_pill(self):
+        self.assertEqual(self.cfg["revealed_text"], "artist_song")
+        probe = copy.deepcopy(self.style)
+        probe["rank_ladder"]["revealed_text_color"] = [0, 255, 0]
+        artist_probe = copy.deepcopy(self.style)
+        artist_probe["rank_ladder"]["revealed_text"] = "artist"
+        long_entries = tuple(
+            (r, f"Artist With A Long Name {r}", f"A Very Long Song Title Number {r}") for r in range(10, 0, -1)
+        )
+        img = self._frame(probe, entries=long_entries, active_rank=1)
+        self.assertNotEqual(
+            self._frame(entries=long_entries, active_rank=1).tobytes(),
+            self._frame(artist_probe, entries=long_entries, active_rank=1).tobytes(),
+        )
+        # Same artist on several rows still reads as different songs.
+        same_artist = tuple((r, "BABYMONSTER", f"Song {r}") for r in range(10, 0, -1))
+        a, b = (overlay.rank_ladder_slot_rect(self.cfg, rank) for rank in (2, 3))
+        name = lambda img, r: img.crop((r[0] + 80, r[1], r[2], r[3])).tobytes()
+        shown = self._frame(entries=same_artist, active_rank=1)
+        self.assertNotEqual(name(shown, a), name(shown, b))
+        artist_only = self._frame(artist_probe, entries=same_artist, active_rank=1)
+        self.assertEqual(name(artist_only, a), name(artist_only, b))
+        self.assertNotEqual(img.tobytes(), artist_only.tobytes())
+        for rank in range(2, 11):
+            x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
+            xs = [
+                x for y in range(y0, y1) for x in range(x0, x1)
+                if (lambda p: p[1] > 150 and p[0] < 100 and p[2] < 100)(img.getpixel((x, y)))
+            ]
+            self.assertTrue(xs)
+            self.assertLessEqual(max(xs), x1 - self.cfg["pad_right"])
+
+    def test_ladder_text_has_no_em_dash(self):
+        cfg_text = (config.TEMPLATES_DIR / "style_shorts_ranked.json").read_text(encoding="utf-8")
+        self.assertNotIn("\u2014", cfg_text)
+        self.assertNotIn("\u2014", self.cfg["placeholder"] + self.cfg["separator"])
+
+    def test_styles_without_a_ladder_ignore_ladder_input(self):
+        for name in ("style_shorts.json",):
+            other = overlay.load_style(config.TEMPLATES_DIR / name)
+            plain = overlay.build_frame_overlay_image(
+                other, header_title="FEMALE SOLOISTS", header_subtitle="TOP 10", header_date="DEC 2026",
+            )
+            with_ladder = self._frame(other, active_rank=5)
+            self.assertIsNone(ImageChops.difference(plain, with_ladder.convert(plain.mode)).getbbox())
+        # Eleven songs do not fit the ladder.
+        eleven = ((11, "Artist 11", "Song 11"), *_LADDER_ENTRIES)
+        plain = overlay.build_frame_overlay_image(
+            self.style, header_title="FEMALE SOLOISTS", header_subtitle="TOP 10", header_date="DEC 2026",
+        )
+        self.assertIsNone(ImageChops.difference(plain, self._frame(entries=eleven, active_rank=5)).getbbox())
+
+    def test_encode_song_and_transition_hand_the_ladder_state_to_the_frame_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_clip = os.path.join(tmp, "raw.mp4")
+            Path(raw_clip).write_bytes(b"fake")
+            frames = []
+
+            def _fake_frame(*args, **kwargs):
+                frames.append(kwargs)
+                return Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+
+            blank = lambda *a, **kw: Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+            with mock.patch.object(encoding, "build_overlay_image", side_effect=blank), \
+                 mock.patch.object(encoding, "build_frame_overlay_image", side_effect=_fake_frame), \
+                 mock.patch.object(encoding, "render_bar_animation", side_effect=lambda *a, **kw: (kw["out_path"], 1162)), \
+                 mock.patch.object(encoding, "_effective_clip_duration", return_value=6.0), \
+                 mock.patch.object(encoding, "_run_ffmpeg", return_value=None):
+                encoding.encode_song(
+                    self.style, raw_clip, rank=5, title="Song 5", artist="Artist 5", peak=5, entry_type="",
+                    views=1, release_date="2026.01.01", months_on_chart=1, clips_dir=tmp,
+                    head_trim=0.4, tail_trim=0.4, max_duration=6.0,
+                    item_index=6, total_items=10, header_date="DEC 2026",
+                    rank_ladder=_LADDER_ENTRIES,
+                )
+                self.assertEqual(frames[-1]["rank_ladder"], {"entries": _LADDER_ENTRIES, "active_rank": 5})
+
+                frames.clear()
+                encoding.encode_transition(
+                    raw_clip, raw_clip, 1080, 1920, 30, os.path.join(tmp, "trans.mp4"),
+                    style=self.style, header_date="DEC 2026",
+                    item_index_a=6, item_index_b=7, total_items=10,
+                    rank_ladder=_LADDER_ENTRIES, ladder_ranks=(5, 4),
+                )
+                # The ladder crossfades from rank 5 active to rank 4 active.
+                self.assertEqual([f["rank_ladder"]["active_rank"] for f in frames], [5, 4])
+
+                frames.clear()
+                encoding.encode_song(
+                    self.style, raw_clip, rank=5, title="Song 5", artist="Artist 5", peak=5, entry_type="",
+                    views=1, release_date="2026.01.01", months_on_chart=1, clips_dir=tmp,
+                    head_trim=0.4, tail_trim=0.4, max_duration=6.0,
+                    item_index=6, total_items=10, header_date="DEC 2026",
+                )
+                self.assertNotIn("rank_ladder", frames[-1])
+
+
 class LoopSeamBarHoldTest(unittest.TestCase):
     """The last clip of a hard-loop Short holds its bar to the final frame; other clips still exit."""
 
