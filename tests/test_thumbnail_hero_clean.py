@@ -150,8 +150,6 @@ class CleanHeroTest(unittest.TestCase):
             self.pick({"faceless001": (None, 0)}, hero_video_id="cleanface02")
         with self.assertRaisesRegex(ValueError, "exclude list"):
             self.pick(self.GOLDEN, hero_video_id="cleanface02", hero_exclude=["cleanface02"])
-        with self.assertRaisesRegex(ValueError, "not a YouTube video id"):
-            self.pick(self.GOLDEN, hero_exclude=["bad id"])
 
     def test_chart_settings_apply_and_arguments_win(self):
         definition = {"name": "chart", "thumbnail_hero_video_id": "cleanface02", "thumbnail_hero_exclude": ["cleanface01"]}
@@ -162,6 +160,42 @@ class CleanHeroTest(unittest.TestCase):
         self.assertEqual(from_chart.song["_video_id"], "cleanface02")
         self.assertEqual(from_args.song["_video_id"], "cleanface01")
         self.assertEqual(exclude_arg.song["_video_id"], "cleanface01")
+
+    def test_explicit_hero_drops_the_chart_exclude_list(self):
+        definition = {"name": "chart", "thumbnail_hero_exclude": ["cleanface01"]}
+        with mock.patch.object(charts, "load_definition", return_value=definition):
+            hero = self.pick(self.GOLDEN, chart_name="chart", hero_video_id="cleanface01")
+        self.assertEqual((hero.song["_video_id"], hero.reason), ("cleanface01", thumbnail.CHART_HERO_REASON))
+
+    def test_explicit_exclude_drops_the_chart_fixed_hero_it_names(self):
+        definition = {"name": "chart", "thumbnail_hero_video_id": "cleanface01"}
+        with mock.patch.object(charts, "load_definition", return_value=definition):
+            excluded = self.pick(self.GOLDEN, chart_name="chart", hero_exclude=["cleanface01"])
+            other = self.pick(self.GOLDEN, chart_name="chart", hero_exclude=["cleanface02"])
+        self.assertEqual(excluded.song["_video_id"], "cleanface02")
+        self.assertNotEqual(excluded.reason, thumbnail.CHART_HERO_REASON)
+        self.assertEqual((other.song["_video_id"], other.reason), ("cleanface01", thumbnail.CHART_HERO_REASON))
+
+    def test_explicit_hero_in_the_explicit_exclude_list_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "exclude list"):
+            self.pick(self.GOLDEN, hero_video_id="cleanface02", hero_exclude=["cleanface01", "cleanface02"])
+
+    def test_bad_hero_arguments_are_rejected(self):
+        cases = [
+            {"hero_video_id": 12345},
+            {"hero_video_id": True},
+            {"hero_video_id": "https://youtu.be/cleanface01"},
+            {"hero_video_id": " cleanface01"},
+            {"hero_exclude": 123},
+            {"hero_exclude": "cleanface01"},
+            {"hero_exclude": "abc"},
+            {"hero_exclude": [""]},
+            {"hero_exclude": [12345678901]},
+            {"hero_exclude": ["bad id"]},
+        ]
+        for kwargs in cases:
+            with self.subTest(**kwargs), self.assertRaisesRegex(ValueError, "YouTube video id"):
+                self.pick(self.GOLDEN, **kwargs)
 
     def test_dynamic_charts_skip_excluded_videos_and_honor_the_fixed_hero(self):
         hero = self.pick(self.GOLDEN, dynamic=True, hero_exclude=["cleanface01"])

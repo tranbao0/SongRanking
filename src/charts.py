@@ -312,17 +312,30 @@ def _thumbnail_hero(definition: dict) -> str:
     return value
 
 
+def validate_hero_video_id(value, label: str) -> str:
+    """Return `value` when it is a YouTube video id, else raise ValueError naming `label`."""
+    if not isinstance(value, str) or not _VIDEO_ID.fullmatch(value):
+        raise ValueError(f"{label} must be a YouTube video id: {value!r}")
+    return value
+
+
+def validate_hero_exclude(value, label: str) -> tuple[str, ...]:
+    """Return `value` as a tuple when it is a list or tuple of YouTube video ids, else raise ValueError naming `label`."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) and _VIDEO_ID.fullmatch(v) for v in value):
+        raise ValueError(f"{label} must be a list of YouTube video ids: {value!r}")
+    return tuple(value)
+
+
 def _validate_thumbnail_hero_videos(out: dict) -> None:
     """Validate thumbnail_hero_video_id (a video id) and thumbnail_hero_exclude (a list of video ids)."""
     name = out["name"]
     hero = out.get("thumbnail_hero_video_id")
-    if hero is not None and (not isinstance(hero, str) or not _VIDEO_ID.fullmatch(hero)):
-        raise ValueError(f"Chart {name!r} thumbnail_hero_video_id must be a YouTube video id: {hero!r}")
+    if hero is not None:
+        validate_hero_video_id(hero, f"Chart {name!r} thumbnail_hero_video_id")
     exclude = out.get("thumbnail_hero_exclude")
     if exclude is None:
         return
-    if not isinstance(exclude, list) or not all(isinstance(v, str) and _VIDEO_ID.fullmatch(v) for v in exclude):
-        raise ValueError(f"Chart {name!r} thumbnail_hero_exclude must be a list of YouTube video ids: {exclude!r}")
+    validate_hero_exclude(exclude, f"Chart {name!r} thumbnail_hero_exclude")
     if hero is not None and hero in exclude:
         raise ValueError(f"Chart {name!r} thumbnail_hero_exclude lists the thumbnail_hero_video_id {hero!r}")
 

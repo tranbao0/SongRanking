@@ -589,23 +589,29 @@ def _hero_overrides(
     hero_exclude: Sequence[str] | None,
 ) -> tuple[str, frozenset[str]]:
     """
-    Resolve the fixed hero and the skipped videos: explicit arguments first,
-    then the chart's thumbnail_hero_video_id and thumbnail_hero_exclude.
+    Resolve the fixed hero and the skipped videos. Explicit arguments beat
+    the chart's thumbnail_hero_video_id and thumbnail_hero_exclude, which
+    beat the auto pick. An argument left as None takes the chart setting,
+    and `hero_video_id` "" means no fixed hero. An explicit fixed hero drops
+    the chart's exclude list, and an explicit exclude list drops the chart's
+    fixed hero when it names it.
     """
-    if (hero_video_id is None or hero_exclude is None) and (chart_name or "").strip():
+    fixed = hero_video_id
+    if fixed is not None and fixed != "":
+        fixed = charts.validate_hero_video_id(fixed, "Thumbnail hero")
+    excluded = None
+    if hero_exclude is not None:
+        excluded = frozenset(charts.validate_hero_exclude(hero_exclude, "Thumbnail hero exclude list"))
+        if fixed and fixed in excluded:
+            raise ValueError(f"Thumbnail hero {fixed} is also in the hero exclude list")
+    if (fixed is None or excluded is None) and (chart_name or "").strip():
         definition = charts.load_definition(chart_name.strip().lower(), allow_unknown=True)
-        if hero_video_id is None:
-            hero_video_id = definition.get("thumbnail_hero_video_id")
-        if hero_exclude is None:
-            hero_exclude = definition.get("thumbnail_hero_exclude")
-    fixed = (hero_video_id or "").strip()
-    excluded = frozenset(str(v).strip() for v in hero_exclude or ())
-    for video_id in (fixed, *excluded):
-        if video_id and not _VIDEO_ID_RE.fullmatch(video_id):
-            raise ValueError(f"Thumbnail hero setting is not a YouTube video id: {video_id!r}")
-    if fixed and fixed in excluded:
-        raise ValueError(f"Thumbnail hero {fixed} is also in the hero exclude list")
-    return fixed, excluded
+        if excluded is None:
+            excluded = frozenset() if fixed else frozenset(definition.get("thumbnail_hero_exclude") or ())
+        if fixed is None:
+            chart_fixed = definition.get("thumbnail_hero_video_id") or ""
+            fixed = "" if chart_fixed in excluded else chart_fixed
+    return fixed or "", excluded or frozenset()
 
 
 def resolve_hero(
