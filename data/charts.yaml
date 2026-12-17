@@ -71,6 +71,11 @@
 #   always shows this song, and the render stops making the thumbnail when the song
 #   is not in the chart.
 # thumbnail_hero_exclude: optional list of YouTube video ids that the thumbnail never shows.
+# thumbnail_layout: optional; cobalt_slab (default) | multi_face. multi_face shows four
+#   distinct acts side by side, each in a full-height column with a clean face, over a
+#   short headline: thumbnail_title, else thumbnail_kicker, else the chart's own title.
+#   On a chart that spans several years the columns spread over the years and show
+#   each column's year instead of a headline. It needs thumbnail_hero top.
 # thumbnail_kicker: optional text above the title on the thumbnail and intro card.
 # thumbnail_title: optional list of 1 to 3 title lines for the thumbnail and intro card.
 # thumbnail_subtitle: optional text below the date on the thumbnail and intro card.
@@ -197,6 +202,22 @@
   thumbnail_kicker: "ALL-TIME TOP 15"
   thumbnail_title: ["K-POP", "GIRL", "GROUPS"]
   thumbnail_subtitle: "TOP SONG EACH"
+  playlist: "K-Pop Song Rankings"
+
+- name: kpop_boy_group_top50
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  ranked: true
+  limit: 50
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 50", "BOY GROUPS"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
   playlist: "K-Pop Song Rankings"
 
 - name: kpop_4th_gen_girl_group_top10
