@@ -9,7 +9,10 @@ from shared import youtube_playlists, youtube_upload
 
 SHORT_TITLE = "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026) #Shorts"
 TOP_SONG_EACH_TITLE = "Top 15 Most Viewed K-Pop Girl Groups (One Song Each)"
-RANKED_SHORT_PATTERN = r"^Top \d+ .*#shorts\b"
+RANKED_SHORT_PATTERN = (
+    r"^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop "
+    r"(?:(?:Girl|Boy) Group )?Songs(?:,| \(| of \d{4}\b|$)"
+)
 
 
 class RankedChartDefinitionsTest(unittest.TestCase):
