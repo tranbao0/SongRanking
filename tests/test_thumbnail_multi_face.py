@@ -63,7 +63,10 @@ class LayoutConfigTest(unittest.TestCase):
 
     def test_new_top50_charts_use_multi_face_with_a_short_headline(self):
         for name, category, generation, headline, exclude in (
-            ("kpop_girl_group_top50", "girl_group", None, ("TOP 50", "GIRL GROUPS"), ["yebNIHKAC4A"]),
+            (
+                "kpop_girl_group_top50", "girl_group", None, ("TOP 50", "GIRL GROUPS"),
+                ["yebNIHKAC4A", "8y-ViyUk7Dk", "QGsevnbItdU", "6uYK78T3r1A"],
+            ),
             ("kpop_3rd_gen_top50", None, "3rd_gen", ("TOP 50", "3RD GEN"), None),
         ):
             with self.subTest(name=name):

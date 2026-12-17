@@ -125,6 +125,7 @@ class CreditedAct:
     tracked: bool = False
     debut_year: int | None = None
     parent: CreditedAct | None = None
+    external: bool = False
 
     @property
     def generation(self) -> str | None:
@@ -187,8 +188,10 @@ def validate_collab_attribution(mode: str) -> str:
 def categories_for_acts(acts: Sequence[CreditedAct]) -> frozenset[str]:
     """
     Compute matching chart categories from a song's credited acts.
-    Every act counts toward female and male. Girl group and boy group look only at the
-    primary acts, so a featured guest (feat.) never removes a lead group's category.
+    Every act counts toward female and male. Group and solo categories look only at the
+    primary acts, so a featured guest (feat.) never removes the lead's category. A solo
+    song has exactly one primary act. An external act never grants a group or solo
+    category; as a co-lead it still counts like any other.
     """
     primary = [act for act in acts if act.role == "primary"]
     if not primary:
@@ -203,13 +206,14 @@ def categories_for_acts(acts: Sequence[CreditedAct]) -> frozenset[str]:
     if resolved_types & _MALE_ACT_TYPES:
         categories.add("male")
     primary_types = {act.act_type for act in primary}
+    lead_types = {act.act_type for act in primary if not act.external}
     if None not in primary_types:
-        if "girl_group" in primary_types and primary_types <= {"girl_group", "female_solo"}:
+        if "girl_group" in lead_types and primary_types <= {"girl_group", "female_solo"}:
             categories.add("girl_group")
-        elif "boy_group" in primary_types and primary_types <= {"boy_group", "male_solo"}:
+        elif "boy_group" in lead_types and primary_types <= {"boy_group", "male_solo"}:
             categories.add("boy_group")
-        elif len(acts) == 1 and acts[0].act_type in _SOLO_ACT_TYPES:
-            categories.add(acts[0].act_type)
+        elif len(primary) == 1 and lead_types & _SOLO_ACT_TYPES:
+            categories.add(primary[0].act_type)
     return frozenset(categories)
 
 
@@ -553,6 +557,7 @@ class ActClassifier:
         manual_videos: Sequence[dict] = (),
         debut_year_overrides: dict[str, int] | None = None,
         parent_acts: dict[str, str] | None = None,
+        external_acts: Collection[str] = (),
     ):
         self._channel_by_id: dict[str, tuple[str, str | None, bool, bool]] = {}
         self._canonical_rename: dict[str, str] = {}
@@ -737,6 +742,7 @@ class ActClassifier:
             self._debut_year_by_name[canon.lower()] = year
             self._debut_year_by_name[raw_clean.lower()] = year
 
+        self._external = {self.canonical_name(name).lower() for name in external_acts}
         self._parent_by_name: dict[str, tuple[str, _ResolvedAct | None]] = {}
         for raw_unit, raw_parent in (parent_acts or {}).items():
             if unit := self._resolve_exact(normalize_text(raw_unit).strip()):
@@ -775,6 +781,7 @@ class ActClassifier:
             manual_videos=discovery.manual_videos(genre),
             debut_year_overrides=discovery.act_debut_year_overrides(genre),
             parent_acts=discovery.act_parent_overrides(genre),
+            external_acts=discovery.act_external_names(genre),
         )
 
     def _resolve_exact(
@@ -1297,6 +1304,7 @@ class ActClassifier:
                 tracked=act.tracked,
                 debut_year=self.debut_year_for(act.name),
                 parent=self._parent_act(act),
+                external=act.name.lower() in self._external,
             )
             for act in combined
         )

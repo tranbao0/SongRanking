@@ -256,7 +256,7 @@ acts:
   "Sam Kim": male_solo
   "Dvwn": male_solo
 
-  # Recurring external collaborators in tracked songs
+  # Recurring external collaborators in tracked songs (also list each under external_acts)
   "Bruno Mars": male_solo
   "Halsey": female_solo
   "Selena Gomez": female_solo
@@ -289,6 +289,41 @@ acts:
   "Ummet Ozcan": male_solo
   "Sia": female_solo
   "스트릿 우먼 파이터": girl_group
+
+# Acts from outside K-pop, typed under `acts:`. They never make a song a
+# group or solo song, as its lead or as a co-lead.
+external_acts:
+  - "Bruno Mars"
+  - "Halsey"
+  - "Selena Gomez"
+  - "Latto"
+  - "The Weeknd"
+  - "Lily-Rose Depp"
+  - "Coldplay"
+  - "Dua Lipa"
+  - "Becky G"
+  - "Jack Harlow"
+  - "Snoop Dogg"
+  - "Lauv"
+  - "Nile Rodgers"
+  - "Madison Beer"
+  - "Lexie Liu"
+  - "Jaira Burns"
+  - "Seraphine"
+  - "DJ Snake"
+  - "Ozuna"
+  - "Megan Thee Stallion"
+  - "ROSALÍA"
+  - "Doechii"
+  - "Doja Cat"
+  - "RAYE"
+  - "ZAYN"
+  - "Anitta"
+  - "Anderson .Paak"
+  - "Charlie Puth"
+  - "GloRilla"
+  - "Ummet Ozcan"
+  - "Sia"
 
 aliases:
   # Canonical spelling unification for act classification

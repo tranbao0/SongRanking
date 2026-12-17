@@ -70,14 +70,23 @@ class CategoryRulesTest(unittest.TestCase):
         self.assertEqual(cats([Act("NAYEON", "female_solo")]), frozenset({"female_solo", "female"}))
         self.assertEqual(cats([Act("Jung Kook", "male_solo")]), frozenset({"male_solo", "male"}))
 
-        # Same-gender solo collabs are excluded from strict solo charts.
+        # A featured guest keeps the lead soloist's solo category.
         self.assertEqual(
             cats([Act("Jennie", "female_solo"), Act("Doechii", "female_solo", "collaborator")]),
-            frozenset({"female"}),
+            frozenset({"female_solo", "female"}),
         )
         self.assertEqual(
             cats([Act("Psy", "male_solo"), Act("SUGA", "male_solo", "collaborator")]),
-            frozenset({"male"}),
+            frozenset({"male_solo", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("Jung Kook", "male_solo"), Act("Latto", "female_solo", "collaborator")]),
+            frozenset({"male_solo", "female", "male"}),
+        )
+        # Co-billed soloists (both primary) are not a solo song.
+        self.assertEqual(
+            cats([Act("Jennie", "female_solo"), Act("Doechii", "female_solo")]),
+            frozenset({"female"}),
         )
 
         # Same-gender group + solo collabs match the group chart and gender.
@@ -90,10 +99,10 @@ class CategoryRulesTest(unittest.TestCase):
             frozenset({"boy_group", "male"}),
         )
 
-        # Cross-gender collabs match both female and male; a soloist with a guest is not a solo song.
+        # Cross-gender collabs match both female and male.
         self.assertEqual(
             cats([Act("Rosé", "female_solo"), Act("Bruno Mars", "male_solo", "collaborator")]),
-            frozenset({"female", "male"}),
+            frozenset({"female_solo", "female", "male"}),
         )
         # A featured guest of the other gender keeps the lead group's category.
         self.assertEqual(
@@ -107,7 +116,7 @@ class CategoryRulesTest(unittest.TestCase):
         # A group featured on a soloist's song does not make it a group song.
         self.assertEqual(
             cats([Act("Lauv", "male_solo"), Act("BTS", "boy_group", "collaborator")]),
-            frozenset({"male"}),
+            frozenset({"male_solo", "male"}),
         )
         # Cross-gender co-leads (both primary) exclude all 4 strict categories.
         self.assertEqual(
@@ -121,6 +130,30 @@ class CategoryRulesTest(unittest.TestCase):
         self.assertEqual(
             cats([Act("Rosé", "female_solo"), Act("Bruno Mars", "male_solo")]),
             frozenset({"female", "male"}),
+        )
+
+        # An external act never grants a group or solo category, but still counts as a co-lead.
+        ext = {"external": True}
+        self.assertEqual(
+            cats([Act("Charlie Puth", "male_solo", **ext), Act("Jung Kook", "male_solo", "collaborator")]),
+            frozenset({"male"}),
+        )
+        self.assertEqual(cats([Act("Coldplay", "boy_group", **ext)]), frozenset({"male"}))
+        self.assertEqual(
+            cats([Act("BTS", "boy_group"), Act("Coldplay", "boy_group", **ext)]),
+            frozenset({"boy_group", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("Blackpink", "girl_group"), Act("Selena Gomez", "female_solo", **ext)]),
+            frozenset({"girl_group", "female"}),
+        )
+        self.assertEqual(
+            cats([Act("Rosé", "female_solo"), Act("Bruno Mars", "male_solo", **ext)]),
+            frozenset({"female", "male"}),
+        )
+        self.assertEqual(
+            cats([Act("Jung Kook", "male_solo"), Act("Latto", "female_solo", "collaborator", **ext)]),
+            frozenset({"male_solo", "female", "male"}),
         )
 
         # An unresolved guest keeps the lead group's category; an unresolved lead blocks it.
@@ -460,24 +493,24 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
         self.assertEqual(extral.categories, frozenset({"female"}))
         self.assertEqual(len(extral.acts), 2)
 
-        # Three female soloists with inline feat. -> female only, NOT female_solo.
+        # A soloist with inline feat. guests stays a solo song.
         born_again = self.classifier.classify_song(
             canonical_title="LISA - BORN AGAIN feat. Doja Cat & RAYE (Official Music Video)",
             channel_id="UC_lisa",
             channel_display_name="Lisa",
             channel_act_type="female_solo",
         )
-        self.assertEqual(born_again.categories, frozenset({"female"}))
+        self.assertEqual(born_again.categories, frozenset({"female_solo", "female"}))
         self.assertEqual(len(born_again.acts), 3)
 
-        # Two male soloists -> male only, NOT male_solo.
+        # A male soloist featuring a male soloist stays a male solo song.
         that_that = self.classifier.classify_song(
             canonical_title="PSY - 'That That (prod. & feat. SUGA of BTS)' MV",
             channel_id="UC_psy",
             channel_display_name="Psy",
             channel_act_type="male_solo",
         )
-        self.assertEqual(that_that.categories, frozenset({"male"}))
+        self.assertEqual(that_that.categories, frozenset({"male_solo", "male"}))
         self.assertEqual(
             [(a.name, a.act_type) for a in that_that.acts],
             [("Psy", "male_solo"), ("SUGA", "male_solo")],
@@ -500,7 +533,7 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="SMTOWN",
             channel_is_shared=True,
         )
-        self.assertEqual(dessert.categories, frozenset({"female", "male"}))
+        self.assertEqual(dessert.categories, frozenset({"female_solo", "female", "male"}))
         self.assertNotIn("(G)I-DLE", [a.name for a in dessert.acts])
 
         # Hangul soloist with parenthetical group affiliation does not inherit group type.
@@ -510,7 +543,7 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="SMTOWN",
             channel_is_shared=True,
         )
-        self.assertEqual(shake.categories, frozenset({"female"}))
+        self.assertEqual(shake.categories, frozenset({"female_solo", "female"}))
         self.assertEqual(
             [(a.name, a.act_type) for a in shake.acts],
             [("AMBER", "female_solo"), ("Taeyeon", "female_solo")],
@@ -548,7 +581,7 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="BTS",
             channel_act_type="boy_group",
         )
-        self.assertEqual(seven.categories, frozenset({"female", "male"}))
+        self.assertEqual(seven.categories, frozenset({"male_solo", "female", "male"}))
         self.assertEqual(
             [(a.name, a.act_type) for a in seven.acts],
             [("Jung Kook", "male_solo"), ("Latto", "female_solo")],
@@ -881,7 +914,7 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             channel_display_name="BTS",
             channel_act_type="boy_group",
         )
-        self.assertEqual(three_d.categories, frozenset({"male"}))
+        self.assertEqual(three_d.categories, frozenset({"male_solo", "male"}))
 
     def test_canonical_act_dedup_tracked_flag_and_anchor_primary_ordering(self):
         ootg = self.classifier.classify_song(
@@ -913,6 +946,9 @@ class ActClassifierRealPatternsTest(unittest.TestCase):
             [(a.name, a.role, a.tracked) for a in my_universe.acts],
             [("BTS", "primary", True), ("Coldplay", "primary", False)],
         )
+        # Coldplay is an external act: BTS gives the song its boy group category.
+        self.assertEqual([a.external for a in my_universe.acts], [False, True])
+        self.assertEqual(my_universe.categories, frozenset({"boy_group", "male"}))
 
         kiss_make_up = self.classifier.classify_song(
             canonical_title="Dua Lipa & BLACKPINK - Kiss and Make Up (Official Audio)",
@@ -1435,6 +1471,13 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             channel_act_type="female_solo",
         )
         self.assertEqual([a.name for a in rosie_bruno], ["Rosé", "Bruno Mars"])
+        apt = self.classifier.classify_song(
+            canonical_title="ROSÉ & Bruno Mars - APT. (Official Music Video)",
+            channel_id="UC_rose",
+            channel_display_name="Rosé",
+            channel_act_type="female_solo",
+        )
+        self.assertEqual(apt.categories, frozenset({"female", "male"}))
 
         # feat. credits only the lead act by default and keeps the lead group's category.
         spaghetti_cls = self.classifier.classify_song(
@@ -1616,6 +1659,8 @@ class ClassifierTitleShapeSpellingAndAuditRegressionTest(unittest.TestCase):
             [a.name for a in act_classifier.credited_acts(left_and_right)],
             ["Charlie Puth"],
         )
+        # Charlie Puth is an external act, so it is no male solo song.
+        self.assertTrue(left_and_right.acts[0].external)
         self.assertEqual(left_and_right.categories, frozenset({"male"}))
 
         gray_jay = self.classifier.classify_song(

@@ -318,6 +318,16 @@ def act_type_overrides(genre: str) -> dict[str, dict[str, str]]:
     }
 
 
+def act_external_names(genre: str) -> frozenset[str]:
+    """Load `external_acts`: names typed under `acts:` that are not acts of this genre."""
+    path = CHANNELS_DIR / f"{genre}_act_types.yaml"
+    data = _load_yaml_dict(path)
+    names = frozenset(str(name).strip() for name in data.get("external_acts") or () if str(name).strip())
+    if missing := names - set(_validated_act_type_map(data.get("acts"), "acts", path)):
+        raise ValueError(f"external_acts not typed under 'acts' in {path}: {sorted(missing)}")
+    return names
+
+
 def act_debut_year_overrides(genre: str) -> dict[str, int]:
     """Load and validate curated act debut years from `<genre>_act_types.yaml`."""
     path = CHANNELS_DIR / f"{genre}_act_types.yaml"
