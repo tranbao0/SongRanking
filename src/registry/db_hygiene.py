@@ -131,6 +131,36 @@ def _blocked_grouped_uploads(conn):
     return uploads
 
 
+def _excluded_song_uploads(conn):
+    """
+    Uploads of songs that hold an upload from `<genre>_exclude_songs.yaml`, and
+    the songs kept whole. A song leaves only when the list names every upload it
+    holds. An unlisted upload keeps its whole song linked, so charts still
+    exclude it, and is printed for vetting.
+    """
+    uploads, kept = [], set()
+    for (genre,) in conn.execute("SELECT DISTINCT genre FROM channels").fetchall():
+        listed = discovery.excluded_song_ids(genre)
+        songs = catalog._songs_with_uploads(conn, listed)
+        placeholders = ",".join("?" for _ in listed)
+        rows = conn.execute(f"""
+            SELECT v.video_id, v.channel_id, v.song_id, v.title
+            FROM videos v JOIN channels c ON c.channel_id = v.channel_id
+            WHERE c.genre = ? AND (v.video_id IN ({placeholders})
+                OR v.song_id IN ({",".join("?" for _ in songs)}))
+            ORDER BY v.song_id, v.video_id
+        """, [genre, *listed, *songs]).fetchall() if listed else []
+        for song_id, members in groupby(rows, key=lambda row: row["song_id"]):
+            members = list(members)
+            unlisted = [m["video_id"] for m in members if m["video_id"] not in listed]
+            if unlisted:
+                kept.add(song_id)
+                print(f"  Keep excluded song {song_id}. Vet and list {', '.join(unlisted)} first.")
+            else:
+                uploads.extend({**dict(m), "title": normalize_text(m["title"]), "reason": "metadata"} for m in members)
+    return uploads, kept
+
+
 def _attach_only_songs(conn):
     """Uploads of songs whose anchor and every upload are on attach-only channels."""
     rows = conn.execute("""
@@ -160,7 +190,8 @@ def _excise_blocked_grouped(conn, uploads, checked_at):
     if not uploads:
         return
     db.reject_ungrouped_videos(conn, uploads, checked_at)
-    touched = sorted({row["song_id"] for row in uploads})
+    # Listed ungrouped uploads have no song to delete or retitle.
+    touched = sorted({row["song_id"] for row in uploads if row["song_id"] is not None})
     for song_id in touched:
         shortest = conn.execute(
             "SELECT title FROM videos WHERE song_id = ? ORDER BY LENGTH(title) ASC, video_id ASC LIMIT 1",
@@ -271,7 +302,12 @@ def _preview_cleanup(conn):
     conn.execute("SAVEPOINT channel_cleanup")
     changed_flags = discovery.apply_manual_shared_flags(conn)
     removed_channels = _purge_excluded_channels(conn)
-    blocked_grouped = _blocked_grouped_uploads(conn)
+    excluded_songs, kept_songs = _excluded_song_uploads(conn)
+    excluded_ids = {row["video_id"] for row in excluded_songs}
+    blocked_grouped = excluded_songs + [
+        row for row in _blocked_grouped_uploads(conn)
+        if row["song_id"] not in kept_songs and row["video_id"] not in excluded_ids
+    ]
     _excise_blocked_grouped(conn, blocked_grouped, "preview")
     attach_only_songs = _attach_only_songs(conn)
     _excise_blocked_grouped(conn, attach_only_songs, "preview")

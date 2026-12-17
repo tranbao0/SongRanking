@@ -507,3 +507,29 @@ class SharedGateAndBoundedSyncTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExcludedSongPrefilterTest(unittest.TestCase):
+    def test_dupamo_titles_in_both_scripts_and_listed_ids_on_any_channel_are_blocked(self):
+        index = catalog._excluded_artist_index("kpop")
+        shared = {"display_name": "1theK", "is_shared": 1, "require_confirmed_artist": 0, "genre": "kpop"}
+        own = {**shared, "display_name": "GLINK", "is_shared": 0}
+        uploads = [
+            {"video_id": "unseen_both", "title": "[MV] DUPAMO(듀파모) _ Snow Song(눈 노래)"},
+            {"video_id": "unseen_latin", "title": "[MV] DUPAMO _ Snow Song"},
+            {"video_id": "unseen_hangul", "title": "[MV] 듀파모 _ 눈 노래"},
+            {"video_id": "control", "title": "[MV] OH MY GIRL(오마이걸) _ Bara Bam(바라밤)"},
+        ]
+        kept, blocked = catalog._prefilter_uploads(shared, uploads, None, index)
+        self.assertEqual([u["video_id"] for u in kept], ["control"])
+        self.assertEqual([u["video_id"] for u in blocked], ["unseen_both", "unseen_latin", "unseen_hangul"])
+
+        listed = [
+            {"video_id": "ECsHFtx7oO4", "title": "GLINK (글링크) - Glow Connection Official M/V"},
+            {"video_id": "unlisted", "title": "GLINK (글링크) - Bed Galaxy Official M/V"},
+        ]
+        kept, blocked = catalog._prefilter_uploads(
+            own, listed, None, index, excluded_ids=catalog.discovery.excluded_song_ids("kpop"),
+        )
+        self.assertEqual([u["video_id"] for u in kept], ["unlisted"])
+        self.assertEqual([(u["video_id"], u["reason"]) for u in blocked], [("ECsHFtx7oO4", "metadata")])

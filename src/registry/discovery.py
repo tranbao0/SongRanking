@@ -246,6 +246,25 @@ def excluded_artists(genre: str) -> list[tuple[str, tuple[str, ...]]]:
     return excluded
 
 
+def excluded_song_ids(genre: str) -> frozenset[str]:
+    """
+    Video IDs from `<genre>_exclude_songs.yaml`, whose songs stay out of the
+    registry and charts on every channel. A pinned upload and its pinned
+    audio are one recording, so listing either one excludes both.
+    """
+    ids = set()
+    for entry in _load_yaml_list(CHANNELS_DIR / f"{genre}_exclude_songs.yaml"):
+        if not (entry.get("video_id") and entry.get("reason") and entry.get("source")):
+            raise ValueError(f"Each {genre}_exclude_songs.yaml entry needs video_id, reason and source: {entry}")
+        ids.add(str(entry["video_id"]).strip())
+    if ids:
+        for entry in _load_yaml_list(CHANNELS_DIR / f"{genre}_manual_videos.yaml"):
+            linked = {entry["video_id"], manual_video_audio_id(entry)} - {None}
+            if linked & ids:
+                ids |= linked
+    return frozenset(ids)
+
+
 def artist_aliases(genre: str) -> list[tuple[str, str, tuple[str, ...], bool]]:
     """Return (alias_name, target_artist, match_terms, performer_only) tuples from `<genre>_aliases.yaml`."""
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_aliases.yaml")
@@ -443,11 +462,15 @@ def manual_videos(genre: str) -> list[dict]:
     """
     Individually pinned videos for `genre`, from `<genre>_manual_videos.yaml`.
     Each entry names the real channel that uploaded it - catalog.py uses
-    that to fetch just this video rather than the channel's history.
+    that to fetch just this video rather than the channel's history. A pin
+    of an excluded song is left out, so the exclusion wins.
     """
     entries = _load_yaml_list(CHANNELS_DIR / f"{genre}_manual_videos.yaml")
+    excluded = excluded_song_ids(genre)
     out: list[dict] = []
     for e in entries:
+        if e["video_id"] in excluded:
+            continue
         item = {
             "video_id":             e["video_id"],
             "channel_id":           e["channel_id"],

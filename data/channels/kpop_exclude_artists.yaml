@@ -22,3 +22,8 @@
 - name: BARA
   match:
     - BARA
+
+- name: DUPAMO
+  match:
+    - DUPAMO
+    - 듀파모

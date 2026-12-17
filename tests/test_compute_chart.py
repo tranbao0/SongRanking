@@ -7,8 +7,10 @@ Chart definitions are stubbed rather than read from data/charts.yaml, so
 these tests don't break when a real chart's limit or window is retuned.
 """
 
+import tempfile
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 from unittest import mock
 
 from .context import make_db, add_channel, add_video, add_snapshot
@@ -1974,3 +1976,58 @@ class LoadDefinitionRankedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExcludedSongChartTest(unittest.TestCase):
+    setUp = ComputeChartTest.setUp
+    _define = ComputeChartTest._define
+    _snapshot = ComputeChartTest._snapshot
+    _published = ComputeChartTest._published
+
+    def test_listed_upload_excludes_its_whole_song_before_any_filter(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(charts.discovery, "CHANNELS_DIR", folder))
+        (folder / "kpop_exclude_songs.yaml").write_text(
+            "- {video_id: unsnapped, reason: r, source: s}\n- {video_id: audio_kind, reason: r, source: s}\n",
+            encoding="utf-8",
+        )
+        add_channel(self.conn, "UC_b", genre="kpop", display_name="Distributor B")
+        for song_id, title, listed, kind in (
+            (1, "Glow", "unsnapped", None), (2, "Bed", "audio_kind", "audio"), (3, "Clean", None, None),
+        ):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')", (song_id, title),
+            )
+            add_video(self.conn, f"sibling{song_id}", "UC_a", title=f"Artist A - {title} MV", song_id=song_id)
+            self._snapshot(f"sibling{song_id}", 0, 1000 * song_id)
+            if listed:
+                add_video(self.conn, listed, "UC_b", title=f"{title} (Audio)", song_id=song_id)
+                self.conn.execute("UPDATE videos SET video_kind = ? WHERE video_id = ?", (kind, listed))
+        self._snapshot("audio_kind", 0, 50_000)
+        self.conn.commit()
+
+        with self._define(required_video_kinds=["mv"]):
+            results = charts.compute_chart("t")
+        self.assertEqual([r["id"] for r in results], ["sibling3"])
+        self.assertEqual(charts._candidate_video_ids(self.conn, "kpop", 10), ["sibling3"])
+
+    def test_listed_upload_after_the_chart_day_still_excludes_its_song(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(charts.discovery, "CHANNELS_DIR", folder))
+        (folder / "kpop_exclude_songs.yaml").write_text("- {video_id: later, reason: r, source: s}\n", encoding="utf-8")
+        add_channel(self.conn, "UC_b", genre="kpop", display_name="Distributor B")
+        for song_id, title in ((1, "Glow"), (2, "Clean")):
+            self.conn.execute(
+                "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+                "VALUES (?, 'UC_a', ?, '2026-01-01')", (song_id, title),
+            )
+            add_video(self.conn, f"sibling{song_id}", "UC_a", title=f"Artist A - {title} MV", song_id=song_id)
+            self._snapshot(f"sibling{song_id}", 3, 1000 * song_id)
+        # Published after the chart day, so a completed-days chart drops it before grouping.
+        add_video(self.conn, "later", "UC_b", title="Glow (Audio)", published_at=self._published(0), song_id=1)
+        self.conn.commit()
+
+        with self._define(completed_days_only=True):
+            results = charts.compute_chart("t", target_date=self.today - timedelta(days=2))
+        self.assertEqual([r["id"] for r in results], ["sibling2"])
