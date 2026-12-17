@@ -383,6 +383,13 @@ class RankLadderTest(unittest.TestCase):
         states = overlay.rank_ladder_states(forward, 3)
         self.assertEqual({r for r, s in states.items() if s == "revealed"}, {1, 2})
         self.assertEqual(set(overlay.rank_ladder_states(_LADDER_ENTRIES, None).values()), {"unrevealed"})
+        # Chart CSVs hand ranks over as text.
+        text_entries = tuple((str(r), a, t) for r, a, t in _LADDER_ENTRIES)
+        self.assertEqual(overlay.rank_ladder_states(text_entries, "5"), overlay.rank_ladder_states(_LADDER_ENTRIES, 5))
+        self.assertEqual(
+            self._frame(entries=text_entries, active_rank="5").tobytes(),
+            self._frame(active_rank=5).tobytes(),
+        )
 
     def test_ladder_ink_stays_in_its_box_and_leaves_the_rest_of_the_frame_unchanged(self):
         plain = overlay.build_frame_overlay_image(
@@ -442,6 +449,25 @@ class RankLadderTest(unittest.TestCase):
         # Ink edges of different glyphs land within a pixel of the shared text x.
         self.assertLessEqual(abs(min(active) - lefts[1]), 1)
         self.assertLessEqual(max(active), x1 - pad_r)
+
+    def test_revealed_artist_song_option_stays_inside_each_pill(self):
+        probe = copy.deepcopy(self.style)
+        probe["rank_ladder"]["revealed_text"] = "artist_song"
+        probe["rank_ladder"]["revealed_text_color"] = [0, 255, 0]
+        long_entries = tuple(
+            (r, f"Artist With A Long Name {r}", f"A Very Long Song Title Number {r}") for r in range(10, 0, -1)
+        )
+        img = self._frame(probe, entries=long_entries, active_rank=1)
+        artist_only = self._frame(entries=long_entries, active_rank=1)
+        self.assertNotEqual(img.tobytes(), artist_only.tobytes())
+        for rank in range(2, 11):
+            x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
+            xs = [
+                x for y in range(y0, y1) for x in range(x0, x1)
+                if (lambda p: p[1] > 150 and p[0] < 100 and p[2] < 100)(img.getpixel((x, y)))
+            ]
+            self.assertTrue(xs)
+            self.assertLessEqual(max(xs), x1 - self.cfg["pad_right"])
 
     def test_ladder_text_has_no_em_dash(self):
         cfg_text = (config.TEMPLATES_DIR / "style_shorts_ranked.json").read_text(encoding="utf-8")
