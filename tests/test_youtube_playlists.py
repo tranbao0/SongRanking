@@ -209,6 +209,11 @@ class ChartPlaylistTableTest(unittest.TestCase):
             "Top 15 Most Viewed K-Pop Girl Groups (One Song Each)": [],
             "Top 10 K-Pop Songs Where Non-MV Beat the MV #kpop #shorts": ["Top 10 K-Pop Shorts"],
             "Top 10 Most Viewed K-Pop Songs With No Official MV #kpop #shorts": ["Top 10 K-Pop Shorts"],
+            "Top 10 Most Viewed K-Pop Songs of 2025": ["Top 10 K-Pop Shorts"],
+            "Top 10 Most Viewed 4th Gen K-Pop Girl Group Songs (Dec 2026)": ["Top 10 K-Pop Shorts"],
+            "Top 10 Most Viewed K-Pop Songs Every Year (2006-2026)": [],
+            "Top 10 Most Viewed K-Pop Girl Group Acts of 2026": [],
+            "Top 50 Most Viewed K-Pop Boy Group Songs of All Time": [],
             "Behind the scenes": [],
         }
         for title, playlists in expected.items():
