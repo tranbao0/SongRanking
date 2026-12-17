@@ -27,6 +27,7 @@ SHORT_TITLES = {
     "kpop_4th_gen_boy_group_top10": "Top 10 Most Viewed 4th Gen K-Pop Boy Group Songs (Dec 2026)",
     "kpop_4th_gen_boy_group_top_song_each": "Top 10 Most Viewed 4th Gen K-Pop Boy Group Songs (1 Per Group)",
     "kpop_2026_top10_short": "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026)",
+    "kpop_2025_top10_short": "Top 10 Most Viewed K-Pop Songs of 2025",
 }
 LONG_FORM_TITLES = {
     "kpop_alltime": "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)",
