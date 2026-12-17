@@ -978,6 +978,76 @@ class ShortsPipelineAndE2ETest(unittest.TestCase):
         self.assertIsNotNone(final_intros["1"])
         self.assertIsNone(final_intros["3"])
 
+    def _run_short_chart(self, chart_csv, ranks):
+        csv_path = self.charts_dir / chart_csv
+        fieldnames = [
+            "rank", "title", "artist", "url", "peak", "is_new_entry",
+            "start", "end", "years_on_chart", "release_date",
+            "last_views", "last_rank", "views_baseline", "views_baseline_at",
+        ]
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for rank in ranks:
+                writer.writerow({
+                    "rank": str(rank), "title": f"Song {rank}", "artist": f"Artist {rank}",
+                    "url": f"https://www.youtube.com/watch?v=vid0000000{rank}",
+                    "peak": "", "is_new_entry": "false",
+                    "start": "60.00", "end": "69.00",
+                    "years_on_chart": "1", "release_date": "2026.12.05",
+                    "last_views": str(100000 - rank), "last_rank": "",
+                    "views_baseline": "", "views_baseline_at": "",
+                })
+        encodes, transitions = {}, []
+
+        def fake_encode(style, raw_clip, **kwargs):
+            encodes[kwargs["rank"]] = kwargs
+            return f"seg_{kwargs['rank']}.mp4"
+
+        def fake_transition(*args, **kwargs):
+            transitions.append(kwargs)
+            return "trans.mp4"
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(config, "CHARTS_DIR", self.charts_dir))
+            stack.enter_context(mock.patch.object(pipeline, "CLIPS_DIR", str(self.clips_dir)))
+            stack.enter_context(mock.patch.object(pipeline, "_select_backend", return_value=(lambda urls: {}, lambda *a, **k: [])))
+            stack.enter_context(mock.patch.object(pipeline, "detect_render_backend", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "cached_clip", return_value=None))
+            stack.enter_context(mock.patch.object(pipeline, "pick_clip", return_value=(60.0, 75.0)))
+            stack.enter_context(mock.patch.object(pipeline, "download_song", side_effect=lambda rank, *a, **k: f"raw_{rank}.mp4"))
+            stack.enter_context(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
+            stack.enter_context(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
+            stack.enter_context(mock.patch.object(pipeline, "concatenate_clips"))
+            stack.enter_context(mock.patch.object(pipeline, "save_run_state"))
+            stack.enter_context(mock.patch.object(encoding, "download_extended_clip", side_effect=RuntimeError("no lead-in")))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pipeline.run_pipeline(
+                    csv_file=str(csv_path),
+                    offline=True,
+                    download_workers=1,
+                    encode_workers=1,
+                )
+        return encodes, transitions
+
+    def test_ranked_short_passes_the_play_order_rank_ladder_to_every_piece(self):
+        encodes, transitions = self._run_short_chart("kpop_female_solo_top10_short.csv", (1, 2, 3))
+        ladder = ((3, "Artist 3", "Song 3"), (2, "Artist 2", "Song 2"), (1, "Artist 1", "Song 1"))
+        self.assertEqual(set(encodes), {"1", "2", "3"})
+        for kwargs in encodes.values():
+            self.assertEqual(kwargs["rank_ladder"], ladder)
+        self.assertEqual(
+            sorted((t["ladder_ranks"], t["rank_ladder"]) for t in transitions),
+            [(("2", "1"), ladder), (("3", "2"), ladder)],
+        )
+
+    def test_unranked_daily_short_gets_no_rank_ladder(self):
+        encodes, transitions = self._run_short_chart("kpop_released_today.csv", (1, 2))
+        self.assertEqual(set(encodes), {"1", "2"})
+        for kwargs in (*encodes.values(), *transitions):
+            self.assertNotIn("rank_ladder", kwargs)
+            self.assertNotIn("ladder_ranks", kwargs)
+
     def test_real_ffmpeg_vertical_shorts_compilation_is_9x16_steady_and_sample_aligned(self):
         base_style = copy.deepcopy(overlay.load_style(config.TEMPLATES_DIR / "style_shorts.json"))
         # Half-scale 540x960 exercises the exact vertical_stack FFmpeg graph quickly.

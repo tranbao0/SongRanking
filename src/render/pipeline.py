@@ -11,7 +11,9 @@ from pathlib import Path
 from render import encoding, shorts_intro, song_section, studio_audio
 from render.sponsorblock import extract_video_id
 from render.heatmap import CLIP_DURATION
-from render.overlay import format_header_date, format_header_month_year, is_vertical_stack, load_style
+from render.overlay import (
+    format_header_date, format_header_month_year, is_vertical_stack, load_style, rank_ladder_applies,
+)
 from render.encoding import (
     SongPiece, describe_render_backend, detect_render_backend, resolve_encode_workers,
     download_song, encode_song, encode_transition, concatenate_clips, _log,
@@ -770,6 +772,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     rank_to_index = {s["rank"]: i for i, s in enumerate(countdown)}
     intended_lineup = [dict(song) for song in countdown]
+
+    def _rank_ladder(lineup):
+        """Ranked Short rank ladder entries for `lineup` in play order, or None when it has no ladder."""
+        if not (ranked and vertical_stack and rank_ladder_applies(style, len(lineup))):
+            return None
+        return tuple((int(s["rank"]), s.get("artist") or "", s.get("title") or "") for s in lineup)
     t_pipeline_start = time.monotonic()
 
     codec = detect_render_backend(render_backend)
@@ -1182,6 +1190,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         song, raw_clip, head_trim, tail_trim, item_index=None, total_items=None,
         max_duration=None, intro_mov=None, intro_frames=0,
         video_fade_in_duration=0.0, video_fade_out_duration=0.0, with_shorts_intro=False,
+        rank_ladder=None,
     ):
         if shutdown.requested():
             raise RuntimeError("stopped by user (Ctrl+C)")
@@ -1199,6 +1208,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             }
             if resolved_header_subtitle is not None:
                 extra_encode_kwargs["header_subtitle"] = resolved_header_subtitle
+            if rank_ladder is not None:
+                extra_encode_kwargs["rank_ladder"] = rank_ladder
             if with_shorts_intro:
                 extra_encode_kwargs["shorts_intro"] = shorts_intro.intro_copy(
                     ranked=ranked,
@@ -1263,6 +1274,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     # immediately; any boundary clip whose neighbor fails is repaired after
     # encoding completes.
     completed_by_rank, raw_by_rank, trims_by_rank, fades_by_rank, counter_by_rank, failed = {}, {}, {}, {}, {}, []
+    ladder_by_rank = {}
+    planned_ladder = _rank_ladder(countdown)
     original_raw_by_rank, song_max_duration_by_rank, intro_state_by_rank = {}, {}, {}
     year_cards = {} if vertical_stack else _year_card_years(countdown)
     card_by_rank, chorus_raw_by_rank = {}, {}
@@ -1339,12 +1352,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             fades_by_rank[song["rank"]] = (video_fade_in, video_fade_out)
             item_index = idx + 1
             counter_by_rank[song["rank"]] = (item_index, n)
+            ladder_by_rank[song["rank"]] = planned_ladder
             if enc_stage_start is None:
                 enc_stage_start = time.monotonic()
             encode_future = enc_pool.submit(
                 _encode, song, active_raw, head_trim, tail_trim, item_index, n,
                 song_max_dur, intro_mov, intro_frames, video_fade_in, video_fade_out,
-                shorts_with_intro and idx == 0,
+                shorts_with_intro and idx == 0, planned_ladder,
             )
             encode_futures[encode_future] = song
         dl_stage_end = time.monotonic()
@@ -1407,6 +1421,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 for i, song in enumerate(surviving)
             ]
         expected_cards = {} if vertical_stack else _year_card_years(surviving)
+        # A failed song leaves the ladder, so every surviving segment redraws it.
+        expected_ladder = _rank_ladder(surviving)
         changed = False
         for song, expected_trims, expected_counter in repair_targets:
             rank = song["rank"]
@@ -1417,11 +1433,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             )
             fades_ok = fades_by_rank.get(rank) == expected_fades
             counter_ok = (not vertical_stack) or (counter_by_rank.get(rank) == expected_counter)
+            ladder_ok = ladder_by_rank.get(rank) == expected_ladder
             is_first = song is surviving[0]
             needs_intro = bool((bookends_enabled or vertical_stack) and is_first and rank not in intro_state_by_rank)
             expected_card = expected_cards.get(rank)
             cards_ok = card_by_rank.get(rank) == expected_card
-            if trims_ok and fades_ok and counter_ok and not needs_intro and cards_ok:
+            if trims_ok and fades_ok and counter_ok and ladder_ok and not needs_intro and cards_ok:
                 continue
             head_trim, tail_trim = expected_trims
             if not cards_ok and card_by_rank.pop(rank, None):
@@ -1481,10 +1498,12 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     video_fade_in_duration=video_fade_in,
                     video_fade_out_duration=video_fade_out,
                     with_shorts_intro=shorts_with_intro and is_first,
+                    rank_ladder=expected_ladder,
                 )
                 trims_by_rank[rank] = expected_trims
                 fades_by_rank[rank] = expected_fades
                 counter_by_rank[rank] = expected_counter
+                ladder_by_rank[rank] = expected_ladder
                 _log(f"  [rank {rank}] Re-encoded boundary clip ({head_trim:.1f}s/{tail_trim:.1f}s)")
             except RuntimeError as e:
                 _log(f"  ERROR: Rank {rank} ({song['title']}) - {e}\n")
@@ -1515,6 +1534,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         for i in range(len(surviving) - 1)
     ]
     total_surviving = len(surviving)
+    surviving_ladder = _rank_ladder(surviving)
 
     def _build_transition(rank_a, rank_b, item_index_a=None, item_index_b=None):
         if shutdown.requested():
@@ -1530,6 +1550,10 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 "item_index_b": item_index_b,
                 "total_items": total_surviving,
                 **({"header_subtitle": resolved_header_subtitle} if resolved_header_subtitle is not None else {}),
+                **(
+                    {"rank_ladder": surviving_ladder, "ladder_ranks": (rank_a, rank_b)}
+                    if surviving_ladder is not None else {}
+                ),
             }
             if vertical_stack else {}
         )
