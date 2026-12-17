@@ -133,11 +133,11 @@
 
   "bookends": {
     "enabled":                   true,
-    "intro_duration":            6.0,
+    "intro_duration":            3.8,
     "min_pre_roll":              4.5,
     "beat_snap_window":          0.45,
-    "video_fade_in":             0.50,
-    "audio_fade_in":             0.85,
+    "video_fade_in":             0.0,
+    "audio_fade_in":             0.10,
     "intro_slab_alpha_left":     0.78,
     "intro_slab_alpha_right":    0.52,
     "outro_duration":            15.0,

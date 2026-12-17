@@ -141,7 +141,10 @@ class StyleConfigBookendsTest(unittest.TestCase):
 
         self.assertTrue(bookends.is_bookends_enabled(landscape_style))
         self.assertIn("bookends", landscape_style)
-        self.assertAlmostEqual(float(landscape_style["bookends"]["intro_duration"]), 6.0, places=2)
+        # Cold open: bright video and music at frame 0, first song inside 4 seconds.
+        self.assertAlmostEqual(float(landscape_style["bookends"]["intro_duration"]), 3.8, places=2)
+        self.assertEqual(float(landscape_style["bookends"]["video_fade_in"]), 0.0)
+        self.assertAlmostEqual(float(landscape_style["bookends"]["audio_fade_in"]), 0.10, places=2)
         self.assertAlmostEqual(float(landscape_style["bookends"]["intro_slab_alpha_left"]), 0.78, places=2)
         self.assertAlmostEqual(float(landscape_style["bookends"]["intro_slab_alpha_right"]), 0.52, places=2)
         self.assertAlmostEqual(float(landscape_style["bookends"]["outro_duration"]), 15.0, places=2)
@@ -478,10 +481,10 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
                 raw_dir / f"{vid2}_360p.mp4",
                 duration=15.0, width=640, height=360, fps=15, color="0x994433", freq=554.37,
             )
-            # Pre-built extended 21s clip for Song #0 (rank 2 in reverse countdown) with beat drop at 5.80s.
+            # Pre-built extended 21s clip for Song #0 (rank 2 in reverse countdown) with beat drop at 3.60s.
             ext_source = _make_rich_test_mp4(
                 root / "ext_song2.mp4",
-                duration=21.0, width=640, height=360, fps=15, color="0x2e6b4f", freq=523.25, drop_at=5.80,
+                duration=21.0, width=640, height=360, fps=15, color="0x2e6b4f", freq=523.25, drop_at=3.60,
             )
 
             raw1_bytes_before = raw1.read_bytes()
@@ -590,10 +593,14 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             self.assertTrue(final_mp4.is_file())
             self.assertTrue(meta_json.is_file())
 
-            # Exact duration: ~21s (Song 0 w/ pre-roll) + ~14.4s (Song 1) + ~14.0s (Outro) = ~49.4s.
+            # Exact duration: ~18.6s (Song 0 w/ pre-roll) + ~14.4s (Song 1) + ~14.0s (Outro) = ~47.2s.
             info = _probe_video_info(final_mp4)
             total_dur = float(info["format"]["duration"])
-            self.assertAlmostEqual(total_dur, 49.4, delta=0.8)
+            self.assertAlmostEqual(total_dur, 47.2, delta=0.8)
+
+            # Cold open: frame 0 is already bright picture, not black.
+            open_frame = np.array(_extract_frame_rgb(final_mp4, 0.0))
+            self.assertGreater(open_frame[60:140, 420:580].mean(), 40.0)
 
             # Verify lower-third bar sweeps in visibly right after the beat drop (not dropped by FFmpeg 6.1).
             meta_obj = json.loads(meta_json.read_text(encoding="utf-8"))
@@ -604,13 +611,13 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             bg_luma = sweep_frame[60:140, 420:580].mean()
             self.assertLess(bar_luma, bg_luma * 0.55)
 
-            # Smooth audio fade-in at start and smooth fade-out at end.
-            rms_open = _extract_audio_rms_window(final_mp4, 0.0, 0.25)
+            # Music at full level right after a 0.10s click guard, smooth fade-out at end.
+            rms_open = _extract_audio_rms_window(final_mp4, 0.10, 0.25)
             rms_pre = _extract_audio_rms_window(final_mp4, 2.0, 1.0)
             rms_chorus = _extract_audio_rms_window(final_mp4, 7.0, 1.5)
             rms_outro_body = _extract_audio_rms_window(final_mp4, total_dur - 10.0, 2.0)
             rms_outro_end = _extract_audio_rms_window(final_mp4, total_dur - 0.35, 0.30)
-            self.assertLess(rms_open, rms_pre * 0.75)
+            self.assertGreater(rms_open, rms_pre * 0.75)
             self.assertGreater(rms_chorus, rms_pre)
             self.assertGreater(rms_outro_body, 0.015)
             self.assertLess(rms_outro_end, rms_outro_body * 0.35)
@@ -623,12 +630,12 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             remaining_mp4s = sorted(p.name for p in run_dir.glob("*.mp4"))
             self.assertEqual(remaining_mp4s, ["final_compilation.mp4"])
 
-            # Chapters reflect real snapped pre-roll (~5.8s -> Song #1 starts at 0:20).
+            # Chapters reflect real snapped pre-roll (~3.6s -> Song #1 starts at 0:18).
             lines = youtube_upload.build_tracklist_lines(
                 csv_path, ranked=True, clip_duration=15.0, overlap=0.6, video_path=final_mp4,
             )
             self.assertEqual(lines[0][0], "0:00 2. Debut Unit - Opening Track")
-            self.assertEqual(lines[1][0], "0:20 1. Star Group - Hero Chorus")
+            self.assertEqual(lines[1][0], "0:18 1. Star Group - Hero Chorus")
 
             # A copy with no render_meta.json beside it reads the same timing from its MP4 tag.
             with tempfile.TemporaryDirectory() as copy_tmp:
@@ -724,7 +731,7 @@ class LandscapeBookendsE2ETest(unittest.TestCase):
             self.assertTrue(meta["bookends_enabled"])
             # The lead-in download failed, so the cached 15s clip is not extended and the chapter offset stays 0.0.
             self.assertEqual(meta["intro_duration"], 0.0)
-            self.assertGreater(meta["intro_overlay_duration"], 4.0)
+            self.assertGreater(meta["intro_overlay_duration"], 3.0)
 
             # Opt-out via bookends=False renders plain 15s video and resets render_meta.json.
             with contextlib.ExitStack() as stack:

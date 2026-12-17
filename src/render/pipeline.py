@@ -781,15 +781,21 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     transition_duration  = transition_cfg.get("duration", 1.0)
     outro_transition_duration = float(bookends_cfg["outro_transition_duration"]) if bookends_enabled else 0.0
     final_tail_trim = outro_transition_duration if bookends_enabled else 0.0
-    edge_video_fade_in = float(bookends_cfg["video_fade_in"]) if bookends_enabled else DEFAULT_VIDEO_FADE_IN
-    edge_video_fade_out = 0.0 if bookends_enabled else DEFAULT_VIDEO_FADE_OUT
+    # A Short's style can drop the cold-open intro and set its own edge fades (its cold_open block).
+    shorts_with_intro = vertical_stack and shorts_intro.opens_with_intro(style)
+    cold_open_cfg = (style.get("cold_open") or {}) if vertical_stack else {}
     if bookends_enabled:
+        edge_video_fade_in = float(bookends_cfg["video_fade_in"])
+        edge_video_fade_out = 0.0
         edge_audio_fade_in = float(bookends_cfg["audio_fade_in"])
-    elif vertical_stack:
-        edge_audio_fade_in = shorts_intro.AUDIO_FADE_IN
+        edge_audio_fade_out = 0.0
     else:
-        edge_audio_fade_in = DEFAULT_AUDIO_FADE_IN
-    edge_audio_fade_out = 0.0 if bookends_enabled else DEFAULT_AUDIO_FADE_OUT
+        edge_video_fade_in = float(cold_open_cfg.get("video_fade_in", DEFAULT_VIDEO_FADE_IN))
+        edge_video_fade_out = float(cold_open_cfg.get("video_fade_out", DEFAULT_VIDEO_FADE_OUT))
+        edge_audio_fade_in = float(cold_open_cfg.get(
+            "audio_fade_in", shorts_intro.AUDIO_FADE_IN if vertical_stack else DEFAULT_AUDIO_FADE_IN,
+        ))
+        edge_audio_fade_out = float(cold_open_cfg.get("audio_fade_out", DEFAULT_AUDIO_FADE_OUT))
     cw  = style.get("canvas", {}).get("width", 1920)
     ch  = style.get("canvas", {}).get("height", 1080)
     fps = style.get("canvas", {}).get("fps", 30)
@@ -1168,6 +1174,8 @@ def run_pipeline(search=None, limit=None, no_filter=False,
 
     def _shorts_intro_state(pre_roll):
         """`intro_state_by_rank` entry: `(intro_frames, intro_overlay_s, chapter_extra_s)`."""
+        if not shorts_with_intro:
+            return 0, 0.0, 0.0
         return shorts_intro.chrome_frames(fps), shorts_intro.INTRO_DURATION, pre_roll
 
     def _encode(
@@ -1294,12 +1302,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             video_fade_out = edge_video_fade_out if idx == n - 1 else 0.0
             if vertical_stack and idx == 0:
                 pre_roll_s = 0.0
-                try:
-                    active_raw, pre_roll_s, song_max_dur = _prepare_shorts_lead_in(
-                        song, orig_raw, n, fallback_raw=raw_clip,
-                    )
-                except RuntimeError as e:
-                    _log(f"  WARNING: Rank {song['rank']} intro lead-in failed ({e}); starting on the chorus.")
+                if shorts_with_intro:
+                    try:
+                        active_raw, pre_roll_s, song_max_dur = _prepare_shorts_lead_in(
+                            song, orig_raw, n, fallback_raw=raw_clip,
+                        )
+                    except RuntimeError as e:
+                        _log(f"  WARNING: Rank {song['rank']} intro lead-in failed ({e}); starting on the chorus.")
                 intro_state_by_rank[song["rank"]] = _shorts_intro_state(pre_roll_s)
             elif bookends_enabled and idx == 0:
                 try:
@@ -1335,7 +1344,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             encode_future = enc_pool.submit(
                 _encode, song, active_raw, head_trim, tail_trim, item_index, n,
                 song_max_dur, intro_mov, intro_frames, video_fade_in, video_fade_out,
-                vertical_stack and idx == 0,
+                shorts_with_intro and idx == 0,
             )
             encode_futures[encode_future] = song
         dl_stage_end = time.monotonic()
@@ -1425,12 +1434,13 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             video_fade_in, video_fade_out = expected_fades
             if vertical_stack and needs_intro:
                 pre_roll_s = 0.0
-                try:
-                    active_raw, pre_roll_s, song_max_dur = _prepare_shorts_lead_in(
-                        song, original_raw_by_rank[rank], m, fallback_raw=raw_by_rank[rank],
-                    )
-                except RuntimeError as e:
-                    _log(f"  WARNING: Rank {rank} intro lead-in failed ({e}); starting on the chorus.")
+                if shorts_with_intro:
+                    try:
+                        active_raw, pre_roll_s, song_max_dur = _prepare_shorts_lead_in(
+                            song, original_raw_by_rank[rank], m, fallback_raw=raw_by_rank[rank],
+                        )
+                    except RuntimeError as e:
+                        _log(f"  WARNING: Rank {rank} intro lead-in failed ({e}); starting on the chorus.")
                 raw_by_rank[rank] = active_raw
                 song_max_duration_by_rank[rank] = song_max_dur
                 intro_state_by_rank[rank] = _shorts_intro_state(pre_roll_s)
@@ -1470,7 +1480,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                     intro_mov=intro_mov, intro_frames=intro_frames,
                     video_fade_in_duration=video_fade_in,
                     video_fade_out_duration=video_fade_out,
-                    with_shorts_intro=vertical_stack and is_first,
+                    with_shorts_intro=shorts_with_intro and is_first,
                 )
                 trims_by_rank[rank] = expected_trims
                 fades_by_rank[rank] = expected_fades

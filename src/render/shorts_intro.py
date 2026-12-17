@@ -13,6 +13,10 @@ backdrop weighted by `blur_weight`, and the RGBA chrome animation from
 `render_chrome_animation` (header, title, and the fade from black). The chrome
 animation's last frame is the header at full opacity, held for the rest of the
 clip.
+
+A style whose `cold_open` block sets `intro` to false skips all of this: Clip 1
+opens on its chorus with the header and lower-third bar already showing, and
+the block's fades replace the default edge fades (see opens_with_intro).
 """
 from __future__ import annotations
 
@@ -105,6 +109,16 @@ def intro_copy(*, ranked, total_items=None, intro_date=None, header_title=None,
             words = words[:-n]
     hero = " ".join(words)
     return IntroCopy(top, (hero,) if hero else ())
+
+
+def opens_with_intro(style) -> bool:
+    """
+    True when a 9:16 Short in `style` opens with this cold-open intro. False
+    when its `cold_open` block sets `intro` to false: Clip 1 then starts on its
+    chorus with no lead-in, blur, or black fade, and its bar shows from frame 0.
+    """
+    cold_open = (style or {}).get("cold_open") or {}
+    return bool(cold_open.get("intro", True))
 
 
 def pre_roll_budget(song_count, clip_duration, transition_duration,

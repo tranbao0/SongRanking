@@ -134,5 +134,13 @@
     "duration":              0.4,
     "overlay_duration":      0.75,
     "overlay_exit_duration": 0.50
+  },
+
+  "cold_open": {
+    "intro":          false,
+    "video_fade_in":  0.0,
+    "video_fade_out": 0.0,
+    "audio_fade_in":  0.05,
+    "audio_fade_out": 0.05
   }
 }
