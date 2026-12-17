@@ -205,6 +205,8 @@ class ChartPlaylistTableTest(unittest.TestCase):
             "New K-Pop Releases This Week (Nov 27 - Dec 4, 2026)": ["Weekly New K-Pop Releases"],
             "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)": ["K-Pop Song Rankings"],
             "Top 10 Most Viewed 4th Gen K-Pop Girl Group Songs (Dec 2026) #Shorts": ["Top 10 K-Pop Shorts"],
+            "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026) #Shorts": ["Top 10 K-Pop Shorts"],
+            "Top 15 Most Viewed K-Pop Girl Groups (One Song Each)": [],
             "Top 10 K-Pop Songs Where Non-MV Beat the MV #kpop #shorts": ["Top 10 K-Pop Shorts"],
             "Top 10 Most Viewed K-Pop Songs With No Official MV #kpop #shorts": ["Top 10 K-Pop Shorts"],
             "Behind the scenes": [],

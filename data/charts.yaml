@@ -170,6 +170,19 @@
   style: style_acts.json
   playlist: "Top K-Pop Acts"
 
+- name: kpop_girl_group_top_song_each_15
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  max_per_act: 1
+  ranked: true
+  limit: 15
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  playlist: "K-Pop Song Rankings"
+
 - name: kpop_4th_gen_girl_group_top10
   genre: kpop
   metric: cumulative
@@ -232,6 +245,22 @@
   clip_duration: 6.0
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP SONG EACH"
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2026_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2026
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 6.0
+  header_title: "K-POP SONGS OF 2026"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2026"]
   playback_order: reverse
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
