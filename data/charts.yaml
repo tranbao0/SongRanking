@@ -46,7 +46,8 @@
 # act_category: optional; keeps only songs credited to an act of this category
 #   (girl_group, boy_group, female, male, female_solo, male_solo). Co-billed leads
 #   across genders count only for female and male. A featured guest (feat.) counts
-#   for female and male but does not change the lead group's category.
+#   for female and male but does not change the lead's group or solo category.
+#   Acts under external_acts in the act types file never make a song a group or solo song.
 # generation: optional; keeps only songs credited to acts in one debut generation
 #   (1st_gen, 2nd_gen, 3rd_gen, 4th_gen, 5th_gen; 4th_gen = 2018-2022 debuts).
 # max_per_act: optional positive integer N, song charts only; keeps at most N top songs per act.
@@ -221,6 +222,39 @@
   thumbnail_subtitle: "MOST VIEWED SONGS"
   playlist: "K-Pop Song Rankings"
 
+- name: kpop_girl_group_top50
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  ranked: true
+  limit: 50
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_hero_exclude: ["yebNIHKAC4A", "8y-ViyUk7Dk", "QGsevnbItdU", "6uYK78T3r1A"]
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 50", "GIRL GROUPS"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
+- name: kpop_3rd_gen_top50
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  generation: 3rd_gen
+  ranked: true
+  limit: 50
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 50", "3RD GEN"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
 - name: kpop_4th_gen_girl_group_top10
   genre: kpop
   metric: cumulative
@@ -238,7 +272,7 @@
   # Ranked Short titles leave out #Shorts. The pattern names their title forms so it never
   # matches long-form Top 10 titles (Acts, Every Year) or Top 15/20/50/100/200 titles.
   # Older titles that end in #shorts still match.
-  upload_title_pattern: &ranked_short_titles '^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop (?:(?:Girl|Boy) Group )?Songs(?:,| \(| of \d{4}\b|$)'
+  upload_title_pattern: &ranked_short_titles '^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop (?:(?:Girl|Boy) Group |(?:Female|Male) Solo )?Songs(?:,| \(| of \d{4}\b|$)'
 
 - name: kpop_4th_gen_girl_group_top_song_each
   genre: kpop
@@ -318,6 +352,71 @@
   header_title: "K-POP SONGS OF 2025"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2025"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2024_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2024
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2024"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2024"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_female_solo_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: female_solo
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "FEMALE SOLOISTS"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP FEMALE", "SOLO SONGS"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_male_solo_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: male_solo
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "MALE SOLOISTS"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP MALE", "SOLO SONGS"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_3rd_gen_top_song_each_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  generation: 3rd_gen
+  max_per_act: 1
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "3RD GEN K-POP"
+  header_subtitle: "TOP SONG EACH"
+  intro_title: ["MOST VIEWED", "3RD GEN K-POP", "TOP SONG EACH"]
   playback_order: reverse
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles

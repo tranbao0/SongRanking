@@ -11,7 +11,7 @@ SHORT_TITLE = "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026) #Shorts"
 TOP_SONG_EACH_TITLE = "Top 15 Most Viewed K-Pop Girl Groups (One Song Each)"
 RANKED_SHORT_PATTERN = (
     r"^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop "
-    r"(?:(?:Girl|Boy) Group )?Songs(?:,| \(| of \d{4}\b|$)"
+    r"(?:(?:Girl|Boy) Group |(?:Female|Male) Solo )?Songs(?:,| \(| of \d{4}\b|$)"
 )
 
 
@@ -89,6 +89,33 @@ class RankedChartDefinitionsTest(unittest.TestCase):
             ("girl_group", 50, "K-Pop Song Rankings"),
         )
         self.assertIsNone(songs_of_year.get("max_per_act"))
+
+    def test_new_ranked_shorts_load_with_their_filters_and_copy(self):
+        for name, filters, header_title, header_subtitle, intro_title in (
+            ("kpop_female_solo_top10_short", {"act_category": "female_solo"},
+             "FEMALE SOLOISTS", "TOP 10", ["MOST VIEWED", "K-POP FEMALE", "SOLO SONGS"]),
+            ("kpop_male_solo_top10_short", {"act_category": "male_solo"},
+             "MALE SOLOISTS", "TOP 10", ["MOST VIEWED", "K-POP MALE", "SOLO SONGS"]),
+            ("kpop_3rd_gen_top_song_each_short", {"generation": "3rd_gen", "max_per_act": 1},
+             "3RD GEN K-POP", "TOP SONG EACH", ["MOST VIEWED", "3RD GEN K-POP", "TOP SONG EACH"]),
+            ("kpop_2024_top10_short", {"release_year": 2024},
+             "K-POP SONGS OF 2024", "TOP 10", ["MOST VIEWED", "K-POP SONGS", "OF 2024"]),
+        ):
+            with self.subTest(name=name):
+                definition = charts.load_definition(name)
+                expected = {
+                    "genre": "kpop", "metric": "cumulative", "window_days": None, "ranked": True,
+                    "limit": 10, "entity": "song", "style": "style_shorts_ranked.json", "clip_duration": 4.5,
+                    "header_title": header_title, "header_subtitle": header_subtitle, "intro_title": intro_title,
+                    "playback_order": "reverse", "playlist": "Top 10 K-Pop Shorts",
+                    "upload_title_pattern": RANKED_SHORT_PATTERN, **filters,
+                }
+                for key, value in expected.items():
+                    self.assertEqual(definition.get(key), value, key)
+        self.assertEqual(
+            charts.chart_csv_path("kpop_2024_top10_short", charts.load_definition("kpop_2024_top10_short")).name,
+            "kpop_2024_top10_short-2024.csv",
+        )
 
     def test_titles_map_to_the_chart_playlists(self):
         rules = youtube_playlists.title_rules()

@@ -186,7 +186,8 @@ Use `python run.py chart --name kpop_songs_of_year --year 2025` to chart another
 Each year keeps its own state CSV, `data/charts/<name>-<year>.csv`.
 `act_category` keeps songs credited to an act of that category.
 Co-billed leads across genders count only toward `female` and `male`.
-A `feat.` guest counts toward `female` and `male` but does not change the lead group's category.
+A `feat.` guest counts toward `female` and `male` but does not change the lead's group or solo category.
+Acts listed under `external_acts` in the act types file never make a song a group or solo song.
 An act chart ranks acts by the summed views of their qualifying songs and features each act's highest-viewed song.
 Songs billed with `x`, `&`, or `(with ...)` credit each act; `feat.` credits only the lead act.
 An act chart saves its ranking without a video until its style template exists.

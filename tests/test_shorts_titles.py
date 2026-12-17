@@ -28,6 +28,10 @@ SHORT_TITLES = {
     "kpop_4th_gen_boy_group_top_song_each": "Top 10 Most Viewed 4th Gen K-Pop Boy Group Songs (1 Per Group)",
     "kpop_2026_top10_short": "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026)",
     "kpop_2025_top10_short": "Top 10 Most Viewed K-Pop Songs of 2025",
+    "kpop_2024_top10_short": "Top 10 Most Viewed K-Pop Songs of 2024",
+    "kpop_female_solo_top10_short": "Top 10 Most Viewed K-Pop Female Solo Songs (Dec 2026)",
+    "kpop_male_solo_top10_short": "Top 10 Most Viewed K-Pop Male Solo Songs (Dec 2026)",
+    "kpop_3rd_gen_top_song_each_short": "Top 10 Most Viewed 3rd Gen K-Pop Songs, One Song Per Act (Dec 2026)",
 }
 LONG_FORM_TITLES = {
     "kpop_alltime": "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)",
@@ -39,6 +43,8 @@ LONG_FORM_TITLES = {
     "kpop_girl_group_songs_of_year": "Top 50 Most Viewed K-Pop Girl Group Songs of 2026",
     "kpop_4th_gen_girl_group_acts_top20": "Top 20 Most Viewed 4th Gen K-Pop Girl Groups",
     "kpop_top_year": "Top 100 Most Viewed K-Pop Songs of the Last 365 Days",
+    "kpop_girl_group_top50": "Top 50 Most Viewed K-Pop Girl Group Songs of All Time",
+    "kpop_3rd_gen_top50": "Top 50 Most Viewed 3rd Gen K-Pop Songs of All Time",
 }
 ROWS = (
     # rank, title, artist, views

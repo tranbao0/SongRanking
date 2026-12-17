@@ -294,7 +294,9 @@ class CuratedYamlValidationTest(unittest.TestCase):
         self.assertTrue(path.is_file(), f"Missing {path}")
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         self.assertIsInstance(raw, dict)
-        self.assertTrue({"channels", "acts"} <= set(raw.keys()) <= {"channels", "acts", "aliases", "parent_act", "debut_years"})
+        allowed = {"channels", "acts", "aliases", "parent_act", "debut_years", "external_acts"}
+        self.assertTrue({"channels", "acts"} <= set(raw.keys()) <= allowed)
+        self.assertIn("Charlie Puth", discovery.act_external_names("kpop"))
 
         overrides = discovery.act_type_overrides("kpop")
         self.assertEqual(set(overrides.keys()), {"channels", "acts"})
@@ -479,6 +481,14 @@ class SyncActTypesTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             discovery.act_type_overrides("kpop")
+
+    def test_external_acts_must_be_typed_under_acts(self):
+        path = self.tmpdir / "kpop_act_types.yaml"
+        path.write_text('acts:\n  "Bruno Mars": male_solo\nexternal_acts:\n  - "Bruno Mars"\n', encoding="utf-8")
+        self.assertEqual(discovery.act_external_names("kpop"), frozenset({"Bruno Mars"}))
+        path.write_text('acts:\n  "Bruno Mars": male_solo\nexternal_acts:\n  - "Halsey"\n', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            discovery.act_external_names("kpop")
 
 
 class SyncActTypesCliTest(unittest.TestCase):
