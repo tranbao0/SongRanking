@@ -16,7 +16,9 @@ clip.
 
 A style whose `cold_open` block sets `intro` to false skips all of this: Clip 1
 opens on its chorus with the header and lower-third bar already showing, and
-the block's fades replace the default edge fades (see opens_with_intro).
+the block's fades replace the default edge fades (see opens_with_intro). With
+no video fade-out, the last clip also holds its bar to the final frame so the
+Short loops back to Clip 1 with no bare gap (see loops_hard).
 """
 from __future__ import annotations
 
@@ -119,6 +121,20 @@ def opens_with_intro(style) -> bool:
     """
     cold_open = (style or {}).get("cold_open") or {}
     return bool(cold_open.get("intro", True))
+
+
+def loops_hard(style) -> bool:
+    """
+    True when a 9:16 Short in `style` loops with a hard cut: its `cold_open`
+    block drops the intro and sets `video_fade_out` to 0, so the last clip's
+    bar holds to its final frame and meets Clip 1's bar at the loop seam.
+    """
+    cold_open = (style or {}).get("cold_open") or {}
+    return (
+        not opens_with_intro(style)
+        and "video_fade_out" in cold_open
+        and float(cold_open["video_fade_out"]) == 0.0
+    )
 
 
 def pre_roll_budget(song_count, clip_duration, transition_duration,

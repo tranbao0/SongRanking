@@ -1318,6 +1318,8 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
     segment with the Shorts cold-open intro and delays the bar entrance to it.
     A Short whose style has no cold-open intro (shorts_intro.opens_with_intro)
     shows the bar from the first frame of its opening clip, with no entrance.
+    A hard-loop Short (shorts_intro.loops_hard) also holds the bar to the last
+    frame of its closing clip, with no exit.
     `chart_year` puts the year tag in the bar, which then shows `year_rank`
     and the view sources. `narrow_backdrop` fills the sides of a landscape
     picture narrower than the canvas with its own blur.
@@ -1404,8 +1406,14 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
         use_intro       = bool(not vertical and intro_mov and int(intro_frames) > 0)
         in_frames       = max(1, round(overlay_duration * fps))
         out_frames      = max(1, round(overlay_exit_dur * fps))
-        out_end_frame   = total_frames - round(trail_bare * fps)
-        out_start_frame = out_end_frame - out_frames
+        # The last clip of a hard-loop Short holds its bar to the final frame,
+        # so the loop seam back to Clip 1 never shows a bare picture.
+        bar_to_last_frame = bool(vertical and tail_trim == 0 and shorts_intro_mod.loops_hard(style))
+        if bar_to_last_frame:
+            out_end_frame = out_start_frame = total_frames
+        else:
+            out_end_frame   = total_frames - round(trail_bare * fps)
+            out_start_frame = out_end_frame - out_frames
         if vertical and shorts_intro is not None:
             if out_start_frame > shorts_intro_mod.bar_enter_frame(fps) + in_frames:
                 use_intro = True

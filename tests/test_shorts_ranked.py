@@ -16,7 +16,7 @@ from unittest import mock
 from PIL import Image, ImageChops
 
 from . import context
-from render import encoding, overlay
+from render import encoding, overlay, shorts_intro
 from shared import config
 
 _ = context
@@ -318,6 +318,82 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
                 # Static ranked header uses a single frame overlay (no dual counter crossfade).
                 self.assertEqual(len(captured_frame), 1)
                 self.assertEqual(captured_frame[0].get("header_subtitle"), "TOP 10")
+
+
+class LoopSeamBarHoldTest(unittest.TestCase):
+    """The last clip of a hard-loop Short holds its bar to the final frame; other clips still exit."""
+
+    def _timeline(self, style_file, head_trim, tail_trim):
+        style = overlay.load_style(config.TEMPLATES_DIR / style_file)
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_clip = os.path.join(tmp, "raw.mp4")
+            Path(raw_clip).write_bytes(b"fake")
+            blank = lambda *a, **kw: Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+            with mock.patch.object(encoding, "build_overlay_image", side_effect=blank), \
+                 mock.patch.object(encoding, "build_frame_overlay_image", side_effect=blank), \
+                 mock.patch.object(encoding, "render_bar_animation", side_effect=lambda *a, **kw: (kw["out_path"], 1162)), \
+                 mock.patch.object(encoding, "_effective_clip_duration", return_value=6.0), \
+                 mock.patch.object(encoding, "_run_ffmpeg", return_value=None) as run_ffmpeg:
+                encoding.encode_song(
+                    style, raw_clip, rank=1, title="Song", artist="Artist", peak=1, entry_type="",
+                    views=1, release_date="2026.01.01", months_on_chart=1, clips_dir=tmp,
+                    head_trim=head_trim, tail_trim=tail_trim, max_duration=6.0,
+                    item_index=10, total_items=10, header_date="DEC 2026",
+                )
+        args = run_ffmpeg.call_args.args[2]
+        # (total_frames, in_start, in_end, out_start, out_end)
+        return style, (args[9], args[11], args[12], args[13], args[14])
+
+    def _expected_exit(self, style, total, tail_trim):
+        fps = style["canvas"]["fps"]
+        tr = style["transition"]
+        trail = 0 if tail_trim else round(tr["duration"] * fps)
+        out_end = total - trail
+        return out_end - max(1, round(tr["overlay_exit_duration"] * fps)), out_end
+
+    def test_only_the_ranked_hard_loop_style_loops_hard(self):
+        self.assertTrue(shorts_intro.loops_hard(overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")))
+        for name in ("style_shorts.json", "style.json"):
+            self.assertFalse(shorts_intro.loops_hard(overlay.load_style(config.TEMPLATES_DIR / name)))
+        self.assertFalse(shorts_intro.loops_hard({"cold_open": {"intro": False}}))
+        self.assertFalse(shorts_intro.loops_hard({"cold_open": {"intro": True, "video_fade_out": 0.0}}))
+
+    def test_final_clip_of_a_hard_loop_short_keeps_its_bar_through_the_last_frame(self):
+        _, (total, in_start, in_end, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.4, 0.0)
+        self.assertEqual(total, 168)
+        self.assertEqual((in_start, in_end), (0, 22))
+        self.assertEqual((out_start, out_end), (total, total))
+
+        fg = overlay.build_song_filter_complex(
+            1080, 1920, 30, total, 1162, in_start, in_end, out_start, out_end,
+            style={"layout": "vertical_stack", "canvas": {"width": 1080, "height": 1920}, "video_frame": {}},
+        )
+        self.assertIn(f"enable='between(n,22,{total - 1})':eof_action=repeat:format=auto[v2]", fg)
+        self.assertIn("[v2]null[vout]", fg)
+        self.assertIn("[barout]nullsink", fg)
+        self.assertNotIn("[v2][barout]overlay", fg)
+
+    def test_earlier_hard_loop_clips_still_exit_normally(self):
+        style, (total, _, _, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.4, 0.4)
+        self.assertEqual(total, 168 - 12)
+        self.assertEqual((out_start, out_end), self._expected_exit(style, total, 0.4))
+        self.assertEqual((out_start, out_end), (141, 156))
+        # The opening clip only skips its entrance.
+        style, (total, in_start, in_end, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.0, 0.4)
+        self.assertEqual((in_start, in_end), (0, 0))
+        self.assertEqual((out_start, out_end), self._expected_exit(style, total, 0.4))
+
+        fg = overlay.build_song_filter_complex(1920, 1080, 30, 156, 813, 0, 22, 141, 156)
+        self.assertIn("enable='between(n,22,140)':eof_action=pass:format=auto[v2]", fg)
+        self.assertIn("[v2][barout]overlay=x=0:y=813:eof_action=pass:format=auto[vout]", fg)
+        self.assertNotIn("nullsink", fg)
+
+    def test_final_clips_of_other_styles_keep_their_exit_and_bare_tail(self):
+        for name in ("style_shorts.json", "style.json"):
+            with self.subTest(style=name):
+                style, (total, _, _, out_start, out_end) = self._timeline(name, 0.4, 0.0)
+                self.assertEqual((out_start, out_end), self._expected_exit(style, total, 0.0))
+                self.assertLess(out_end, total)
 
 
 if __name__ == "__main__":

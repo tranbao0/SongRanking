@@ -434,6 +434,18 @@ class RankedShortsHardEdgesE2ETest(_OfflineRenderMixin, unittest.TestCase):
         bar_diff = diff.crop(bar_box)
         self.assertLess(sum(bar_diff.tobytes()) / (bar_diff.width * bar_diff.height), 1.5)
 
+        # The closing clip holds its bar to the last frame, so the loop seam back to
+        # frame 0 never shows a bare picture. Frame `frames - 45` is in its hold.
+        mean_bar_diff = lambda a, b: (
+            lambda d: sum(d.tobytes()) / (d.width * d.height)
+        )(ImageChops.difference(a.convert("L"), b.convert("L")).crop(bar_box))
+        last_hold = _frame_rgb(final_mp4, frames - 45, str(root / "last_hold.png"))
+        self.assertLess(mean_bar_diff(last, last_hold), 1.5, "the last frame lost its bar")
+        # Clip 1's exit still runs: by its last frame before the crossfade the bar is gone.
+        clip1_end = round(4.0 * 30) - round(style["transition"]["duration"] * 30) - 1
+        clip1_bare = _frame_rgb(final_mp4, clip1_end, str(root / "clip1_end.png"))
+        self.assertGreater(mean_bar_diff(clip1_bare, hold), 5.0, "Clip 1 kept its bar into the crossfade")
+
         sr, samples = _decode_mono_pcm(final_mp4, str(root / "decoded.wav"))
         w50 = int(0.050 * sr)
         rms = lambda sl: math.sqrt(sum(v * v for v in sl) / max(1, len(sl)))
