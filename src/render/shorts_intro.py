@@ -36,7 +36,9 @@ from shared.text_norm import normalize_text
 INTRO_DURATION = 2.85
 PRE_ROLL = 2.6
 AUDIO_FADE_IN = 0.35
-MAX_SHORT_RUNTIME = 59.5
+# YouTube Shorts run up to 3 minutes. The cap only bounds the lead-in; a
+# Short keeps the runtime its lineup and clip length give it.
+MAX_SHORT_RUNTIME = 179.0
 
 BLUR_SIGMA = 34.0
 SCRIM_RGB = (8, 9, 18)

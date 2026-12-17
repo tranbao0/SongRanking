@@ -34,24 +34,25 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
     def test_ranked_shorts_template_geometry_and_margins(self):
         self.assertEqual(self.style["layout"], "vertical_stack")
         self.assertEqual(self.style["canvas"], {"width": 1080, "height": 1920, "fps": 30})
-        self.assertEqual(self.style["video_frame"]["y"], 530)
+        self.assertEqual(self.style["video_frame"]["y"], 574)
         self.assertEqual(self.style["video_frame"]["height"], 608)
-        self.assertEqual(self.style["header"]["y"], 402)
-        self.assertEqual(self.style["header"]["height"], 86)
+        self.assertEqual(self.style["header"]["y"], 276)
+        self.assertEqual(self.style["header"]["height"], 74)
         self.assertEqual(self.style["header"]["spine_x"], 0)
         self.assertEqual(self.style["header"]["spine_width"], 0)
         self.assertEqual(self.style["header"]["margin_left"], 84)
         self.assertEqual(self.style["header"]["margin_right"], 84)
         self.assertEqual(self.style["header"]["right_slot"], "date")
         self.assertEqual(self.style["header"]["date_format"], "month_year")
-        self.assertEqual(self.style["bar"]["y"], 1186)
+        self.assertEqual(self.style["bar"]["y"], 1212)
+        self.assertEqual(self.style["bar"]["solid_height"], 226)
         self.assertEqual(self.style["bar"]["spine_x"], 0)
         self.assertEqual(self.style["bar"]["spine_width"], 0)
         self.assertEqual(self.style["bar"]["margin_left"], 84)
         self.assertEqual(self.style["bar"]["right_safe_pad"], 225)
         self.assertLessEqual(
             self.style["bar"]["y"] + self.style["bar"]["solid_height"] + self.style["bar"]["fade_height"],
-            1620,
+            1500,
         )
 
     def test_format_header_month_year(self):
@@ -169,7 +170,7 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
         # Divider position stays 0-px invariant between 2-digit rank 10 and 1-digit rank 1.
         self.assertEqual(len(div_xs), 1, f"Divider shifted across ranks: {div_xs}")
 
-        # Full overlay stays clear of YouTube bottom caption zone (y >= 1620).
+        # Full overlay stays clear of the YouTube bottom caption zone (y >= 1500).
         full = overlay.build_overlay_image(
             self.style,
             rank=1, title="WANNABE", artist="ITZY", peak=1,
@@ -178,7 +179,7 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
             header_date="DEC 2026", view_sources=sources_5,
         )
         self.assertEqual(full.size, (1080, 1920))
-        self.assertIsNone(full.crop((0, 1620, 1080, 1920)).getbbox())
+        self.assertIsNone(full.crop((0, 1500, 1080, 1920)).getbbox())
 
     def test_view_sources_bar_ends_at_its_track_end_when_a_one_percent_bucket_meets_its_floor(self):
         gold = tuple(self.style["view_sources"]["colors"]["PERF"])
@@ -330,7 +331,7 @@ def _is_cyan(px):
 
 
 class RankLadderTest(unittest.TestCase):
-    """The open-loop rank ladder above the header of ranked 9:16 Shorts."""
+    """The open-loop rank ladder between the header and the MV of ranked 9:16 Shorts."""
 
     def setUp(self):
         self.style = overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")
@@ -343,18 +344,21 @@ class RankLadderTest(unittest.TestCase):
             rank_ladder={"entries": entries, "active_rank": active_rank}, **kwargs,
         )
 
-    def test_slots_fill_two_columns_inside_the_safe_area_above_the_header(self):
+    def test_slots_fill_two_columns_between_the_header_and_the_mv(self):
         rects = {rank: overlay.rank_ladder_slot_rect(self.cfg, rank) for rank in range(1, 11)}
         for rank, (x0, y0, x1, y1) in rects.items():
             self.assertGreaterEqual(x0, 84)
             self.assertLessEqual(x1, 996)
-            self.assertGreaterEqual(y0, 152)
-            self.assertLessEqual(y1, 382)
-            self.assertEqual(y1 - y0, 42)
-        self.assertLess(rects[5][3] + 20, self.style["header"]["y"])
+            self.assertGreaterEqual(y0, 362)
+            self.assertLessEqual(y1, 558)
+            self.assertEqual(y1 - y0, 36)
+        header = self.style["header"]
+        self.assertGreaterEqual(rects[1][1], header["y"] + header["height"] + 12)
+        self.assertLessEqual(rects[5][3] + 16, self.style["video_frame"]["y"])
         # Ranks 1..5 run down the left column, 6..10 down the right.
-        self.assertEqual(rects[1][:2], (84, 152))
-        self.assertEqual(rects[6][1], 152)
+        self.assertEqual(rects[1][:2], (84, 362))
+        self.assertEqual(rects[5][3], 558)
+        self.assertEqual(rects[6][1], 362)
         self.assertEqual(rects[6][2], 996)
         for rank in (2, 3, 4, 5, 7, 8, 9, 10):
             self.assertEqual(rects[rank][1] - rects[rank - 1][3], 4)
@@ -398,9 +402,11 @@ class RankLadderTest(unittest.TestCase):
         for active in (10, 5, 1):
             with self.subTest(active=active):
                 img = self._frame(active_rank=active)
-                self.assertEqual(ImageChops.difference(img, plain).getbbox(), (84, 152, 996, 378))
-        # Without the ladder the space above the header stays empty.
-        self.assertIsNone(plain.crop((0, 0, 1080, self.style["header"]["y"])).getbbox())
+                self.assertEqual(ImageChops.difference(img, plain).getbbox(), (84, 362, 996, 558))
+        # Without the ladder the space above the header and between the header and the MV stays empty.
+        header = self.style["header"]
+        self.assertIsNone(plain.crop((0, 0, 1080, header["y"])).getbbox())
+        self.assertIsNone(plain.crop((0, header["y"] + header["height"], 1080, self.style["video_frame"]["y"] - 2)).getbbox())
 
     def test_frame_zero_shows_gold_ranks_and_the_active_outline(self):
         img = self._frame(active_rank=10)
