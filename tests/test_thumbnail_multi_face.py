@@ -14,7 +14,7 @@ COLORS = [(200, 40, 40), (40, 160, 60), (40, 70, 200), (200, 170, 40), (150, 60,
           (230, 120, 30), (120, 120, 120), (90, 40, 20), (20, 90, 40)]
 MULTI_FACE_CHARTS = {
     "kpop_boy_group_top50", "kpop_girl_group_top50", "kpop_3rd_gen_top50",
-    "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100",
+    "kpop_boy_group_top100", "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100",
 }
 
 
@@ -87,6 +87,10 @@ class LayoutConfigTest(unittest.TestCase):
 
     def test_top100_charts_use_multi_face_with_a_top100_headline(self):
         for name, category, generation, headline, exclude in (
+            (
+                "kpop_boy_group_top100", "boy_group", None, ("TOP 100", "BOY GROUPS"),
+                ["983bBbJx0Mk", "cWppAbqm9I8"],
+            ),
             (
                 "kpop_girl_group_top100", "girl_group", None, ("TOP 100", "GIRL GROUPS"),
                 ["yebNIHKAC4A", "8y-ViyUk7Dk", "QGsevnbItdU", "6uYK78T3r1A"],
@@ -349,7 +353,8 @@ class MultiFaceRenderTest(unittest.TestCase):
         self.assertTrue(any(min(p) > 240 for p in white))
 
     def test_a_top100_headline_stays_clear_of_the_badge(self):
-        for headline in (("TOP 100", "GIRL GROUPS"), ("TOP 100", "3RD GEN"), ("TOP 100", "4TH GEN")):
+        for headline in (("TOP 100", "BOY GROUPS"), ("TOP 100", "GIRL GROUPS"), ("TOP 100", "3RD GEN"),
+                         ("TOP 100", "4TH GEN")):
             with self.subTest(headline=headline):
                 _, boxes = self._render(headline=headline)
                 top, low = boxes["headline_0"], boxes["headline_1"]

@@ -98,8 +98,11 @@ class RankedChartDefinitionsTest(unittest.TestCase):
              "MALE SOLOISTS", "TOP 10", ["MOST VIEWED", "K-POP MALE", "SOLO SONGS"]),
             ("kpop_3rd_gen_top_song_each_short", {"generation": "3rd_gen", "max_per_act": 1},
              "3RD GEN K-POP", "TOP SONG EACH", ["MOST VIEWED", "3RD GEN K-POP", "TOP SONG EACH"]),
-            ("kpop_2024_top10_short", {"release_year": 2024},
-             "K-POP SONGS OF 2024", "TOP 10", ["MOST VIEWED", "K-POP SONGS", "OF 2024"]),
+            *(
+                (f"kpop_{year}_top10_short", {"release_year": year},
+                 f"K-POP SONGS OF {year}", "TOP 10", ["MOST VIEWED", "K-POP SONGS", f"OF {year}"])
+                for year in (2024, 2023, 2022, 2021, 2020)
+            ),
         ):
             with self.subTest(name=name):
                 definition = charts.load_definition(name)
@@ -112,10 +115,9 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                 }
                 for key, value in expected.items():
                     self.assertEqual(definition.get(key), value, key)
-        self.assertEqual(
-            charts.chart_csv_path("kpop_2024_top10_short", charts.load_definition("kpop_2024_top10_short")).name,
-            "kpop_2024_top10_short-2024.csv",
-        )
+        for year in (2024, 2023, 2022, 2021, 2020):
+            name = f"kpop_{year}_top10_short"
+            self.assertEqual(charts.chart_csv_path(name, charts.load_definition(name)).name, f"{name}-{year}.csv")
 
     def test_titles_map_to_the_chart_playlists(self):
         rules = youtube_playlists.title_rules()
