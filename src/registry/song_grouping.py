@@ -339,8 +339,8 @@ _FEAT_INLINE_RE = re.compile(
 )
 _CREDIT_WORD_RE = re.compile(r"\b(?:feat|ft|featuring|prod|with|w)\b")
 
-# Grouping runs on Gemini 4 Hydrogen with low thinking.
-_GROUP_MODEL = "gemini-4-hydrogen"
+# Grouping runs on Gemini Helium with low thinking.
+_GROUP_MODEL = "gemini-helium"
 _GROUP_THINKING_LEVEL = "low"
 
 _GROUP_PROMPT = """\

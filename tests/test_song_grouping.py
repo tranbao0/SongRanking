@@ -1236,7 +1236,7 @@ class GroupChannelVideosTest(unittest.TestCase):
         good = '[{"existing_id": null, "members": [1]}]'
         _, calls, recorded = self._group_with_responses(new, [good])
         self.assertEqual(calls, 1)
-        self.assertEqual(recorded[0]["model"], "gemini-4-hydrogen")
+        self.assertEqual(recorded[0]["model"], "gemini-helium")
         self.assertEqual(recorded[0]["response_schema"], song_grouping._GROUP_RESPONSE_SCHEMA)
         self.assertEqual(recorded[0]["thinking_level"], "low")
 
