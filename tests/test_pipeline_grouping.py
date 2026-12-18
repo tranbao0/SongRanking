@@ -266,7 +266,7 @@ class PipelineGroupingTest(unittest.TestCase):
         self.assertEqual(gemini_client.MODEL, "gemini-3.8-flash")
         self.assertEqual(gemini_client.CHUNK_SIZE, 140)
         self.assertEqual(title_cleaner._THINKING_LEVEL, "medium")
-        self.assertEqual(song_grouping._GROUP_MODEL, "gemini-4-hydrogen")
+        self.assertEqual(song_grouping._GROUP_MODEL, "gemini-helium")
         self.assertEqual(song_grouping._GROUP_THINKING_LEVEL, "low")
         for module in (gemini_client, title_cleaner, song_grouping):
             tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
@@ -278,7 +278,7 @@ class PipelineGroupingTest(unittest.TestCase):
         )]
 
         def classify(prompt, *, model, response_schema, thinking_level):
-            self.assertEqual(model, "gemini-4-hydrogen")
+            self.assertEqual(model, "gemini-helium")
             self.assertEqual(thinking_level, "low")
             self.assertEqual(response_schema["required"], ["groups", "rejected"])
             if "1. First" in prompt:
