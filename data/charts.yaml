@@ -255,6 +255,55 @@
   thumbnail_subtitle: "MOST VIEWED SONGS"
   playlist: "K-Pop Song Rankings"
 
+- name: kpop_girl_group_top100
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: girl_group
+  ranked: true
+  limit: 100
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_hero_exclude: ["yebNIHKAC4A", "8y-ViyUk7Dk", "QGsevnbItdU", "6uYK78T3r1A"]
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 100", "GIRL GROUPS"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
+- name: kpop_3rd_gen_top100
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  generation: 3rd_gen
+  ranked: true
+  limit: 100
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 100", "3RD GEN"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
+- name: kpop_4th_gen_top100
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  generation: 4th_gen
+  ranked: true
+  limit: 100
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 100", "4TH GEN"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
 - name: kpop_4th_gen_girl_group_top10
   genre: kpop
   metric: cumulative

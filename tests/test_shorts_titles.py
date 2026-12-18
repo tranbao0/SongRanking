@@ -45,6 +45,9 @@ LONG_FORM_TITLES = {
     "kpop_top_year": "Top 100 Most Viewed K-Pop Songs of the Last 365 Days",
     "kpop_girl_group_top50": "Top 50 Most Viewed K-Pop Girl Group Songs of All Time",
     "kpop_3rd_gen_top50": "Top 50 Most Viewed 3rd Gen K-Pop Songs of All Time",
+    "kpop_girl_group_top100": "Top 100 Most Viewed K-Pop Girl Group Songs of All Time",
+    "kpop_3rd_gen_top100": "Top 100 Most Viewed 3rd Gen K-Pop Songs of All Time",
+    "kpop_4th_gen_top100": "Top 100 Most Viewed 4th Gen K-Pop Songs of All Time",
 }
 ROWS = (
     # rank, title, artist, views

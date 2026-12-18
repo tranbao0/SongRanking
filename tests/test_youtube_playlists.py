@@ -184,12 +184,13 @@ class ChartPlaylistTableTest(unittest.TestCase):
             name = entry["name"]
             if entry.get("entity") == "act":
                 self.assertEqual(table.get(name), "Top K-Pop Acts", name)
-            elif name.startswith("kpop_4th_gen_"):
+            elif name.startswith("kpop_4th_gen_") and not name.endswith("_top100"):
                 self.assertEqual(table.get(name), "Top 10 K-Pop Shorts", name)
         self.assertEqual(table["kpop_released_today"], "Daily New K-Pop Releases")
         self.assertEqual(table["kpop_new_week"], "Weekly New K-Pop Releases")
         for name in ("kpop_alltime", "kpop_top_year", "kpop_songs_of_year",
-                     "kpop_girl_group_songs_of_year", "kpop_weekly_gainers"):
+                     "kpop_girl_group_songs_of_year", "kpop_weekly_gainers",
+                     "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100"):
             self.assertEqual(table[name], "K-Pop Song Rankings", name)
         self.assertEqual(set(table.values()), {
             "Daily New K-Pop Releases", "Weekly New K-Pop Releases", "K-Pop Song Rankings",
