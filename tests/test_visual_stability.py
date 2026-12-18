@@ -202,6 +202,8 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             desc = body["snippet"]["description"]
             opener, _, rest = desc.partition("\n\n")
             self.assertEqual(opener, "Featuring #ArtistGroup1, #ArtistGroup2, #ArtistGroup3, #ArtistGroup4 and more across #KPop.")
+            as_of, _, rest = rest.partition("\n\n")
+            self.assertEqual(as_of, "Views as of Dec 6, 2026.")
             self.assertTrue(rest.startswith(youtube_upload.RANKED_DESCRIPTION_INTRO))
             self.assertEqual(info["chapter_count"], 200)
             self.assertEqual(info["truncated_chapters"], 0)
@@ -222,10 +224,12 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
         }
         expectations = {
             "kpop_alltime": {
+                "as_of": True,
                 "must_include": ("K-pop", "total YouTube views"),
                 "must_exclude": ("J-pop", "views gained", "7 days", "365 days", "this week", "Use the timestamps", "Use the links"),
             },
             "jpop_alltime": {
+                "as_of": True,
                 "must_include": ("J-pop", "total YouTube views"),
                 "must_exclude": ("K-pop", "views gained", "7 days", "365 days", "this week", "Use the timestamps", "Use the links"),
             },
@@ -249,14 +253,14 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
             "kpop_4th_gen_boy_group_top_song_each": {"empty": True},
             "kpop_2026_top10_short": {"empty": True},
             "kpop_2025_top10_short": {"empty": True},
-            "kpop_girl_group_top_song_each_15": {"empty": True},
-            "kpop_boy_group_top50": {"empty": True},
-            "kpop_girl_group_top50": {"empty": True},
-            "kpop_3rd_gen_top50": {"empty": True},
-            "kpop_boy_group_top100": {"empty": True},
-            "kpop_girl_group_top100": {"empty": True},
-            "kpop_3rd_gen_top100": {"empty": True},
-            "kpop_4th_gen_top100": {"empty": True},
+            "kpop_girl_group_top_song_each_15": {"empty": True, "as_of": True},
+            "kpop_boy_group_top50": {"empty": True, "as_of": True},
+            "kpop_girl_group_top50": {"empty": True, "as_of": True},
+            "kpop_3rd_gen_top50": {"empty": True, "as_of": True},
+            "kpop_boy_group_top100": {"empty": True, "as_of": True},
+            "kpop_girl_group_top100": {"empty": True, "as_of": True},
+            "kpop_3rd_gen_top100": {"empty": True, "as_of": True},
+            "kpop_4th_gen_top100": {"empty": True, "as_of": True},
             "kpop_2024_top10_short": {"empty": True},
             "kpop_2023_top10_short": {"empty": True},
             "kpop_2022_top10_short": {"empty": True},
@@ -306,6 +310,10 @@ class UploadFormattingDefaultsTest(unittest.TestCase):
                     genre_tag = "#JPop" if definitions[chart_id]["genre"] == "jpop" else "#KPop"
                     self.assertIn("#ArtistOne", opener)
                     self.assertIn(genre_tag, opener)
+                    if spec.get("as_of"):
+                        as_of, _, desc = desc.partition("\n\n")
+                        self.assertEqual(as_of, youtube_upload.views_as_of_line(target))
+                    self.assertNotIn("Views as of", desc)
                     if spec.get("empty"):
                         self.assertEqual(intro, "")
                         self.assertTrue(desc.startswith("0:00 "))

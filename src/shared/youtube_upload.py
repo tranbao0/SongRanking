@@ -262,11 +262,89 @@ def _build_unranked_description_intro(
     )
 
 
+_GENRE_TITLE_LABELS = {
+    "kpop": "K-Pop",
+    "jpop": "J-Pop",
+}
+
+_ACT_CATEGORY_TITLE_LABELS = {
+    "girl_group": "Girl Group",
+    "boy_group": "Boy Group",
+    "female_solo": "Female Solo",
+    "male_solo": "Male Solo",
+}
+
+_EACH_ACT_TITLE_LABELS = {
+    "girl_group": "Girl Group",
+    "boy_group": "Boy Group",
+}
+
+_GENERATION_TITLE_RE = re.compile(r"^(\d+)(st|nd|rd|th)_gen$")
+
+_WINDOWED_CHART_KEYS = (
+    "release_year",
+    "release_years",
+    "published_within_days",
+    "target_date_only",
+    "latest_release_date_only",
+)
+
+
+def is_evergreen_long_form(definition: dict | None) -> bool:
+    """
+    True for a ranked all-time song chart that renders as a landscape video. Each run of
+    such a chart is a new edition of the same ranking, so its upload carries the edition
+    date in the title and the views date in the description.
+    """
+    if not definition:
+        return False
+    if str(definition.get("metric") or "").strip().lower() != "cumulative":
+        return False
+    if not _chart_ranked(definition):
+        return False
+    if str(definition.get("entity") or "song").strip().lower() != "song":
+        return False
+    if any(definition.get(key) for key in _WINDOWED_CHART_KEYS):
+        return False
+    return not _style_is_vertical(_chart_style_path(definition))
+
+
+def _title_month_year(target_date: date | str | None) -> str:
+    day = charts.parse_target_date(target_date)
+    return f"{_MONTH_TITLE_ABBR[day.month - 1]} {day.year}"
+
+
+def _evergreen_title_subject(definition: dict) -> str | None:
+    genre = _GENRE_TITLE_LABELS.get(str(definition.get("genre") or "").strip().lower())
+    if not genre:
+        return None
+    generation = definition.get("generation")
+    if generation is not None:
+        match = _GENERATION_TITLE_RE.match(str(generation).strip().lower())
+        if not match:
+            return None
+        genre = f"{match.group(1)}{match.group(2)} Gen {genre}"
+    category = definition.get("act_category")
+    max_per_act = definition.get("max_per_act")
+    if max_per_act is not None:
+        label = _EACH_ACT_TITLE_LABELS.get(str(category or "").strip().lower())
+        if max_per_act != 1 or not label:
+            return None
+        return f"{genre} Songs From Each {label}"
+    if category is None:
+        return f"{genre} Songs of All Time"
+    label = _ACT_CATEGORY_TITLE_LABELS.get(str(category).strip().lower())
+    if not label:
+        return None
+    return f"{genre} {label} Songs of All Time"
+
+
 def default_chart_title(
     chart_name: str | None,
     *,
     active_count: int = 0,
     target_date: date | str | None = None,
+    definition: dict | None = None,
 ) -> str | None:
     """Return the default upload title for a chart when none is supplied."""
     name = (chart_name or "").strip().lower()
@@ -275,7 +353,26 @@ def default_chart_title(
         month_year = f"{_MONTH_TITLE_FULL[day.month - 1]} {day.year}"
         top_n = active_count if active_count > 0 else 200
         return f"The ACTUAL Top {top_n} Most Viewed K-Pop Songs of All Time ({month_year})"
-    return None
+    if definition is None and name:
+        definition = _load_charts_map(config.CHARTS_FILE).get(name)
+    if not is_evergreen_long_form(definition):
+        return None
+    subject = _evergreen_title_subject(definition)
+    limit = definition.get("limit")
+    if active_count > 0:
+        top_n = active_count
+    elif isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+        top_n = limit
+    else:
+        return None
+    if not subject:
+        return None
+    return f"Top {top_n} Most Viewed {subject} ({_title_month_year(target_date)})"
+
+
+def views_as_of_line(target_date: date | str | None = None) -> str:
+    """The description line that dates an evergreen chart's view counts."""
+    return f"Views as of {format_empty_release_date(target_date)}."
 
 
 def default_chart_description_intro(
@@ -1577,16 +1674,20 @@ def _compose_generated_description(
     opener: str,
     intro: str,
     tracklist_lines: list[tuple[str, str | None]],
+    *,
+    as_of: str = "",
 ) -> tuple[str, int, int, int]:
     """
-    Compose the opener, the chart intro, and the chapters. When the opener would
-    cost chapters, the intro goes first, then the opener shrinks to its hashtags.
+    Compose the opener, the views date line, the chart intro, and the chapters. When the
+    opener would cost chapters, the intro goes first, then the opener shrinks to its
+    hashtags. The views date line stays in every version.
     """
-    baseline_kept = compose_description(intro, tracklist_lines)[1]
+    baseline = "\n\n".join(part for part in (as_of, intro) if part)
+    baseline_kept = compose_description(baseline, tracklist_lines)[1]
     short_opener = _hashtag_line(opener)
     candidates = []
     for head, tail in ((opener, intro), (opener, ""), (short_opener, intro), (short_opener, "")):
-        text = "\n\n".join(part for part in (head, tail) if part)
+        text = "\n\n".join(part for part in (head, as_of, tail) if part)
         if text and text not in candidates:
             candidates.append(text)
     best = None
@@ -1599,7 +1700,7 @@ def _compose_generated_description(
             return result
         if best is None or result[1] > best[1]:
             best = result
-    return best if best is not None else compose_description(intro, tracklist_lines)
+    return best if best is not None else compose_description(baseline, tracklist_lines)
 
 
 def build_video_body(
@@ -1639,6 +1740,7 @@ def build_video_body(
             resolved_chart_name or chart_name,
             active_count=len(tracklist_lines or ()),
             target_date=target_day,
+            definition=definition,
         )
         if inferred_title:
             resolved_title = inferred_title
@@ -1685,8 +1787,9 @@ def build_video_body(
             vertical=chart_vertical,
             max_hashtags=MAX_YOUTUBE_HASHTAGS - existing_tags,
         )
+        as_of = views_as_of_line(target_day) if is_evergreen_long_form(definition) else ""
         final_description, chapter_count, truncated_chapters, omitted_links = _compose_generated_description(
-            opener, resolved_description, tracklist_lines,
+            opener, resolved_description, tracklist_lines, as_of=as_of,
         )
     else:
         final_description, chapter_count, truncated_chapters, omitted_links = compose_description(

@@ -1944,6 +1944,9 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                     intro = youtube_upload.default_chart_description_intro(chart_name)
                     opener, _, rest = desc.partition("\n\n")
                     self.assertTrue(opener.startswith("Featuring #"))
+                    if chart_name == "kpop_alltime":
+                        as_of, _, rest = rest.partition("\n\n")
+                        self.assertEqual(as_of, "Views as of Dec 6, 2026.")
                     self.assertTrue(rest.startswith(intro + "\n\n"))
                     self.assertLessEqual(len(desc.encode("utf-8")), 5000)
                     self.assertLessEqual(info["description_bytes"], 5000)
