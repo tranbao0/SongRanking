@@ -12,7 +12,10 @@ from shared import youtube_upload
 
 COLORS = [(200, 40, 40), (40, 160, 60), (40, 70, 200), (200, 170, 40), (150, 60, 170), (40, 170, 170),
           (230, 120, 30), (120, 120, 120), (90, 40, 20), (20, 90, 40)]
-MULTI_FACE_CHARTS = {"kpop_boy_group_top50", "kpop_girl_group_top50", "kpop_3rd_gen_top50"}
+MULTI_FACE_CHARTS = {
+    "kpop_boy_group_top50", "kpop_girl_group_top50", "kpop_3rd_gen_top50",
+    "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100",
+}
 
 
 def _row(rank, artist, vid_char, **extra):
@@ -40,7 +43,7 @@ def _face(x0, y0, x1, y1, score=0.95):
 
 
 class LayoutConfigTest(unittest.TestCase):
-    def test_every_chart_defaults_to_cobalt_slab_except_the_top50_multi_face_charts(self):
+    def test_every_chart_defaults_to_cobalt_slab_except_the_multi_face_charts(self):
         import yaml
 
         names = [entry["name"] for entry in yaml.safe_load(charts.CHARTS_FILE.read_text(encoding="utf-8"))]
@@ -81,6 +84,31 @@ class LayoutConfigTest(unittest.TestCase):
                 copy = thumbnail.resolve_chart_copy(name, [])
                 self.assertEqual(thumbnail.multi_face_headline(name, copy), headline)
                 self.assertNotIn("TOP 50", copy.kicker)
+
+    def test_top100_charts_use_multi_face_with_a_top100_headline(self):
+        for name, category, generation, headline, exclude in (
+            (
+                "kpop_girl_group_top100", "girl_group", None, ("TOP 100", "GIRL GROUPS"),
+                ["yebNIHKAC4A", "8y-ViyUk7Dk", "QGsevnbItdU", "6uYK78T3r1A"],
+            ),
+            ("kpop_3rd_gen_top100", None, "3rd_gen", ("TOP 100", "3RD GEN"), None),
+            ("kpop_4th_gen_top100", None, "4th_gen", ("TOP 100", "4TH GEN"), None),
+        ):
+            with self.subTest(name=name):
+                definition = charts.load_definition(name)
+                self.assertEqual(definition["thumbnail_layout"], "multi_face")
+                self.assertEqual(definition["thumbnail_hero"], "top")
+                self.assertEqual(definition.get("act_category"), category)
+                self.assertEqual(definition.get("generation"), generation)
+                self.assertEqual(definition.get("thumbnail_hero_exclude"), exclude)
+                self.assertEqual((definition["limit"], definition["style"]), (100, "style.json"))
+                self.assertEqual(definition["clip_duration"], 15.0)
+                self.assertTrue(definition["ranked"])
+                self.assertEqual(definition["playlist"], "K-Pop Song Rankings")
+                copy = thumbnail.resolve_chart_copy(name, [])
+                self.assertEqual(thumbnail.multi_face_headline(name, copy), headline)
+                self.assertEqual(copy.kicker, "ALL-TIME K-POP")
+                self.assertNotIn("TOP", copy.kicker)
 
     def _load(self, extra):
         text = "- name: probe\n  genre: kpop\n  metric: cumulative\n  limit: 10\n" + extra
@@ -319,6 +347,16 @@ class MultiFaceRenderTest(unittest.TestCase):
         self.assertTrue(any(p[0] > 230 and 170 < p[1] < 220 and p[2] < 90 for p in gold))
         white = [img.getpixel((x, y)) for x in range(low[0], low[2]) for y in range(low[1], low[3], 2)]
         self.assertTrue(any(min(p) > 240 for p in white))
+
+    def test_a_top100_headline_stays_clear_of_the_badge(self):
+        for headline in (("TOP 100", "GIRL GROUPS"), ("TOP 100", "3RD GEN"), ("TOP 100", "4TH GEN")):
+            with self.subTest(headline=headline):
+                _, boxes = self._render(headline=headline)
+                top, low = boxes["headline_0"], boxes["headline_1"]
+                self.assertLess(top[3], low[1])
+                self.assertAlmostEqual(top[0], thumbnail.MULTI_FACE_TEXT_LEFT_X, delta=4)
+                self._assert_clear_of_badge(boxes)
+                self.assertEqual(self._badge_zone_diff(headline=headline), 0)
 
     def test_a_one_line_headline_is_one_white_row(self):
         img, boxes = self._render(headline=("ALL-TIME K-POP",))
