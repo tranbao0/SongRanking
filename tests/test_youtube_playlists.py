@@ -190,7 +190,8 @@ class ChartPlaylistTableTest(unittest.TestCase):
         self.assertEqual(table["kpop_new_week"], "Weekly New K-Pop Releases")
         for name in ("kpop_alltime", "kpop_top_year", "kpop_songs_of_year",
                      "kpop_girl_group_songs_of_year", "kpop_weekly_gainers",
-                     "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100"):
+                     "kpop_boy_group_top100", "kpop_girl_group_top100", "kpop_3rd_gen_top100",
+                     "kpop_4th_gen_top100"):
             self.assertEqual(table[name], "K-Pop Song Rankings", name)
         self.assertEqual(set(table.values()), {
             "Daily New K-Pop Releases", "Weekly New K-Pop Releases", "K-Pop Song Rankings",

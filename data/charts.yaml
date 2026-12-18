@@ -255,6 +255,23 @@
   thumbnail_subtitle: "MOST VIEWED SONGS"
   playlist: "K-Pop Song Rankings"
 
+- name: kpop_boy_group_top100
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  ranked: true
+  limit: 100
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_hero_exclude: ["983bBbJx0Mk", "cWppAbqm9I8"]
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 100", "BOY GROUPS"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
 - name: kpop_girl_group_top100
   genre: kpop
   metric: cumulative
@@ -417,6 +434,70 @@
   header_title: "K-POP SONGS OF 2024"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2024"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2023_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2023
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2023"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2023"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2022_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2022
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2022"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2022"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2021_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2021
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2021"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2021"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2020_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2020
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP SONGS OF 2020"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2020"]
   playback_order: reverse
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
