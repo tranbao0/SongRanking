@@ -1,14 +1,21 @@
+import contextlib
+import io
+import json
+import os
 import re
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from . import context  # noqa: F401
 
 import yaml
 
-from shared import config, youtube_upload
+import charts
+import run
+from shared import config, render_meta, youtube_upload
 
 from .test_shorts_titles import LONG_FORM_TITLES
 
@@ -159,6 +166,54 @@ class EvergreenLongFormDescriptionTest(unittest.TestCase):
                         title="Test Chart", tracklist_csv=csv_path, chart_name=name, target_date=DAY,
                     )
                     self.assertNotIn("Views as of", body["snippet"]["description"])
+
+    def test_views_date_stays_when_the_opener_shrinks(self):
+        opener = "Featuring #ActOne, #ActTwo, #ActThree, #ActFour and more across #KPop."
+        short_opener = "#ActOne #ActTwo #ActThree #ActFour #KPop"
+        as_of = "Views as of Dec 18, 2026."
+        lines = [(f"{i}:00 Act - Song {i}", None) for i in range(9)]
+        used = len(youtube_upload.compose_description("\n\n".join((short_opener, as_of)), lines)[0].encode("utf-8"))
+        last = "9:00 Act - "
+        lines.append((last + "x" * (youtube_upload.MAX_DESCRIPTION_BYTES - used - 1 - len(last)), None))
+        desc, kept, dropped, _ = youtube_upload._compose_generated_description(opener, "", lines, as_of=as_of)
+        self.assertEqual((kept, dropped), (10, 0))
+        self.assertEqual(len(desc.encode("utf-8")), youtube_upload.MAX_DESCRIPTION_BYTES)
+        self.assertEqual(desc.split("\n\n")[:2], [short_opener, as_of])
+
+
+class EvergreenLongFormUploadCommandTest(unittest.TestCase):
+    def test_upload_without_title_or_date_dates_the_title_and_description(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            video = root / "out.mp4"
+            video.write_bytes(b"mp4bytes")
+            csv_path = root / "tracklist.csv"
+            _write_rows(csv_path, 3)
+            render_meta.write_sidecar(root, {"song_starts": {"3": 0.0, "2": 15.0, "1": 30.0}})
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, {"SONGRANKING_CONFIG_DIR": str(cfg_dir)}, clear=False), \
+                 mock.patch("sys.argv", [
+                     "run.py", "upload", str(video), "--tracklist-csv", str(csv_path),
+                     "--chart-name", "kpop_girl_group_top100", "--privacy", "public", "--dry-run",
+                 ]), \
+                 mock.patch.object(run.config, "load_env"), \
+                 mock.patch.object(run.config, "configure_console"), \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                run.main()
+            payload = json.loads(stdout.getvalue())
+        today = charts.today_kst()
+        snippet = payload["body"]["snippet"]
+        self.assertEqual(
+            snippet["title"],
+            youtube_upload.default_chart_title("kpop_girl_group_top100", active_count=3, target_date=today),
+        )
+        self.assertTrue(snippet["title"].endswith(f"({youtube_upload._title_month_year(today)})"))
+        parts = snippet["description"].split("\n\n")
+        self.assertTrue(parts[0].startswith("Featuring #"))
+        self.assertEqual(parts[1], youtube_upload.views_as_of_line(today))
+        self.assertTrue(parts[2].startswith("0:00 3. "))
 
 
 if __name__ == "__main__":
