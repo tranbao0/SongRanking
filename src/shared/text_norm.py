@@ -80,8 +80,30 @@ def normalize_text(text: str) -> str:
     return text
 
 
+_NAME_PARENTHETICAL_RE = re.compile(
+    r"\s*[(\uff08](?:[^()\uff08\uff09]|[(\uff08][^()\uff08\uff09]*[)\uff09])*[)\uff09]"
+)
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_CJK_RE = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af]")
+
+
+def _drop_native_name_duplicates(name: str) -> str:
+    """
+    Drop parentheticals that only repeat a Latin-script name in Hangul, kana
+    or Han, as in "BTS (방탄소년단)". Parentheticals with Latin letters, such
+    as "(G)I-DLE" or "(KickFlip)", stay.
+    """
+    if not _LATIN_RE.search(_NAME_PARENTHETICAL_RE.sub("", name)):
+        return name
+    shorter = _NAME_PARENTHETICAL_RE.sub(
+        lambda m: "" if _CJK_RE.search(m.group(0)) and not _LATIN_RE.search(m.group(0)) else m.group(0),
+        name,
+    )
+    return re.sub(r"\s+,", ",", shorter).strip() or name
+
+
 def format_act_display_name(name: str | None) -> str:
     """Format an act or artist name in ALL CAPS for chart display."""
     if not name:
         return ""
-    return normalize_text(name).strip().upper()
+    return _drop_native_name_duplicates(normalize_text(name).strip()).upper()

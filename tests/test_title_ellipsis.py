@@ -120,7 +120,7 @@ class WordBoundaryEllipsisTest(unittest.TestCase):
 
     def test_landscape_song_row_cuts_title_on_word_boundary(self):
         style = overlay.load_style()
-        title = AKMU_TITLE + " (Special Extended Remastered Concert Edition Version)"
+        title = AKMU_TITLE + ", and the special extended remastered concert edition of it"
         drawn = []
         real = overlay._draw_baseline
 
