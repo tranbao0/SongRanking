@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 from . import context  # noqa: F401
@@ -8,7 +9,7 @@ import charts
 from shared import youtube_playlists, youtube_upload
 
 SHORT_TITLE = "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026) #Shorts"
-TOP_SONG_EACH_TITLE = "Top 15 Most Viewed K-Pop Girl Groups (One Song Each)"
+TOP_SONG_EACH_TITLE = "Top 15 Most Viewed K-Pop Songs From Each Girl Group (Dec 2026)"
 RANKED_SHORT_PATTERN = (
     r"^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop "
     r"(?:(?:Girl|Boy) Group |(?:Female|Male) Solo )?Songs(?:,| \(| of \d{4}\b|$)"
@@ -137,21 +138,36 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                 "1,Song One,Artist One,https://www.youtube.com/watch?v=vid00000001,60,75\n",
                 encoding="utf-8",
             )
-            for chart_name, title in (
-                ("kpop_2026_top10_short", SHORT_TITLE),
-                ("kpop_girl_group_top_song_each_15", TOP_SONG_EACH_TITLE),
-            ):
-                with self.subTest(chart_name=chart_name):
-                    self.assertIsNone(youtube_upload.default_chart_title(chart_name))
-                    self.assertEqual(youtube_upload.default_chart_description_intro(chart_name), "")
-                    body, _ = youtube_upload.build_video_body(
-                        title=title, tracklist_csv=csv_path, chart_name=chart_name,
-                    )
-                    self.assertEqual(body["snippet"]["title"], title)
-                    self.assertEqual(
-                        body["snippet"]["description"].split("\n\n"),
-                        ["Featuring #ArtistOne across #KPop.", "0:00 1. Artist One - Song One"],
-                    )
+            body, _ = youtube_upload.build_video_body(
+                title=SHORT_TITLE, tracklist_csv=csv_path, chart_name="kpop_2026_top10_short",
+            )
+            self.assertIsNone(youtube_upload.default_chart_title("kpop_2026_top10_short"))
+            self.assertEqual(youtube_upload.default_chart_description_intro("kpop_2026_top10_short"), "")
+            self.assertEqual(body["snippet"]["title"], SHORT_TITLE)
+            self.assertEqual(
+                body["snippet"]["description"].split("\n\n"),
+                ["Featuring #ArtistOne across #KPop.", "0:00 1. Artist One - Song One"],
+            )
+
+            day = date(2026, 12, 18)
+            self.assertEqual(
+                youtube_upload.default_chart_title("kpop_girl_group_top_song_each_15", target_date=day),
+                TOP_SONG_EACH_TITLE,
+            )
+            self.assertEqual(youtube_upload.default_chart_description_intro("kpop_girl_group_top_song_each_15"), "")
+            body, _ = youtube_upload.build_video_body(
+                title=TOP_SONG_EACH_TITLE, tracklist_csv=csv_path,
+                chart_name="kpop_girl_group_top_song_each_15", target_date=day,
+            )
+            self.assertEqual(body["snippet"]["title"], TOP_SONG_EACH_TITLE)
+            self.assertEqual(
+                body["snippet"]["description"].split("\n\n"),
+                [
+                    "Featuring #ArtistOne across #KPop.",
+                    "Views as of Dec 18, 2026.",
+                    "0:00 1. Artist One - Song One",
+                ],
+            )
 
 
 if __name__ == "__main__":

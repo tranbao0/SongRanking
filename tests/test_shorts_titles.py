@@ -40,19 +40,20 @@ SHORT_TITLES = {
 LONG_FORM_TITLES = {
     "kpop_alltime": "The ACTUAL Top 200 Most Viewed K-Pop Songs of All Time (December 2026)",
     "kpop_new_week": "New K-Pop Releases This Week (Nov 27 - Dec 4, 2026)",
-    "kpop_girl_group_top_song_each_15": "Top 15 Most Viewed K-Pop Girl Group Songs (One Song Each)",
+    "kpop_girl_group_top_song_each_15": "Top 15 Most Viewed K-Pop Songs From Each Girl Group (Dec 2026)",
     "kpop_top10_by_year_2006_2026": "Top 10 Most Viewed K-Pop Songs Every Year (2006-2026)",
     "kpop_girl_group_acts_of_year": "Top 10 Most Viewed K-Pop Girl Group Acts of 2026",
     "kpop_songs_of_year": "Top 100 Most Viewed K-Pop Songs of 2026",
     "kpop_girl_group_songs_of_year": "Top 50 Most Viewed K-Pop Girl Group Songs of 2026",
     "kpop_4th_gen_girl_group_acts_top20": "Top 20 Most Viewed 4th Gen K-Pop Girl Groups",
     "kpop_top_year": "Top 100 Most Viewed K-Pop Songs of the Last 365 Days",
-    "kpop_girl_group_top50": "Top 50 Most Viewed K-Pop Girl Group Songs of All Time",
-    "kpop_3rd_gen_top50": "Top 50 Most Viewed 3rd Gen K-Pop Songs of All Time",
-    "kpop_boy_group_top100": "Top 100 Most Viewed K-Pop Boy Group Songs of All Time",
-    "kpop_girl_group_top100": "Top 100 Most Viewed K-Pop Girl Group Songs of All Time",
-    "kpop_3rd_gen_top100": "Top 100 Most Viewed 3rd Gen K-Pop Songs of All Time",
-    "kpop_4th_gen_top100": "Top 100 Most Viewed 4th Gen K-Pop Songs of All Time",
+    "kpop_girl_group_top50": "Top 50 Most Viewed K-Pop Girl Group Songs of All Time (Dec 2026)",
+    "kpop_boy_group_top50": "Top 50 Most Viewed K-Pop Boy Group Songs of All Time (Dec 2026)",
+    "kpop_3rd_gen_top50": "Top 50 Most Viewed 3rd Gen K-Pop Songs of All Time (Dec 2026)",
+    "kpop_boy_group_top100": "Top 100 Most Viewed K-Pop Boy Group Songs of All Time (Dec 2026)",
+    "kpop_girl_group_top100": "Top 100 Most Viewed K-Pop Girl Group Songs of All Time (Dec 2026)",
+    "kpop_3rd_gen_top100": "Top 100 Most Viewed 3rd Gen K-Pop Songs of All Time (Dec 2026)",
+    "kpop_4th_gen_top100": "Top 100 Most Viewed 4th Gen K-Pop Songs of All Time (Dec 2026)",
 }
 ROWS = (
     # rank, title, artist, views

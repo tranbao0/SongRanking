@@ -216,6 +216,10 @@ class ChartPlaylistTableTest(unittest.TestCase):
             "Top 10 Most Viewed K-Pop Songs Every Year (2006-2026)": [],
             "Top 10 Most Viewed K-Pop Girl Group Acts of 2026": [],
             "Top 50 Most Viewed K-Pop Boy Group Songs of All Time": [],
+            "Top 50 Most Viewed K-Pop Boy Group Songs of All Time (Dec 2026)": [],
+            "Top 100 Most Viewed K-Pop Girl Group Songs of All Time (Dec 2026)": [],
+            "Top 100 Most Viewed 4th Gen K-Pop Songs of All Time (Dec 2026)": [],
+            "Top 15 Most Viewed K-Pop Songs From Each Girl Group (Dec 2026)": [],
             "Behind the scenes": [],
         }
         for title, playlists in expected.items():

@@ -20,7 +20,7 @@
 # views_delta_days: how long the CSV keeps a fixed views baseline for the
 #   overlay "views gained" delta. null = rewrite the baseline every chart run
 #   (default). 30 = monthly: gained accumulates against the same baseline
-#   until 30 days after that baseline was set, then the baseline resets.
+#   until 30 days after that baseline was set, then the baseline resets. 90 = quarterly.
 # style: optional template filename under assets/templates/ or a file path;
 #   defaults to style.json.
 # clip_duration: optional per-song clip length in seconds; defaults to 15.0.
@@ -194,6 +194,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   act_category: girl_group
   max_per_act: 1
   ranked: true
@@ -210,6 +211,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   act_category: boy_group
   ranked: true
   limit: 50
@@ -226,6 +228,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   act_category: girl_group
   ranked: true
   limit: 50
@@ -243,6 +246,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   generation: 3rd_gen
   ranked: true
   limit: 50
@@ -259,6 +263,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   act_category: boy_group
   ranked: true
   limit: 100
@@ -276,6 +281,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   act_category: girl_group
   ranked: true
   limit: 100
@@ -293,6 +299,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   generation: 3rd_gen
   ranked: true
   limit: 100
@@ -309,6 +316,7 @@
   genre: kpop
   metric: cumulative
   window_days: null
+  views_delta_days: 90
   generation: 4th_gen
   ranked: true
   limit: 100
