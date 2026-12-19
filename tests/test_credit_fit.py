@@ -86,19 +86,19 @@ class CreditBesideTitleTest(unittest.TestCase):
                          ("Tomorrow X Together", "Sugar…"))
 
     def test_a_one_word_title_is_cut_beside_the_whole_credit(self):
-        # Review 233 finding 2: the row used to end at the credit, "KPop Demon Hunters Cast…".
+        # The row must not end at the credit, "KPop Demon Hunters Cast…".
         self.assertEqual(self.fit("KPop Demon Hunters Cast", "Congratulations", 36),
                          ("KPop Demon Hunters Cast", "Congratul…"))
 
     def test_the_credit_is_cut_when_no_title_would_show(self):
-        # Review 233 findings 1 and 2: the title showed only as "…" and the row overflowed.
+        # The title must not shrink to just "…", and the row must stay inside its width.
         self.assertEqual(self.fit("The Tonight Show Starring Jimmy Fallon, BTS", "Butter", 40),
                          ("The Tonight Show Starring…", "Butter"))
         self.assertEqual(self.fit("The Tonight Show Starring Jimmy Fallon", "Butter", 40),
                          ("The Tonight Show Starring…", "Butter"))
 
     def test_brackets_stay_when_dropping_them_shows_no_more_title(self):
-        # Review 233 finding 3: "(CHO YOUNG)" was dropped for no extra title.
+        # "(CHO YOUNG)" stays when dropping it would not show any more of the title.
         title = "비가오고, 샤랄라 치마를 입고 (Bigaogo, Syaralla Chimareul Ipgo)"
         self.assertEqual(self.fit("조영 (CHO YOUNG)", title, 37), ("조영 (CHO YOUNG)", "비가오고, 샤랄라 치마를 입고…"))
         # A shorter credit that does show more of the title still wins.
@@ -202,7 +202,7 @@ class LadderCreditTest(unittest.TestCase):
         return text
 
     def test_a_long_credit_is_cut_so_the_title_shows(self):
-        # Review 233 finding 1: these overflowed the pill with the title shown as "…".
+        # These must stay inside the pill and show more of the title than "…".
         text = self._check_row("The Tonight Show Starring Jimmy Fallon, BTS", "Butter")
         self.assertTrue(text.startswith("The Tonight Show") and text.endswith("… - Butter"), text)
         text = self._check_row("KPop Demon Hunters Official Soundtrack (OST)", "Golden")
@@ -222,14 +222,14 @@ class LadderCreditTest(unittest.TestCase):
                     self.assertTrue(title.startswith(shown.rstrip("…")) and len(shown) > 4, text)
 
     def test_a_one_word_title_is_not_dropped(self):
-        # Review 233 finding 2: these showed only the credit, with room to spare.
+        # These must show the title, not only the credit, when there is room for it.
         text = self._check_row("KPop Demon Hunters Cast", "Congratulations")
         self.assertTrue(text.startswith("KPop Demon Hunters Cast - Congrat"), text)
         text = self._check_row("Recording Academy / GRAMMYs", "Dynamite")
         self.assertTrue(text.startswith("Recording Academy / GRAMMYs - Dyn"), text)
 
     def test_brackets_stay_when_the_title_is_cut_anyway(self):
-        # Review 233 finding 3: these lost their brackets for no extra title.
+        # These keep their brackets when dropping them would not show any more of the title.
         text = self._check_row("Jukjae (적재)", "All I Want Is Christmas (with SAM KIM (샘킴))")
         self.assertTrue(text.startswith("Jukjae (적재) - All I Want"), text)
         text = self._check_row("Verbal Jint (버벌진트)", "PINKBLACK (feat. 도은 (YOUNG POSSE))")
@@ -270,7 +270,7 @@ class BarCreditTest(unittest.TestCase):
         self.assertLessEqual(self._extent(tf, af, shown, out_sep, credit), max_w)
 
     def test_shorts_bar_keeps_brackets_when_the_title_is_cut_anyway(self):
-        # Review 233 finding 3: "(CHO YOUNG)" and "(WANDERUS)" were dropped for no extra title.
+        # "(CHO YOUNG)" and "(WANDERUS)" stay when dropping them would not show any more of the title.
         style = overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")
         fb = style["font_bold"]
         sep = style["title"]["separator"]
