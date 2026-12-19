@@ -326,6 +326,20 @@ _LADDER_ENTRIES = tuple(
 )
 
 
+_CHRISTMAS_LINEUP = (
+    (1, "Stray Kids", "Christmas EveL"),
+    (2, "EXO", "Miracles in December (12월의 기적)"),
+    (3, "TWICE", "Merry & Happy"),
+    (4, "TWICE", "The Best Thing I Ever Did (올해 제일 잘한 일)"),
+    (5, "GOT7", "Confession Song (고백송)"),
+    (6, "Red Velvet X aespa", "Beautiful Christmas"),
+    (7, "Girls' Generation-TTS", "Dear Santa"),
+    (8, "NCT DREAM", "Candle Light (사랑한단 뜻이야)"),
+    (9, "Davichi", "Everyday Christmas (매일 크리스마스)"),
+    (10, "TAEYEON", "This Christmas"),
+)
+
+
 def _is_cyan(px):
     return px[0] < 90 and px[1] > 170 and px[2] > 200 and px[3] > 50
 
@@ -487,6 +501,48 @@ class RankLadderTest(unittest.TestCase):
             ]
             self.assertTrue(xs)
             self.assertLessEqual(max(xs), x1 - self.cfg["pad_right"])
+
+    def _shown_rows(self, entries, active_rank):
+        """The ladder text drawn for each row, with its font size, in rank order."""
+        drawn = []
+        real = overlay._draw_fixed_centered_text
+
+        def spy(draw, x, cy, text, font, color, **kwargs):
+            drawn.append((text, font.size))
+            return real(draw, x, cy, text, font, color, **kwargs)
+
+        with mock.patch.object(overlay, "_draw_fixed_centered_text", spy):
+            overlay.draw_rank_ladder(Image.new("RGBA", (1080, 1920)), self.style, entries, active_rank)
+        return [row for row in drawn if not row[0].startswith("#")]
+
+    def test_long_bilingual_titles_drop_their_subtitle_before_any_cut(self):
+        entries = tuple(sorted(_CHRISTMAS_LINEUP, key=lambda e: -e[0]))
+        rows = self._shown_rows(entries, active_rank=1)
+        self.assertEqual(len(rows), 10)
+        for text, _ in rows:
+            self.assertFalse(text.endswith(("…", "...")), rows)
+            self.assertNotIn("(", text.replace("(고백송)", ""), rows)
+        shown = [text for text, _ in rows]
+        self.assertIn("EXO - Miracles in December", shown)
+        self.assertIn("Red Velvet X aespa - Beautiful Christmas", shown)
+        self.assertIn("Davichi - Everyday Christmas", shown)
+        # A bilingual title that fits whole keeps its Korean title.
+        self.assertEqual(self._shown_rows(((5, "GOT7", "Confession Song (고백송)"),), 5)[0][0],
+                         "GOT7 - Confession Song (고백송)")
+
+    def test_titles_that_fit_whole_keep_their_full_size(self):
+        size = self.cfg["text_fontsize"]
+        self.assertEqual(self._shown_rows(_LADDER_ENTRIES, active_rank=1),
+                         [(f"Artist {rank} - Song {rank}", size) for rank in range(1, 11)])
+
+    def test_ladder_title_variants_drop_trailing_parentheticals_one_at_a_time(self):
+        variants = overlay._ladder_title_variants
+        self.assertEqual(variants("Candle Light (사랑한단 뜻이야)"), ["Candle Light (사랑한단 뜻이야)", "Candle Light"])
+        self.assertEqual(variants("Song (Korean) (Remix)"), ["Song (Korean) (Remix)", "Song (Korean)", "Song"])
+        self.assertEqual(variants("Merry & Happy"), ["Merry & Happy"])
+        self.assertEqual(variants("(G)I-DLE Song"), ["(G)I-DLE Song"])
+        # A title that is only a parenthetical is kept.
+        self.assertEqual(variants("(Untitled)"), ["(Untitled)"])
 
     def test_ladder_text_has_no_em_dash(self):
         cfg_text = (config.TEMPLATES_DIR / "style_shorts_ranked.json").read_text(encoding="utf-8")

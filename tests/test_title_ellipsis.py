@@ -20,6 +20,17 @@ LATIN_TITLES = (AKMU_TITLE, KDA_TITLE)
 CUT_TAIL_CATEGORIES = {"Po", "Pd", "Ps", "Pi", "Pc"}
 
 
+def _open_brackets(text):
+    """How many brackets `text` leaves open."""
+    depth = 0
+    for ch in text:
+        if ch in "([（":
+            depth += 1
+        elif ch in ")]）" and depth:
+            depth -= 1
+    return depth
+
+
 def _draw():
     return ImageDraw.Draw(Image.new("RGBA", (8, 8)))
 
@@ -35,6 +46,8 @@ class WordBoundaryEllipsisTest(unittest.TestCase):
         if not kept:
             return
         self.assertTrue(original.startswith(kept), (original, shown))
+        if not kept.startswith(("(", "[")):
+            self.assertEqual(_open_brackets(kept), 0, f"open bracket left before the ellipsis: {shown!r}")
         last = kept[-1]
         self.assertFalse(last.isspace() or unicodedata.category(last) in CUT_TAIL_CATEGORIES, shown)
         if original[len(kept)].isalnum() and original[len(kept) - 1].isalnum():
@@ -75,8 +88,9 @@ class WordBoundaryEllipsisTest(unittest.TestCase):
                     self.assertLessEqual(extent(shown), w)
                     seen.add(shown)
         self.assertIn("How can I love the heartbreak…", seen)
-        self.assertIn("POP/STARS (ft. Madison Beer, (G)I-DLE…", seen)
-        self.assertIn("POP/STARS (ft…", seen)
+        # A cut inside the featured credit falls back to before its open bracket.
+        self.assertIn("POP/STARS…", seen)
+        self.assertFalse([s for s in seen if "(ft" in s], seen)
 
     def test_cjk_and_single_overlong_word_still_fit_by_character(self):
         draw = _draw()
@@ -158,3 +172,40 @@ class WordBoundaryEllipsisTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BracketSafeEllipsisTest(unittest.TestCase):
+    """A cut never ends inside a parenthetical, so no open bracket sits before the ellipsis."""
+
+    TITLES = (
+        "Everyday Christmas (매일 크리스마스)",
+        "Miracles in December (12월의 기적)",
+        KDA_TITLE,
+        "Love wins all (Remastered Edition) [Live]",
+    )
+
+    def test_every_cut_closes_or_drops_its_brackets(self):
+        for ellipsis in ("…", "..."):
+            for title in self.TITLES:
+                for limit in range(2, len(title) + 1):
+                    with self.subTest(title=title, limit=limit, ellipsis=ellipsis):
+                        shown = overlay.ellipsize_to_fit(title, lambda s: len(s) <= limit, ellipsis)
+                        self.assertLessEqual(len(shown), max(limit, len(ellipsis)))
+                        kept = shown[: -len(ellipsis)] if shown.endswith(ellipsis) else shown
+                        self.assertTrue(title.startswith(kept), shown)
+                        self.assertEqual(_open_brackets(kept), 0, shown)
+
+    def test_cut_inside_a_parenthetical_lands_before_it(self):
+        fits = lambda s: len(s) <= len("Everyday Christmas (매일…")
+        self.assertEqual(overlay.ellipsize_to_fit("Everyday Christmas (매일 크리스마스)", fits), "Everyday Christmas…")
+        # A closed parenthetical before the cut stays.
+        fits = lambda s: len(s) <= len("Love wins all (Remastered Edition) [Li…")
+        self.assertEqual(
+            overlay.ellipsize_to_fit("Love wins all (Remastered Edition) [Live]", fits),
+            "Love wins all (Remastered Edition)…",
+        )
+
+    def test_a_title_that_opens_with_a_bracket_still_keeps_some_text(self):
+        shown = overlay.ellipsize_to_fit("(Untitled, 2014) Remix", lambda s: len(s) <= 6)
+        self.assertNotEqual(shown, "…")
+        self.assertTrue(shown.startswith("("), shown)
