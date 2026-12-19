@@ -118,12 +118,34 @@ def _strip_cut_tail(text):
     return text[:end]
 
 
+_OPEN_BRACKETS = "([（【「"
+_CLOSE_BRACKETS = ")]）】」"
+
+
+def _drop_unclosed_bracket(head):
+    """
+    Cut `head` back to just before its outermost bracket left open, so a cut
+    never ends inside a parenthetical. A head that opens with that bracket
+    stays as it is.
+    """
+    opened = []
+    for i, ch in enumerate(head):
+        if ch in _OPEN_BRACKETS:
+            opened.append(i)
+        elif ch in _CLOSE_BRACKETS and opened:
+            opened.pop()
+    if not opened:
+        return head
+    return _strip_cut_tail(head[:opened[0]]) or head
+
+
 def ellipsize_to_fit(text, fits, ellipsis="…"):
     """
     Return the longest head of `text` that `fits` with `ellipsis` appended.
     The cut lands on a space or inside a Han or kana run, and trailing spaces
-    and punctuation are dropped before the ellipsis. When no such cut fits,
-    the first word is cut by character.
+    and punctuation are dropped before the ellipsis. A cut inside brackets
+    falls back to before the open bracket. When no such cut fits, the first
+    word is cut by character.
     """
     breaks = [
         i for i in range(len(text) - 1, 0, -1)
@@ -131,7 +153,7 @@ def ellipsize_to_fit(text, fits, ellipsis="…"):
     ]
     for cuts in (breaks, range(len(text) - 1, 0, -1)):
         for i in cuts:
-            head = _strip_cut_tail(text[:i])
+            head = _drop_unclosed_bracket(_strip_cut_tail(text[:i]))
             if head and fits(head + ellipsis):
                 return head + ellipsis
     return ellipsis
@@ -1548,6 +1570,36 @@ def rank_ladder_states(entries, active_rank):
     }
 
 
+_TRAILING_PARENTHETICAL = re.compile(r"\s*[(（][^()（）]*[)）]\s*$")
+
+
+def _ladder_title_variants(title):
+    """
+    `title`, then `title` with its trailing parenthetical subtitles (such as
+    a Korean title after the English one) dropped one at a time, never
+    leaving it empty.
+    """
+    variants = [title]
+    while True:
+        shorter = _TRAILING_PARENTHETICAL.sub("", variants[-1]).strip()
+        if not shorter or shorter == variants[-1]:
+            return variants
+        variants.append(shorter)
+
+
+def _fit_ladder_text(draw, font_path, texts, max_width, start_size, min_size):
+    """
+    Fit the first of `texts` that fits whole at `start_size`; otherwise shrink
+    the last (shortest) one and truncate it only as a last resort.
+    """
+    font = _font(font_path, int(round(start_size)))
+    for text in texts:
+        normalized = normalize_text(text)
+        if normalized and _text_w(draw, font, normalized) <= max_width:
+            return font, normalized
+    return _fit_line_text(draw, font_path, texts[-1], max_width, start_size, min_size)
+
+
 def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     """
     Draw the open-loop rank ladder of a ranked 9:16 Short onto `img`: one dark
@@ -1620,25 +1672,30 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
         if state == "active":
             rank_color = cfg.get("active_rank_color", [0, 229, 255])
             text_color = cfg.get("active_text_color", [255, 255, 255])
-            text = f"{artist}{sep}{title}" if artist and title else (artist or title)
+            show_song = bool(title)
         elif state == "revealed":
             rank_color = cfg.get("revealed_rank_color", [255, 255, 255])
             text_color = cfg.get("revealed_text_color", [220, 223, 235])
-            if revealed_text == "artist_song" and artist and title:
-                text = f"{artist}{sep}{title}"
-            else:
-                text = artist or title
+            show_song = bool(title) and (revealed_text == "artist_song" or not artist)
         else:
             rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
             text_color = cfg.get("placeholder_color", [120, 128, 150])
-            text = placeholder
+            show_song = False
+        if state == "unrevealed":
+            texts = [placeholder]
+        elif show_song:
+            # The lower bar keeps the full title, so the ladder may drop a trailing subtitle.
+            texts = [f"{artist}{sep}{t}" if artist else t for t in _ladder_title_variants(title)]
+        else:
+            texts = [artist]
+        text = texts[0]
         rx = x0 + pad_l
         _draw_fixed_centered_text(draw, rx, cy, f"#{rank}", rank_font, _rgba(rank_color))
         tx = rx + rank_cell_w + rank_gap
         max_w = max(1, x1 - pad_r - tx)
         if not text:
             continue
-        font, shown = _fit_line_text(draw, fb, text, max_w, text_size, text_min)
+        font, shown = _fit_ladder_text(draw, fb, texts, max_w, text_size, text_min)
         if shown:
             _draw_fixed_centered_text(draw, tx, cy, shown, font, _rgba(text_color))
     return img
