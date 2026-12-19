@@ -1612,14 +1612,14 @@ def _credit_names(credit):
     Split `credit` into (name, separator before the next name) pairs at
     spaced separators outside brackets. A credit that is one act stays whole.
     """
-    if credit.strip().casefold() in _CREDIT_SINGLE_ACTS:
-        return [(credit, "")]
+    folded = credit.casefold()
+    acts = [(i, i + len(act)) for act in _CREDIT_SINGLE_ACTS for i in range(len(folded)) if folded.startswith(act, i)]
     names = []
     start = 0
     for m in _CREDIT_SEPARATOR.finditer(credit):
         head = credit[:m.start()]
         depth = sum(head.count(c) for c in _OPEN_BRACKETS) - sum(head.count(c) for c in _CLOSE_BRACKETS)
-        if depth > 0:
+        if depth > 0 or any(a < m.end() and m.start() < b for a, b in acts):
             continue
         names.append((credit[start:m.start()], m.group()))
         start = m.end()
@@ -1667,8 +1667,9 @@ def _fit_credit_beside_title(credit, title, fits, ellipsis="…"):
     names fold into "+N", or into an ellipsis when "+N" is too wide, one name
     at a time. A name is never cut inside. When the title cannot stand whole
     beside any of those, a credit of several names shows its first name and
-    "+N" and the title is cut. Returns (credit, title), or None for a
-    one-name credit with no fit, which the caller cuts as before.
+    "+N", and one name shows without its brackets, and the title is cut.
+    Returns (credit, title), or None for a one-name credit with nothing to
+    drop, which the caller cuts as before.
     """
     candidates = []
     shorter = credit
@@ -1686,9 +1687,12 @@ def _fit_credit_beside_title(credit, title, fits, ellipsis="…"):
         if candidate != credit and fits(candidate, title):
             return candidate, title
     if len(names) > 1:
-        folded = f"{names[0][0]} +{len(names) - 1}"
-        return folded, ellipsize_to_fit(title, lambda s: fits(folded, s), ellipsis)
-    return None
+        shortest = f"{names[0][0]} +{len(names) - 1}"
+    elif names[0][0] != credit:
+        shortest = names[0][0]
+    else:
+        return None
+    return shortest, ellipsize_to_fit(title, lambda s: fits(shortest, s), ellipsis)
 
 
 def _fit_ladder_song(draw, font_path, artist, sep, title, max_width, start_size, min_size):

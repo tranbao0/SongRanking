@@ -46,6 +46,12 @@ class CreditNamesTest(unittest.TestCase):
             with self.subTest(credit=credit):
                 self.assertEqual(overlay._credit_names(credit), [(credit, "")])
 
+    def test_a_one_act_name_inside_a_longer_credit_stays_whole(self):
+        self.assertEqual(overlay._credit_names("Tomorrow X Together, Anitta"),
+                         [("Tomorrow X Together", ", "), ("Anitta", "")])
+        self.assertEqual(overlay._credit_names("TOMORROW X TOGETHER & Jonas Brothers"),
+                         [("TOMORROW X TOGETHER", " & "), ("Jonas Brothers", "")])
+
     def test_never_splits_inside_brackets(self):
         self.assertEqual(overlay._credit_names("gitae (순순희, 기태), Baek Yeseul"),
                          [("gitae (순순희, 기태)", ", "), ("Baek Yeseul", "")])
@@ -78,6 +84,11 @@ class CreditBesideTitleTest(unittest.TestCase):
         self.assertIsNone(self.fit("LE SSERAFIM", "Eve, Psyche & The Bluebeard's wife", 30))
         self.assertIsNone(self.fit("Tomorrow X Together", "Sugar Rush Ride", 30))
         self.assertIsNone(self.fit("HUNTR/X", "Golden", 8))
+
+    def test_a_one_name_credit_loses_its_brackets_before_the_title_is_cut(self):
+        credit, title = self.fit("SHINCHON BLUES(신촌 블루스)", "Standing on the street", 30)
+        self.assertEqual(credit, "SHINCHON BLUES")
+        self.assertEqual(title, "Standing on…")
 
     def test_a_title_too_long_for_any_credit_is_cut_beside_the_first_name(self):
         credit, title = self.fit("WENDY X Moon Jung Jae X Nile Lee", "Have Yourself A Merry Little Christmas", 30)
