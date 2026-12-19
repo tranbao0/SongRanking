@@ -76,16 +76,17 @@ class WordBoundaryEllipsisTest(unittest.TestCase):
         for title, artist in ((AKMU_TITLE, "AKMU"), (KDA_TITLE, "K/DA")):
             tf, af = overlay._font(fb, 24), overlay._font(fb, 18)
 
-            def extent(t):
+            def extent(t, a=artist):
                 return (overlay._baseline_advance(draw, tf, t) + overlay._baseline_advance(draw, af, "  by ")
-                        + overlay._baseline_right_extent(draw, af, artist))
+                        + overlay._baseline_right_extent(draw, af, a))
 
             for w in self.widths(extent, title):
                 with self.subTest(title=title, width=w):
                     tf_out, af_out, shown, sep, art = overlay._fit_title_with_artist(
                         draw, fb, title, artist, "  by ", w, 24, 24, 18, 18)
                     self.assert_clean_cut(title, shown)
-                    self.assertLessEqual(extent(shown), w)
+                    # A credit too wide to leave any title is cut instead.
+                    self.assertLessEqual(extent(shown, art), w)
                     seen.add(shown)
         self.assertIn("How can I love the heartbreak…", seen)
         # A cut inside the featured credit falls back to before its open bracket.

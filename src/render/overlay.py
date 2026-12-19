@@ -147,6 +147,17 @@ def ellipsize_to_fit(text, fits, ellipsis="…"):
     falls back to before the open bracket. When no such cut fits, the first
     word is cut by character.
     """
+    for head in _ellipsis_heads(text, ellipsis):
+        if fits(head):
+            return head
+    return ellipsis
+
+
+def _ellipsis_heads(text, ellipsis="…"):
+    """
+    Every cut of `text` that ellipsize_to_fit tries, longest first: word and
+    Han or kana breaks, then any character. Each ends with `ellipsis`.
+    """
     breaks = [
         i for i in range(len(text) - 1, 0, -1)
         if text[i].isspace() or _UNSPACED_SCRIPT.match(text[i - 1]) or _UNSPACED_SCRIPT.match(text[i])
@@ -154,9 +165,8 @@ def ellipsize_to_fit(text, fits, ellipsis="…"):
     for cuts in (breaks, range(len(text) - 1, 0, -1)):
         for i in cuts:
             head = _drop_unclosed_bracket(_strip_cut_tail(text[:i]))
-            if head and fits(head + ellipsis):
-                return head + ellipsis
-    return ellipsis
+            if head:
+                yield head + ellipsis
 
 
 def _fit_line_text(draw, font_path, text, max_width, start_size, min_size):
@@ -1658,59 +1668,86 @@ def _bare_name(name):
         name = shorter
 
 
-def _fit_credit_beside_title(credit, title, fits, ellipsis="…"):
+def _fit_credit_beside_title(credit, title, fits, ellipsis="…", cut_title=None):
     """
-    Keep `title` whole beside a shortened `credit`, for a row where the full
-    credit and title overflow at the smallest size. `fits(credit, title)`
-    measures one row. The credit first drops trailing bracketed parts (such
-    as a repeated native name), then every name drops its own, then trailing
-    names fold into "+N", or into an ellipsis when "+N" is too wide, one name
-    at a time. A name is never cut inside. When the title cannot stand whole
-    beside any of those, a credit of several names shows its first name and
-    "+N", and one name shows without its brackets, and the title is cut.
-    Returns (credit, title), or None for a one-name credit with nothing to
-    drop, which the caller cuts as before.
+    Fit one `credit + title` row at the smallest size, where the full credit
+    and title overflow. `fits(credit, title)` measures one row. In order:
+    1. The whole `title` beside the credit shortened at name boundaries: the
+       credit drops trailing bracketed parts (such as a repeated native
+       name), then every name drops its own, then trailing names fold into
+       "+N", or into an ellipsis when "+N" is too wide, one name at a time.
+    2. `cut_title` (default `title`) cut beside the credit form that keeps the
+       most of it. A tie keeps the fuller credit, so the credit is only
+       shortened when that shows more of the title.
+    3. When no such cut keeps a readable start of the title, the credit is
+       cut inside a name instead: the whole title beside the longest cut
+       credit, else the cut credit that keeps the most of the cut title.
+    The returned row always fits and always shows some of the title. Returns
+    (credit, title), or None when not even an ellipsis and a title start fit.
     """
-    candidates = []
+    cut_title = title if cut_title is None else cut_title
+    forms = [credit]
     shorter = credit
     while True:
         shorter = _drop_trailing_bracket(shorter)
-        if shorter in candidates or shorter == credit:
+        if shorter in forms:
             break
-        candidates.append(shorter)
+        forms.append(shorter)
     names = [(_bare_name(name), sep) for name, sep in _credit_names(credit)]
-    candidates.append("".join(name + sep for name, sep in names))
+    bare = "".join(name + sep for name, sep in names)
+    forms.append(bare)
     for keep in range(len(names) - 1, 0, -1):
         head = "".join(name + sep for name, sep in names[:keep - 1]) + names[keep - 1][0]
-        candidates += [f"{head} +{len(names) - keep}", head + ellipsis]
-    for candidate in candidates:
-        if candidate != credit and fits(candidate, title):
-            return candidate, title
-    if len(names) > 1:
-        shortest = f"{names[0][0]} +{len(names) - 1}"
-    elif names[0][0] != credit:
-        shortest = names[0][0]
-    else:
-        return None
-    return shortest, ellipsize_to_fit(title, lambda s: fits(shortest, s), ellipsis)
+        forms += [f"{head} +{len(names) - keep}", head + ellipsis]
+    forms = list(dict.fromkeys(forms))
+    for form in forms:
+        if fits(form, title):
+            return form, title
+
+    def cut_beside(form):
+        shown = ellipsize_to_fit(cut_title, lambda s: fits(form, s), ellipsis)
+        if shown == ellipsis or not fits(form, shown):
+            return None, 0
+        return shown, len(shown) - (len(ellipsis) if shown != cut_title else 0)
+
+    words = cut_title.split()
+    readable = min(len(words[0]) if words else len(cut_title), 4)
+    best = None
+    for form in forms:
+        shown, kept = cut_beside(form)
+        if shown and (best is None or kept > best[2]):
+            best = (form, shown, kept)
+    if best and best[2] >= readable:
+        return best[0], best[1]
+    heads = list(dict.fromkeys(_ellipsis_heads(bare, ellipsis)))
+    for head in heads:
+        if fits(head, title):
+            return head, title
+    for head in heads + [ellipsis]:
+        shown, kept = cut_beside(head)
+        if shown and (best is None or kept > best[2]):
+            best = (head, shown, kept)
+    return (best[0], best[1]) if best else None
 
 
 def _fit_ladder_song(draw, font_path, artist, sep, title, max_width, start_size, min_size):
     """
     Fit an `artist + sep + title` ladder row as _fit_ladder_text does, but
-    when it overflows at `min_size` keep the title whole and shorten the
-    artist credit instead (see _fit_credit_beside_title).
+    when it overflows at `min_size` share the row out with
+    _fit_credit_beside_title, so the title is never lost to the credit.
     """
     titles = _ladder_title_variants(title)
     texts = [f"{artist}{sep}{t}" if artist else t for t in titles]
     font, shown = _fit_ladder_text(draw, font_path, texts, max_width, start_size, min_size)
     if not artist or shown in (normalize_text(t) for t in texts):
         return font, shown
+    n_sep = normalize_text(sep)
     fit = _fit_credit_beside_title(
-        artist, titles[-1], lambda c, t: _text_w(draw, font, normalize_text(f"{c}{sep}{t}")) <= max_width)
+        normalize_text(artist), normalize_text(titles[-1]),
+        lambda c, t: _text_w(draw, font, f"{c}{n_sep}{t}") <= max_width)
     if fit is None:
         return font, shown
-    return font, normalize_text(f"{fit[0]}{sep}{fit[1]}")
+    return font, f"{fit[0]}{n_sep}{fit[1]}"
 
 
 def draw_rank_ladder(img, style, entries, active_rank, scale=4):
@@ -2214,9 +2251,10 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
     tf = _font(font_path, t_floor)
     af = _font(font_path, a_floor)
     if norm_artist:
-        # Keep the title whole and shorten a long credit before cutting the title.
+        # Share the row out so the title is never lost to a long credit.
         fit = _fit_credit_beside_title(
-            norm_artist, candidates[-1], lambda a, t: _run_extent(t, tf, af, a) <= max_width)
+            norm_artist, candidates[-1], lambda a, t: _run_extent(t, tf, af, a) <= max_width,
+            cut_title=norm_title)
         if fit is not None:
             return tf, af, fit[1], norm_sep, fit[0]
     display_title = ellipsize_to_fit(norm_title, lambda s: _run_extent(s, tf, af) <= max_width)
