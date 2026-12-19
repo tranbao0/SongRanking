@@ -2055,10 +2055,14 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
 
 
 def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
-                           title_start, title_min, artist_start, artist_min):
+                           title_start, title_min, artist_start, artist_min,
+                           drop_subtitles=False):
     """
     Fit `title + sep + artist` inside `max_width` by scaling both fonts down
     together first, truncating `title` with an ellipsis only at the floor size.
+    With `drop_subtitles`, a title that does not fit even at the floor size
+    next tries itself without its trailing parenthetical subtitles before
+    the cut.
     """
     norm_title = normalize_text(title).strip()
     norm_artist = format_act_display_name(artist)
@@ -2076,16 +2080,18 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
         return w
 
     ratio = artist_start / max(1.0, float(title_start))
-    t_size = int(round(title_start))
     t_floor = max(10, int(round(title_min)))
     a_floor = max(10, int(round(artist_min)))
-    while t_size >= t_floor:
-        a_size = max(a_floor, int(round(t_size * ratio)))
-        tf = _font(font_path, t_size)
-        af = _font(font_path, a_size)
-        if _run_extent(norm_title, tf, af) <= max_width:
-            return tf, af, norm_title, norm_sep, norm_artist
-        t_size -= 1
+    candidates = _ladder_title_variants(norm_title) if drop_subtitles else [norm_title]
+    for candidate in candidates:
+        t_size = int(round(title_start))
+        while t_size >= t_floor:
+            a_size = max(a_floor, int(round(t_size * ratio)))
+            tf = _font(font_path, t_size)
+            af = _font(font_path, a_size)
+            if _run_extent(candidate, tf, af) <= max_width:
+                return tf, af, candidate, norm_sep, norm_artist
+            t_size -= 1
 
     tf = _font(font_path, t_floor)
     af = _font(font_path, a_floor)
@@ -2580,6 +2586,8 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
     title_font = _font(fb, t["fontsize"])
     artist_font = _font(fb, t["artist_fontsize"])
+    row1_title_font = title_font
+    row1_artist_font = artist_font
     if act is not None:
         row1_primary = format_act_display_name(act.get("name"))
         row1_sep = t.get("featured_prefix", "  FEATURING ")
@@ -2611,8 +2619,14 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
 
         row1_primary = normalize_text(title)
         if _text_w(tmp_draw, title_font, row1_primary) + fixed_w > max_title_w:
-            row1_primary = ellipsize_to_fit(
-                row1_primary, lambda s: _text_w(tmp_draw, title_font, s) + fixed_w <= max_title_w)
+            # Shrink title and artist together, then drop a trailing subtitle,
+            # and cut only as a last resort. Row slots stay on the nominal font.
+            row1_title_font, row1_artist_font, row1_primary, _, _ = _fit_title_with_artist(
+                tmp_draw, fb, row1_primary, row1_secondary, row1_sep, max_title_w,
+                t["fontsize"], t.get("min_fontsize", 44),
+                t["artist_fontsize"], t.get("artist_min_fontsize", 28),
+                drop_subtitles=True,
+            )
 
     st = style["stats"]
     parsed_sources = mv_filter.parse_view_sources(view_sources) if show_scoreboard else []
@@ -2741,18 +2755,18 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
     row1_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     r1_sh = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
     r1_sh_draw = ImageDraw.Draw(r1_sh)
-    tw_sh = _draw_baseline(r1_sh_draw, text_x + shadow_off[0], row1_baseline + shadow_off[1], row1_primary, title_font, text_shadow_rgba)
-    sw_sh = _draw_baseline(r1_sh_draw, text_x + tw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_sep, artist_font, text_shadow_rgba) if row1_sep else 0.0
+    tw_sh = _draw_baseline(r1_sh_draw, text_x + shadow_off[0], row1_baseline + shadow_off[1], row1_primary, row1_title_font, text_shadow_rgba)
+    sw_sh = _draw_baseline(r1_sh_draw, text_x + tw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_sep, row1_artist_font, text_shadow_rgba) if row1_sep else 0.0
     if row1_secondary:
-        _draw_baseline(r1_sh_draw, text_x + tw_sh + sw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_secondary, artist_font, text_shadow_rgba)
+        _draw_baseline(r1_sh_draw, text_x + tw_sh + sw_sh + shadow_off[0], row1_baseline + shadow_off[1], row1_secondary, row1_artist_font, text_shadow_rgba)
     row1_layer.alpha_composite(r1_sh, (0, 0))
 
     r1_draw = ImageDraw.Draw(row1_layer)
-    tw = _draw_baseline(r1_draw, text_x, row1_baseline, row1_primary, title_font, _rgba(t["color"]))
+    tw = _draw_baseline(r1_draw, text_x, row1_baseline, row1_primary, row1_title_font, _rgba(t["color"]))
     sep_x = text_x + tw
-    sw = _draw_baseline(r1_draw, sep_x, row1_baseline, row1_sep, artist_font, _rgba(t["separator_color"])) if row1_sep else 0.0
+    sw = _draw_baseline(r1_draw, sep_x, row1_baseline, row1_sep, row1_artist_font, _rgba(t["separator_color"])) if row1_sep else 0.0
     if row1_secondary:
-        _draw_baseline(r1_draw, sep_x + sw, row1_baseline, row1_secondary, artist_font, _rgba(t["artist_color"]))
+        _draw_baseline(r1_draw, sep_x + sw, row1_baseline, row1_secondary, row1_artist_font, _rgba(t["artist_color"]))
 
     # ── Row 2 layer: stats ──────────────────────────────────────────────────
     row2_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
