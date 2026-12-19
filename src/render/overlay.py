@@ -1600,6 +1600,115 @@ def _fit_ladder_text(draw, font_path, texts, max_width, start_size, min_size):
     return _fit_line_text(draw, font_path, texts[-1], max_width, start_size, min_size)
 
 
+# Spaced name separators in a song credit. Unspaced ones belong to a name
+# (HUNTR/X, SUPER JUNIOR-D&E, &TEAM).
+_CREDIT_SEPARATOR = re.compile(r",\s+|\s+(?:&|x|X|×)\s+")
+# Single acts whose name holds a spaced separator.
+_CREDIT_SINGLE_ACTS = ("tomorrow x together",)
+
+
+def _credit_names(credit):
+    """
+    Split `credit` into (name, separator before the next name) pairs at
+    spaced separators outside brackets. A credit that is one act stays whole.
+    """
+    if credit.strip().casefold() in _CREDIT_SINGLE_ACTS:
+        return [(credit, "")]
+    names = []
+    start = 0
+    for m in _CREDIT_SEPARATOR.finditer(credit):
+        head = credit[:m.start()]
+        depth = sum(head.count(c) for c in _OPEN_BRACKETS) - sum(head.count(c) for c in _CLOSE_BRACKETS)
+        if depth > 0:
+            continue
+        names.append((credit[start:m.start()], m.group()))
+        start = m.end()
+    names.append((credit[start:], ""))
+    if any(not name.strip() for name, _ in names):
+        return [(credit, "")]
+    return names
+
+
+def _drop_trailing_bracket(name):
+    """
+    `name` without its trailing bracketed part, nested brackets included,
+    such as a repeated native name: "Kim Sung Kyu (김성규)" -> "Kim Sung Kyu".
+    Returns `name` when it has none, or when nothing would be left.
+    """
+    text = name.rstrip()
+    if not text or text[-1] not in _CLOSE_BRACKETS:
+        return name
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] in _CLOSE_BRACKETS:
+            depth += 1
+        elif text[i] in _OPEN_BRACKETS:
+            depth -= 1
+            if depth == 0:
+                return text[:i].rstrip() or name
+    return name
+
+
+def _bare_name(name):
+    """`name` with every trailing bracketed part dropped."""
+    while True:
+        shorter = _drop_trailing_bracket(name)
+        if shorter == name:
+            return name
+        name = shorter
+
+
+def _fit_credit_beside_title(credit, title, fits, ellipsis="…"):
+    """
+    Keep `title` whole beside a shortened `credit`, for a row where the full
+    credit and title overflow at the smallest size. `fits(credit, title)`
+    measures one row. The credit first drops trailing bracketed parts (such
+    as a repeated native name), then every name drops its own, then trailing
+    names fold into "+N", or into an ellipsis when "+N" is too wide, one name
+    at a time. A name is never cut inside. When the title cannot stand whole
+    beside any of those, a credit of several names shows its first name and
+    "+N" and the title is cut. Returns (credit, title), or None for a
+    one-name credit with no fit, which the caller cuts as before.
+    """
+    candidates = []
+    shorter = credit
+    while True:
+        shorter = _drop_trailing_bracket(shorter)
+        if shorter in candidates or shorter == credit:
+            break
+        candidates.append(shorter)
+    names = [(_bare_name(name), sep) for name, sep in _credit_names(credit)]
+    candidates.append("".join(name + sep for name, sep in names))
+    for keep in range(len(names) - 1, 0, -1):
+        head = "".join(name + sep for name, sep in names[:keep - 1]) + names[keep - 1][0]
+        candidates += [f"{head} +{len(names) - keep}", head + ellipsis]
+    for candidate in candidates:
+        if candidate != credit and fits(candidate, title):
+            return candidate, title
+    if len(names) > 1:
+        folded = f"{names[0][0]} +{len(names) - 1}"
+        return folded, ellipsize_to_fit(title, lambda s: fits(folded, s), ellipsis)
+    return None
+
+
+def _fit_ladder_song(draw, font_path, artist, sep, title, max_width, start_size, min_size):
+    """
+    Fit an `artist + sep + title` ladder row as _fit_ladder_text does, but
+    when it overflows at `min_size` keep the title whole and shorten the
+    artist credit instead (see _fit_credit_beside_title).
+    """
+    titles = _ladder_title_variants(title)
+    texts = [f"{artist}{sep}{t}" if artist else t for t in titles]
+    font, shown = _fit_ladder_text(draw, font_path, texts, max_width, start_size, min_size)
+    if not artist or shown in (normalize_text(t) for t in texts):
+        return font, shown
+    fit = _fit_credit_beside_title(
+        artist, titles[-1], lambda c, t: _text_w(draw, font, normalize_text(f"{c}{sep}{t}")) <= max_width)
+    if fit is None:
+        return font, shown
+    return font, normalize_text(f"{fit[0]}{sep}{fit[1]}")
+
+
 def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     """
     Draw the open-loop rank ladder of a ranked 9:16 Short onto `img`: one dark
@@ -1682,20 +1791,23 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
             text_color = cfg.get("placeholder_color", [120, 128, 150])
             show_song = False
         if state == "unrevealed":
-            texts = [placeholder]
+            text = placeholder
         elif show_song:
-            # The lower bar keeps the full title, so the ladder may drop a trailing subtitle.
-            texts = [f"{artist}{sep}{t}" if artist else t for t in _ladder_title_variants(title)]
+            text = f"{artist}{sep}{title}" if artist else title
         else:
-            texts = [artist]
-        text = texts[0]
+            text = artist
         rx = x0 + pad_l
         _draw_fixed_centered_text(draw, rx, cy, f"#{rank}", rank_font, _rgba(rank_color))
         tx = rx + rank_cell_w + rank_gap
         max_w = max(1, x1 - pad_r - tx)
         if not text:
             continue
-        font, shown = _fit_ladder_text(draw, fb, texts, max_w, text_size, text_min)
+        if show_song:
+            # The lower bar keeps the full title and credit, so the ladder may
+            # drop a trailing subtitle, then shorten the credit, before it cuts the title.
+            font, shown = _fit_ladder_song(draw, fb, artist, sep, title, max_w, text_size, text_min)
+        else:
+            font, shown = _fit_ladder_text(draw, fb, [text], max_w, text_size, text_min)
         if shown:
             _draw_fixed_centered_text(draw, tx, cy, shown, font, _rgba(text_color))
     return img
@@ -2059,22 +2171,24 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
                            drop_subtitles=False):
     """
     Fit `title + sep + artist` inside `max_width` by scaling both fonts down
-    together first, truncating `title` with an ellipsis only at the floor size.
-    With `drop_subtitles`, a title that does not fit even at the floor size
-    next tries itself without its trailing parenthetical subtitles before
-    the cut.
+    together first. With `drop_subtitles`, a title that does not fit even at
+    the floor size next tries itself without its trailing parenthetical
+    subtitles. At the floor size a long credit is shortened next to the whole
+    title (see _fit_credit_beside_title), and the title is cut with an
+    ellipsis only as a last resort. Returns the fonts, title, separator and
+    the credit to draw.
     """
     norm_title = normalize_text(title).strip()
     norm_artist = format_act_display_name(artist)
     norm_sep = normalize_text(sep) if norm_artist else ""
 
-    def _run_extent(t_str, t_font, a_font):
+    def _run_extent(t_str, t_font, a_font, a_str=norm_artist):
         w = 0.0
         if t_str:
             w += _baseline_advance(draw, t_font, t_str)
-        if norm_artist:
+        if a_str:
             w += _baseline_advance(draw, a_font, norm_sep)
-            w += _baseline_right_extent(draw, a_font, norm_artist)
+            w += _baseline_right_extent(draw, a_font, a_str)
         elif t_str:
             w = _baseline_right_extent(draw, t_font, t_str)
         return w
@@ -2095,6 +2209,12 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
 
     tf = _font(font_path, t_floor)
     af = _font(font_path, a_floor)
+    if norm_artist:
+        # Keep the title whole and shorten a long credit before cutting the title.
+        fit = _fit_credit_beside_title(
+            norm_artist, candidates[-1], lambda a, t: _run_extent(t, tf, af, a) <= max_width)
+        if fit is not None:
+            return tf, af, fit[1], norm_sep, fit[0]
     display_title = ellipsize_to_fit(norm_title, lambda s: _run_extent(s, tf, af) <= max_width)
     return tf, af, display_title, norm_sep, norm_artist
 
@@ -2621,7 +2741,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         if _text_w(tmp_draw, title_font, row1_primary) + fixed_w > max_title_w:
             # Shrink title and artist together, then drop a trailing subtitle,
             # and cut only as a last resort. Row slots stay on the nominal font.
-            row1_title_font, row1_artist_font, row1_primary, _, _ = _fit_title_with_artist(
+            row1_title_font, row1_artist_font, row1_primary, _, row1_secondary = _fit_title_with_artist(
                 tmp_draw, fb, row1_primary, row1_secondary, row1_sep, max_title_w,
                 t["fontsize"], t.get("min_fontsize", 44),
                 t["artist_fontsize"], t.get("artist_min_fontsize", 28),
