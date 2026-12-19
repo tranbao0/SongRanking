@@ -76,7 +76,7 @@ class EvergreenLongFormTitleTest(unittest.TestCase):
         for name, definition in self.definitions.items():
             if youtube_upload.is_evergreen_long_form(definition) and definition.get("playlist"):
                 with self.subTest(chart=name):
-                    self.assertIn(definition.get("views_delta_days"), (30, 90))
+                    self.assertIn(definition.get("views_delta_days"), (30, 90, 365))
         for name in EDITION_TITLES:
             with self.subTest(chart=name):
                 self.assertEqual(self.definitions[name]["views_delta_days"], 90)
