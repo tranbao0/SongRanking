@@ -20,7 +20,8 @@
 # views_delta_days: how long the CSV keeps a fixed views baseline for the
 #   overlay "views gained" delta. null = rewrite the baseline every chart run
 #   (default). 30 = monthly: gained accumulates against the same baseline
-#   until 30 days after that baseline was set, then the baseline resets. 90 = quarterly.
+#   until 30 days after that baseline was set, then the baseline resets. 90 = quarterly,
+#   365 = yearly.
 # style: optional template filename under assets/templates/ or a file path;
 #   defaults to style.json.
 # clip_duration: optional per-song clip length in seconds; defaults to 15.0.
@@ -60,6 +61,11 @@
 #   views of their qualifying songs and features each act's highest-viewed song. It needs
 #   metric cumulative, ranks by act, and renders with its style template (or saves the
 #   ranking without a video when that template file does not exist).
+# video_list: optional path (from the repo root) to a YAML list of `video_id:` entries. The chart
+#   keeps only the songs these videos belong to, still counting every upload of each song, and
+#   ranks them by views as usual. A listed video missing from the registry stops the chart.
+# title_theme: optional word for the upload title and search tags, e.g. Christmas gives
+#   'Top 50 Most Viewed K-Pop Christmas Songs of All Time'.
 # limit: number of entries. Optional only on these charts: 10 for act charts, 50 for
 #   act_category song charts, 100 for release_year song charts.
 # thumbnail_hero: optional; dynamic | top. top shows the #1 song on the thumbnail.
@@ -346,7 +352,7 @@
   # Ranked Short titles leave out #Shorts. The pattern names their title forms so it never
   # matches long-form Top 10 titles (Acts, Every Year) or Top 15/20/50/100/200 titles.
   # Older titles that end in #shorts still match.
-  upload_title_pattern: &ranked_short_titles '^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop (?:(?:Girl|Boy) Group |(?:Female|Male) Solo )?Songs(?:,| \(| of \d{4}\b|$)'
+  upload_title_pattern: &ranked_short_titles '^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop (?:(?:Girl|Boy) Group |(?:Female|Male) Solo |Christmas )?Songs(?:,| \(| of \d{4}\b| of All Time$|$)'
 
 - name: kpop_4th_gen_girl_group_top_song_each
   genre: kpop
@@ -558,6 +564,43 @@
   playback_order: reverse
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
+
+- name: kpop_christmas_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  video_list: data/chart_lists/kpop_christmas.yaml
+  title_theme: Christmas
+  overrides: true
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 4.5
+  header_title: "K-POP CHRISTMAS"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP CHRISTMAS", "SONGS"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_christmas_top50
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  views_delta_days: 365
+  video_list: data/chart_lists/kpop_christmas.yaml
+  title_theme: Christmas
+  overrides: true
+  ranked: true
+  limit: 50
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "ALL-TIME K-POP"
+  thumbnail_title: ["TOP 50", "CHRISTMAS"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
 
 - name: kpop_3rd_gen_girl_group_acts_top20
   genre: kpop

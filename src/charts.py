@@ -377,6 +377,56 @@ def _validate_max_per_act(value, *, chart_name: str | None = None) -> int | None
     return value
 
 
+def video_list_path(value, *, chart_name: str | None = None) -> Path | None:
+    """The curated video list file a chart's video_list names, relative to the repo root."""
+    if value is None:
+        return None
+    label = f"Chart {chart_name!r} " if chart_name else ""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label}video_list must be a file path: {value!r}")
+    path = Path(value.strip())
+    return path if path.is_absolute() else config.REPO_ROOT / path
+
+
+def load_video_list(value, *, chart_name: str | None = None) -> frozenset[str] | None:
+    """
+    The video ids a video_list file lists: a YAML list of `video_id:` entries (plain ids also
+    work). Each id picks its whole song, so the list needs one upload per song.
+    """
+    path = video_list_path(value, chart_name=chart_name)
+    if path is None:
+        return None
+    label = f"Chart {chart_name!r} " if chart_name else ""
+    if not path.is_file():
+        raise ValueError(f"{label}video_list file not found: {path}")
+    entries = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{label}video_list must be a non-empty list of video ids: {path}")
+    ids = []
+    for entry in entries:
+        video_id = entry.get("video_id") if isinstance(entry, dict) else entry
+        ids.append(validate_hero_video_id(video_id, f"{label}video_list entry in {path.name}"))
+    return frozenset(ids)
+
+
+def _filter_by_video_list(
+    groups: dict[int, list],
+    rows: list,
+    video_ids: frozenset[str] | None,
+    *,
+    chart_name: str | None = None,
+) -> dict[int, list]:
+    """Keep the songs a listed video belongs to; every listed video must be in the registry."""
+    if video_ids is None:
+        return groups
+    song_ids = {row["song_id"] for row in rows if row["video_id"] in video_ids}
+    missing = sorted(video_ids - {row["video_id"] for row in rows})
+    if missing:
+        label = f"Chart {chart_name!r} " if chart_name else ""
+        raise ValueError(f"{label}video_list has videos missing from the registry: {', '.join(missing)}")
+    return {sid: members for sid, members in groups.items() if sid in song_ids}
+
+
 def _validate_chart_kind(out: dict) -> None:
     """Validate act_category, generation, entity, and max_per_act, and default limit by chart kind."""
     name = out["name"]
@@ -511,6 +561,11 @@ def load_definition(name: str, *, allow_unknown: bool = False, release_year: int
             _validate_thumbnail_copy(out)
             _validate_thumbnail_hero_videos(out)
             _validate_release_years(out)
+            load_video_list(out.get("video_list"), chart_name=name)
+            if out.get("title_theme") is not None and (
+                not isinstance(out["title_theme"], str) or not out["title_theme"].strip()
+            ):
+                raise ValueError(f"Chart {name!r} title_theme must be a non-empty string: {out['title_theme']!r}")
             out = _apply_release_year(out, release_year)
             _validate_chart_kind(out)
             out["thumbnail_layout"] = _thumbnail_layout(out)
@@ -1124,6 +1179,8 @@ def _candidate_video_ids(
     max_per_act: int | None = None,
     release_years: tuple[int, int] | None = None,
     overrides: SongOverrides | None = None,
+    video_ids: frozenset[str] | None = None,
+    chart_name: str | None = None,
 ) -> list[str]:
     """
     Videos worth fetching a fresh view count for before computing this
@@ -1165,6 +1222,7 @@ def _candidate_video_ids(
         release_year=release_year,
         release_years=release_years,
     )
+    groups = _filter_by_video_list(groups, rows, video_ids, chart_name=chart_name)
     groups = _without_excluded_songs(groups, rows, genre, excluded_index)
     groups, _ = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
     if latest_release_date_only and groups:
@@ -1206,7 +1264,7 @@ def _candidate_video_ids(
         key=lambda members: sum(r["last_views"] or 0 for r in members),
         reverse=True,
     )
-    whole_pool = entity == "act" or max_per_act is not None
+    whole_pool = entity == "act" or max_per_act is not None or video_ids is not None
     if whole_pool:
         contenders = ranked_groups
     elif release_years is not None:
@@ -1478,6 +1536,9 @@ def _rank_chart_entries(
         completed_days_only=completed_days_only,
         release_year=_validate_release_year(definition.get("release_year"), chart_name=chart_name),
         release_years=definition.get("release_years"),
+    )
+    groups = _filter_by_video_list(
+        groups, rows, load_video_list(definition.get("video_list"), chart_name=chart_name), chart_name=chart_name,
     )
     groups = _without_excluded_songs(groups, rows, genre, excluded_index)
     groups, classified = _classified_groups(conn, genre, groups, act_category, entity, generation, max_per_act)
@@ -1855,6 +1916,8 @@ def compute_chart(
             max_per_act=max_per_act,
             release_years=release_years,
             overrides=load_song_overrides() if definition.get("overrides") else None,
+            video_ids=load_video_list(definition.get("video_list"), chart_name=name),
+            chart_name=name,
         )
         print(f"  Refreshing view data for genre {genre!r} "
               f"({len(candidate_ids)} candidate video(s))...")

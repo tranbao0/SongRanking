@@ -326,17 +326,19 @@ def _evergreen_title_subject(definition: dict) -> str | None:
         genre = f"{match.group(1)}{match.group(2)} Gen {genre}"
     category = definition.get("act_category")
     max_per_act = definition.get("max_per_act")
+    theme = str(definition.get("title_theme") or "").strip()
+    songs = f"{theme} Songs" if theme else "Songs"
     if max_per_act is not None:
         label = _EACH_ACT_TITLE_LABELS.get(str(category or "").strip().lower())
         if max_per_act != 1 or not label:
             return None
-        return f"{genre} Songs From Each {label}"
+        return f"{genre} {songs} From Each {label}"
     if category is None:
-        return f"{genre} Songs of All Time"
+        return f"{genre} {songs} of All Time"
     label = _ACT_CATEGORY_TITLE_LABELS.get(str(category).strip().lower())
     if not label:
         return None
-    return f"{genre} {label} Songs of All Time"
+    return f"{genre} {label} {songs} of All Time"
 
 
 def default_chart_title(
@@ -399,6 +401,7 @@ def default_chart_description_intro(
         or definition.get("release_years") is not None
         or definition.get("act_category") is not None
         or definition.get("generation") is not None
+        or definition.get("video_list") is not None
         or definition.get("entity") == "act"
     ):
         return ""
@@ -1593,6 +1596,10 @@ def _chart_search_phrases(
     generation = str(entry.get("generation") or "").strip().lower().replace("_", " ")
     act_chart = str(entry.get("entity") or "").strip().lower() == "act"
     subject = (acts_term or "artists") if act_chart else (songs_term or "songs")
+    theme = str(entry.get("title_theme") or "").strip().lower()
+    if theme and not act_chart:
+        subject = f"{theme} {subject}"
+        phrases.extend([f"{genre} {subject}", f"most viewed {genre} {subject}", f"{genre} {theme}"])
     if acts_term:
         phrases.append(f"{genre} {acts_term}")
         if not act_chart:

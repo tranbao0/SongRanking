@@ -12,7 +12,7 @@ SHORT_TITLE = "Top 10 Most Viewed K-Pop Songs of 2026 (Dec 2026) #Shorts"
 TOP_SONG_EACH_TITLE = "Top 15 Most Viewed K-Pop Songs From Each Girl Group (Dec 2026)"
 RANKED_SHORT_PATTERN = (
     r"^Top \d+ .*#shorts\b|^Top 10 Most Viewed (?:\d+(?:st|nd|rd|th) Gen )?K-Pop "
-    r"(?:(?:Girl|Boy) Group |(?:Female|Male) Solo )?Songs(?:,| \(| of \d{4}\b|$)"
+    r"(?:(?:Girl|Boy) Group |(?:Female|Male) Solo |Christmas )?Songs(?:,| \(| of \d{4}\b| of All Time$|$)"
 )
 
 
