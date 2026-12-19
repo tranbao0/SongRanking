@@ -571,6 +571,7 @@
   window_days: null
   video_list: data/chart_lists/kpop_christmas.yaml
   title_theme: Christmas
+  overrides: true
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
@@ -589,6 +590,7 @@
   views_delta_days: 365
   video_list: data/chart_lists/kpop_christmas.yaml
   title_theme: Christmas
+  overrides: true
   ranked: true
   limit: 50
   style: style.json

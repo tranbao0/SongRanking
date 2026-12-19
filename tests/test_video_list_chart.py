@@ -118,6 +118,7 @@ class ChristmasChartsTest(unittest.TestCase):
         self.assertEqual((short["limit"], short["style"], short["clip_duration"]), (10, "style_shorts_ranked.json", 4.5))
         self.assertEqual((long_form["limit"], long_form["style"], long_form["clip_duration"]), (50, "style.json", 15.0))
         self.assertEqual(long_form["views_delta_days"], 365)
+        self.assertTrue(short["overrides"] and long_form["overrides"])
         self.assertEqual((long_form["thumbnail_hero"], long_form["thumbnail_layout"]), ("top", "multi_face"))
         self.assertEqual(long_form["thumbnail_title"], ["TOP 50", "CHRISTMAS"])
 
