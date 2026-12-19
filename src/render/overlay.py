@@ -1680,8 +1680,11 @@ def _fit_credit_beside_title(credit, title, fits, ellipsis="…", cut_title=None
        most of it. A tie keeps the fuller credit, so the credit is only
        shortened when that shows more of the title.
     3. When no such cut keeps a readable start of the title, the credit is
-       cut inside a name instead: the whole title beside the longest cut
-       credit, else the cut credit that keeps the most of the cut title.
+       cut inside a name instead, keeping at least 8 characters (or its whole
+       first word): the whole title beside the longest such cut, else the
+       cut that keeps the most of the cut title. When that is still not
+       readable, any of these that shows some title wins, and only a row
+       that would show no title cuts the credit shorter.
     The returned row always fits and always shows some of the title. Returns
     (credit, title), or None when not even an ellipsis and a title start fit.
     """
@@ -1720,7 +1723,25 @@ def _fit_credit_beside_title(credit, title, fits, ellipsis="…", cut_title=None
     if best and best[2] >= readable:
         return best[0], best[1]
     heads = list(dict.fromkeys(_ellipsis_heads(bare, ellipsis)))
-    for head in heads:
+    # A cut credit keeps at least 8 characters, or its whole first word when
+    # that is longer and more words follow, while that can still show a title.
+    stem = bare.split()
+    floor = min(len(bare), max(8, len(stem[0]) if len(stem) > 1 else 0))
+    kept_heads = [head for head in heads if len(head) - len(ellipsis) >= floor]
+    for head in kept_heads:
+        if fits(head, title):
+            return head, title
+    cut = None
+    for head in kept_heads:
+        shown, kept = cut_beside(head)
+        if shown and (cut is None or kept > cut[2]):
+            cut = (head, shown, kept)
+    if cut and cut[2] >= readable:
+        return cut[0], cut[1]
+    for option in (best, cut):
+        if option:
+            return option[0], option[1]
+    for head in heads + [ellipsis]:
         if fits(head, title):
             return head, title
     for head in heads + [ellipsis]:

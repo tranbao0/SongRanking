@@ -127,6 +127,18 @@ class CreditBesideTitleTest(unittest.TestCase):
                         self.assertLessEqual(len(out[0]) + 3 + len(out[1]), limit)
                         self.assertNotEqual(out[1], "…")
                         self.assertTrue(title.startswith(out[1].rstrip("…")), out)
+                        if limit >= 17:
+                            # Room for 8 credit characters and a readable title: the credit never collapses.
+                            stem = out[0].rstrip("…")
+                            self.assertGreaterEqual(len(stem), min(len(credit.split()[0]), 8), out)
+
+    def test_a_cut_credit_keeps_its_first_characters(self):
+        credit, title = self.fit("The Tonight Show Starring Jimmy Fallon", "Have Yourself A Merry Little Christmas", 40)
+        self.assertEqual(credit, "The Tonight…")
+        self.assertTrue(title.startswith("Have Yourself"), title)
+        credit, title = self.fit("SUPERCALIFRAGILISTICEXPIALIDOCIOUS", "Have Yourself A Merry Little Christmas", 30)
+        self.assertEqual(credit, "SUPERCALIF…")
+        self.assertEqual(title, "Have Yourself A…")
 
     def test_a_one_name_credit_loses_its_brackets_before_the_title_is_cut(self):
         credit, title = self.fit("SHINCHON BLUES(신촌 블루스)", "Standing on the street", 30)
@@ -197,6 +209,17 @@ class LadderCreditTest(unittest.TestCase):
         self.assertTrue(text.startswith("KPop Demon Hunters") and text.endswith("… - Golden"), text)
         text = self._check_row("The Tonight Show Starring Jimmy Fallon", "Butter")
         self.assertTrue(text.endswith("… - Butter"), text)
+
+    def test_a_long_credit_and_a_long_title_share_the_row(self):
+        for artist in ("The Tonight Show Starring Jimmy Fallon", "KPop Demon Hunters Official Soundtrack (OST)"):
+            for title in ("Have Yourself A Merry Little Christmas",
+                          "Eve, Psyche & The Bluebeard's wife (이브, 프시케 그리고 푸른 수염의 아내)"):
+                with self.subTest(artist=artist, title=title):
+                    text = self._check_row(artist, title)
+                    credit, shown = text.split(" - ", 1)
+                    self.assertTrue(credit.endswith("…") and artist.startswith(credit[:-1]), text)
+                    self.assertGreaterEqual(len(credit) - 1, 8, text)
+                    self.assertTrue(title.startswith(shown.rstrip("…")) and len(shown) > 4, text)
 
     def test_a_one_word_title_is_not_dropped(self):
         # Review 233 finding 2: these showed only the credit, with room to spare.
