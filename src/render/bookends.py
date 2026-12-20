@@ -23,6 +23,7 @@ from functools import lru_cache
 import json
 import math
 import os
+import re
 import subprocess
 import tempfile
 import wave
@@ -287,29 +288,27 @@ def _draw_wordmark(
     ox, oy = shadow_offset
     overlay._draw_at_origin(draw, dx + ox, dy + oy, cleaned, font, shadow_fill)
 
-    # One raster for the whole word, then recolor the hyphen boxes, so the
-    # hyphen keeps the exact position and edges of the full-word layout.
+    # Each hyphen and each letter run is its own draw at its place in the
+    # full-word layout (kerning included), so the Seoul Rose covers only the
+    # hyphen's own ink and never a neighbour's overhang, such as the Barlow K foot.
     glyphs = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    overlay._draw_at_origin(ImageDraw.Draw(glyphs), dx, dy, cleaned, font, (*WARM_PAPER, 255))
+    gd = ImageDraw.Draw(glyphs)
     if "-" in cleaned and hasattr(font, "getlength"):
-        hl, ht, hr, hb = font.getbbox("-")
-        hyphen_adv = font.getlength("-")
-        for i, ch_ in enumerate(cleaned):
-            if ch_ != "-":
-                continue
-            origin = dx + font.getlength(cleaned[: i + 1]) - hyphen_adv
-            rect = (
-                max(0, int(math.floor(origin + hl)) - 2),
-                max(0, int(dy + ht) - 2),
-                min(img.width, int(math.ceil(origin + hr)) + 2),
-                min(img.height, int(dy + hb) + 2),
-            )
-            if rect[2] <= rect[0] or rect[3] <= rect[1]:
-                continue
-            cover = glyphs.crop(rect).split()[3]
-            rose = Image.new("RGBA", cover.size, (*SEOUL_ROSE, 0))
-            rose.putalpha(cover)
-            glyphs.paste(rose, rect[:2])
+        segments = [(m.start(), m.group(0)) for m in re.finditer(r"-+|[^-]+", cleaned)]
+        letters = []
+        for start, seg in segments:
+            origin = dx + font.getlength(cleaned[: start + 1]) - font.getlength(cleaned[start])
+            if seg[0] == "-":
+                overlay._draw_at_origin(gd, origin, dy, seg, font, (*SEOUL_ROSE, 255))
+            else:
+                letters.append((origin, seg))
+        paper = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        pd = ImageDraw.Draw(paper)
+        for origin, seg in letters:
+            overlay._draw_at_origin(pd, origin, dy, seg, font, (*WARM_PAPER, 255))
+        glyphs.alpha_composite(paper)
+    else:
+        overlay._draw_at_origin(gd, dx, dy, cleaned, font, (*WARM_PAPER, 255))
     img.alpha_composite(glyphs)
     return (x, dy + by0, x + (bx1 - bx0), dy + by1)
 
@@ -724,9 +723,9 @@ def build_intro_layers(
     hd.rectangle([header_x, rule_y, header_x + rule_w - 1, rule_y + rule_h - 1], fill=(*SEOUL_ROSE, 255))
 
     ch_y = int(round(0.168 * ch))
-    ch_max_w = _max_w(ch_y + 30 * s, x_start=header_x)
+    ch_max_w = _max_w(ch_y + 44 * s, x_start=header_x)
     ch_font, ch_text, _ = _fit_text(
-        hd, channel_name, ch_max_w, start_size=int(round(22 * s)), min_size=int(round(12 * s)),
+        hd, channel_name, ch_max_w, start_size=int(round(42 * s)), min_size=int(round(24 * s)),
         font_path=display_font_path(channel_name),
     )
     if ch_text:

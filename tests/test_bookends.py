@@ -301,6 +301,78 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         self.assertGreater(count(hdr, paper), 150)
         self.assertGreater(count(hdr, rose), 15)
 
+    def test_k_total_wordmark_rose_stays_on_the_hyphen(self):
+        from render import bookends
+        from PIL import ImageDraw
+
+        font_path = bookends.display_font_path("K-TOTAL")
+        # Intro and outro wordmark sizes at 720p, 1080p and 1440p.
+        for size in (15, 19, 28, 29, 37, 42, 56):
+            with self.subTest(size=size):
+                font = bookends._load_font(size, font_path)
+                img = Image.new("RGBA", (400, 120), (0, 0, 0, 0))
+                x0, y0 = 20, 30
+                bookends._draw_wordmark(img, x0, y0, "K-TOTAL", font, shadow_fill=(0, 0, 0, 0))
+                arr = np.array(img)
+                # The hyphen drawn alone at its place in the full-word layout.
+                d = ImageDraw.Draw(img)
+                bx0, by0, _, _ = bookends._measured_ink_box(d, font, "K-TOTAL")
+                dx, dy = x0 - bx0, y0 - by0
+                origin = dx + font.getlength("K-") - font.getlength("-")
+                hy = Image.new("L", img.size, 0)
+                overlay._draw_at_origin(ImageDraw.Draw(hy), origin, dy, "-", font, 255)
+                hx0, hy0, hx1, hy1 = hy.getbbox()
+                # Rose ink (green far below Warm Paper's 241) only inside the hyphen's own box.
+                rose_like = (arr[:, :, 3] > 0) & (arr[:, :, 1] < 200)
+                ys, xs = np.nonzero(rose_like)
+                self.assertGreater(len(xs), 0)
+                self.assertGreaterEqual(int(xs.min()), hx0)
+                self.assertLess(int(xs.max()), hx1)
+                self.assertGreaterEqual(int(ys.min()), hy0)
+                self.assertLess(int(ys.max()), hy1)
+                # The K and TOTAL letters carry no rose at all.
+                k_box = Image.new("L", img.size, 0)
+                overlay._draw_at_origin(ImageDraw.Draw(k_box), dx, dy, "K", font, 255)
+                k_mask = np.array(k_box) > 0
+                self.assertEqual(int((rose_like & k_mask).sum()), 0)
+                opaque = arr[:, :, 3] == 255
+                self.assertGreater(int((opaque & k_mask).sum()), 0)
+                self.assertTrue(np.all(arr[opaque & k_mask][:, :3] == (244, 241, 234)))
+
+    def test_intro_wordmark_cap_height_and_clearance(self):
+        from render import bookends
+        from render.thumbnail import ThumbnailCopy
+
+        variants = (
+            ("ALL-TIME K-POP", ("MOST VIEWED", "K-POP SONGS", "TOP 100")),
+            ("WEEKLY CHART", ("TOP 10", "K-POP SONGS", "EVERY YEAR")),
+            ("ALL-TIME K-POP GIRL GROUPS AND SOLOISTS", ("MOST VIEWED GIRL GROUP SONGS", "TOP 100 OF ALL TIME EVER", "BLACKPINK TWICE ITZY")),
+        )
+        for ch in (720, 1080, 1440):
+            cw = ch * 16 // 9
+            s = ch / 1080.0
+            for kicker, lines in variants:
+                with self.subTest(ch=ch, kicker=kicker):
+                    copy_obj = ThumbnailCopy(kicker=kicker, title_lines=lines, date_label="DECEMBER 2026", subtitle="100 SONGS")
+                    layers = bookends.build_intro_layers(copy_obj, cw=cw, ch=ch)
+                    header = np.array(layers["header_layer"])
+                    rule_y1 = int(round(0.146 * ch)) + max(3, int(round(5 * s)))
+                    # Warm Paper and Seoul Rose wordmark ink below the rose rule.
+                    band = header[rule_y1:]
+                    paper = (band[:, :, 3] == 255) & (np.abs(band[:, :, :3].astype(np.int16) - (244, 241, 234)).max(axis=2) <= 6)
+                    rows = np.nonzero(paper.any(axis=1))[0]
+                    top, bottom = rule_y1 + int(rows.min()), rule_y1 + int(rows.max()) + 1
+                    self.assertGreaterEqual(top - rule_y1, int(round(12 * s)))
+                    if ch == 1080:
+                        self.assertGreaterEqual(bottom - top, 26)
+                    # Not smaller than the kicker above the rule.
+                    kick = header[:int(round(0.146 * ch))]
+                    k_rows = np.nonzero((kick[:, :, 3] == 255).any(axis=1))[0]
+                    self.assertGreaterEqual(bottom - top, int(k_rows.max()) - int(k_rows.min()) - int(round(6 * s)))
+                    # Clear of the first title line.
+                    t_rows = np.nonzero((np.array(layers["title_layers"][0])[:, :, 3] > 0).any(axis=1))[0]
+                    self.assertLess(bottom + int(round(40 * s)), int(t_rows.min()))
+
     @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required")
     def test_snap_intro_to_beat_drop_finds_energy_jump(self):
         from render import bookends
