@@ -3,13 +3,18 @@ Long-form 16:9 Cold-Open Pre-Chorus Intro and YouTube End-Screen Outro
 bookends renderer.
 
 Provides:
-- Procedural 4x-supersampled flat vector Kinetic Orbital K Seal with
-  continuously counter-rotating white and cyan orbital arcs.
+- Procedural 4x-supersampled flat vector Orbital K Seal: the Stacked-Bar K
+  on an Obsidian core, ringed by counter-rotating Warm Paper and Seoul Rose
+  orbital arcs.
 - Cold-Open Pre-Chorus Intro transparent RGBA overlay animation synced to
   Song #1's chorus/beat drop and driven by `resolve_chart_copy()`.
 - 15.0 s YouTube End-Screen Outro clip with two symmetric 16:9 card brackets,
   centered Subscribe Orbital K Seal clear of YouTube's bottom 10% controls,
   and cached ROSÉ - Gone (Official Instrumental) audio with offline fallback.
+
+Colors and faces follow the K-Total palette: Stage Obsidian and Velvet Plum
+grounds, Seoul Rose spines and rules, Signal Gold for numbers only, Warm Paper
+titles in Barlow Condensed Black, and Pretendard labels.
 """
 
 from __future__ import annotations
@@ -28,28 +33,30 @@ from PIL import Image, ImageDraw, ImageFont
 
 from render import encoding, overlay
 from render.thumbnail import (
-    BROADCAST_CYAN,
-    COBALT_BEZEL,
-    COBALT_GROUND,
-    COBALT_MID,
-    DARK_INK,
     DEFAULT_FONT_PATH,
-    GOLD,
-    MINT,
+    HAIRLINE,
+    MUTED_NEUTRAL,
+    SEOUL_ROSE,
     SHADOW_RGBA,
-    SUBTITLE_LIGHT,
+    SIGNAL_GOLD,
+    STAGE_OBSIDIAN,
     SUBTITLE_SHADOW_RGBA,
     ThumbnailCopy,
-    WHITE,
+    UI_SEMIBOLD_FONT_PATH,
+    VELVET_PLUM,
+    WARM_PAPER,
     _ink_box as _layout_ink_box,
     _load_font,
+    display_font_path,
+    draw_stacked_bar_k,
+    title_line_color,
 )
 from shared import config
 from shared.text_norm import normalize_text
 
-RECESSED_BAND_RGB = (11, 19, 48)
-CARD_INTERIOR_RGB = (11, 18, 45)
-OUTRO_DIVIDER_RGBA = (0, 200, 232, 165)
+RECESSED_BAND_RGB = VELVET_PLUM
+CARD_INTERIOR_RGB = VELVET_PLUM
+OUTRO_DIVIDER_RGBA = (*SEOUL_ROSE, 165)
 
 DEFAULT_INTRO_DURATION = 6.0
 DEFAULT_MIN_PRE_ROLL = 4.5
@@ -73,7 +80,10 @@ DEFAULT_OUTRO_AUDIO_FADE_OUT = 1.6
 DEFAULT_OUTRO_AUDIO_CACHE_PATH = "assets/clips/audio/rose_gone_inst.m4a"
 DEFAULT_OUTRO_AUDIO_URL = "https://www.youtube.com/watch?v=Ri8WF0yGjp8"
 DEFAULT_OUTRO_AUDIO_START = 0.0
-DEFAULT_CHANNEL_NAME = "K-POP SONGS RANKINGS"
+DEFAULT_CHANNEL_NAME = "K-TOTAL"
+# Names the channel used before K-Total. A style that still sets one gets the
+# current name, so old templates never put the old name on screen.
+_LEGACY_CHANNEL_NAMES = frozenset({"K-POP SONGS RANKINGS"})
 DEFAULT_OUTRO_RIGHT_LABEL = "THANKS FOR WATCHING"
 DEFAULT_CARD_LEFT_LABEL = "WATCH NEXT"
 DEFAULT_CARD_RIGHT_LABEL = "MORE CHARTS"
@@ -86,7 +96,7 @@ _AUDIO_DOWNLOAD_TIMEOUT_S = 60
 _SLAB_TOP_FRAC = 0.439
 _SLAB_BOTTOM_FRAC = 0.380
 _SPINE_WIDTH_FRAC = 0.0094
-_CYAN_EDGE_REF_PX = 12.0
+_DIAGONAL_EDGE_REF_PX = 12.0
 
 
 def _clamp01(value: float) -> float:
@@ -142,8 +152,15 @@ def get_bookends_config(style: dict | None) -> dict:
             raw.get("outro_audio_url") if raw.get("outro_audio_url") is not None else DEFAULT_OUTRO_AUDIO_URL
         ).strip(),
         "outro_audio_start": float(raw.get("outro_audio_start", DEFAULT_OUTRO_AUDIO_START)),
-        "channel_name": str(raw.get("channel_name") or DEFAULT_CHANNEL_NAME),
+        "channel_name": _resolve_channel_name(raw.get("channel_name")),
     }
+
+
+def _resolve_channel_name(value) -> str:
+    name = str(value or "").strip()
+    if not name or normalize_text(name).upper() in _LEGACY_CHANNEL_NAMES:
+        return DEFAULT_CHANNEL_NAME
+    return name
 
 
 def _measured_ink_box(
@@ -246,6 +263,57 @@ def _draw_shadowed_text(
     return (x, dy + by0, x + (bx1 - bx0), dy + by1)
 
 
+def _draw_wordmark(
+    img: Image.Image,
+    x: int,
+    y: int,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    *,
+    shadow_offset: tuple[int, int] = (0, 2),
+    shadow_fill: tuple[int, int, int, int] = SUBTITLE_SHADOW_RGBA,
+) -> tuple[int, int, int, int]:
+    """
+    Draw the channel wordmark with its ink top-left at `(x, y)`: Warm Paper
+    letters with every hyphen in Seoul Rose (K-TOTAL). Returns the ink box.
+    """
+    cleaned = normalize_text(text)
+    if not cleaned:
+        return (x, y, x, y)
+    draw = ImageDraw.Draw(img)
+    bx0, by0, bx1, by1 = _measured_ink_box(draw, font, cleaned)
+    dx = x - bx0
+    dy = y - by0
+    ox, oy = shadow_offset
+    overlay._draw_at_origin(draw, dx + ox, dy + oy, cleaned, font, shadow_fill)
+
+    # One raster for the whole word, then recolor the hyphen boxes, so the
+    # hyphen keeps the exact position and edges of the full-word layout.
+    glyphs = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    overlay._draw_at_origin(ImageDraw.Draw(glyphs), dx, dy, cleaned, font, (*WARM_PAPER, 255))
+    if "-" in cleaned and hasattr(font, "getlength"):
+        hl, ht, hr, hb = font.getbbox("-")
+        hyphen_adv = font.getlength("-")
+        for i, ch_ in enumerate(cleaned):
+            if ch_ != "-":
+                continue
+            origin = dx + font.getlength(cleaned[: i + 1]) - hyphen_adv
+            rect = (
+                max(0, int(math.floor(origin + hl)) - 2),
+                max(0, int(dy + ht) - 2),
+                min(img.width, int(math.ceil(origin + hr)) + 2),
+                min(img.height, int(dy + hb) + 2),
+            )
+            if rect[2] <= rect[0] or rect[3] <= rect[1]:
+                continue
+            cover = glyphs.crop(rect).split()[3]
+            rose = Image.new("RGBA", cover.size, (*SEOUL_ROSE, 0))
+            rose.putalpha(cover)
+            glyphs.paste(rose, rect[:2])
+    img.alpha_composite(glyphs)
+    return (x, dy + by0, x + (bx1 - bx0), dy + by1)
+
+
 def _scale_layer_alpha(img: Image.Image, alpha_mult: float) -> Image.Image:
     if alpha_mult >= 0.999:
         return img
@@ -290,60 +358,13 @@ def _draw_k_emblem(
     alpha: float = 1.0,
 ) -> None:
     """
-    Draw the geometric Channel Art K emblem (vertical white stem,
-    Broadcast Cyan upper diagonal arm, Pure White lower diagonal leg) crowned
-    by a flat Mint mitered upward chevron on normalized unit `u` (radius = 100*u).
+    Draw the Stacked-Bar K emblem (the channel avatar mark) centered on the
+    seal core, 64u tall on normalized unit `u` (radius = 100*u).
     """
     if alpha <= 0.01:
         return
-    a_full = int(round(255 * alpha))
-
-    # Flat Mint mitered upward chevron crowning the K.
-    chev_cy = cy - 41.0 * u
-    chev_hw = 17.5 * u
-    chev_h = 10.5 * u
-    chev_t = 5.2 * u
-    chevron = [
-        (cx, chev_cy - chev_h * 0.55),
-        (cx + chev_hw, chev_cy + chev_h * 0.45),
-        (cx + chev_hw - chev_t * 0.95, chev_cy + chev_h * 0.45 + chev_t * 0.72),
-        (cx, chev_cy - chev_h * 0.55 + chev_t * 1.18),
-        (cx - chev_hw + chev_t * 0.95, chev_cy + chev_h * 0.45 + chev_t * 0.72),
-        (cx - chev_hw, chev_cy + chev_h * 0.45),
-    ]
-    draw.polygon(chevron, fill=(*MINT, a_full))
-
-    # Geometric K bounds inside the inner core disc.
-    top_y = cy - 23.0 * u
-    bot_y = cy + 37.0 * u
-    stem_l = cx - 28.0 * u
-    stem_r = cx - 12.0 * u
-    right_x = cx + 31.0 * u
-    mid_y = cy + 6.5 * u
-    arm_w = 14.5 * u
-
-    # Vertical Pure White left stem.
-    draw.rectangle([stem_l, top_y, stem_r, bot_y], fill=(*WHITE, a_full))
-
-    # Upper-right Broadcast Cyan diagonal arm from stem mid-joint to top-right.
-    upper_arm = [
-        (stem_r - 1.5 * u, mid_y - arm_w * 0.25),
-        (right_x - arm_w, top_y),
-        (right_x, top_y),
-        (stem_r + 2.5 * u, mid_y + arm_w * 0.58),
-    ]
-    draw.polygon(upper_arm, fill=(*BROADCAST_CYAN, a_full))
-
-    # Lower-right Pure White diagonal leg mitered cleanly across the joint.
-    joint_x = stem_r + 5.5 * u
-    joint_y = mid_y - 3.5 * u
-    lower_leg = [
-        (joint_x - 3.5 * u, joint_y + 5.5 * u),
-        (joint_x + 7.5 * u, joint_y - 4.0 * u),
-        (right_x + 1.0 * u, bot_y),
-        (right_x - arm_w, bot_y),
-    ]
-    draw.polygon(lower_leg, fill=(*WHITE, a_full))
+    height = 64.0 * u
+    draw_stacked_bar_k(draw, cx - 31.0 * u, cy - 32.0 * u, height, alpha=alpha)
 
 
 def _draw_k_seal_arcs(
@@ -358,14 +379,14 @@ def _draw_k_seal_arcs(
     arc_alpha: float = 1.0,
     arc_span_mult: float = 1.0,
 ) -> None:
-    """Draw the disjoint outer white and inner cyan counter-rotating orbital arcs."""
+    """Draw the disjoint outer Warm Paper and inner Seoul Rose counter-rotating orbital arcs."""
     if arc_alpha <= 0.01:
         return
     draw = ImageDraw.Draw(hi)
     a_w = int(round(235 * arc_alpha))
     a_c = int(round(255 * arc_alpha))
 
-    # Outer white track (clockwise).
+    # Outer Warm Paper track (clockwise).
     ro_w = 99.0 * arc_scale * u
     ri_w = 93.2 * arc_scale * u
     span_w = 122.0 * arc_span_mult
@@ -373,15 +394,15 @@ def _draw_k_seal_arcs(
         s0 = base_ang + spin_cw
         draw.polygon(
             overlay._arc_band_pts(cx, cy, ro_w, ri_w, s0, s0 + span_w),
-            fill=(*WHITE, a_w),
+            fill=(*WARM_PAPER, a_w),
         )
         if arc_span_mult > 0.55:
             draw.polygon(
                 overlay._arc_band_pts(cx, cy, ro_w, ri_w, s0 + span_w + 9.0, s0 + span_w + 18.0),
-                fill=(*WHITE, int(round(a_w * 0.80))),
+                fill=(*WARM_PAPER, int(round(a_w * 0.80))),
             )
 
-    # Inner Broadcast Cyan track (counter-clockwise).
+    # Inner Seoul Rose track (counter-clockwise).
     ro_c = 87.5 * arc_scale * u
     ri_c = 82.8 * arc_scale * u
     span_c = 104.0 * arc_span_mult
@@ -389,12 +410,12 @@ def _draw_k_seal_arcs(
         s0 = base_ang + spin_ccw
         draw.polygon(
             overlay._arc_band_pts(cx, cy, ro_c, ri_c, s0, s0 + span_c),
-            fill=(*BROADCAST_CYAN, a_c),
+            fill=(*SEOUL_ROSE, a_c),
         )
         if arc_span_mult > 0.55:
             draw.polygon(
                 overlay._arc_band_pts(cx, cy, ro_c, ri_c, s0 - 15.0, s0 - 7.0),
-                fill=(*BROADCAST_CYAN, int(round(a_c * 0.85))),
+                fill=(*SEOUL_ROSE, int(round(a_c * 0.85))),
             )
 
 
@@ -417,8 +438,8 @@ def _draw_k_seal_core_layer(
         r_bezel = 74.0 * core_scale * u
         r_core = 65.5 * core_scale * u
         ca = int(round(255 * core_alpha))
-        draw.ellipse([cx - r_bezel, cy - r_bezel, cx + r_bezel, cy + r_bezel], fill=(*COBALT_BEZEL, ca))
-        draw.ellipse([cx - r_core, cy - r_core, cx + r_core, cy + r_core], fill=(*COBALT_MID, ca))
+        draw.ellipse([cx - r_bezel, cy - r_bezel, cx + r_bezel, cy + r_bezel], fill=(*HAIRLINE, ca))
+        draw.ellipse([cx - r_core, cy - r_core, cx + r_core, cy + r_core], fill=(*STAGE_OBSIDIAN, ca))
 
     if glyph_alpha > 0.01 and core_scale > 0.10:
         glyph_layer = Image.new("RGBA", sz, (0, 0, 0, 0))
@@ -548,18 +569,18 @@ def _render_intro_slab_layer(
     alpha_right: float = DEFAULT_INTRO_SLAB_ALPHA_RIGHT,
 ) -> tuple[Image.Image, int]:
     """
-    Render the left angled Royal Cobalt slab, micro-dot grid, gold left spine,
-    and Broadcast Cyan diagonal edge at 4x supersampling over the left slab span.
-    The cobalt fill fades horizontally from `alpha_left` to `alpha_right` while
-    the gold spine and cyan diagonal edge stay opaque.
+    Render the left angled Velvet Plum slab, micro-dot grid, Seoul Rose left
+    spine, and Signal Gold diagonal edge at 4x supersampling over the left slab
+    span. The plum fill fades horizontally from `alpha_left` to `alpha_right`
+    while the spine and diagonal edge stay opaque.
     Returns `(slab_rgba_patch, slab_patch_width)`.
     """
     s = ch / 1080.0
     spine_w = max(4, int(round(_SPINE_WIDTH_FRAC * cw)))
-    cyan_w = max(3.0, _CYAN_EDGE_REF_PX * s)
+    edge_w = max(3.0, _DIAGONAL_EDGE_REF_PX * s)
     top_x = _SLAB_TOP_FRAC * cw
     bot_x = _SLAB_BOTTOM_FRAC * cw
-    patch_w = min(cw, int(math.ceil(top_x + cyan_w + 24)))
+    patch_w = min(cw, int(math.ceil(top_x + edge_w + 24)))
 
     a_left = _clamp01(alpha_left)
     a_right = _clamp01(alpha_right)
@@ -586,9 +607,9 @@ def _render_intro_slab_layer(
     alpha_arr = np.clip(np.round(mask_arr * alpha_ramp), 0, 255).astype(np.uint8)
 
     slab_arr = np.empty((h_hi, w_hi, 4), dtype=np.uint8)
-    slab_arr[:, :, 0] = COBALT_GROUND[0]
-    slab_arr[:, :, 1] = COBALT_GROUND[1]
-    slab_arr[:, :, 2] = COBALT_GROUND[2]
+    slab_arr[:, :, 0] = VELVET_PLUM[0]
+    slab_arr[:, :, 1] = VELVET_PLUM[1]
+    slab_arr[:, :, 2] = VELVET_PLUM[2]
     slab_arr[:, :, 3] = alpha_arr
     layer = Image.fromarray(slab_arr, mode="RGBA")
 
@@ -600,7 +621,7 @@ def _render_intro_slab_layer(
     dot_alpha = int(round(DEFAULT_INTRO_SLAB_DOT_ALPHA * max(a_left, a_right)))
     if dot_alpha > 0:
         for y in range(step, h_hi, step):
-            edge_x_hi = _intro_slab_edge_x(y / ss, cw, ch) * ss - (cyan_w * ss)
+            edge_x_hi = _intro_slab_edge_x(y / ss, cw, ch) * ss - (edge_w * ss)
             for x in range(step, int(math.ceil(top_x_hi)), step):
                 if x <= min_dot_x:
                     continue
@@ -608,14 +629,14 @@ def _render_intro_slab_layer(
                     break
                 dot_draw.ellipse(
                     (x - dot_r, y - dot_r, x + dot_r, y + dot_r),
-                    fill=(255, 255, 255, dot_alpha),
+                    fill=(*WARM_PAPER, dot_alpha),
                 )
         layer.alpha_composite(dot_layer, (0, 0))
     draw = ImageDraw.Draw(layer)
 
-    draw.rectangle((0, 0, spine_w * ss - 1, h_hi - 1), fill=(*GOLD, 255))
+    draw.rectangle((0, 0, spine_w * ss - 1, h_hi - 1), fill=(*SEOUL_ROSE, 255))
 
-    # Diagonal Broadcast Cyan edge polygon.
+    # Diagonal Signal Gold edge polygon.
     dx = bot_x_hi - top_x_hi
     dy = float(h_hi)
     length = math.hypot(dx, dy)
@@ -623,17 +644,17 @@ def _render_intro_slab_layer(
     ny = -dx / length
     ux = dx / length
     uy = dy / length
-    half_w = (cyan_w * ss) / 2.0
+    half_w = (edge_w * ss) / 2.0
     pad = 24.0 * ss
     p0x, p0y = top_x_hi - ux * pad, -uy * pad
     p1x, p1y = bot_x_hi + ux * pad, h_hi + uy * pad
-    cyan_poly = [
+    edge_poly = [
         (p0x - nx * half_w, p0y - ny * half_w),
         (p0x + nx * half_w, p0y + ny * half_w),
         (p1x + nx * half_w, p1y + ny * half_w),
         (p1x - nx * half_w, p1y - ny * half_w),
     ]
-    draw.polygon(cyan_poly, fill=(*BROADCAST_CYAN, 255))
+    draw.polygon(edge_poly, fill=(*SIGNAL_GOLD, 255))
 
     patch = layer.resize((patch_w, ch), Image.Resampling.BOX)
     return patch, patch_w
@@ -655,12 +676,12 @@ def build_intro_layers(
     spinning Orbital K Seal.
     """
     s = ch / 1080.0
-    cyan_w = max(3.0, _CYAN_EDGE_REF_PX * s)
+    edge_w = max(3.0, _DIAGONAL_EDGE_REF_PX * s)
     left_x = int(round(0.044 * cw))
     right_clearance = max(16, int(round(36 * s)))
 
     def _max_w(y_bottom: float, x_start: int = left_x) -> int:
-        inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (cyan_w * 0.6)
+        inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (edge_w * 0.6)
         return max(40, int(math.floor(inner_edge - right_clearance - x_start)))
 
     slab_patch, slab_w = _render_intro_slab_layer(
@@ -671,7 +692,7 @@ def build_intro_layers(
         alpha_right=slab_alpha_right,
     )
 
-    # Top-left Orbital K Seal placement inside the angled Cobalt slab.
+    # Top-left Orbital K Seal placement inside the angled plum slab.
     seal_diameter = max(48, int(round(0.145 * ch)))
     seal_box = int(round(seal_diameter * 1.24))
     if seal_box % 2 != 0:
@@ -680,7 +701,7 @@ def build_intro_layers(
     seal_cy = int(round(0.146 * ch))
     seal_core_cache = build_k_seal_core_cache(seal_diameter, seal_box, scale=4)
 
-    # Header text layer right of the Orbital K Seal: Mint kicker + cyan rule + channel name.
+    # Header text layer right of the Orbital K Seal: kicker + Seoul Rose rule + K-TOTAL wordmark.
     header_x = int(round(0.172 * cw))
     header_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
     hd = ImageDraw.Draw(header_layer)
@@ -693,24 +714,24 @@ def build_intro_layers(
     sh_off_sm = (0, max(1, int(round(2 * s))))
     if kicker_text:
         _draw_shadowed_text(
-            hd, header_x, kicker_y, kicker_text, kicker_font, (*MINT, 255),
+            hd, header_x, kicker_y, kicker_text, kicker_font, (*MUTED_NEUTRAL, 255),
             shadow_offset=sh_off_sm, shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
 
     rule_y = int(round(0.146 * ch))
     rule_h = max(3, int(round(5 * s)))
     rule_w = min(int(round(138 * s)), _max_w(rule_y + rule_h, x_start=header_x))
-    hd.rectangle([header_x, rule_y, header_x + rule_w - 1, rule_y + rule_h - 1], fill=(*BROADCAST_CYAN, 255))
+    hd.rectangle([header_x, rule_y, header_x + rule_w - 1, rule_y + rule_h - 1], fill=(*SEOUL_ROSE, 255))
 
     ch_y = int(round(0.168 * ch))
     ch_max_w = _max_w(ch_y + 30 * s, x_start=header_x)
     ch_font, ch_text, _ = _fit_text(
         hd, channel_name, ch_max_w, start_size=int(round(22 * s)), min_size=int(round(12 * s)),
-        font_path=font_path,
+        font_path=display_font_path(channel_name),
     )
     if ch_text:
-        _draw_shadowed_text(
-            hd, header_x, ch_y, ch_text, ch_font, (*SUBTITLE_LIGHT, 255),
+        _draw_wordmark(
+            header_layer, header_x, ch_y, ch_text, ch_font,
             shadow_offset=sh_off_sm, shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
 
@@ -720,7 +741,7 @@ def build_intro_layers(
         int(round(0.396 * ch)),
         int(round(0.514 * ch)),
     )
-    title_colors = ((*WHITE, 255), (*BROADCAST_CYAN, 255), (*WHITE, 255))
+    # Barlow titles: a TOP N count line in Signal Gold, every other line in Warm Paper.
     title_max_ws = [_max_w(slot_y + 112 * s) for slot_y in title_slots_y]
     tmp_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     uniform_size = int(round(124 * s))
@@ -731,21 +752,22 @@ def build_intro_layers(
         _, _, fitted = _fit_text(
             tmp_draw, cleaned, title_max_ws[i],
             start_size=int(round(124 * s)), min_size=int(round(68 * s)),
-            font_path=font_path,
+            font_path=display_font_path(cleaned),
         )
         uniform_size = min(uniform_size, fitted)
 
     sh_off_lg = (0, max(2, int(round(5 * s))))
     title_layers: list[Image.Image] = []
-    for idx, (slot_y, color) in enumerate(zip(title_slots_y, title_colors)):
+    for idx, slot_y in enumerate(title_slots_y):
         layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
         raw_line = copy_obj.title_lines[idx] if idx < len(copy_obj.title_lines) else ""
         if normalize_text(raw_line).strip():
+            color = (*title_line_color(raw_line), 255)
             td = ImageDraw.Draw(layer)
             font, text, _ = _fit_text(
                 td, raw_line, title_max_ws[idx],
                 start_size=uniform_size, min_size=int(round(36 * s)),
-                font_path=font_path,
+                font_path=display_font_path(raw_line),
             )
             _, by0, _, by1 = _measured_ink_box(td, font, text)
             ink_h = by1 - by0
@@ -757,7 +779,7 @@ def build_intro_layers(
             )
         title_layers.append(layer)
 
-    # Gold date strip layer.
+    # Seoul Rose date strip layer with Obsidian ink.
     date_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
     dd = ImageDraw.Draw(date_layer)
     badge_y0 = int(round(0.680 * ch))
@@ -776,10 +798,10 @@ def build_intro_layers(
         ink_h = dby1 - dby0
         min_badge_w = min(badge_max_w, int(round(0.225 * cw)))
         badge_w = min(badge_max_w, max(min_badge_w, ink_w + 2 * badge_pad_x))
-        dd.rectangle([left_x, badge_y0, left_x + badge_w - 1, badge_y1 - 1], fill=(*GOLD, 255))
+        dd.rectangle([left_x, badge_y0, left_x + badge_w - 1, badge_y1 - 1], fill=(*SEOUL_ROSE, 255))
         tx = left_x + (badge_w - ink_w) // 2 - dbx0
         ty = badge_y0 + (badge_h - ink_h) // 2 - dby0
-        overlay._draw_at_origin(dd, tx, ty, date_text, date_font, (*DARK_INK, 255))
+        overlay._draw_at_origin(dd, tx, ty, date_text, date_font, (*STAGE_OBSIDIAN, 255))
 
     # Count subtitle layer.
     subtitle_layer = Image.new("RGBA", (slab_w, ch), (0, 0, 0, 0))
@@ -789,11 +811,11 @@ def build_intro_layers(
     sub_font, sub_text, _ = _fit_text(
         sd, copy_obj.subtitle, sub_max_w,
         start_size=int(round(32 * s)), min_size=int(round(16 * s)),
-        font_path=font_path,
+        font_path=UI_SEMIBOLD_FONT_PATH,
     )
     if sub_text:
         _draw_shadowed_text(
-            sd, left_x, sub_y, sub_text, sub_font, (*SUBTITLE_LIGHT, 255),
+            sd, left_x, sub_y, sub_text, sub_font, (*MUTED_NEUTRAL, 255),
             shadow_offset=sh_off_sm, shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
 
@@ -1058,22 +1080,23 @@ def build_year_card_layers(
 ) -> dict:
     """
     Pre-build static RGBA sublayers for a 16:9 Year Chapter Card overlay at
-    `(cw, ch)`: translucent angled Royal Cobalt slab with gold left spine,
-    cyan diagonal edge, micro-dot grid, Gold kicker, cyan accent rule, and
-    Pure White year.
+    `(cw, ch)`: translucent angled Velvet Plum slab with Seoul Rose left spine,
+    Signal Gold diagonal edge, micro-dot grid, kicker (Signal Gold for a TOP N
+    count), Seoul Rose accent rule, and Warm Paper Barlow year.
     """
     year_text = normalize_text(str(year)).strip()
     if not year_text:
         raise ValueError("year must be non-empty")
     kicker_clean = normalize_text(str(kicker or "")).strip()
+    year_font_path = display_font_path(year_text)
 
     s = ch / 1080.0
-    cyan_w = max(3.0, _CYAN_EDGE_REF_PX * s)
+    edge_w = max(3.0, _DIAGONAL_EDGE_REF_PX * s)
     left_x = int(round(0.044 * cw))
     right_clearance = max(16, int(round(36 * s)))
 
     def _max_w(y_bottom: float, x_start: int = left_x) -> int:
-        inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (cyan_w * 0.6)
+        inner_edge = _intro_slab_edge_x(y_bottom, cw, ch) - (edge_w * 0.6)
         return max(40, int(math.floor(inner_edge - right_clearance - x_start)))
 
     slab_patch, slab_w = _render_intro_slab_layer(
@@ -1096,14 +1119,14 @@ def build_year_card_layers(
     for sample in ref_candidates:
         _, _, fitted = _fit_text(
             tmp_draw, sample, year_max_w,
-            start_size=year_start, min_size=year_min, font_path=font_path,
+            start_size=year_start, min_size=year_min, font_path=year_font_path,
         )
         year_size = min(year_size, fitted)
-    year_font = _load_font(year_size, font_path)
+    year_font = _load_font(year_size, year_font_path)
     if _layout_ink_box(tmp_draw, year_font, year_text)[2] - _layout_ink_box(tmp_draw, year_font, year_text)[0] > year_max_w:
         year_font, year_text, year_size = _fit_text(
             tmp_draw, year_text, year_max_w,
-            start_size=year_size, min_size=max(24, int(round(48 * s))), font_path=font_path,
+            start_size=year_size, min_size=max(24, int(round(48 * s))), font_path=year_font_path,
         )
 
     kicker_max_w = _max_w(0.42 * ch)
@@ -1131,14 +1154,14 @@ def build_year_card_layers(
     if has_kicker:
         kicker_y = lockup_top
         boxes["kicker"] = _draw_shadowed_text(
-            kd, left_x, kicker_y, kicker_text, kicker_font, (*GOLD, 255),
+            kd, left_x, kicker_y, kicker_text, kicker_font, (*title_line_color(kicker_text), 255),
             shadow_offset=sh_off_sm, shadow_fill=SHADOW_RGBA,
         )
         rule_y = kicker_y + kicker_ref_h + gap_kr
         rule_w = min(int(round(144 * s)), _max_w(rule_y + rule_h))
         kd.rectangle(
             [left_x, rule_y, left_x + rule_w - 1, rule_y + rule_h - 1],
-            fill=(*BROADCAST_CYAN, 255),
+            fill=(*SEOUL_ROSE, 255),
         )
         boxes["rule"] = (left_x, rule_y, left_x + rule_w, rule_y + rule_h)
         year_y = rule_y + rule_h + gap_ry
@@ -1150,7 +1173,7 @@ def build_year_card_layers(
     sh_off_lg = (0, max(3, int(round(6 * s))))
     # Anchor vertically to the fixed digit reference box so baselines never drift between years.
     boxes["year"] = _draw_shadowed_text(
-        yd, left_x, year_y, year_text, year_font, (*WHITE, 255),
+        yd, left_x, year_y, year_text, year_font, (*WARM_PAPER, 255),
         shadow_offset=sh_off_lg, shadow_fill=SHADOW_RGBA,
         ref_top=ref_year_box[1],
     )
@@ -1530,39 +1553,40 @@ def build_outro_layers(
     left_card = (left_x0, card_y0, left_x0 + card_w, card_y1)
     right_card = (right_x0, card_y0, right_x0 + card_w, card_y1)
 
-    # Static background ground (Royal Cobalt + micro-dot grid + recessed lower band + rails + header).
-    bg = Image.new("RGBA", (cw, ch), (*COBALT_GROUND, 255))
+    # Static background ground (Stage Obsidian + micro-dot grid + Velvet Plum lower band + rails + header).
+    bg = Image.new("RGBA", (cw, ch), (*STAGE_OBSIDIAN, 255))
     dot_step = max(12, int(round(36 * s)))
     dot_sz = max(1, int(round(2.5 * s)))
-    _draw_micro_dot_grid(bg, spine_w, 0, cw, ch, spacing=dot_step, dot_rgba=(255, 255, 255, 30), dot_size=dot_sz)
+    _draw_micro_dot_grid(bg, spine_w, 0, cw, ch, spacing=dot_step, dot_rgba=(*WARM_PAPER, 30), dot_size=dot_sz)
 
     recess = Image.new("RGBA", (cw - spine_w, band_y1 - band_y0), (*RECESSED_BAND_RGB, 255))
     _draw_micro_dot_grid(
         recess, 0, 0, recess.width, recess.height,
-        spacing=dot_step, dot_rgba=(255, 255, 255, 22), dot_size=dot_sz,
+        spacing=dot_step, dot_rgba=(*WARM_PAPER, 22), dot_size=dot_sz,
     )
     bg.alpha_composite(recess, (spine_w, band_y0))
 
     draw = ImageDraw.Draw(bg)
-    draw.rectangle([0, 0, spine_w - 1, ch - 1], fill=(*GOLD, 255))
-    draw.rectangle([rail_x0, top_rail_y, rail_x1 - 1, top_rail_y + rail_h - 1], fill=(*WHITE, 235))
-    draw.rectangle([rail_x0, bottom_rail_y, rail_x1 - 1, bottom_rail_y + rail_h - 1], fill=(*WHITE, 235))
+    draw.rectangle([0, 0, spine_w - 1, ch - 1], fill=(*SEOUL_ROSE, 255))
+    draw.rectangle([rail_x0, top_rail_y, rail_x1 - 1, top_rail_y + rail_h - 1], fill=(*HAIRLINE, 255))
+    draw.rectangle([rail_x0, bottom_rail_y, rail_x1 - 1, bottom_rail_y + rail_h - 1], fill=(*HAIRLINE, 255))
 
     div_h = max(1, int(round(2 * s)))
     draw.rectangle([rail_x0, band_y0, rail_x1 - 1, band_y0 + div_h - 1], fill=OUTRO_DIVIDER_RGBA)
 
-    # Header labels below top white rail.
+    # Header below the top rail: K-TOTAL wordmark left, label right.
     hdr_y = int(round(0.088 * ch))
     hdr_font = _load_font(int(round(28 * s)), font_path)
+    mark_font = _load_font(int(round(28 * s)), display_font_path(channel_name))
     sh_off = (0, max(1, int(round(2 * s))))
-    _draw_shadowed_text(
-        draw, int(round(0.052 * cw)), hdr_y, channel_name, hdr_font, (*MINT, 255),
+    _draw_wordmark(
+        bg, int(round(0.052 * cw)), hdr_y, channel_name, mark_font,
         shadow_offset=sh_off, shadow_fill=SUBTITLE_SHADOW_RGBA,
     )
     rx0, _, rx1, _ = _measured_ink_box(draw, hdr_font, right_label)
     right_w = rx1 - rx0
     _draw_shadowed_text(
-        draw, int(round(0.948 * cw)) - right_w, hdr_y, right_label, hdr_font, (*GOLD, 255),
+        draw, int(round(0.948 * cw)) - right_w, hdr_y, right_label, hdr_font, (*MUTED_NEUTRAL, 255),
         shadow_offset=sh_off, shadow_fill=SUBTITLE_SHADOW_RGBA,
     )
 
@@ -1581,7 +1605,7 @@ def build_outro_layers(
     sub_h = sby1 - sby0
     sub_y = min(bottom_rail_y - sub_h - max(10, int(round(18 * s))), int(round(0.828 * ch)))
     sub_box = _draw_shadowed_text(
-        draw, cx - sub_w // 2, sub_y, subscribe_label, sub_font, (*MINT, 255),
+        draw, cx - sub_w // 2, sub_y, subscribe_label, sub_font, (*WARM_PAPER, 255),
         shadow_offset=sh_off, shadow_fill=SUBTITLE_SHADOW_RGBA,
     )
 
@@ -1595,12 +1619,12 @@ def build_outro_layers(
     for card_box, label_text in ((left_card, DEFAULT_CARD_LEFT_LABEL), (right_card, DEFAULT_CARD_RIGHT_LABEL)):
         cx0, cy0, _, _ = card_box
         lbl_y = cy0 - tick_h - max(6, int(round(12 * s)))
-        cld.rectangle([cx0, lbl_y, cx0 + tick_w - 1, lbl_y + tick_h - 1], fill=(*GOLD, 255))
+        cld.rectangle([cx0, lbl_y, cx0 + tick_w - 1, lbl_y + tick_h - 1], fill=(*SEOUL_ROSE, 255))
         _, lby0, _, lby1 = _measured_ink_box(cld, lbl_font, label_text)
         lh = lby1 - lby0
         _draw_shadowed_text(
             cld, cx0 + tick_w + tick_gap, lbl_y + max(0, (tick_h - lh) // 2),
-            label_text, lbl_font, (*WHITE, 245),
+            label_text, lbl_font, (*WARM_PAPER, 245),
             shadow_offset=sh_off, shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
 
@@ -1608,7 +1632,7 @@ def build_outro_layers(
     cfd = ImageDraw.Draw(cards_fill_layer)
     border_w = max(1, int(round(2 * s)))
     for card_box in (left_card, right_card):
-        cfd.rectangle(card_box, fill=(*CARD_INTERIOR_RGB, 255), outline=(*COBALT_BEZEL, 150), width=border_w)
+        cfd.rectangle(card_box, fill=(*CARD_INTERIOR_RGB, 255), outline=(*HAIRLINE, 255), width=border_w)
 
     bracket_arm = max(12, int(round(0.022 * cw)))
     bracket_th = max(3, int(round(0.0042 * cw)))
@@ -1619,10 +1643,10 @@ def build_outro_layers(
     hold_base.alpha_composite(card_labels_layer, (0, 0))
     hbd = ImageDraw.Draw(hold_base)
     _draw_corner_brackets(
-        hbd, left_card, arm_len=bracket_arm, thickness=bracket_th, color_rgba=(*BROADCAST_CYAN, 255),
+        hbd, left_card, arm_len=bracket_arm, thickness=bracket_th, color_rgba=(*SEOUL_ROSE, 255),
     )
     _draw_corner_brackets(
-        hbd, right_card, arm_len=bracket_arm, thickness=bracket_th, color_rgba=(*GOLD, 255),
+        hbd, right_card, arm_len=bracket_arm, thickness=bracket_th, color_rgba=(*WARM_PAPER, 255),
     )
 
     return {
@@ -1707,12 +1731,12 @@ def render_outro_frame(
             _draw_corner_brackets(
                 bd, layers["left_card"],
                 arm_len=layers["bracket_arm"], thickness=layers["bracket_th"],
-                color_rgba=(*BROADCAST_CYAN, a_br), progress=e_cards,
+                color_rgba=(*SEOUL_ROSE, a_br), progress=e_cards,
             )
             _draw_corner_brackets(
                 bd, layers["right_card"],
                 arm_len=layers["bracket_arm"], thickness=layers["bracket_th"],
-                color_rgba=(*GOLD, a_br), progress=e_cards,
+                color_rgba=(*WARM_PAPER, a_br), progress=e_cards,
             )
             frame.alpha_composite(br_layer, (0, 0))
 

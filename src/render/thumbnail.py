@@ -73,18 +73,6 @@ MUTED_NEUTRAL = (176, 170, 184)
 SEOUL_ROSE = (255, 46, 122)
 SIGNAL_GOLD = (255, 199, 46)
 
-# Older palette names. Only the intro and outro cards still use them; they go
-# once those cards move to the K-Total palette.
-COBALT_GROUND = (19, 36, 94)
-COBALT_MID = (27, 49, 122)
-COBALT_BEZEL = (40, 70, 166)
-BROADCAST_CYAN = (0, 229, 255)
-GOLD = (255, 199, 46)
-MINT = (110, 231, 183)
-WHITE = (255, 255, 255)
-SUBTITLE_LIGHT = (232, 236, 246)
-DARK_INK = (8, 9, 18)
-
 SHADOW_RGBA = (*STAGE_OBSIDIAN, 215)
 SUBTITLE_SHADOW_RGBA = (*STAGE_OBSIDIAN, 175)
 MICRO_DOT_RGBA = (*WARM_PAPER, 22)

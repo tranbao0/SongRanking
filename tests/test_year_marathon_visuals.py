@@ -115,15 +115,17 @@ class YearChapterCardTest(unittest.TestCase):
         alpha = arr[:, :, 3]
 
         spine_px = arr[ch // 2, 4]
-        self.assertEqual(tuple(int(v) for v in spine_px), (255, 199, 46, 255))
+        self.assertEqual(tuple(int(v) for v in spine_px), (255, 46, 122, 255))
 
+        # Signal Gold diagonal edge.
         for sample_y in (180, 540, 900):
             cx = int(round(bookends._intro_slab_edge_x(sample_y, cw, ch)))
             r, g, b, a = (int(v) for v in arr[sample_y, cx])
             self.assertEqual(a, 255)
-            self.assertLess(r, 35)
-            self.assertGreater(g, 200)
-            self.assertGreater(b, 220)
+            self.assertGreater(r, 240)
+            self.assertGreater(g, 180)
+            self.assertLess(g, 215)
+            self.assertLess(b, 80)
 
         row_y = int(round(0.92 * ch))
         left_a = float(np.median(alpha[row_y - 4:row_y + 4, 40:90]))
@@ -138,9 +140,9 @@ class YearChapterCardTest(unittest.TestCase):
         self.assertEqual(set(boxes.keys()), {"kicker", "rule", "year"})
         spine_w = max(4, int(round(bookends._SPINE_WIDTH_FRAC * cw)))
         for key, (x0, y0, x1, y1) in boxes.items():
-            inner_cyan = bookends._intro_slab_edge_x(y1, cw, ch) - (bookends._CYAN_EDGE_REF_PX * 0.6)
+            inner_edge = bookends._intro_slab_edge_x(y1, cw, ch) - (bookends._DIAGONAL_EDGE_REF_PX * 0.6)
             self.assertGreaterEqual(x0, spine_w + 40, key)
-            self.assertLessEqual(x1, inner_cyan - 28, key)
+            self.assertLessEqual(x1, inner_edge - 28, key)
             self.assertGreater(y0, int(0.15 * ch), key)
             self.assertLess(y1, int(0.85 * ch), key)
 
@@ -151,8 +153,8 @@ class YearChapterCardTest(unittest.TestCase):
 
         yx0, yy0, yx1, yy1 = boxes["year"]
         ypatch = arr[yy0:yy1, yx0:yx1]
-        white_ink = (ypatch[:, :, 3] == 255) & (ypatch[:, :, 0] > 245) & (ypatch[:, :, 1] > 245) & (ypatch[:, :, 2] > 245)
-        self.assertGreater(int(white_ink.sum()), 5000)
+        paper_ink = (ypatch[:, :, 3] == 255) & (ypatch[:, :, 0] > 238) & (ypatch[:, :, 1] > 235) & (ypatch[:, :, 2] > 228)
+        self.assertGreater(int(paper_ink.sum()), 5000)
 
     def test_years_2006_to_2026_keep_identical_slab_and_vertical_alignment(self):
         cw, ch = 1280, 720
@@ -209,7 +211,7 @@ class YearChapterCardTest(unittest.TestCase):
                     kl = np.array(layers["kicker_layer"])
                     yl = np.array(layers["year_layer"])
                     kicker_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] > 150) & (kl[:, :, 2] < 100)
-                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] < 50) & (kl[:, :, 1] > 200) & (kl[:, :, 2] > 200)
+                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] < 120) & (kl[:, :, 2] > 80)
                     year_mask = (yl[:, :, 3] > 64) & (yl[:, :, 0] > 200) & (yl[:, :, 1] > 200) & (yl[:, :, 2] > 200)
 
                     kx0 = self._ink_left_x(layers["kicker_layer"], kicker_mask)
@@ -229,7 +231,7 @@ class YearChapterCardTest(unittest.TestCase):
                     kl = np.array(layers["kicker_layer"])
                     yl = np.array(layers["year_layer"])
                     kicker_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] > 150) & (kl[:, :, 2] < 100)
-                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] < 50) & (kl[:, :, 1] > 200) & (kl[:, :, 2] > 200)
+                    rule_mask = (kl[:, :, 3] > 64) & (kl[:, :, 0] > 200) & (kl[:, :, 1] < 120) & (kl[:, :, 2] > 80)
                     year_mask = (yl[:, :, 3] > 64) & (yl[:, :, 0] > 200) & (yl[:, :, 1] > 200) & (yl[:, :, 2] > 200)
 
                     kx0 = self._ink_left_x(layers["kicker_layer"], kicker_mask)
@@ -289,20 +291,21 @@ class YearChapterCardTest(unittest.TestCase):
                     )
 
                     hl = np.array(layers["header_layer"])
-                    h_cyan = (hl[:, :, 3] > 64) & (hl[:, :, 0] < 50) & (hl[:, :, 1] > 200) & (hl[:, :, 2] > 200)
-                    h_ch = (hl[:, :, 3] > 64) & (hl[:, :, 0] > 180)
+                    h_rose = (hl[:, :, 3] > 64) & (hl[:, :, 0] > 200) & (hl[:, :, 1] < 120)
+                    h_paper = (hl[:, :, 3] > 64) & (hl[:, :, 0] > 215) & (hl[:, :, 1] > 215)
                     header_edges = [
-                        self._ink_left_x(layers["header_layer"], h_cyan),
-                        self._ink_left_x(layers["header_layer"], h_ch),
+                        self._ink_left_x(layers["header_layer"], h_rose),
+                        self._ink_left_x(layers["header_layer"], h_paper),
                     ]
                     if has_kicker:
-                        h_mint = (
+                        h_muted = (
                             (hl[:, :, 3] > 64)
-                            & (hl[:, :, 1] > 200)
-                            & (hl[:, :, 0] > 80)
-                            & (hl[:, :, 0] < 160)
+                            & (hl[:, :, 0] > 150)
+                            & (hl[:, :, 0] < 200)
+                            & (hl[:, :, 1] > 145)
+                            & (hl[:, :, 2] > 160)
                         )
-                        header_edges.append(self._ink_left_x(layers["header_layer"], h_mint))
+                        header_edges.append(self._ink_left_x(layers["header_layer"], h_muted))
                     self.assertLessEqual(
                         max(header_edges) - min(header_edges),
                         1,
