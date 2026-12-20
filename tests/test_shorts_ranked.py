@@ -340,8 +340,8 @@ _CHRISTMAS_LINEUP = (
 )
 
 
-def _is_cyan(px):
-    return px[0] < 90 and px[1] > 170 and px[2] > 200 and px[3] > 50
+def _is_rose(px):
+    return px[0] > 230 and px[1] < 80 and 90 < px[2] < 160 and px[3] > 50
 
 
 class RankLadderTest(unittest.TestCase):
@@ -429,19 +429,19 @@ class RankLadderTest(unittest.TestCase):
             gold = [x for y in range(y0, y1) for x in range(x0, x0 + 70) if _is_gold(img.getpixel((x, y)))]
             self.assertTrue(gold, f"rank {rank} number is not gold before it plays")
         x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, 10)
-        self.assertTrue(_is_cyan(img.getpixel(((x0 + x1) // 2, y0))))
-        self.assertTrue(_is_cyan(img.getpixel(((x0 + x1) // 2, y1 - 1))))
+        self.assertTrue(_is_rose(img.getpixel(((x0 + x1) // 2, y0))))
+        self.assertTrue(_is_rose(img.getpixel(((x0 + x1) // 2, y1 - 1))))
         x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, 9)
-        self.assertFalse(_is_cyan(img.getpixel(((x0 + x1) // 2, y0))))
+        self.assertFalse(_is_rose(img.getpixel(((x0 + x1) // 2, y0))))
 
-    def test_revealed_ranks_turn_white_and_later_ranks_stay_gold(self):
+    def test_revealed_ranks_turn_warm_paper_and_later_ranks_stay_gold(self):
         img = self._frame(active_rank=1)
         for rank in range(2, 11):
             x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.cfg, rank)
             gold = [x for y in range(y0, y1) for x in range(x0, x0 + 70) if _is_gold(img.getpixel((x, y)))]
             white = [
                 x for y in range(y0, y1) for x in range(x0, x0 + 70)
-                if min(img.getpixel((x, y))[:3]) > 235 and img.getpixel((x, y))[3] > 200
+                if min(img.getpixel((x, y))[:3]) > 225 and img.getpixel((x, y))[3] > 200
             ]
             self.assertEqual(gold, [], f"revealed rank {rank} is still gold")
             self.assertTrue(white, f"revealed rank {rank} is not white")

@@ -1,5 +1,6 @@
 {
-  "font_bold":    "C:/Windows/Fonts/malgunbd.ttf",
+  "font_bold":    "assets/fonts/Pretendard-Bold.otf",
+  "font_rank":    "assets/fonts/BarlowCondensed-Black.ttf",
 
   "canvas": {
     "width":  2560,
@@ -19,7 +20,7 @@
     "unranked_solid_height": 196,
     "fade_height":     24,
     "bottom_margin":   116,
-    "color":           [8, 9, 18],
+    "color":           [12, 10, 18],
     "opacity":         0.94,
     "opacity_right":   0.30,
     "margin_left":     108,
@@ -28,10 +29,12 @@
     "padding_bottom":  26,
     "spine_width":     7,
     "spine_alpha":     245,
-    "rank_panel_color": [14, 16, 30],
+    "spine_color":     [255, 46, 122],
+    "rank_panel_color": [24, 17, 36],
     "rank_panel_alpha": 56,
     "rail_top_alpha":   58,
-    "rail_bottom_alpha": 38
+    "rail_bottom_alpha": 38,
+    "rail_color":      [244, 241, 234]
   },
 
   "rank": {
@@ -46,26 +49,26 @@
     "chip_gap":   28,
     "fontsize":   35,
     "color_up":   [110, 231, 183],
-    "color_down": [248, 113, 113],
-    "color_same": [220, 223, 235]
+    "color_down": [255, 107, 87],
+    "color_same": [176, 170, 184]
   },
 
   "divider": {
     "gap":        34,
     "width":      2,
-    "color":      [255, 255, 255],
+    "color":      [244, 241, 234],
     "alpha":      78,
     "tick_alpha": 135
   },
 
   "title": {
     "fontsize":          58,
-    "color":             [255, 255, 255],
+    "color":             [244, 241, 234],
     "max_width_reserve": 330,
     "separator":         "  by  ",
-    "separator_color":   [220, 223, 235],
+    "separator_color":   [176, 170, 184],
     "artist_fontsize":   36,
-    "artist_color":      [220, 223, 235],
+    "artist_color":      [176, 170, 184],
     "featured_prefix":   "  FEATURING "
   },
 
@@ -75,16 +78,16 @@
     "group_gap":   26,
     "value_gap":   10,
     "fontsize":    34,
-    "label_color": [220, 223, 235],
+    "label_color": [176, 170, 184],
     "items": [
-      {"key": "debut",  "label": "DEBUT:",            "value_color": [220, 223, 235]},
-      {"key": "songs",  "label": "SONGS:",            "value_color": [220, 223, 235]},
-      {"key": "peak",   "label": "PEAK:",             "value_color": [0, 229, 255]},
-      {"key": "months", "label": "MONTHS ON CHARTS:", "value_color": [105, 255, 113]},
-      {"key": "views",  "label": "VIEWS:",            "value_color": [255, 215, 0]}
+      {"key": "debut",  "label": "DEBUT:",            "value_color": [176, 170, 184]},
+      {"key": "songs",  "label": "SONGS:",            "value_color": [176, 170, 184]},
+      {"key": "peak",   "label": "PEAK:",             "value_color": [244, 241, 234]},
+      {"key": "months", "label": "MONTHS ON CHARTS:", "value_color": [244, 241, 234]},
+      {"key": "views",  "label": "VIEWS:",            "value_color": [255, 199, 46]}
     ],
     "delta_color_up":   [110, 231, 183],
-    "delta_color_down": [248, 113, 113]
+    "delta_color_down": [255, 107, 87]
   },
 
   "view_sources": {
@@ -103,12 +106,12 @@
     "min_fontsize":    18,
     "badge_clearance": 36,
     "colors": {
-      "MV":    [0, 229, 255],
+      "MV":    [56, 232, 255],
       "DANCE": [110, 231, 183],
-      "PERF":  [255, 199, 46],
-      "LIVE":  [248, 113, 113],
-      "LYRIC": [167, 139, 250],
-      "AUDIO": [196, 204, 222]
+      "PERF":  [255, 46, 122],
+      "LIVE":  [255, 159, 67],
+      "LYRIC": [192, 132, 252],
+      "AUDIO": [184, 178, 200]
     }
   },
 
@@ -116,14 +119,14 @@
     "diameter":            254,
     "margin_right":        112,
     "center_y_offset":     0,
-    "ring_color":          [255, 255, 255],
+    "ring_color":          [244, 241, 234],
     "ring_alpha":          245,
     "fontsize":            33,
     "min_fontsize":        20,
     "kicker_fontsize":     19,
     "kicker_min_fontsize": 15,
     "line_gap":            7,
-    "text_color":          [255, 255, 255]
+    "text_color":          [244, 241, 234]
   },
 
   "badge_types": {

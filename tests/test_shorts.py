@@ -35,7 +35,7 @@ class StyleShortsTemplateTest(unittest.TestCase):
 
     def test_shorts_template_sets_canvas_and_overlay_geometry(self):
         self.assertEqual(self.style["layout"], "vertical_stack")
-        self.assertEqual(self.style["font_bold"], "C:/Windows/Fonts/malgunbd.ttf")
+        self.assertEqual(self.style["font_bold"], "assets/fonts/Pretendard-Bold.otf")
         self.assertNotIn("font_regular", self.style)
         self.assertEqual(self.style["canvas"], {"width": 1080, "height": 1920, "fps": 30})
         self.assertEqual(self.style["video_frame"]["y"], 530)
@@ -52,7 +52,7 @@ class StyleShortsTemplateTest(unittest.TestCase):
         self.assertEqual(self.style["header"]["margin_left"], 84)
         self.assertEqual(self.style["header"]["margin_right"], 84)
         self.assertEqual(self.style["header"]["counter_fontsize"], 30)
-        self.assertEqual(self.style["header"]["counter_color"], [220, 223, 235])
+        self.assertEqual(self.style["header"]["counter_color"], [176, 170, 184])
         self.assertEqual(self.style["bar"]["y"], 1186)
         self.assertEqual(self.style["bar"]["solid_height"], 178)
         self.assertEqual(self.style["bar"]["spine_x"], 0)
@@ -99,11 +99,11 @@ class VerticalStackOverlayTest(unittest.TestCase):
 
         # Top and bottom 2 px MV hairline borders sit at y=528..529 and y=1138..1139.
         self.assertEqual(img.getpixel((540, 527))[3], 0)
-        self.assertEqual(img.getpixel((540, 528)), (255, 255, 255, 145))
-        self.assertEqual(img.getpixel((540, 529)), (255, 255, 255, 145))
+        self.assertEqual(img.getpixel((540, 528)), (244, 241, 234, 145))
+        self.assertEqual(img.getpixel((540, 529)), (244, 241, 234, 145))
         self.assertEqual(img.getpixel((540, 530))[3], 0)
-        self.assertEqual(img.getpixel((540, 1138)), (255, 255, 255, 145))
-        self.assertEqual(img.getpixel((540, 1139)), (255, 255, 255, 145))
+        self.assertEqual(img.getpixel((540, 1138)), (244, 241, 234, 145))
+        self.assertEqual(img.getpixel((540, 1139)), (244, 241, 234, 145))
         self.assertEqual(img.getpixel((540, 1140))[3], 0)
 
         # Dark translucent backdrop and top hairline rails run full-bleed from x=0 with no gold spine.
@@ -489,7 +489,8 @@ class VerticalStackOverlayTest(unittest.TestCase):
                 ranked=True,
             )
             land_mid_y = land_layers["bar_top_l"] + land_style["bar"]["solid_height"] // 2
-            self.assertTrue(_is_gold(land_layers["base_plane"].getpixel((3, land_mid_y))))
+            spine_px = land_layers["base_plane"].getpixel((3, land_mid_y))
+            self.assertTrue(all(abs(a - b) <= 10 for a, b in zip(spine_px[:3], land_style["bar"]["spine_color"])))
 
     def test_shorts_text_pixels_inside_symmetric_84px_safe_zone(self):
         text_only_style = copy.deepcopy(self.style)

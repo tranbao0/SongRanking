@@ -22,41 +22,41 @@ from shared import config
 _TEST_CONTEXT = context
 
 _BASELINE_BAR_SHA256 = {
-    "style_gen_acts|enter|0.1": "a624b5f21c0dfd382acc11fe884a7c67c1421ee166c03e374e0edcbd205c365f",
-    "style_gen_acts|enter|0.5": "823e23b432e1931e518bb5dd130efd56797a410f0610643a9ebb764c13cd136b",
-    "style_gen_acts|enter|0.9": "36deed10e4ef6d57d876c325daa06f9fbf5f1e9bb8794997d019eefdda48c657",
-    "style_gen_acts|exit|0.1": "d9c76361b8fd2a7e609ba41d140f5b08c1985383c7f7ced6e3171afeaebda83e",
-    "style_gen_acts|exit|0.5": "9bab8b874605abe4e6f3f6864daf78c624f2d215a4c91ecb7e90ec3d6565d4b7",
-    "style_gen_acts|exit|0.9": "32abd99e2c8b299eaf870ed4f16d2c919d3ac338d84f62ac91664f1043a03523",
-    "style_gen_acts|static": "c9be473a1b811b0a369e9cb2a31113cb43a858a0ee46700d5fc6662ee1a5a96c",
-    "style_ranked|enter|0.1": "1e21707656a419773547bce6e473b9d9004ab660a3f73a9f442da1b487ac3081",
-    "style_ranked|enter|0.5": "eba94fc520becabe9fde6bfb061760209890291753e080b083fee6183923a0c2",
-    "style_ranked|enter|0.9": "35d3793b8797d1e4a80c8b8d7291855462e3abb59d20163abee71c5e6fb5dcb3",
-    "style_ranked|exit|0.1": "2da2a00a099eb3d2f32e18595fec8f17398324dc4ac8c862111d0e61e8150205",
-    "style_ranked|exit|0.5": "8fa8fafaf26da8782d535a46bbf21b9e2628b518981e9bfc7e92a3dbbc3b4411",
-    "style_ranked|exit|0.9": "0c2c97e72b0eed5df4153a1bc64940ba79e2ae5b6d306cbbeb841f1109ae019f",
-    "style_ranked|static": "b30292cecd795a6fb9259ad228eb76cd7b5077331e345f51bf669ada2620aea8",
-    "style_shorts_ranked|enter|0.1": "8f9f3d62912342b4b8b9f2a8ee95104513dc1fe63a60cdde5360134fa4cf8f8e",
-    "style_shorts_ranked|enter|0.5": "4ab9c1d3a35ee4743083cd5add7553836fa4bdbab03a64278ae855d537e53415",
-    "style_shorts_ranked|enter|0.9": "259dc15962550949301f394e56acd5721bf7e7abdefb0111447771cb8454fa95",
-    "style_shorts_ranked|exit|0.1": "259dc15962550949301f394e56acd5721bf7e7abdefb0111447771cb8454fa95",
-    "style_shorts_ranked|exit|0.5": "54b041093e386623f4d23470efda45ec34caa41144d428bfcccddcdf49055c32",
-    "style_shorts_ranked|exit|0.9": "88e9d813b0a046d0d30ca4db53999f1e2ae51781519a8e229b17b32c4877b0b2",
-    "style_shorts_ranked|static": "b6722e2f88c8d08cc3e51eddbe1f73ddf0faa3c0d187ae8f59dbfa6ba986113d",
-    "style_shorts|enter|0.1": "fb48ad0fb8b39f29e7713baf965f79f34a84b487c908848cb77a9586a4b480d1",
-    "style_shorts|enter|0.5": "1ac4cf0ce90200b4c1317c8695b53253d4677abe860ece58d71dd3a660a31439",
-    "style_shorts|enter|0.9": "45b7ed9a4d0f9b17e3e9f19c3b6db548373eb35349f1b268fa06de6824e80f14",
-    "style_shorts|exit|0.1": "45b7ed9a4d0f9b17e3e9f19c3b6db548373eb35349f1b268fa06de6824e80f14",
-    "style_shorts|exit|0.5": "40eb38e6b8aad3457ad1d59661bbdc2f4fa32ac1129a676db849dcc6b57e8794",
-    "style_shorts|exit|0.9": "bdad88e79e2ea9f4b2ce0f4c99ec341d99ce48e2909ba6de3a7187ca48f4a74f",
-    "style_shorts|static": "031b7e9e0e854f02d9ea8b66374c9b30f53b9867704836e06d1d9649d784dd14",
-    "style_unranked|enter|0.1": "dc0094d78f4739729a69af9c18ff90ff2e96f6799bcb71e09910c2931f0cb0d0",
-    "style_unranked|enter|0.5": "d574a3bd770bab2e6d0ef8ef5d26ac37bfe56d5e314015312d77dc88abccae41",
-    "style_unranked|enter|0.9": "aeb6b4ee7ff06282e51f19a1e5262c750d605aaf2b4006057096f6cac6d0a17f",
-    "style_unranked|exit|0.1": "92981ef50b9519167d10982ada18710782506708d8eb902968fa277a34e00075",
-    "style_unranked|exit|0.5": "4dcbf0088f6adb9a4db49e38deaa850adebf45e7a61384a7203b92598b84db5f",
-    "style_unranked|exit|0.9": "d16326363922be915b0d891eecfb53fdf401bd22c0c082fbdb46e5208b9b94cf",
-    "style_unranked|static": "e834cb3af9b614378e42a20027fe8714c6c8d91ee1529350e2aaf7e05637d7f9",
+    "style_gen_acts|enter|0.1": "2007be944c7e6bbe5ff0fe360cbc318d2cd02a850bfccba4d8f7e0f5bba4db49",
+    "style_gen_acts|enter|0.5": "48b6d2e85fb5a5418f50a67dd08d583e3b2aeee19ed40f7b58a11f54eb18b049",
+    "style_gen_acts|enter|0.9": "d546b456637162e3dd393e6f56eec7c792e7360b5b8a8b231602fc156249a9cb",
+    "style_gen_acts|exit|0.1": "3a0d0939a9f493c27c005bfaa6e3f0f3453fb31c1d809c2460c3f36bbd30860f",
+    "style_gen_acts|exit|0.5": "6898a11435feb7aa3afcab7281e4de4c9a4fe483befea6a9b64658751aec5792",
+    "style_gen_acts|exit|0.9": "f290289ba0e859645d7c437b80969759fe30744058f6282d8b9721b6d8a46947",
+    "style_gen_acts|static": "59b3f8af0c1f09cdcfc6bc11946a6596887744ed34203c4f1542d443fd38919b",
+    "style_ranked|enter|0.1": "1e52e63ee5da19f4ea5a2a9d8fe3d554ffee4d94e55f13a49735d9e674cc9a9c",
+    "style_ranked|enter|0.5": "e248436cdfa940a309bd882b1ead9051462c2a4658428693617afeaf03d1151d",
+    "style_ranked|enter|0.9": "fd04b8ab5989dd28b47a4e66abac7d9a695c44d50d7ecfd0ef7cce0376abb384",
+    "style_ranked|exit|0.1": "d829dd07735e1ed63c4b0bb54191f94122deff440bec73f2533b6838ad9f56af",
+    "style_ranked|exit|0.5": "568f1aeadf7c8cb6b8beea1ab86a56624afa52595d15f3f7829a423a39a6a3b3",
+    "style_ranked|exit|0.9": "baae6eade8ae0e515a0db2f2477021b5e3d7c97eaf8e52f68593e1447abcabf8",
+    "style_ranked|static": "421bb07458f6f82e68b346ddbd799df735abdf586a54713c3c7dfca957038544",
+    "style_shorts_ranked|enter|0.1": "ff238c49bd7d211d487713d8840b1d826902a3bbbda76f07421ddd7c1217ecf4",
+    "style_shorts_ranked|enter|0.5": "7eb0324f7542ec7bbf91826ed83d5d9450035928d216709c99d09035dcd06741",
+    "style_shorts_ranked|enter|0.9": "f573c950728c4b600cf91eac7f2aea0c51366a72720165c697c88f59c5cd6540",
+    "style_shorts_ranked|exit|0.1": "f573c950728c4b600cf91eac7f2aea0c51366a72720165c697c88f59c5cd6540",
+    "style_shorts_ranked|exit|0.5": "5d2b97741fb905104a9f44381d3f0a5e3b099b87ea198327b644e4260768ede4",
+    "style_shorts_ranked|exit|0.9": "f334dbab4e77b57d413b5a3315eff67d121e013068f49ff81f1a651dbc4df5dd",
+    "style_shorts_ranked|static": "21b157a992e00c5132db1a0fa675d7e13e9c7c14a75da03cb4085e5145798fdc",
+    "style_shorts|enter|0.1": "f2bb6096e266a8475a7a99abe256c34d154d6b8db9c7277e43f8c1d1e1d2a0fa",
+    "style_shorts|enter|0.5": "e7e965206e9c876e46738b83d4dab6cdea6b72ff8b5a0e89978f800619377d78",
+    "style_shorts|enter|0.9": "4bb616b2b25116a0e158c1759695ebe5bd5af0c1825bdccad013be747ee1449c",
+    "style_shorts|exit|0.1": "4bb616b2b25116a0e158c1759695ebe5bd5af0c1825bdccad013be747ee1449c",
+    "style_shorts|exit|0.5": "9598071eb285418a8a640e8594863df575ec09cde332414b99ea95abd96034c6",
+    "style_shorts|exit|0.9": "213e180a6f874e563c72b4c8d872e30b454b3203b51e93b6cefc0aea6ee43721",
+    "style_shorts|static": "6c891e9e36db675db758878d76aa3dafc47451a40a6bcb44d67cdcef9a9a0e18",
+    "style_unranked|enter|0.1": "26a92066b8eb2caa2f979cb8bf00ef8812c21bb3582f1ac764099a20f0c0319d",
+    "style_unranked|enter|0.5": "98eb7993fbd58b4e512142a2dd22d2ff3ec1ec4b3fd13dd1204e26996e3db259",
+    "style_unranked|enter|0.9": "f4eabc2027e05c9fe8097d29aa83d3489d8c57bd61c883ad9722b52d577ae76f",
+    "style_unranked|exit|0.1": "be1c9c46d444d73975502cf33791c0efa602b5ef399fc3cbd704c9934783d192",
+    "style_unranked|exit|0.5": "543d381a2e109f8fa8251303c9063704b090b5f583f277b3c097961fe6e87cb5",
+    "style_unranked|exit|0.9": "da729f0a210f5f9f9d0e0a91232617a0b028f96cc29c0546798f783ff2ab1100",
+    "style_unranked|static": "5604295fa7c28dcbe6fc4d59e825c9cea7a019bb8a6b04591dfbc294f2fa6895",
 }
 
 _BASELINE_THUMBNAIL_SHA256 = {
@@ -369,14 +369,14 @@ class YearTagLowerThirdBarTest(unittest.TestCase):
         local_y0 = ty0 - ref["band_top"]
         local_y1 = ty1 - ref["band_top"]
         c_arr = np.array(ref["content_plane"])
-        gold_px = c_arr[(local_y0 + local_y1) // 2, tx0 + 2]
-        self.assertEqual(tuple(int(v) for v in gold_px), (255, 199, 46, 255))
-        cyan_top = c_arr[local_y0, (tx0 + tx1) // 2]
-        cyan_right = c_arr[(local_y0 + local_y1) // 2, tx1 - 1]
-        self.assertEqual(tuple(int(v) for v in cyan_top[:3]), (0, 229, 255))
-        self.assertEqual(tuple(int(v) for v in cyan_right[:3]), (0, 229, 255))
-        cobalt_px = c_arr[local_y0 + 5, tx0 + 10]
-        self.assertEqual(tuple(int(v) for v in cobalt_px[:3]), (19, 36, 94))
+        spine_px = c_arr[(local_y0 + local_y1) // 2, tx0 + 2]
+        self.assertEqual(tuple(int(v) for v in spine_px), (255, 46, 122, 255))
+        frame_top = c_arr[local_y0, (tx0 + tx1) // 2]
+        frame_right = c_arr[(local_y0 + local_y1) // 2, tx1 - 1]
+        self.assertEqual(tuple(int(v) for v in frame_top[:3]), (42, 33, 62))
+        self.assertEqual(tuple(int(v) for v in frame_right[:3]), (42, 33, 62))
+        plum_px = c_arr[local_y0 + 5, tx0 + 10]
+        self.assertEqual(tuple(int(v) for v in plum_px[:3]), (24, 17, 36))
 
         views_starts = []
         views_ys = []
@@ -392,7 +392,7 @@ class YearTagLowerThirdBarTest(unittest.TestCase):
             self.assertEqual(int(arr[:, item["max_right_x"] + 8:, 3].max()), 0)
 
             r_ch, g_ch, b_ch, a_ch = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2], arr[:, :, 3]
-            gold_views = (a_ch > 200) & (r_ch > 240) & (g_ch > 200) & (b_ch < 30)
+            gold_views = (a_ch > 200) & (r_ch > 240) & (g_ch > 180) & (b_ch < 70)
             gold_views[:, : item["text_x"] + 300] = False
             gold_views[item["bar_top_l"] + 160:, :] = False
             ys, xs = np.where(gold_views)
@@ -401,8 +401,8 @@ class YearTagLowerThirdBarTest(unittest.TestCase):
             views_ys.append(int(ys.min()))
 
             row3_band = arr[item["bar_top_l"] + 170: item["bar_bottom_l"], item["text_x"]: item["max_right_x"]]
-            cyan_vs = (row3_band[:, :, 3] == 255) & (row3_band[:, :, 0] < 20) & (row3_band[:, :, 1] > 210) & (row3_band[:, :, 2] > 235)
-            self.assertGreater(int(cyan_vs.sum()), 100)
+            mv_vs = (row3_band[:, :, 3] == 255) & (row3_band[:, :, 0] < 70) & (row3_band[:, :, 1] > 210) & (row3_band[:, :, 2] > 235)
+            self.assertGreater(int(mv_vs.sum()), 100)
 
         self.assertLessEqual(max(views_starts) - min(views_starts), 4)
         self.assertLessEqual(max(views_ys) - min(views_ys), 1)
