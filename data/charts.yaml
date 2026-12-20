@@ -79,9 +79,10 @@
 #   always shows this song, and the render stops making the thumbnail when the song
 #   is not in the chart.
 # thumbnail_hero_exclude: optional list of YouTube video ids that the thumbnail never shows.
-# thumbnail_layout: optional; cobalt_slab (default) | multi_face. multi_face shows four
-#   distinct acts side by side, each in a full-height column with a clean face, over a
-#   short headline: thumbnail_title, else thumbnail_kicker, else the chart's own title.
+# thumbnail_layout: optional; obsidian_plum_slab (default; the old name cobalt_slab still
+#   works) | multi_face. multi_face shows four distinct acts side by side, each in a
+#   full-height column with a clean face, over a short headline: thumbnail_title, else
+#   thumbnail_kicker, else the chart's own title.
 #   On a chart that spans several years the columns spread over the years and show
 #   each column's year instead of a headline. It needs thumbnail_hero top.
 # thumbnail_kicker: optional text above the title on the thumbnail and intro card.

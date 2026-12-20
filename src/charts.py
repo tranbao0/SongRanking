@@ -231,8 +231,10 @@ def _validate_min_unconfirmed_distributor_views(
 
 ENTITIES = ("song", "act")
 THUMBNAIL_HERO_MODES = ("dynamic", "top")
-THUMBNAIL_LAYOUTS = ("cobalt_slab", "multi_face")
-DEFAULT_THUMBNAIL_LAYOUT = "cobalt_slab"
+THUMBNAIL_LAYOUTS = ("obsidian_plum_slab", "multi_face")
+DEFAULT_THUMBNAIL_LAYOUT = "obsidian_plum_slab"
+# Older names a chart or the command line may still use, and the layout each now means.
+THUMBNAIL_LAYOUT_ALIASES = {"cobalt_slab": "obsidian_plum_slab"}
 _DEFAULT_ACT_LIMIT = 10
 _DEFAULT_CATEGORY_SONG_LIMIT = 50
 _DEFAULT_YEAR_SONG_LIMIT = 100
@@ -297,7 +299,11 @@ def chart_year_starts(rows) -> list[tuple[int, str]]:
 
 
 def validate_thumbnail_layout(value, label: str) -> str:
-    """Return `value` when it is a thumbnail layout, else raise ValueError naming `label`."""
+    """
+    Return the thumbnail layout `value` names (an older alias gives its current
+    layout), else raise ValueError naming `label`.
+    """
+    value = THUMBNAIL_LAYOUT_ALIASES.get(value, value) if isinstance(value, str) else value
     if value not in THUMBNAIL_LAYOUTS:
         allowed = " or ".join(repr(layout) for layout in THUMBNAIL_LAYOUTS)
         raise ValueError(f"{label} must be {allowed}: {value!r}")
@@ -305,7 +311,7 @@ def validate_thumbnail_layout(value, label: str) -> str:
 
 
 def _thumbnail_layout(definition: dict) -> str:
-    """Resolve thumbnail_layout: cobalt_slab unless the chart sets multi_face."""
+    """Resolve thumbnail_layout: obsidian_plum_slab unless the chart sets multi_face."""
     value = definition.get("thumbnail_layout")
     if value is None:
         return DEFAULT_THUMBNAIL_LAYOUT
@@ -322,7 +328,7 @@ def _thumbnail_hero(definition: dict) -> str:
     if definition.get("thumbnail_layout") == "multi_face":
         if value not in (None, "top"):
             raise ValueError(
-                f"Chart {definition['name']!r} thumbnail_hero {value!r} needs the cobalt_slab thumbnail_layout"
+                f"Chart {definition['name']!r} thumbnail_hero {value!r} needs the obsidian_plum_slab thumbnail_layout"
             )
         return "top"
     if value is None:

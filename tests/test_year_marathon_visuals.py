@@ -60,15 +60,15 @@ _BASELINE_BAR_SHA256 = {
 }
 
 _BASELINE_THUMBNAIL_SHA256 = {
-    ("kpop_4th_gen_boy_group_top10", 37): "31d347b43d4057317c9ba8098b31d8e124430a0ea3485eef18244de393e1d2e5",
-    ("kpop_4th_gen_girl_group_top10", 37): "d04dfac0bae3e6ffeaaf0922e5888c0176e81078032f3dd99e3b2146c505beb9",
-    ("kpop_4th_gen_boy_group_top_song_each", 37): "b24ec3953964f57b7b9e042a23305c467492d5810be6b37ea6831278021093db",
-    ("kpop_4th_gen_girl_group_top_song_each", 37): "c63e9993c9cded3234c084b374da75b020e87ee8fabbe8a4cffaf3682cbe7de6",
-    ("kpop_girl_group_acts_of_year", 37): "9f781aab0b1fda40b237de781eecc5c1dae04fba193961828c23efc70ad52c64",
-    ("kpop_girl_group_songs_of_year", 37): "2e20f21d1b7567d2c35d3230e6d2fc0933d10447266181ddaf9b7c999066ca66",
-    ("kpop_top_200_all_time", 200): "80464f43e3213bc8956bcee0a00a79f599240f57fa9b7e756eb7a072902ae743",
-    ("kpop_alltime", 200): "a4c8e2dc163b88645b9976c7d2195b87a5fc1a36c05a88feb8faffdb52b5b342",
-    ("kpop_new_week", 37): "b6a598e4f878ab40495ffaa8ffd15a210e44759f39f43741b285d0a2ae05847d",
+    ("kpop_4th_gen_boy_group_top10", 37): "56cb40eac2c3e0337e32e4ce0cf532617ef2ae6d9f36b9d346a06e92cd6c9111",
+    ("kpop_4th_gen_girl_group_top10", 37): "4e34d9210e1b9c1b49467f1f64ce79a0af848cbec4d146bdf47329482a23fe84",
+    ("kpop_4th_gen_boy_group_top_song_each", 37): "486d9c46b0a9434359c9c8d7375c3bdfed894ffc070222d0024c5609e5b0d029",
+    ("kpop_4th_gen_girl_group_top_song_each", 37): "e75627c3e3060f1a986038453c5d2cecc433cf918f2e11e7199f50b885a13cec",
+    ("kpop_girl_group_acts_of_year", 37): "a217dcef8f7f52c9a23acb629f19510664e43570b3536806c7579bb137960b16",
+    ("kpop_girl_group_songs_of_year", 37): "d0ab41cd031383414dd3671b2f086ac23ad3877f998121a0189ceed8233a0a0b",
+    ("kpop_top_200_all_time", 200): "60dc1745248bc9d5685581a205ddd5db1885c8765623fed48e245e4f5839d624",
+    ("kpop_alltime", 200): "cfc619d5342451509499883b863d2ac63376bb98d661bcc07ab33cfc3d55c175",
+    ("kpop_new_week", 37): "a06eef9a001172f5a423ee35a6916c2aa4c4b569fb998e50f68818deee52d79a",
 }
 
 
@@ -625,9 +625,9 @@ class MarathonThumbnailTest(unittest.TestCase):
         for key in ("rule", "title_0", "title_1", "title_2", "date_badge", "subtitle"):
             self.assertIn(key, boxes)
             x0, y0, x1, y1 = boxes[key]
-            inner_cyan_x = thumbnail.slab_right_x(y1) - (thumbnail.CYAN_EDGE_WIDTH / 2.0)
-            self.assertGreaterEqual(x0, thumbnail.GOLD_SPINE_WIDTH + 20, key)
-            self.assertLessEqual(x1, inner_cyan_x - 20, key)
+            inner_cut_x = thumbnail.slab_right_x(y1) - (thumbnail.DIAGONAL_CUT_WIDTH / 2.0)
+            self.assertGreaterEqual(x0, thumbnail.SPINE_WIDTH + 20, key)
+            self.assertLessEqual(x1, inner_cut_x - 20, key)
 
         heights = [boxes[f"title_{i}"][3] - boxes[f"title_{i}"][1] for i in range(3)]
         self.assertLessEqual(max(heights) - min(heights), 4, f"Uneven title heights: {heights}")

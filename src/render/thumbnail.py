@@ -1,18 +1,24 @@
 """
 Automated 1280 x 720 YouTube thumbnail generator for 16:9 SongRanking charts.
 
-The default cobalt_slab layout renders the Broadcast Cobalt Slab + Single Hero
-MV design: a 4x supersampled Royal Cobalt left slab with gold left spine, cyan
-diagonal edge, micro-dot grid, and stacked bold typography paired with one
-full-height hero panel on the right sourced from the chart's #1
-highest-profile song, or the next song with a single focused face or a clear
-face (cached local chorus clip frame first, official YouTube thumbnail
-fallback, cinema-bar auto-trimmed).
+The default obsidian_plum_slab layout (old name cobalt_slab) renders the
+K-Total single hero design: a 4x supersampled Velvet Plum left slab with a
+Seoul Rose left spine, a Signal Gold diagonal cut, a faint micro-dot grid, and
+stacked Barlow Condensed + Pretendard typography paired with one full-height
+hero panel on the right sourced from the chart's #1 highest-profile song, or
+the next song with a single focused face or a clear face (cached local chorus
+clip frame first, official YouTube thumbnail fallback, cinema-bar
+auto-trimmed).
 
 A chart with `thumbnail_layout: multi_face` gets four edge-to-edge 320 px
-portrait columns of four distinct acts instead, split by gold dividers, with a
-bottom dark scrim holding a short headline, or each column's year on charts
-that span several years (see render_multi_face_image).
+portrait columns of four distinct acts instead, split by thin Stage Obsidian
+gaps, over a solid Stage Obsidian bottom band holding a short headline and the
+date pill, or each column's year on charts that span several years (see
+render_multi_face_image).
+
+Every face comes from assets/fonts (Barlow Condensed Black for headlines and
+numerals, Pretendard for labels, dates and Hangul), so Windows and WSL renders
+match and no system font is needed.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -36,7 +43,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 import charts
 from render import encoding, face_detect
 from render.cinema_bars import bar_crop_box
-from render.overlay import _draw_at_origin, _parse_release_date, _resolve_font_path, _text_bbox, ellipsize_to_fit
+from render.overlay import _draw_at_origin, _font_cmap, _parse_release_date, _text_bbox, ellipsize_to_fit
+from shared import config
 from shared.text_norm import normalize_text
 from shared.youtube_api import extract_video_id
 
@@ -48,13 +56,25 @@ SUPERSAMPLE = 4
 
 SLAB_TOP_X = 520.0
 SLAB_BOTTOM_X = 455.0
-CYAN_EDGE_WIDTH = 8.0
-GOLD_SPINE_WIDTH = 12
+DIAGONAL_CUT_WIDTH = 6.0
+SPINE_WIDTH = 12
 MICRO_DOT_STEP = 24
 HERO_PANEL_LEFT = 455
 TEXT_LEFT_X = 48
 TEXT_RIGHT_CLEARANCE = 28
 
+# K-Total palette (Seoul Chart Editorial). Signal Gold is for numbers only
+# (TOP N counts, rank numerals, years on chapter cards stay Warm Paper).
+STAGE_OBSIDIAN = (12, 10, 18)
+VELVET_PLUM = (24, 17, 36)
+HAIRLINE = (42, 33, 62)
+WARM_PAPER = (244, 241, 234)
+MUTED_NEUTRAL = (176, 170, 184)
+SEOUL_ROSE = (255, 46, 122)
+SIGNAL_GOLD = (255, 199, 46)
+
+# Older palette names. Only the intro and outro cards still use them; they go
+# once those cards move to the K-Total palette.
 COBALT_GROUND = (19, 36, 94)
 COBALT_MID = (27, 49, 122)
 COBALT_BEZEL = (40, 70, 166)
@@ -65,11 +85,19 @@ WHITE = (255, 255, 255)
 SUBTITLE_LIGHT = (232, 236, 246)
 DARK_INK = (8, 9, 18)
 
-SHADOW_RGBA = (8, 9, 18, 215)
-SUBTITLE_SHADOW_RGBA = (8, 9, 18, 175)
-MICRO_DOT_RGBA = (255, 255, 255, 42)
+SHADOW_RGBA = (*STAGE_OBSIDIAN, 215)
+SUBTITLE_SHADOW_RGBA = (*STAGE_OBSIDIAN, 175)
+MICRO_DOT_RGBA = (*WARM_PAPER, 22)
 
-DEFAULT_FONT_PATH = "C:/Windows/Fonts/malgunbd.ttf"
+# Bundled faces. A caller's font_path never replaces them: the style's
+# font_bold still names a system face, and the brand needs these exact ones.
+DISPLAY_FONT_PATH = str(config.FONTS_DIR / "BarlowCondensed-Black.ttf")
+UI_FONT_PATH = str(config.FONTS_DIR / "Pretendard-ExtraBold.otf")
+UI_BOLD_FONT_PATH = str(config.FONTS_DIR / "Pretendard-Bold.otf")
+UI_SEMIBOLD_FONT_PATH = str(config.FONTS_DIR / "Pretendard-SemiBold.otf")
+_BRAND_FONT_PATHS = frozenset((DISPLAY_FONT_PATH, UI_FONT_PATH, UI_BOLD_FONT_PATH, UI_SEMIBOLD_FONT_PATH))
+DEFAULT_FONT_PATH = UI_FONT_PATH
+_TOP_N_RE = re.compile(r"^TOP\s+\d", re.IGNORECASE)
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _GEN_ACT_NAME_RE = re.compile(
@@ -149,20 +177,87 @@ class ThumbnailCopy:
 
 
 def slab_right_x(y: float) -> float:
-    """Return the x coordinate of the diagonal cobalt slab edge at vertical position y."""
+    """Return the x coordinate of the diagonal slab edge at vertical position y."""
     clamped_y = max(0.0, min(float(THUMB_HEIGHT), float(y)))
     return SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (clamped_y / float(THUMB_HEIGHT))
 
 
 def max_text_width_at(y_bottom: float) -> int:
-    """Return the widest text ink span allowed at y_bottom without touching the cyan edge."""
-    inner_cyan_x = slab_right_x(y_bottom) - (CYAN_EDGE_WIDTH / 2.0)
-    return max(40, int(math.floor(inner_cyan_x - TEXT_RIGHT_CLEARANCE - TEXT_LEFT_X)))
+    """Return the widest text ink span allowed at y_bottom without touching the diagonal cut."""
+    inner_cut_x = slab_right_x(y_bottom) - (DIAGONAL_CUT_WIDTH / 2.0)
+    return max(40, int(math.floor(inner_cut_x - TEXT_RIGHT_CLEARANCE - TEXT_LEFT_X)))
+
+
+def brand_font_path(font_path: str | None = None) -> str:
+    """The bundled face to draw with: `font_path` when it is a bundled face, else Pretendard ExtraBold."""
+    return font_path if font_path in _BRAND_FONT_PATHS else UI_FONT_PATH
+
+
+def display_font_path(text: str) -> str:
+    """Barlow Condensed Black when it has every glyph of `text`, else Pretendard ExtraBold (Hangul, accents)."""
+    cmap = _font_cmap(DISPLAY_FONT_PATH)
+    cleaned = normalize_text(str(text or ""))
+    if cmap is not None and all(ch.isspace() or ord(ch) in cmap for ch in cleaned):
+        return DISPLAY_FONT_PATH
+    return UI_FONT_PATH
+
+
+def title_line_color(text: str) -> tuple[int, int, int]:
+    """Signal Gold for a TOP N count line, Warm Paper for every other title line."""
+    return SIGNAL_GOLD if _TOP_N_RE.match(normalize_text(str(text or "")).strip()) else WARM_PAPER
 
 
 def _load_font(size: int, font_path: str = DEFAULT_FONT_PATH) -> ImageFont.FreeTypeFont:
-    resolved = _resolve_font_path(font_path)
-    return ImageFont.truetype(resolved, max(8, int(round(size))))
+    return _cached_font(brand_font_path(font_path), max(8, int(round(size))))
+
+
+@lru_cache(maxsize=512)
+def _cached_font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size)
+
+
+def draw_stacked_bar_k(
+    draw: ImageDraw.ImageDraw,
+    left: float,
+    top: float,
+    height: float,
+    *,
+    alpha: float = 1.0,
+    stem_rgb: tuple[int, int, int] = WARM_PAPER,
+) -> tuple[float, float, float, float]:
+    """
+    Draw the flat Stacked-Bar K emblem with its top-left corner at `(left, top)`:
+    a Warm Paper stem and lower diagonal leg, three stepped bars forming the
+    upper-right arm (top bar Seoul Rose with a small Signal Gold cap). Draw it
+    on a supersampled layer for smooth edges. Returns the emblem box.
+    """
+    if alpha <= 0.01 or height <= 0:
+        return (left, top, left, top)
+    a = int(round(255 * min(1.0, alpha)))
+    h = float(height)
+
+    def box(x0: float, y0: float, x1: float, y1: float) -> list[float]:
+        return [left + x0 * h, top + y0 * h, left + x1 * h - 1, top + y1 * h - 1]
+
+    bar_x = 0.3136
+    long_w = 0.4614
+    low_w = 0.2818
+    paper = (*stem_rgb, a)
+    draw.rectangle(box(0.0, 0.0, 0.25, 1.0), fill=paper)
+    draw.rectangle(box(bar_x, 0.0, bar_x + long_w, 0.157), fill=(*SEOUL_ROSE, a))
+    draw.rectangle(box(0.8409, 0.0, 0.9773, 0.157), fill=(*SIGNAL_GOLD, a))
+    draw.rectangle(box(bar_x, 0.2159, bar_x + long_w, 0.3705), fill=paper)
+    draw.rectangle(box(bar_x, 0.4318, bar_x + low_w, 0.5864), fill=paper)
+    draw.polygon(
+        [
+            (left + bar_x * h, top + 0.4318 * h),
+            (left + (bar_x + low_w) * h, top + 0.4318 * h),
+            (left + 0.9773 * h, top + h),
+            (left + 0.7045 * h, top + h),
+        ],
+        fill=paper,
+    )
+    return (left, top, left + 0.9773 * h, top + h)
 
 
 def _ink_box(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont, text: str) -> tuple[int, int, int, int]:
@@ -955,7 +1050,7 @@ def _hero_panel_geometry() -> tuple[int, int, float]:
     # Extend 3 px left under the diagonal slab edge so no seam appears at the bottom corner.
     x0 = HERO_PANEL_LEFT - 3
     panel_w = THUMB_WIDTH - x0
-    visible_left = slab_right_x(THUMB_HEIGHT * 0.5) + (CYAN_EDGE_WIDTH / 2.0)
+    visible_left = slab_right_x(THUMB_HEIGHT * 0.5) + (DIAGONAL_CUT_WIDTH / 2.0)
     visible_center_x = (visible_left + THUMB_WIDTH) / 2.0
     subject_dst_x = visible_center_x - x0
     return x0, panel_w, subject_dst_x
@@ -1450,7 +1545,7 @@ def cover_crop_panel(
 
     Detects the sharpest subject/face band via `_resolve_hero_focus_x`. When `subject_dst_x` is provided, places that
     focal center at `subject_dst_x` inside the panel so subjects stay centered
-    in the visible right area clear of the angled cobalt slab edge.
+    in the visible right area clear of the angled slab edge.
     """
     cleaned = trim_cinema_bars(img).convert("RGB")
     scaled_w, scaled_h, crop_x, crop_y = _cover_crop_geometry(
@@ -1508,7 +1603,7 @@ def _face_clear_of_layout(box: tuple[float, float, float, float]) -> bool:
     if y0 < 0 or y1 > THUMB_HEIGHT or x1 > THUMB_WIDTH - margin:
         return False
     # The slab edge leans left going down, so its widest point over the face is at the face top.
-    if x0 < slab_right_x(y0) + CYAN_EDGE_WIDTH / 2.0 + margin:
+    if x0 < slab_right_x(y0) + DIAGONAL_CUT_WIDTH / 2.0 + margin:
         return False
     zone_x, zone_y = TIMESTAMP_ZONE
     return not (x1 > zone_x and y1 > zone_y)
@@ -1607,7 +1702,7 @@ def _background_sharpness(
     h, w = lap.shape
     rows = (np.arange(h, dtype=np.float32) + 0.5) / k
     cols = (np.arange(w, dtype=np.float32) + 0.5) / k + panel_x0
-    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + CYAN_EDGE_WIDTH / 2.0
+    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + DIAGONAL_CUT_WIDTH / 2.0
     keep = cols[None, :] > slab_edge[:, None]
     keep[[0, -1], :] = False
     keep[:, [0, -1]] = False
@@ -1866,7 +1961,7 @@ def hero_overlay_glyphs(img: Image.Image, portrait: HeroPortrait | None = None) 
     h, w = small.height, small.width
     rows = (np.arange(h, dtype=np.float32) + 0.5) / scale
     cols = (np.arange(w, dtype=np.float32) + 0.5) / scale + x0
-    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + CYAN_EDGE_WIDTH / 2.0
+    slab_edge = SLAB_TOP_X + (SLAB_BOTTOM_X - SLAB_TOP_X) * (rows / THUMB_HEIGHT) + DIAGONAL_CUT_WIDTH / 2.0
     visible = cols[None, :] > slab_edge[:, None]
     if portrait is not None:
         fx0, fy0, fx1, fy1 = portrait.box
@@ -1894,56 +1989,27 @@ def _is_clean_portrait(img: Image.Image, portrait: HeroPortrait | None) -> bool:
 
 
 def _render_geometric_fallback(width: int, height: int) -> Image.Image:
-    """Render a flat Royal Cobalt geometric right backdrop when no hero MV image exists."""
+    """Render a flat Stage Obsidian right backdrop with a large Stacked-Bar K when no hero MV image exists."""
     ss = SUPERSAMPLE
     w, h = width * ss, height * ss
-    layer = Image.new("RGBA", (w, h), (*COBALT_MID, 255))
-    draw = ImageDraw.Draw(layer)
+    layer = Image.new("RGBA", (w, h), (*STAGE_OBSIDIAN, 255))
 
+    # Dots go on their own layer so their low alpha blends instead of replacing the ground.
+    dot_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    dot_draw = ImageDraw.Draw(dot_layer)
     dot_r = int(round(1.4 * ss))
     step = MICRO_DOT_STEP * ss
     for y in range(step, h, step):
         for x in range(step, w, step):
-            draw.ellipse((x - dot_r, y - dot_r, x + dot_r, y + dot_r), fill=(255, 255, 255, 28))
+            dot_draw.ellipse((x - dot_r, y - dot_r, x + dot_r, y + dot_r), fill=MICRO_DOT_RGBA)
+    layer = Image.alpha_composite(layer, dot_layer)
+    draw = ImageDraw.Draw(layer)
 
-    # Flat concentric broadcast orbital echoes in the Channel Art palette.
-    cx = int(round(width * 0.56 * ss))
-    cy = int(round(height * 0.50 * ss))
-    rings = (
-        (170, 5, (*COBALT_BEZEL, 255), 0, 360),
-        (240, 8, (*BROADCAST_CYAN, 220), 210, 335),
-        (240, 8, (*BROADCAST_CYAN, 220), 35, 145),
-        (315, 4, (*WHITE, 120), 165, 310),
-        (315, 4, (*WHITE, 120), 345, 115),
-        (390, 3, (*COBALT_BEZEL, 200), 0, 360),
-    )
-    for radius, stroke, color, start_deg, end_deg in rings:
-        r = radius * ss
-        bbox = (cx - r, cy - r, cx + r, cy + r)
-        draw.arc(bbox, start=start_deg, end=end_deg, fill=color, width=stroke * ss)
-
-    # Flat core emblem disc with mitered mint chevron.
-    core_r = 96 * ss
-    draw.ellipse((cx - core_r, cy - core_r, cx + core_r, cy + core_r), fill=(*COBALT_GROUND, 255))
-    inner_r = 82 * ss
-    draw.ellipse(
-        (cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r),
-        outline=(*COBALT_BEZEL, 255),
-        width=4 * ss,
-    )
-    chev_w = 46 * ss
-    chev_h = 30 * ss
-    chev_t = 14 * ss
-    top_y = cy - chev_h // 2
-    chevron = [
-        (cx, top_y),
-        (cx + chev_w, top_y + chev_h),
-        (cx + chev_w - chev_t, top_y + chev_h + chev_t),
-        (cx, top_y + chev_t + 2 * ss),
-        (cx - chev_w + chev_t, top_y + chev_h + chev_t),
-        (cx - chev_w, top_y + chev_h),
-    ]
-    draw.polygon(chevron, fill=(*MINT, 255))
+    k_h = height * 0.40 * ss
+    k_w = k_h * 0.9773
+    cx = width * 0.56 * ss
+    cy = height * 0.50 * ss
+    draw_stacked_bar_k(draw, cx - k_w / 2.0, cy - k_h / 2.0, k_h)
 
     return layer.resize((width, height), Image.Resampling.BOX).convert("RGB")
 
@@ -1969,9 +2035,9 @@ def _compose_hero_panel(canvas: Image.Image, hero_image: Image.Image | None) -> 
 
 def _render_slab_overlay() -> Image.Image:
     """
-    Render the left Royal Cobalt broadcast slab, 12 px gold left spine,
-    24 px micro-dot grid, and 8 px cyan diagonal edge at 4x supersampling
-    and BOX-downscale to 1280 x 720 for smooth anti-aliased edges.
+    Render the left Velvet Plum slab, 12 px Seoul Rose left spine, faint
+    24 px micro-dot grid, and 6 px Signal Gold diagonal cut at 4x
+    supersampling and BOX-downscale to 1280 x 720 for smooth edges.
     """
     ss = SUPERSAMPLE
     w, h = THUMB_WIDTH * ss, THUMB_HEIGHT * ss
@@ -1981,7 +2047,7 @@ def _render_slab_overlay() -> Image.Image:
     top_x = SLAB_TOP_X * ss
     bot_x = SLAB_BOTTOM_X * ss
     slab_poly = [(0, 0), (top_x, 0), (bot_x, h), (0, h)]
-    draw.polygon(slab_poly, fill=(*COBALT_GROUND, 255))
+    draw.polygon(slab_poly, fill=(*VELVET_PLUM, 255))
 
     dot_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dot_draw = ImageDraw.Draw(dot_layer)
@@ -1989,9 +2055,9 @@ def _render_slab_overlay() -> Image.Image:
     dot_r = int(round(1.35 * ss))
     max_dot_x = int(math.ceil(top_x))
     for y in range(step, h, step):
-        edge_x = slab_right_x(y / ss) * ss - (CYAN_EDGE_WIDTH * ss)
+        edge_x = slab_right_x(y / ss) * ss - (DIAGONAL_CUT_WIDTH * ss)
         for x in range(step, max_dot_x, step):
-            if x <= (GOLD_SPINE_WIDTH + 6) * ss:
+            if x <= (SPINE_WIDTH + 6) * ss:
                 continue
             if x >= edge_x:
                 break
@@ -1999,26 +2065,26 @@ def _render_slab_overlay() -> Image.Image:
     layer = Image.alpha_composite(layer, dot_layer)
     draw = ImageDraw.Draw(layer)
 
-    draw.rectangle((0, 0, GOLD_SPINE_WIDTH * ss - 1, h - 1), fill=(*GOLD, 255))
+    draw.rectangle((0, 0, SPINE_WIDTH * ss - 1, h - 1), fill=(*SEOUL_ROSE, 255))
 
     dx = bot_x - top_x
     dy = float(h)
     length = math.hypot(dx, dy)
     nx = dy / length
     ny = -dx / length
-    half_w = (CYAN_EDGE_WIDTH * ss) / 2.0
+    half_w = (DIAGONAL_CUT_WIDTH * ss) / 2.0
     ux = dx / length
     uy = dy / length
     pad = 24.0 * ss
     p0x, p0y = top_x - ux * pad, -uy * pad
     p1x, p1y = bot_x + ux * pad, h + uy * pad
-    cyan_poly = [
+    cut_poly = [
         (p0x - nx * half_w, p0y - ny * half_w),
         (p0x + nx * half_w, p0y + ny * half_w),
         (p1x + nx * half_w, p1y + ny * half_w),
         (p1x - nx * half_w, p1y - ny * half_w),
     ]
-    draw.polygon(cyan_poly, fill=(*BROADCAST_CYAN, 255))
+    draw.polygon(cut_poly, fill=(*SIGNAL_GOLD, 255))
 
     return layer.resize((THUMB_WIDTH, THUMB_HEIGHT), Image.Resampling.BOX)
 
@@ -2048,8 +2114,9 @@ def _draw_slab_typography(
     title_min_size: int | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
     """
-    Draw kicker, cyan rule, 3-line stacked title, flat gold date badge, and count
-    subtitle on `canvas`. Returns drawn ink bounding boxes for layout checks.
+    Draw the kicker, Seoul Rose rule, 3-line stacked title (TOP N lines in
+    Signal Gold), flat Seoul Rose date badge, and count subtitle on `canvas`,
+    always in the bundled faces. Returns drawn ink bounding boxes for layout checks.
     """
     text_layer = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(text_layer)
@@ -2058,25 +2125,24 @@ def _draw_slab_typography(
     kicker_y = 66
     kicker_max_w = max_text_width_at(104)
     kicker_font, kicker_text, _ = _fit_text(
-        draw, copy.kicker, kicker_max_w, start_size=26, min_size=16, font_path=font_path,
+        draw, copy.kicker, kicker_max_w, start_size=26, min_size=16, font_path=UI_FONT_PATH,
     )
     if kicker_text:
         bx0, by0, bx1, by1 = _ink_box(draw, kicker_font, kicker_text)
         draw_x = TEXT_LEFT_X - bx0
         draw_y = kicker_y - by0
         _draw_shadowed_text(
-            draw, (draw_x, draw_y), kicker_text, kicker_font, (*MINT, 255),
+            draw, (draw_x, draw_y), kicker_text, kicker_font, (*MUTED_NEUTRAL, 255),
             shadow_offset=(0, 2), shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
         boxes["kicker"] = (TEXT_LEFT_X, kicker_y, TEXT_LEFT_X + (bx1 - bx0), kicker_y + (by1 - by0))
 
     rule_y = 112
     rule_w = min(124, max_text_width_at(rule_y + 4))
-    draw.rectangle((TEXT_LEFT_X, rule_y, TEXT_LEFT_X + rule_w - 1, rule_y + 3), fill=(*BROADCAST_CYAN, 255))
+    draw.rectangle((TEXT_LEFT_X, rule_y, TEXT_LEFT_X + rule_w - 1, rule_y + 3), fill=(*SEOUL_ROSE, 255))
     boxes["rule"] = (TEXT_LEFT_X, rule_y, TEXT_LEFT_X + rule_w, rule_y + 4)
 
     line_slots_y = (160, 276, 392)
-    line_colors = ((*WHITE, 255), (*BROADCAST_CYAN, 255), (*WHITE, 255))
     line_max_ws = [max_text_width_at(slot_y + 92) for slot_y in line_slots_y]
 
     non_empty = [
@@ -2085,19 +2151,23 @@ def _draw_slab_typography(
         if normalize_text(t).strip()
     ]
     effective_title_min = copy.title_min_size if title_min_size is None else int(title_min_size)
-    uniform_size = 104
+    # Barlow Condensed caps stand about 0.72 of the size, so 120 fills the 86 px slot.
+    uniform_size = 120
     for i, text in non_empty:
         _, _, fitted_sz = _fit_text(
-            draw, text, line_max_ws[i], start_size=104, min_size=effective_title_min, font_path=font_path,
+            draw, text, line_max_ws[i], start_size=120, min_size=effective_title_min,
+            font_path=display_font_path(text),
         )
         uniform_size = min(uniform_size, fitted_sz)
 
-    for idx, (slot_y, color) in enumerate(zip(line_slots_y, line_colors)):
+    for idx, slot_y in enumerate(line_slots_y):
         raw_line = copy.title_lines[idx] if idx < len(copy.title_lines) else ""
         if not normalize_text(raw_line).strip():
             continue
+        color = (*title_line_color(raw_line), 255)
         font, text, _ = _fit_text(
-            draw, raw_line, line_max_ws[idx], start_size=uniform_size, min_size=34, font_path=font_path,
+            draw, raw_line, line_max_ws[idx], start_size=uniform_size, min_size=34,
+            font_path=display_font_path(raw_line),
         )
         bx0, by0, bx1, by1 = _ink_box(draw, font, text)
         ink_h = by1 - by0
@@ -2122,7 +2192,7 @@ def _draw_slab_typography(
     badge_pad_x = 22
     date_font, date_text, _ = _fit_text(
         draw, copy.date_label, max(40, badge_max_w - 2 * badge_pad_x),
-        start_size=31, min_size=16, font_path=font_path,
+        start_size=31, min_size=16, font_path=UI_FONT_PATH,
     )
     if date_text:
         dbx0, dby0, dbx1, dby1 = _ink_box(draw, date_font, date_text)
@@ -2131,24 +2201,24 @@ def _draw_slab_typography(
         badge_w = min(badge_max_w, max(min(336, badge_max_w), ink_w + 2 * badge_pad_x))
         draw.rectangle(
             (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w - 1, badge_y1 - 1),
-            fill=(*GOLD, 255),
+            fill=(*SEOUL_ROSE, 255),
         )
         text_x = TEXT_LEFT_X + (badge_w - ink_w) // 2 - dbx0
         text_y = badge_y0 + (badge_h - ink_h) // 2 - dby0
-        _draw_at_origin(draw, text_x, text_y, date_text, date_font, (*DARK_INK, 255))
+        _draw_at_origin(draw, text_x, text_y, date_text, date_font, (*STAGE_OBSIDIAN, 255))
         boxes["date_badge"] = (TEXT_LEFT_X, badge_y0, TEXT_LEFT_X + badge_w, badge_y1)
 
     sub_y = 616
     sub_max_w = max_text_width_at(sub_y + 34)
     sub_font, sub_text, _ = _fit_text(
-        draw, copy.subtitle, sub_max_w, start_size=26, min_size=15, font_path=font_path,
+        draw, copy.subtitle, sub_max_w, start_size=26, min_size=15, font_path=UI_SEMIBOLD_FONT_PATH,
     )
     if sub_text:
         sbx0, sby0, sbx1, sby1 = _ink_box(draw, sub_font, sub_text)
         draw_x = TEXT_LEFT_X - sbx0
         draw_y = sub_y - sby0
         _draw_shadowed_text(
-            draw, (draw_x, draw_y), sub_text, sub_font, (*SUBTITLE_LIGHT, 255),
+            draw, (draw_x, draw_y), sub_text, sub_font, (*MUTED_NEUTRAL, 255),
             shadow_offset=(0, 2), shadow_fill=SUBTITLE_SHADOW_RGBA,
         )
         boxes["subtitle"] = (TEXT_LEFT_X, sub_y, TEXT_LEFT_X + (sbx1 - sbx0), sub_y + (sby1 - sby0))
@@ -2166,7 +2236,7 @@ def render_thumbnail_image(
     title_min_size: int | None = None,
 ) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
     """Compose a 1280 x 720 RGB thumbnail image and return `(image, layout_boxes)`."""
-    canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), COBALT_GROUND)
+    canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), VELVET_PLUM)
     _compose_hero_panel(canvas, hero_image)
     slab = _render_slab_overlay()
     canvas = Image.alpha_composite(canvas.convert("RGBA"), slab).convert("RGB")
@@ -2179,11 +2249,13 @@ def render_thumbnail_image(
 # ---------------------------------------------------------------------------
 
 MULTI_FACE_LAYOUT = "multi_face"
-COBALT_SLAB_LAYOUT = "cobalt_slab"
+OBSIDIAN_PLUM_SLAB_LAYOUT = "obsidian_plum_slab"
+# The old name of the single hero layout.
+COBALT_SLAB_LAYOUT = OBSIDIAN_PLUM_SLAB_LAYOUT
 MULTI_FACE_PANELS = 4
 PANEL_WIDTH = THUMB_WIDTH // MULTI_FACE_PANELS
-DIVIDER_WIDTH = 4
-DIVIDER_STROKE_RGBA = (8, 9, 18, 110)
+# Plain Stage Obsidian gaps between the columns.
+DIVIDER_WIDTH = 6
 # Faces sit centered in the upper-middle of each column, clear of the scrim.
 PANEL_FACE_Y = 0.34
 PANEL_FACE_TARGET_HEIGHT_PX = 170.0
@@ -2197,13 +2269,19 @@ PANEL_SCAN_ACTS = 10
 ERA_SCAN_ACTS = 6
 # Faces must end above this line to count as a column portrait.
 SCRIM_TOP_Y = int(round(THUMB_HEIGHT * 0.74))
-# The drawn bottom scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
-# MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y (behind the text),
-# then deepening to SCRIM_MAX_ALPHA at the bottom edge.
-MULTI_FACE_SCRIM_TOP_Y = 330
-MULTI_FACE_SCRIM_BODY_Y = 470
-MULTI_FACE_SCRIM_BODY_ALPHA = 216
-SCRIM_MAX_ALPHA = 238
+# The bottom band: clear at MULTI_FACE_SCRIM_TOP_Y, easing into solid Stage
+# Obsidian at MULTI_FACE_BAND_TOP_Y and solid from there to the bottom edge.
+MULTI_FACE_SCRIM_TOP_Y = 390
+MULTI_FACE_BAND_TOP_Y = 470
+MULTI_FACE_SCRIM_BODY_Y = MULTI_FACE_BAND_TOP_Y
+# Seoul Rose accent rule over the band top, with a Hairline running on to the right margin.
+MULTI_FACE_RULE_Y = MULTI_FACE_BAND_TOP_Y - 12
+MULTI_FACE_RULE_HEIGHT = 4
+MULTI_FACE_RULE_X = (48, 290)
+MULTI_FACE_HAIRLINE_RIGHT_X = 1232
+# Vertical Seoul Rose spine beside the headline rows.
+MULTI_FACE_SPINE_X = 48
+MULTI_FACE_SPINE_WIDTH = 8
 # The YouTube duration badge at its largest relative size (the 168 x 94
 # compact card), scaled to 1280 x 720. TIMESTAMP_ZONE is the slab's smaller
 # full-size zone. No multi_face text row reaching below the zone's top edge
@@ -2211,15 +2289,19 @@ SCRIM_MAX_ALPHA = 238
 MULTI_FACE_BADGE_ZONE = (930, 552, 1250, 696)
 MULTI_FACE_BADGE_CLEARANCE = 12
 # Headline: up to two left-aligned rows ending at MULTI_FACE_TEXT_BOTTOM_Y.
-MULTI_FACE_TEXT_LEFT_X = 48
-MULTI_FACE_TEXT_BOTTOM_Y = 600
-MULTI_FACE_HEADLINE_SIZE = (56, 120)
-MULTI_FACE_HEADLINE_GAP = 0.18
+MULTI_FACE_TEXT_LEFT_X = 80
+MULTI_FACE_TEXT_BOTTOM_Y = 672
+MULTI_FACE_HEADLINE_SIZE = (56, 112)
+MULTI_FACE_HEADLINE_GAP = 0.30
 # Year labels: one row centered per column, ending above the badge zone.
 MULTI_FACE_YEAR_BOTTOM_Y = MULTI_FACE_BADGE_ZONE[1] - 8
-MULTI_FACE_YEAR_SIZE = (40, 104)
+MULTI_FACE_YEAR_SIZE = (40, 80)
 MULTI_FACE_YEAR_SIDE_MARGIN = 26
-MULTI_FACE_TEXT_HALO_PX = 2
+# Date pill beside the headline: Seoul Rose fill, Stage Obsidian ink.
+MULTI_FACE_PILL_HEIGHT = 46
+MULTI_FACE_PILL_FONT_SIZE = (16, 26)
+MULTI_FACE_PILL_PAD_X = 20
+MULTI_FACE_PILL_GAP = 22
 _PANEL_INFO_KEY = "songranking_panel_portrait"
 
 _ACT_SPLIT_RE = re.compile(
@@ -2231,15 +2313,19 @@ _ACT_PAREN_RE = re.compile(r"\((?:feat|ft|with|prod)[^)]*\)", re.IGNORECASE)
 def resolve_thumbnail_layout(chart_name: str | None, layout: str | None = None) -> str:
     """
     Return the thumbnail layout: `layout` when given, else the chart's
-    thumbnail_layout, else cobalt_slab. Raises ValueError for an unknown layout.
+    thumbnail_layout, else obsidian_plum_slab. The old name cobalt_slab gives
+    obsidian_plum_slab. Raises ValueError for an unknown layout.
     """
     if layout is not None:
         return charts.validate_thumbnail_layout(layout, "Thumbnail layout")
     name = (chart_name or "").strip().lower()
     if not name:
-        return COBALT_SLAB_LAYOUT
+        return OBSIDIAN_PLUM_SLAB_LAYOUT
     definition = charts.load_definition(name, allow_unknown=True)
-    return definition.get("thumbnail_layout") or COBALT_SLAB_LAYOUT
+    value = definition.get("thumbnail_layout")
+    if not value:
+        return OBSIDIAN_PLUM_SLAB_LAYOUT
+    return charts.validate_thumbnail_layout(value, f"Chart {name!r} thumbnail_layout")
 
 
 def _credited_act_keys(artist: str) -> list[str]:
@@ -2731,27 +2817,24 @@ def multi_face_headline(
 
 def _render_scrim() -> Image.Image:
     """
-    Bottom dark-ink scrim: clear at MULTI_FACE_SCRIM_TOP_Y, easing to
-    MULTI_FACE_SCRIM_BODY_ALPHA at MULTI_FACE_SCRIM_BODY_Y, then deepening
-    to SCRIM_MAX_ALPHA at the bottom edge.
+    Bottom Stage Obsidian band: clear at MULTI_FACE_SCRIM_TOP_Y, easing in
+    to solid at MULTI_FACE_BAND_TOP_Y, and solid from there to the bottom edge.
     """
-    top, body = MULTI_FACE_SCRIM_TOP_Y, MULTI_FACE_SCRIM_BODY_Y
+    top, body = MULTI_FACE_SCRIM_TOP_Y, MULTI_FACE_BAND_TOP_Y
     y = np.arange(top, THUMB_HEIGHT, dtype=np.float32)
     t = np.clip((y - top) / float(body - top), 0.0, 1.0)
-    eased = MULTI_FACE_SCRIM_BODY_ALPHA * t * t * (3.0 - 2.0 * t)
-    tail = np.clip((y - body) / float(THUMB_HEIGHT - 1 - body), 0.0, 1.0)
-    eased = eased + (SCRIM_MAX_ALPHA - MULTI_FACE_SCRIM_BODY_ALPHA) * tail
+    eased = 255.0 * t * t * (3.0 - 2.0 * t)
     alpha = np.clip(np.round(eased), 0, 255).astype(np.uint8)
     layer = np.zeros((THUMB_HEIGHT, THUMB_WIDTH, 4), dtype=np.uint8)
-    layer[top:, :, 0] = DARK_INK[0]
-    layer[top:, :, 1] = DARK_INK[1]
-    layer[top:, :, 2] = DARK_INK[2]
+    layer[top:, :, 0] = STAGE_OBSIDIAN[0]
+    layer[top:, :, 1] = STAGE_OBSIDIAN[1]
+    layer[top:, :, 2] = STAGE_OBSIDIAN[2]
     layer[top:, :, 3] = alpha[:, None]
     return Image.fromarray(layer, "RGBA")
 
 
 def _divider_xs() -> list[int]:
-    """Left x of each 4 px divider, centered on the boundaries between columns."""
+    """Left x of each 6 px gap, centered on the boundaries between columns."""
     return [i * PANEL_WIDTH - DIVIDER_WIDTH // 2 for i in range(1, MULTI_FACE_PANELS)]
 
 
@@ -2778,27 +2861,29 @@ def _draw_multi_face_text(
     year_labels: Sequence[int | None] | None,
     *,
     font_path: str,
+    date_label: str | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
     """
     Draw the headline or, with `year_labels`, each column's year, at 4x
-    supersampling with a tight dark halo and a soft dark drop shadow.
+    supersampling with a soft drop shadow and no outline.
 
-    The headline is one row, or two when it has more than one line (first
-    line Gold, the rest White, joined), left-aligned at MULTI_FACE_TEXT_LEFT_X
-    and ending at MULTI_FACE_TEXT_BOTTOM_Y, clear of MULTI_FACE_BADGE_ZONE.
-    Years sit centered in their columns on one row ending at
-    MULTI_FACE_YEAR_BOTTOM_Y, above the badge zone.
+    The headline is one row, or two when it has more than one line (the rest
+    joined), in Barlow Condensed (Pretendard when Barlow lacks a glyph): a
+    TOP N line in Signal Gold, others in Warm Paper. It sits left-aligned at
+    MULTI_FACE_TEXT_LEFT_X, ends at MULTI_FACE_TEXT_BOTTOM_Y, stays clear of
+    MULTI_FACE_BADGE_ZONE, and has a Seoul Rose spine on its left. A
+    `date_label` adds the date pill beside the first row (see
+    _place_date_pill). Years sit centered in their columns on one row ending
+    at MULTI_FACE_YEAR_BOTTOM_Y, above the badge zone.
     """
     ss = SUPERSAMPLE
     w, h = THUMB_WIDTH * ss, THUMB_HEIGHT * ss
     text_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    halo_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(text_layer)
-    halo = ImageDraw.Draw(halo_layer)
     shadow = ImageDraw.Draw(shadow_layer)
     boxes: dict[str, tuple[int, int, int, int]] = {}
-    shadow_dy = 5 * ss
+    shadow_dy = 4 * ss
 
     # Each row: (box key, text, color, anchor x, centered, font size, ink bottom y, max width), all at 4x.
     rows: list[tuple[str, str, tuple[int, int, int], float, bool, int, float, float]] = []
@@ -2807,25 +2892,25 @@ def _draw_multi_face_text(
         labels = [(i, str(y)) for i, y in enumerate(year_labels) if y]
         low, size = MULTI_FACE_YEAR_SIZE[0] * ss, MULTI_FACE_YEAR_SIZE[1] * ss
         for _, text in labels:
-            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            fitted = _fit_font(draw, text, max_w, size, low, display_font_path(text))
             size = fitted[1] if fitted else low
         for i, text in labels:
-            rows.append((f"year_{i}", text, WHITE, (i + 0.5) * PANEL_WIDTH * ss, True, size,
+            rows.append((f"year_{i}", text, WARM_PAPER, (i + 0.5) * PANEL_WIDTH * ss, True, size,
                          MULTI_FACE_YEAR_BOTTOM_Y * ss, max_w))
     elif headline:
-        if len(headline) > 1:
-            lines = [(headline[0], GOLD), (" ".join(headline[1:]), WHITE)]
-        else:
-            lines = [(headline[0], WHITE)]
+        texts = [headline[0], " ".join(headline[1:])] if len(headline) > 1 else [headline[0]]
+        lines = [(text, title_line_color(text)) for text in texts]
         left = MULTI_FACE_TEXT_LEFT_X * ss
         bottom = MULTI_FACE_TEXT_BOTTOM_Y * ss
         max_w = _row_max_width(MULTI_FACE_TEXT_LEFT_X, MULTI_FACE_TEXT_BOTTOM_Y) * ss
         low, size = MULTI_FACE_HEADLINE_SIZE[0] * ss, MULTI_FACE_HEADLINE_SIZE[1] * ss
         for text, _ in lines:
-            fitted = _fit_font(draw, text, max_w, size, low, font_path)
+            fitted = _fit_font(draw, text, max_w, size, low, display_font_path(text))
             size = fitted[1] if fitted else low
-        font = _load_font(size, font_path)
-        heights = [_ink_box(draw, font, text)[3] - _ink_box(draw, font, text)[1] for text, _ in lines]
+        heights = []
+        for text, _ in lines:
+            bx = _ink_box(draw, _load_font(size, display_font_path(text)), text)
+            heights.append(bx[3] - bx[1])
         gap = MULTI_FACE_HEADLINE_GAP * max(heights)
         row_bottom = bottom
         for index in range(len(lines) - 1, -1, -1):
@@ -2834,18 +2919,14 @@ def _draw_multi_face_text(
             rows.append((key, text, color, left, False, size, row_bottom, max_w))
             row_bottom -= heights[index] + gap
 
-    radius = MULTI_FACE_TEXT_HALO_PX * ss
-    offsets = [(dx, dy) for dx in (-radius, 0, radius) for dy in (-radius, 0, radius) if dx or dy]
     for key, text, color, anchor_x, centered, size, row_bottom, max_w in rows:
-        font = _load_font(size, font_path)
+        font = _load_font(size, display_font_path(text))
         if _ink_width(draw, font, text) > max_w:
             text = ellipsize_to_fit(text, lambda s: _ink_width(draw, font, s) <= max_w, "...")
         bx0, by0, bx1, by1 = _ink_box(draw, font, text)
         origin_x = anchor_x - (bx1 - bx0) / 2.0 - bx0 if centered else anchor_x - bx0
         origin_y = row_bottom - by1
         _draw_at_origin(shadow, origin_x, origin_y + shadow_dy, text, font, SHADOW_RGBA)
-        for dx, dy in offsets:
-            _draw_at_origin(halo, origin_x + dx, origin_y + dy, text, font, (*DARK_INK, 200))
         _draw_at_origin(draw, origin_x, origin_y, text, font, (*color, 255))
         boxes[key] = (
             int(math.floor((origin_x + bx0) / ss)), int(math.floor((origin_y + by0) / ss)),
@@ -2856,13 +2937,61 @@ def _draw_multi_face_text(
         boxes["headline"] = (min(b[0] for b in parts), min(b[1] for b in parts),
                              max(b[2] for b in parts), max(b[3] for b in parts))
 
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(3 * ss))
-    halo_layer = halo_layer.filter(ImageFilter.GaussianBlur(ss))
-    combined = Image.alpha_composite(Image.alpha_composite(shadow_layer, halo_layer), text_layer)
+    if "headline" in boxes:
+        _, top_y, _, bottom_y = boxes["headline"]
+        spine = (MULTI_FACE_SPINE_X, top_y, MULTI_FACE_SPINE_X + MULTI_FACE_SPINE_WIDTH, bottom_y)
+        draw.rectangle(
+            (spine[0] * ss, spine[1] * ss, spine[2] * ss - 1, spine[3] * ss - 1), fill=(*SEOUL_ROSE, 255),
+        )
+        boxes["spine"] = spine
+        row_keys = ["headline_0", "headline_1"] if "headline_0" in boxes else ["headline"]
+        pill = _place_date_pill(draw, date_label, [boxes[k] for k in row_keys])
+        if pill is not None:
+            boxes["date_pill"] = pill
+
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(4 * ss))
+    combined = Image.alpha_composite(shadow_layer, text_layer)
     combined = combined.resize((THUMB_WIDTH, THUMB_HEIGHT), Image.Resampling.BOX)
     composited = Image.alpha_composite(canvas.convert("RGBA"), combined)
     canvas.paste(composited.convert("RGB"), (0, 0))
     return boxes
+
+
+def _place_date_pill(
+    draw: ImageDraw.ImageDraw,
+    date_label: str | None,
+    row_boxes: Sequence[tuple[int, int, int, int]],
+) -> tuple[int, int, int, int] | None:
+    """
+    Draw the Seoul Rose date pill (Stage Obsidian Pretendard ink) on the 4x
+    `draw` layer, top-aligned beside the first headline row, else beside the
+    last, wherever it ends left of the badge zone (or of the right margin
+    while it ends above the zone). Returns its 1x box, or None when it fits
+    beside no row.
+    """
+    text = normalize_text(str(date_label or "")).strip().upper()
+    if not text or not row_boxes:
+        return None
+    ss = SUPERSAMPLE
+    zone_x, zone_y = MULTI_FACE_BADGE_ZONE[0], MULTI_FACE_BADGE_ZONE[1]
+    font = _load_font(MULTI_FACE_PILL_FONT_SIZE[1] * ss, UI_FONT_PATH)
+    bx0, by0, bx1, by1 = _ink_box(draw, font, text)
+    pill_w = int(math.ceil((bx1 - bx0) / ss)) + 2 * MULTI_FACE_PILL_PAD_X
+    pill_h = MULTI_FACE_PILL_HEIGHT
+    candidates = [row_boxes[0]] + ([row_boxes[-1]] if len(row_boxes) > 1 else [])
+    for row in candidates:
+        x0 = row[2] + MULTI_FACE_PILL_GAP
+        y0 = row[1]
+        x1, y1 = x0 + pill_w, y0 + pill_h
+        limit = zone_x - MULTI_FACE_BADGE_CLEARANCE if y1 > zone_y else THUMB_WIDTH - 48
+        if x1 > limit or y1 > THUMB_HEIGHT:
+            continue
+        draw.rectangle((x0 * ss, y0 * ss, x1 * ss - 1, y1 * ss - 1), fill=(*SEOUL_ROSE, 255))
+        origin_x = x0 * ss + (pill_w * ss - (bx1 - bx0)) / 2.0 - bx0
+        origin_y = y0 * ss + (pill_h * ss - (by1 - by0)) / 2.0 - by0
+        _draw_at_origin(draw, origin_x, origin_y, text, font, (*STAGE_OBSIDIAN, 255))
+        return (x0, y0, x1, y1)
+    return None
 
 
 def render_multi_face_image(
@@ -2870,40 +2999,50 @@ def render_multi_face_image(
     headline: Sequence[str] = (),
     *,
     year_labels: Sequence[int | None] | None = None,
+    date_label: str | None = None,
     font_path: str = DEFAULT_FONT_PATH,
 ) -> tuple[Image.Image, dict[str, tuple[int, int, int, int]]]:
     """
     Compose the 1280 x 720 multi_face thumbnail from four MV images and
     return `(image, layout_boxes)`.
 
-    Each image fills one edge-to-edge 320 px column (see render_panel), 4 px
-    Gold dividers with a dark hairline stroke split the columns, and a
-    bottom scrim (MULTI_FACE_SCRIM_TOP_Y down, dark ink, over the dividers)
-    holds the headline, or the column years when `year_labels` is given.
+    Each image fills one edge-to-edge 320 px column (see render_panel), 6 px
+    Stage Obsidian gaps split the columns, and a bottom band (easing in from
+    MULTI_FACE_SCRIM_TOP_Y, solid from MULTI_FACE_BAND_TOP_Y) under a Seoul
+    Rose accent rule holds the headline and the `date_label` pill, or the
+    column years when `year_labels` is given (no pill then).
     """
     if len(panel_images) != MULTI_FACE_PANELS:
         raise ValueError(f"multi_face needs {MULTI_FACE_PANELS} panel images, got {len(panel_images)}")
-    canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), DARK_INK)
+    canvas = Image.new("RGB", (THUMB_WIDTH, THUMB_HEIGHT), STAGE_OBSIDIAN)
     boxes: dict[str, tuple[int, int, int, int]] = {}
     for index, image in enumerate(panel_images):
         x0 = index * PANEL_WIDTH
         canvas.paste(render_panel(image), (x0, 0))
         boxes[f"panel_{index}"] = (x0, 0, x0 + PANEL_WIDTH, THUMB_HEIGHT)
 
-    overlay = Image.new("RGBA", (THUMB_WIDTH, THUMB_HEIGHT), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    draw = ImageDraw.Draw(canvas)
     for index, x in enumerate(_divider_xs(), start=1):
-        draw.rectangle((x - 1, 0, x - 1, THUMB_HEIGHT - 1), fill=DIVIDER_STROKE_RGBA)
-        draw.rectangle((x + DIVIDER_WIDTH, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT - 1), fill=DIVIDER_STROKE_RGBA)
-        draw.rectangle((x, 0, x + DIVIDER_WIDTH - 1, THUMB_HEIGHT - 1), fill=(*GOLD, 255))
+        draw.rectangle((x, 0, x + DIVIDER_WIDTH - 1, THUMB_HEIGHT - 1), fill=STAGE_OBSIDIAN)
         boxes[f"divider_{index}"] = (x, 0, x + DIVIDER_WIDTH, THUMB_HEIGHT)
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay)
 
-    # The scrim lies over the dividers, so they fade into the dark ink behind the text.
-    canvas = Image.alpha_composite(canvas, _render_scrim()).convert("RGB")
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), _render_scrim()).convert("RGB")
     boxes["scrim"] = (0, MULTI_FACE_SCRIM_TOP_Y, THUMB_WIDTH, THUMB_HEIGHT)
+    boxes["band"] = (0, MULTI_FACE_BAND_TOP_Y, THUMB_WIDTH, THUMB_HEIGHT)
 
-    boxes.update(_draw_multi_face_text(canvas, headline, year_labels, font_path=font_path))
+    draw = ImageDraw.Draw(canvas)
+    rule_x0, rule_x1 = MULTI_FACE_RULE_X
+    rule_y0, rule_y1 = MULTI_FACE_RULE_Y, MULTI_FACE_RULE_Y + MULTI_FACE_RULE_HEIGHT
+    hair_y0 = rule_y0 + (MULTI_FACE_RULE_HEIGHT - 2) // 2
+    draw.rectangle((rule_x1, hair_y0, MULTI_FACE_HAIRLINE_RIGHT_X - 1, hair_y0 + 1), fill=HAIRLINE)
+    draw.rectangle((rule_x0, rule_y0, rule_x1 - 1, rule_y1 - 1), fill=SEOUL_ROSE)
+    boxes["rule"] = (rule_x0, rule_y0, rule_x1, rule_y1)
+    boxes["hairline"] = (rule_x1, hair_y0, MULTI_FACE_HAIRLINE_RIGHT_X, hair_y0 + 2)
+
+    boxes.update(_draw_multi_face_text(
+        canvas, headline, year_labels, font_path=font_path,
+        date_label=None if year_labels is not None else date_label,
+    ))
     return canvas, boxes
 
 
@@ -2967,7 +3106,7 @@ def _render_multi_face_for_chart(
 ) -> Image.Image | None:
     """Render a chart's multi_face thumbnail, or return None (with a notice) when it cannot have four panels."""
     if not face_detect.available():
-        print("Notice: multi_face thumbnail needs the face detector, so it uses the cobalt_slab layout.")
+        print("Notice: multi_face thumbnail needs the face detector, so it uses the obsidian_plum_slab layout.")
         return None
     panels = select_face_panels(
         rows, clip_paths=clip_paths, allow_remote=allow_remote, chart_name=chart_name,
@@ -2975,13 +3114,14 @@ def _render_multi_face_for_chart(
     )
     if len(panels) < MULTI_FACE_PANELS:
         print(f"Notice: multi_face thumbnail found {len(panels)} of {MULTI_FACE_PANELS} distinct acts "
-              "with an image, so it uses the cobalt_slab layout.")
+              "with an image, so it uses the obsidian_plum_slab layout.")
         return None
     era = len({y for row in _active_rows(rows) if (y := _row_year(row)) is not None}) >= 2
     year_labels = [panel.year for panel in panels] if era else None
     headline = () if era else multi_face_headline(chart_name, copy, title_lines=title_lines, kicker=kicker)
     image, _ = render_multi_face_image(
-        [panel.image for panel in panels], headline, year_labels=year_labels, font_path=font_path,
+        [panel.image for panel in panels], headline, year_labels=year_labels,
+        date_label=copy.date_label, font_path=font_path,
     )
     return image
 
@@ -3010,10 +3150,10 @@ def generate_chart_thumbnail(
     End-to-end thumbnail generator from chart rows to a saved 1280 x 720 JPEG.
 
     The layout is `layout` when given, else the chart's thumbnail_layout
-    (see resolve_thumbnail_layout). A cobalt_slab thumbnail shows
+    (see resolve_thumbnail_layout). An obsidian_plum_slab thumbnail shows
     `hero_image`, else the hero from collect_hero_image. A multi_face
     thumbnail picks its own four panels (see select_face_panels) and falls
-    back to cobalt_slab, with a notice, when no face detector is available
+    back to obsidian_plum_slab, with a notice, when no face detector is available
     or fewer than four distinct acts have an image.
     """
     copy = resolve_chart_copy(
@@ -3083,7 +3223,7 @@ def generate_chart_thumbnail_from_csv(
     hero = resolve_hero(
         rows, dynamic=True, current_hero=recorded, allow_remote=allow_remote,
         chart_name=chart_name, hero_video_id=hero_video_id, hero_exclude=hero_exclude,
-    ) if thumbnail_hero == "dynamic" and resolve_thumbnail_layout(chart_name, layout) == COBALT_SLAB_LAYOUT else None
+    ) if thumbnail_hero == "dynamic" and resolve_thumbnail_layout(chart_name, layout) != MULTI_FACE_LAYOUT else None
     return generate_chart_thumbnail(
         rows,
         output_path,

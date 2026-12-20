@@ -364,8 +364,9 @@ def main():
     thumb.add_argument("--exclude-hero", metavar="VIDEO_ID", action="append",
                        help="Never show this song on the thumbnail; repeat for more songs "
                             "(default: the chart setting)")
-    thumb.add_argument("--layout", choices=("cobalt_slab", "multi_face"),
-                       help="Thumbnail layout (default: the chart setting, else cobalt_slab)")
+    thumb.add_argument("--layout", choices=("obsidian_plum_slab", "multi_face", "cobalt_slab"),
+                       help="Thumbnail layout (default: the chart setting, else obsidian_plum_slab; "
+                            "cobalt_slab is the old name for obsidian_plum_slab)")
 
     clean_cache = commands.add_parser("clean-cache")
     clean_cache_mode = clean_cache.add_mutually_exclusive_group()

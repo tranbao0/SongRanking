@@ -526,7 +526,7 @@ class ThumbnailImageProcessingTest(unittest.TestCase):
         copy = thumbnail.resolve_chart_copy("kpop_new_week", [{"rank": "1", "release_date": "2026.12.01"}])
         rendered, _ = thumbnail.render_thumbnail_image(copy, marker_img)
 
-        diag_right = int(round(thumbnail.slab_right_x(200) + thumbnail.CYAN_EDGE_WIDTH / 2.0))
+        diag_right = int(round(thumbnail.slab_right_x(200) + thumbnail.DIAGONAL_CUT_WIDTH / 2.0))
         magenta_xs = [
             x for x in range(diag_right + 2, 1280)
             if rendered.getpixel((x, 200))[0] > 200
@@ -830,7 +830,7 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
                         r, g, b = img.getpixel((sample_x, 360))
                         self.assertGreater(r, 180, f"unexpected divider at x={sample_x}: {(r, g, b)}")
 
-    def test_long_text_auto_shrinks_strictly_left_of_cyan_diagonal_edge(self):
+    def test_long_text_auto_shrinks_strictly_left_of_the_gold_diagonal_cut(self):
         long_copy = thumbnail.ThumbnailCopy(
             kicker="EXTRAORDINARILY LONG WEEKLY BROADCAST CHART KICKER LABEL",
             title_lines=(
@@ -845,20 +845,23 @@ class ThumbnailRenderAndLayoutTest(unittest.TestCase):
         img, boxes = thumbnail.render_thumbnail_image(long_copy, hero)
 
         for key, (x0, y0, x1, y1) in boxes.items():
-            inner_cyan_x = thumbnail.slab_right_x(y1) - (thumbnail.CYAN_EDGE_WIDTH / 2.0)
-            self.assertGreaterEqual(x0, thumbnail.GOLD_SPINE_WIDTH + 20, key)
+            inner_cut_x = thumbnail.slab_right_x(y1) - (thumbnail.DIAGONAL_CUT_WIDTH / 2.0)
+            self.assertGreaterEqual(x0, thumbnail.SPINE_WIDTH + 20, key)
             self.assertLessEqual(
                 x1,
-                inner_cyan_x - 16,
-                f"{key} box right edge {x1} intruded too close to diagonal cyan edge {inner_cyan_x:.1f}",
+                inner_cut_x - 16,
+                f"{key} box right edge {x1} intruded too close to the diagonal cut {inner_cut_x:.1f}",
             )
 
         for sample_y in (120, 360, 600):
             cx = int(round(thumbnail.slab_right_x(sample_y)))
             r, g, b = img.getpixel((cx, sample_y))
-            self.assertLess(r, 40)
-            self.assertGreater(g, 190)
-            self.assertGreater(b, 210)
+            self.assertGreater(r, 230)
+            self.assertTrue(170 < g < 225, (cx, sample_y, g))
+            self.assertLess(b, 90)
+        # Seoul Rose spine on the left edge, Velvet Plum slab behind the text.
+        self.assertEqual(img.getpixel((4, 360)), thumbnail.SEOUL_ROSE)
+        self.assertEqual(img.getpixel((30, 700)), thumbnail.VELVET_PLUM)
 
     def test_encode_thumbnail_jpeg_respects_size_ceiling(self):
         noisy = Image.effect_noise((1280, 720), 100).convert("RGB")
