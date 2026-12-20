@@ -8,6 +8,8 @@ one alpha step per row would be invisible in a diff but is still a
 rendering change.
 """
 
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +19,7 @@ from . import context  # noqa: F401  (puts src/ on sys.path)
 from PIL import Image
 
 from render import overlay
+from shared import config
 
 
 def _reference_fade(cw, fade_h, bar_color, bar_alpha):
@@ -134,9 +137,9 @@ class BuildOverlayImageTest(unittest.TestCase):
 
 
 class BarTypographyAndToneTest(unittest.TestCase):
-    """Verify every bar text uses font_bold, unified neutral tone, and rank-change accent colors."""
+    """Verify bar text uses font_bold (rank numerals font_rank), the muted tone, and rank-change accent colors."""
 
-    NEUTRAL_TONE = [220, 223, 235]
+    NEUTRAL_TONE = [176, 170, 184]
 
     def setUp(self):
         self.style = overlay.load_style()
@@ -156,7 +159,7 @@ class BarTypographyAndToneTest(unittest.TestCase):
         real_font = overlay._font
 
         def record_font(path, size):
-            font_paths.append(path)
+            font_paths.append((path, size))
             return real_font(path, size)
 
         with mock.patch("render.overlay._font", side_effect=record_font):
@@ -168,7 +171,10 @@ class BarTypographyAndToneTest(unittest.TestCase):
             )
 
         self.assertGreater(len(font_paths), 0)
-        self.assertEqual(set(font_paths), {self.style["font_bold"]})
+        self.assertEqual({path for path, _ in font_paths}, {self.style["font_bold"], self.style["font_rank"]})
+        # The rank face is loaded only at the rank numeral size.
+        self.assertEqual({size for path, size in font_paths if path == self.style["font_rank"]},
+                         {self.style["rank"]["fontsize"]})
 
     def test_neutral_and_rank_change_fills_in_draw_calls(self):
         from PIL import ImageDraw
@@ -393,10 +399,10 @@ class BadgeSmoothingTest(unittest.TestCase):
         bar_top = bar_bottom - bar["solid_height"]
         mid_y = (bar_top + bar_bottom) // 2
         spine_px = img.getpixel((3, mid_y))
-        # Left spine picks up the gold rank accent cleanly over the dark bar.
+        # Left spine shows the Seoul Rose accent cleanly over the dark bar.
         self.assertGreater(spine_px[0], 220)
-        self.assertGreater(spine_px[1], 170)
-        self.assertLess(spine_px[2], 70)
+        self.assertLess(spine_px[1], 80)
+        self.assertTrue(90 < spine_px[2] < 160)
         # Top rail starts flush right of the spine and brightens the top edge.
         rail_px = img.getpixel((bar["spine_width"] + 20, bar_top))
         below_px = img.getpixel((bar["spine_width"] + 20, bar_top + 10))
@@ -708,7 +714,7 @@ class GenActsBarOverlayTest(unittest.TestCase):
 
     STYLE_PATH = context._SRC.parent / "assets" / "templates" / "style_gen_acts.json"
     YEARLY_STYLE_PATH = context._SRC.parent / "assets" / "templates" / "style_acts.json"
-    NEUTRAL_TONE = [220, 223, 235]
+    NEUTRAL_TONE = [176, 170, 184]
 
     def _capture_fg_draws(self, fn):
         from PIL import ImageDraw
@@ -750,7 +756,7 @@ class GenActsBarOverlayTest(unittest.TestCase):
         ))
         fills = {text: fill for text, _, fill in calls}
         neutral = (*self.NEUTRAL_TONE, 255)
-        self.assertEqual(fills["AESPA"], (255, 255, 255, 255))
+        self.assertEqual(fills["AESPA"], (*style["title"]["color"], 255))
         self.assertNotIn("aespa", fills)
         for tok in ("  FEATURING ", '"Supernova"', "DEBUT:", "2020", "SONGS:", "42"):
             self.assertEqual(fills[tok], neutral)
@@ -985,3 +991,51 @@ class LandscapeRowViewsLabelTest(unittest.TestCase):
                 self.assertEqual(enter[-1], static_strip)
                 self.assertEqual(exit_[0], static_strip)
                 self.assertNotEqual(enter[-1], self._animation_frames(style, "enter", **kwargs)[-1])
+
+
+class BundledFontsTest(unittest.TestCase):
+    """Every overlay style loads its faces from assets/fonts, so Windows and WSL draw the same text."""
+
+    STYLE_FILES = ("style.json", "style_gen_acts.json", "style_shorts.json", "style_shorts_ranked.json")
+
+    def test_every_style_font_resolves_to_a_bundled_file(self):
+        fonts_dir = config.FONTS_DIR.resolve()
+        for name in self.STYLE_FILES:
+            style = overlay.load_style(config.TEMPLATES_DIR / name)
+            for key in ("font_bold", "font_rank"):
+                if key not in style:
+                    continue
+                with self.subTest(style=name, key=key):
+                    resolved = Path(overlay._resolve_font_path(style[key])).resolve()
+                    self.assertEqual(resolved.parent, fonts_dir)
+                    self.assertTrue(resolved.is_file())
+            self.assertEqual(Path(style["font_bold"]).name, "Pretendard-Bold.otf")
+
+    def test_bundled_faces_load_the_same_from_any_working_folder(self):
+        style = overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            overlay._resolve_font_path.cache_clear()
+            try:
+                path = overlay._resolve_font_path(style["font_rank"])
+            finally:
+                os.chdir(cwd)
+                overlay._resolve_font_path.cache_clear()
+        self.assertEqual(Path(path), config.REPO_ROOT / "assets" / "fonts" / "BarlowCondensed-Black.ttf")
+
+    def test_hangul_and_latin_draw_in_pretendard_without_fallback(self):
+        style = overlay.load_style()
+        font = overlay._font(style["font_bold"], 44)
+        for text in ("사랑은 늘 도망가 (Love Always Runs Away)", "조영 (Cho Young) - 비가오고, 샤랄라 치마를 입고", "ROSÉ & Beyoncé"):
+            with self.subTest(text=text):
+                runs = overlay._split_font_runs(text, font)
+                self.assertEqual(len(runs), 1)
+                self.assertIs(runs[0][1], font)
+
+    def test_rank_numerals_use_the_rank_face(self):
+        style = overlay.load_style()
+        self.assertEqual(Path(style["font_rank"]).name, "BarlowCondensed-Black.ttf")
+        self.assertEqual(overlay._rank_font_path(style), style["font_rank"])
+        fallback = {k: v for k, v in style.items() if k != "font_rank"}
+        self.assertEqual(overlay._rank_font_path(fallback), style["font_bold"])
