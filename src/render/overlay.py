@@ -442,7 +442,7 @@ def _split_font_runs(text, font):
 
 def _rail_colors(section_cfg):
     """Top and bottom rail colors of a bar or header section."""
-    top = section_cfg.get("rail_color", [255, 255, 255])
+    top = section_cfg.get("rail_color", [244, 241, 234])
     return top, section_cfg.get("rail_bottom_color", top)
 
 
@@ -1543,7 +1543,7 @@ def _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar
 
 
 def _draw_fading_rails(layer, x, top_y, bottom_y, width, top_alpha, bottom_alpha,
-                       top_color=(255, 255, 255), bottom_color=None):
+                       top_color=(244, 241, 234), bottom_color=None):
     """Composite 2 px rails at `top_y` and `bottom_y` that fade out to the right."""
     if width <= 0:
         return
@@ -1813,10 +1813,10 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
         return img
 
     radius = int(cfg.get("radius", 10))
-    fill = _rgba(cfg.get("fill", [8, 9, 18]), int(round(float(cfg.get("fill_alpha", 0.78)) * 255)))
-    border = _rgba(cfg.get("border_color", [255, 255, 255]), int(cfg.get("border_alpha", 56)))
+    fill = _rgba(cfg.get("fill", [24, 17, 36]), int(round(float(cfg.get("fill_alpha", 0.78)) * 255)))
+    border = _rgba(cfg.get("border_color", [244, 241, 234]), int(cfg.get("border_alpha", 56)))
     border_w = max(0, int(cfg.get("border_width", 1)))
-    active_border = _rgba(cfg.get("active_border_color", [0, 229, 255]))
+    active_border = _rgba(cfg.get("active_border_color", [255, 46, 122]))
     active_border_w = max(1, int(cfg.get("active_border_width", 2)))
 
     # Pills are drawn supersampled so the rounded corners stay smooth.
@@ -1863,12 +1863,12 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
         x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
         cy = (y0 + y1) / 2.0
         if state == "active":
-            rank_color = cfg.get("active_rank_color", [0, 229, 255])
-            text_color = cfg.get("active_text_color", [255, 255, 255])
+            rank_color = cfg.get("active_rank_color", [255, 46, 122])
+            text_color = cfg.get("active_text_color", [244, 241, 234])
             show_song = bool(title)
         elif state == "revealed":
-            rank_color = cfg.get("revealed_rank_color", [255, 255, 255])
-            text_color = cfg.get("revealed_text_color", [220, 223, 235])
+            rank_color = cfg.get("revealed_rank_color", [244, 241, 234])
+            text_color = cfg.get("revealed_text_color", [176, 170, 184])
             show_song = bool(title) and (revealed_text == "artist_song" or not artist)
         else:
             rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
@@ -1922,7 +1922,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     bw = int(vf.get("border_width", 2))
     border_alpha = int(vf.get("border_alpha", 145))
     if include_borders and bw > 0 and border_alpha > 0:
-        border_rgba = (*_rgb(vf.get("border_color", [255, 255, 255])), border_alpha)
+        border_rgba = (*_rgb(vf.get("border_color", [244, 241, 234])), border_alpha)
         left, right = max(0, px - bw), min(cw, px + pw + bw)
         line = Image.new("RGBA", (right - left, bw), border_rgba)
         if py - bw >= 0:
@@ -1961,7 +1961,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
 
     hy = int(header.get("y", 402))
     hh = int(header.get("height", 86))
-    h_color = _rgb(header.get("bar_color", [8, 9, 18]))
+    h_color = _rgb(header.get("bar_color", [12, 10, 18]))
     h_alpha = header.get("opacity", 0.90) * 255
     h_min_alpha = h_alpha * header.get("opacity_right", 0.40)
     spine_x = max(0, int(header.get("spine_x", 0)))
@@ -1993,7 +1993,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     right_x = cw - margin_right - max(0, shadow_off[0])
     max_content_w = max(1, right_x - margin_left)
 
-    d_cfg = style.get("divider", {"gap": 24, "width": 2, "color": [255, 255, 255], "alpha": 120})
+    d_cfg = style.get("divider", {"gap": 24, "width": 2, "color": [244, 241, 234], "alpha": 120})
     d_gap = int(d_cfg.get("gap", 24))
     d_w = int(d_cfg.get("width", 2))
 
@@ -2045,7 +2045,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
         )
         _draw_fixed_centered_text(
             fg_draw, cursor_x, cy, display_title, title_font,
-            _rgba(header.get("color", [255, 255, 255])),
+            _rgba(header.get("color", [244, 241, 234])),
         )
         cursor_x += tw
 
@@ -2056,7 +2056,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             div_y = int(round(cy - div_h / 2.0))
             div_layer = Image.new(
                 "RGBA", (max(1, d_w), div_h),
-                _rgba(d_cfg.get("color", [255, 255, 255]), int(d_cfg.get("alpha", 120))),
+                _rgba(d_cfg.get("color", [244, 241, 234]), int(d_cfg.get("alpha", 120))),
             )
             fg_layer.alpha_composite(div_layer, (div_x, div_y))
             cursor_x = div_x + d_w + d_gap
@@ -2071,7 +2071,7 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
 
     if right_str:
         rx = right_x - right_w
-        right_color = _rgba(header.get("counter_color", [220, 223, 235]))
+        right_color = _rgba(header.get("counter_color", [176, 170, 184]))
         right_ref = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if right_slot == "date" else "0123456789/"
         _draw_fixed_centered_text(
             sh_draw, rx + shadow_off[0], cy + shadow_off[1],
@@ -2204,14 +2204,14 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
         _draw_baseline(sh_draw, left_x + shadow_off[0], r1_base + shadow_off[1],
                        display_title, title_font, text_shadow_rgba)
         _draw_baseline(fg_draw, left_x, r1_base, display_title, title_font,
-                       _rgba(t_cfg.get("color", [255, 255, 255])))
+                       _rgba(t_cfg.get("color", [244, 241, 234])))
 
     if display_artist:
         r2_base = row2_center_y + (artist_font.getmetrics()[0] - artist_font.getmetrics()[1]) / 2.0
         _draw_baseline(sh_draw, left_x + shadow_off[0], r2_base + shadow_off[1],
                        display_artist, artist_font, text_shadow_rgba)
         _draw_baseline(fg_draw, left_x, r2_base, display_artist, artist_font,
-                       _rgba(t_cfg.get("artist_color", [220, 223, 235])))
+                       _rgba(t_cfg.get("artist_color", [176, 170, 184])))
 
     r3_base = row3_center_y + (released_font.getmetrics()[0] - released_font.getmetrics()[1]) / 2.0
     date_color = _rgba(m_cfg.get("date_color", [255, 199, 46]))
@@ -2222,7 +2222,7 @@ def _build_vertical_bar_layers(style, *, title, artist, release_date,
     if counter_text:
         counter_x = right_x - counter_w
         c_base = row3_center_y + (meta_font.getmetrics()[0] - meta_font.getmetrics()[1]) / 2.0
-        counter_color = _rgba(m_cfg.get("counter_color", [220, 223, 235]))
+        counter_color = _rgba(m_cfg.get("counter_color", [176, 170, 184]))
         _draw_baseline(sh_draw, counter_x + shadow_off[0], c_base + shadow_off[1],
                        counter_text, meta_font, text_shadow_rgba)
         _draw_baseline(fg_draw, counter_x, c_base, counter_text, meta_font, counter_color)
@@ -2359,9 +2359,9 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
     right_x = cw - right_safe_pad - max(0, shadow_off[0])
 
     r_cfg = style.get("rank", {"fontsize": 70, "color": [255, 199, 46]})
-    d_cfg = style.get("divider", {"gap_left": 20, "gap_right": 22, "width": 2, "color": [255, 255, 255], "alpha": 96, "tick_alpha": 145})
+    d_cfg = style.get("divider", {"gap_left": 20, "gap_right": 22, "width": 2, "color": [244, 241, 234], "alpha": 96, "tick_alpha": 145})
     t_cfg = style["title"]
-    v_cfg = style.get("views", {"label": "VIEWS:", "fontsize": 32, "min_fontsize": 22, "value_gap": 10, "label_color": [220, 223, 235], "value_color": [255, 199, 46]})
+    v_cfg = style.get("views", {"label": "VIEWS:", "fontsize": 32, "min_fontsize": 22, "value_gap": 10, "label_color": [176, 170, 184], "value_color": [255, 199, 46]})
     vs_cfg = style.get("view_sources", {})
 
     tmp_draw = ImageDraw.Draw(backdrop)
@@ -2449,17 +2449,17 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
     cx = text_x
     if display_title:
         _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], display_title, title_font, text_shadow_rgba)
-        cx += _draw_baseline(fg_draw, cx, r1_base, display_title, title_font, _rgba(t_cfg.get("color", [255, 255, 255])))
+        cx += _draw_baseline(fg_draw, cx, r1_base, display_title, title_font, _rgba(t_cfg.get("color", [244, 241, 234])))
     if artist_text:
         _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], sep_text, artist_font, text_shadow_rgba)
-        cx += _draw_baseline(fg_draw, cx, r1_base, sep_text, artist_font, _rgba(t_cfg.get("separator_color", [220, 223, 235])))
+        cx += _draw_baseline(fg_draw, cx, r1_base, sep_text, artist_font, _rgba(t_cfg.get("separator_color", [176, 170, 184])))
         _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], artist_text, artist_font, text_shadow_rgba)
-        _draw_baseline(fg_draw, cx, r1_base, artist_text, artist_font, _rgba(t_cfg.get("artist_color", [220, 223, 235])))
+        _draw_baseline(fg_draw, cx, r1_base, artist_text, artist_font, _rgba(t_cfg.get("artist_color", [176, 170, 184])))
 
     # Row 2: <label> <views>.
     r2_base = row2_center_y + (views_font.getmetrics()[0] - views_font.getmetrics()[1]) / 2.0
     _draw_baseline(sh_draw, text_x + shadow_off[0], r2_base + shadow_off[1], views_label, views_font, text_shadow_rgba)
-    lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [220, 223, 235])))
+    lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [176, 170, 184])))
     vx = text_x + lbl_w + v_gap
     _draw_baseline(sh_draw, vx + shadow_off[0], r2_base + shadow_off[1], views_value, views_font, text_shadow_rgba)
     _draw_baseline(fg_draw, vx, r2_base, views_value, views_font, _rgba(v_cfg.get("value_color", [255, 199, 46])))
@@ -2515,7 +2515,7 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
 
         f_src_lbl = _font(fb, lbl_size)
         f_src_val = _font(fb, val_size)
-        neutral_rgba = _rgba(vs_cfg.get("label_color", [220, 223, 235]))
+        neutral_rgba = _rgba(vs_cfg.get("label_color", [176, 170, 184]))
         lx = float(bar_x0)
         sw_y0 = int(round(row3_leg_cy - swatch_sz / 2.0))
         sw_y1 = sw_y0 + swatch_sz - 1
@@ -2897,7 +2897,7 @@ def _build_bar_layers(style, *, rank, title, artist, peak, release_date, months_
         ad = ImageDraw.Draw(acc)
         panel_alpha = bar.get("rank_panel_alpha", 0)
         if show_scoreboard and panel_alpha > 0:
-            panel_rgb = _rgb(bar.get("rank_panel_color", [14, 16, 30]))
+            panel_rgb = _rgb(bar.get("rank_panel_color", [24, 17, 36]))
             ad.rectangle([spine_w, bar_top_l, int(div2_x), bar_bottom_l], fill=(*panel_rgb, panel_alpha))
         _draw_fading_rails(
             acc, spine_w, bar_top_l, bar_bottom_l - 2, cw - spine_w,
