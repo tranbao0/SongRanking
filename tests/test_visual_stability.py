@@ -57,9 +57,9 @@ class LandscapeBarStabilityTest(unittest.TestCase):
         views_ys = []
         for item in rendered:
             arr = np.array(item["content_plane"])
-            # VIEWS value color is [255, 215, 0] in style.json (right side of bar).
+            # VIEWS value is Signal Gold [255, 199, 46] in style.json (right side of bar).
             r_ch, g_ch, b_ch, a_ch = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2], arr[:, :, 3]
-            gold_views = (a_ch > 200) & (r_ch > 240) & (g_ch > 200) & (b_ch < 30)
+            gold_views = (a_ch > 200) & (r_ch > 240) & (g_ch > 180) & (b_ch < 70)
             gold_views[:, :1200] = False
             ys, xs = np.where(gold_views)
             self.assertGreater(len(xs), 20)

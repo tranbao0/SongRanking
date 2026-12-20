@@ -77,7 +77,7 @@ def _expected_scoreboard_dividers(style):
     tmp = Image.new("RGBA", (style["canvas"]["width"], 300), (0, 0, 0, 0))
     draw = ImageDraw.Draw(tmp)
     max_rank_w, move_col_w = overlay._fixed_rank_panel_metrics(
-        draw, style["font_bold"], style["rank"], style["rank_change"], style["divider"],
+        draw, style["font_bold"], style["rank"], style["rank_change"], style["divider"], overlay._rank_font_path(style),
     )
     spine_w = style["bar"].get("spine_width", 0)
     d_w = int(style["divider"]["width"])

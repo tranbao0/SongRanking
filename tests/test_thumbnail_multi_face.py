@@ -44,13 +44,13 @@ def _face(x0, y0, x1, y1, score=0.95):
 
 
 class LayoutConfigTest(unittest.TestCase):
-    def test_every_chart_defaults_to_cobalt_slab_except_the_multi_face_charts(self):
+    def test_every_chart_defaults_to_obsidian_plum_slab_except_the_multi_face_charts(self):
         import yaml
 
         names = [entry["name"] for entry in yaml.safe_load(charts.CHARTS_FILE.read_text(encoding="utf-8"))]
         for name in names:
             with self.subTest(name=name):
-                expected = "multi_face" if name in MULTI_FACE_CHARTS else "cobalt_slab"
+                expected = "multi_face" if name in MULTI_FACE_CHARTS else "obsidian_plum_slab"
                 self.assertEqual(charts.load_definition(name)["thumbnail_layout"], expected)
 
     def test_boy_group_top50_uses_multi_face_with_a_short_headline(self):
@@ -130,17 +130,61 @@ class LayoutConfigTest(unittest.TestCase):
 
     def test_multi_face_needs_top_hero_and_defaults_to_it(self):
         self.assertEqual(self._load("  thumbnail_layout: multi_face\n")["thumbnail_hero"], "top")
-        self.assertEqual(self._load("  thumbnail_layout: cobalt_slab\n")["thumbnail_hero"], "dynamic")
-        with self.assertRaisesRegex(ValueError, "needs the cobalt_slab"):
+        self.assertEqual(self._load("  thumbnail_layout: obsidian_plum_slab\n")["thumbnail_hero"], "dynamic")
+        with self.assertRaisesRegex(ValueError, "needs the obsidian_plum_slab"):
             self._load("  thumbnail_layout: multi_face\n  thumbnail_hero: dynamic\n")
 
     def test_layout_argument_beats_the_chart_and_is_validated(self):
         self.assertEqual(thumbnail.resolve_thumbnail_layout("kpop_boy_group_top50"), "multi_face")
-        self.assertEqual(thumbnail.resolve_thumbnail_layout("kpop_boy_group_top50", "cobalt_slab"), "cobalt_slab")
-        self.assertEqual(thumbnail.resolve_thumbnail_layout("kpop_alltime"), "cobalt_slab")
-        self.assertEqual(thumbnail.resolve_thumbnail_layout(None), "cobalt_slab")
+        self.assertEqual(
+            thumbnail.resolve_thumbnail_layout("kpop_boy_group_top50", "obsidian_plum_slab"), "obsidian_plum_slab",
+        )
+        self.assertEqual(thumbnail.resolve_thumbnail_layout("kpop_alltime"), "obsidian_plum_slab")
+        self.assertEqual(thumbnail.resolve_thumbnail_layout(None), "obsidian_plum_slab")
         with self.assertRaisesRegex(ValueError, "Thumbnail layout"):
             thumbnail.resolve_thumbnail_layout("kpop_alltime", "grid")
+
+    def test_the_old_cobalt_slab_name_still_means_the_slab(self):
+        # In a chart file, with its dynamic hero default.
+        definition = self._load("  thumbnail_layout: cobalt_slab\n")
+        self.assertEqual(definition["thumbnail_layout"], "obsidian_plum_slab")
+        self.assertEqual(definition["thumbnail_hero"], "dynamic")
+        # On the command line.
+        self.assertEqual(
+            thumbnail.resolve_thumbnail_layout("kpop_boy_group_top50", "cobalt_slab"), "obsidian_plum_slab",
+        )
+        self.assertEqual(thumbnail.COBALT_SLAB_LAYOUT, thumbnail.OBSIDIAN_PLUM_SLAB_LAYOUT)
+        import contextlib
+        import io
+
+        import run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "c.csv"
+            csv_path.write_text("rank,title,artist,url\n1,S,BTS,https://www.youtube.com/watch?v=aaaaaaaaaaa\n",
+                                encoding="utf-8")
+            out_path = Path(tmp) / "cli.jpg"
+            out_path.write_bytes(b"jpg")
+            with mock.patch("sys.argv", ["run.py", "thumbnail", "--chart", "kpop_boy_group_top50",
+                                         "--csv", str(csv_path), "--output", str(out_path),
+                                         "--layout", "cobalt_slab", "--no-remote"]), \
+                 mock.patch.object(thumbnail, "generate_chart_thumbnail_from_csv",
+                                   return_value=out_path) as from_csv, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                run.main()
+            layout = from_csv.call_args.kwargs["layout"]
+            self.assertEqual(thumbnail.resolve_thumbnail_layout("kpop_boy_group_top50", layout),
+                             "obsidian_plum_slab")
+            # The dynamic hero still runs for the old name.
+            for layout in ("cobalt_slab", "obsidian_plum_slab"):
+                with self.subTest(layout=layout), \
+                     mock.patch.object(thumbnail, "resolve_hero", return_value=None) as hero, \
+                     mock.patch.object(thumbnail, "generate_chart_thumbnail", return_value=Path("x")):
+                    thumbnail.generate_chart_thumbnail_from_csv(
+                        csv_path, Path(tmp) / "t.jpg", chart_name="kpop_boy_group_top50",
+                        thumbnail_hero="dynamic", layout=layout, allow_remote=False,
+                    )
+                    hero.assert_called_once()
 
 
 class ActKeysTest(unittest.TestCase):
@@ -302,36 +346,46 @@ class MultiFaceRenderTest(unittest.TestCase):
         diff = ImageChops.difference(bare.crop((x0, y0, x1, y1)), text.crop((x0, y0, x1, y1)))
         return max(high for _, high in diff.getextrema())
 
-    def test_four_columns_dividers_and_scrim_geometry(self):
+    def test_four_columns_gaps_and_band_geometry(self):
         img, boxes = self._render()
         self.assertEqual(img.size, (1280, 720))
+        obsidian = thumbnail.STAGE_OBSIDIAN
         for i in range(4):
             self.assertEqual(boxes[f"panel_{i}"], (i * 320, 0, i * 320 + 320, 720))
             self.assertEqual(img.getpixel((i * 320 + 160, 200)), COLORS[i])
-        for i, x in enumerate((318, 638, 958), start=1):
-            self.assertEqual(boxes[f"divider_{i}"], (x, 0, x + 4, 720))
-            for dx in range(4):
-                self.assertEqual(img.getpixel((x + dx, 100)), thumbnail.GOLD)
-            self.assertNotEqual(img.getpixel((x - 2, 100)), thumbnail.GOLD)
-            self.assertNotEqual(img.getpixel((x + 5, 100)), thumbnail.GOLD)
-        top = thumbnail.MULTI_FACE_SCRIM_TOP_Y
+        for i, x in enumerate((317, 637, 957), start=1):
+            # Plain 6 px Stage Obsidian gaps centered on the column edges, no gold.
+            self.assertEqual(boxes[f"divider_{i}"], (x, 0, x + 6, 720))
+            for dx in range(6):
+                self.assertEqual(img.getpixel((x + dx, 100)), obsidian)
+            self.assertEqual(img.getpixel((x - 1, 100)), COLORS[i - 1])
+            self.assertEqual(img.getpixel((x + 6, 100)), COLORS[i])
+        for x in range(1280):
+            self.assertNotEqual(img.getpixel((x, 100)), thumbnail.SIGNAL_GOLD)
+        top, band = thumbnail.MULTI_FACE_SCRIM_TOP_Y, thumbnail.MULTI_FACE_BAND_TOP_Y
         self.assertEqual(boxes["scrim"], (0, top, 1280, 720))
-        # Above the scrim the column is untouched; the scrim darkens toward the bottom edge.
-        self.assertEqual(img.getpixel((40, top - 1)), COLORS[0])
-        body = sum(img.getpixel((40, thumbnail.MULTI_FACE_SCRIM_BODY_Y)))
-        self.assertLess(body, 0.3 * sum(COLORS[0]))
-        self.assertLess(sum(img.getpixel((40, 718))), 60)
+        self.assertEqual(boxes["band"], (0, band, 1280, 720))
+        self.assertLess(top, band)
+        # Above the scrim the column is untouched; it eases into a solid band.
+        self.assertEqual(img.getpixel((200, top - 1)), COLORS[0])
+        mid = img.getpixel((200, (top + band) // 2))
+        self.assertLess(sum(mid), sum(COLORS[0]))
+        self.assertGreater(sum(mid), sum(obsidian))
+        for y in (band, 560, 640, 719):
+            for x in (200, 1100):
+                self.assertEqual(img.getpixel((x, y)), obsidian, (x, y))
 
-    def test_the_scrim_lies_over_the_dividers(self):
-        img, _ = self._render()
-        top = thumbnail.MULTI_FACE_SCRIM_TOP_Y
-        self.assertLess(top, 400)
-        for x in (318, 638, 958):
-            # Full Gold above the scrim, fading into the dark ink behind the text rows.
-            self.assertEqual(img.getpixel((x + 1, top - 1)), thumbnail.GOLD)
-            for y in (thumbnail.MULTI_FACE_SCRIM_BODY_Y, 560, 700):
-                self.assertLess(sum(img.getpixel((x + 1, y))), 0.25 * sum(thumbnail.GOLD), (x, y))
-            self.assertGreater(sum(img.getpixel((x + 1, 400))), sum(img.getpixel((x + 1, 560))))
+    def test_rose_rule_and_hairline_sit_over_the_band_top(self):
+        img, boxes = self._render()
+        x0, y0, x1, y1 = boxes["rule"]
+        self.assertEqual((x0, x1, y1 - y0), (48, 290, 4))
+        self.assertLessEqual(y1, thumbnail.MULTI_FACE_BAND_TOP_Y)
+        for x in (x0, (x0 + x1) // 2, x1 - 1):
+            self.assertEqual(img.getpixel((x, y0 + 1)), thumbnail.SEOUL_ROSE)
+        hx0, hy0, hx1, hy1 = boxes["hairline"]
+        self.assertEqual((hx0, hx1, hy1 - hy0), (290, 1232, 2))
+        self.assertEqual(img.getpixel((800, hy0)), thumbnail.HAIRLINE)
+        self.assertNotEqual(img.getpixel((1240, hy0)), thumbnail.HAIRLINE)
 
     def test_headline_stacks_two_left_aligned_rows_clear_of_the_badge(self):
         img, boxes = self._render(headline=("TOP 50", "BOY GROUPS"))
@@ -347,11 +401,66 @@ class MultiFaceRenderTest(unittest.TestCase):
         self._assert_clear_of_badge(boxes)
         self.assertEqual(self._badge_zone_diff(headline=("TOP 50", "BOY GROUPS")), 0)
         self.assertNotIn("year_0", boxes)
-        # Gold on the first line, white on the rest.
+        # Signal Gold on the TOP N line, Warm Paper on the rest.
         gold = [img.getpixel((x, y)) for x in range(top[0], top[2]) for y in range(top[1], top[3], 2)]
         self.assertTrue(any(p[0] > 230 and 170 < p[1] < 220 and p[2] < 90 for p in gold))
-        white = [img.getpixel((x, y)) for x in range(low[0], low[2]) for y in range(low[1], low[3], 2)]
-        self.assertTrue(any(min(p) > 240 for p in white))
+        paper = [img.getpixel((x, y)) for x in range(low[0], low[2]) for y in range(low[1], low[3], 2)]
+        self.assertTrue(any(min(p) > 230 for p in paper))
+        self.assertFalse(any(min(p) > 250 for p in paper))
+        # A Seoul Rose spine runs down the left of both rows.
+        sx0, sy0, sx1, sy1 = boxes["spine"]
+        self.assertEqual((sx0, sx1, sy0, sy1), (48, 56, top[1], low[3]))
+        self.assertLess(sx1, top[0])
+        self.assertEqual(img.getpixel((52, (sy0 + sy1) // 2)), thumbnail.SEOUL_ROSE)
+        self.assertNotIn("date_pill", boxes)
+
+    def test_headline_has_a_soft_shadow_and_no_outline(self):
+        images = [Image.new("RGB", (1280, 720), (255, 255, 255))] * 4
+        with mock.patch.object(face_detect, "available", return_value=False):
+            bare, _ = thumbnail.render_multi_face_image(images)
+            img, boxes = thumbnail.render_multi_face_image(images, headline=("TOP 50", "BOY GROUPS"))
+        # Right beside the ink the band is unchanged: no dark ring around the letters.
+        x0, y0, x1, y1 = boxes["headline_1"]
+        ring = ImageChops.difference(bare.crop((x0 - 12, y0, x0 - 2, y1)), img.crop((x0 - 12, y0, x0 - 2, y1)))
+        self.assertLessEqual(max(high for _, high in ring.getextrema()), 2)
+
+    def test_date_pill_sits_beside_the_first_row_clear_of_the_badge(self):
+        for headline in (("TOP 50", "BOY GROUPS"), ("TOP 100", "GIRL GROUPS"), ("TOP 10", "ALL-TIME")):
+            with self.subTest(headline=headline):
+                img, boxes = self._render(headline=headline, date_label="December 2026")
+                first = boxes.get("headline_0", boxes["headline"])
+                x0, y0, x1, y1 = boxes["date_pill"]
+                self.assertEqual(y0, first[1])
+                self.assertEqual(y1 - y0, thumbnail.MULTI_FACE_PILL_HEIGHT)
+                self.assertGreater(x0, first[2])
+                zone_x0, zone_y0, _, _ = thumbnail.MULTI_FACE_BADGE_ZONE
+                self.assertTrue(y1 <= zone_y0 or x1 <= zone_x0 - thumbnail.MULTI_FACE_BADGE_CLEARANCE)
+                self.assertLessEqual(x1, 1232)
+                self.assertEqual(img.getpixel((x0 + 3, y0 + 3)), thumbnail.SEOUL_ROSE)
+                inside = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1)]
+                self.assertTrue(any(sum(p) < 120 for p in inside))
+                self.assertEqual(self._badge_zone_diff(headline=headline, date_label="December 2026"), 0)
+
+    def test_date_pill_moves_down_or_drops_when_the_first_row_is_full(self):
+        # A full first row shrinks the rows, so a pill beside it would reach the badge
+        # rows; it goes beside the shorter second row instead.
+        _, boxes = self._render(headline=("TOP 100 MOST VIEWED SONGS", "BY GIRL GROUPS"),
+                                date_label="December 2026")
+        top, low = boxes["headline_0"], boxes["headline_1"]
+        x0, y0, x1, y1 = boxes["date_pill"]
+        self.assertGreater(top[1] + thumbnail.MULTI_FACE_PILL_HEIGHT, thumbnail.MULTI_FACE_BADGE_ZONE[1])
+        self.assertEqual(y0, low[1])
+        self.assertGreater(x0, low[2])
+        self.assertLessEqual(x1, thumbnail.MULTI_FACE_BADGE_ZONE[0] - thumbnail.MULTI_FACE_BADGE_CLEARANCE)
+        # A full single row reaches into the badge rows, so the pill drops.
+        _, boxes = self._render(headline=("THE MOST VIEWED K-POP SONGS OF EVERY SINGLE YEAR SINCE 2006",),
+                                date_label="December 2026")
+        self.assertNotIn("date_pill", boxes)
+
+    def test_year_labels_show_no_date_pill(self):
+        _, boxes = self._render(year_labels=[2006, 2012, 2019, 2026], date_label="December 2026")
+        self.assertNotIn("date_pill", boxes)
+        self.assertNotIn("spine", boxes)
 
     def test_a_top100_headline_stays_clear_of_the_badge(self):
         for headline in (("TOP 100", "BOY GROUPS"), ("TOP 100", "GIRL GROUPS"), ("TOP 100", "3RD GEN"),
@@ -364,15 +473,22 @@ class MultiFaceRenderTest(unittest.TestCase):
                 self._assert_clear_of_badge(boxes)
                 self.assertEqual(self._badge_zone_diff(headline=headline), 0)
 
-    def test_a_one_line_headline_is_one_white_row(self):
+    def test_a_one_line_headline_is_one_warm_paper_row(self):
         img, boxes = self._render(headline=("ALL-TIME K-POP",))
         self.assertNotIn("headline_0", boxes)
         x0, y0, x1, y1 = boxes["headline"]
         self.assertAlmostEqual(x0, thumbnail.MULTI_FACE_TEXT_LEFT_X, delta=4)
         self.assertAlmostEqual(y1, thumbnail.MULTI_FACE_TEXT_BOTTOM_Y, delta=1)
-        white = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1, 2)]
-        self.assertTrue(any(min(p) > 240 for p in white))
+        paper = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1, 2)]
+        self.assertTrue(any(min(p) > 230 for p in paper))
         self._assert_clear_of_badge(boxes)
+
+    def test_a_one_line_top_n_headline_stays_warm_paper(self):
+        img, boxes = self._render(headline=("TOP 10 K-POP",))
+        x0, y0, x1, y1 = boxes["headline"]
+        ink = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1, 2)]
+        self.assertTrue(any(min(p) > 230 for p in ink))
+        self.assertFalse(any(p[0] > 230 and 170 < p[1] < 220 and p[2] < 90 for p in ink))
 
     def test_long_headlines_shrink_or_shorten_but_never_reach_the_badge(self):
         for headline in (("TOP 100 MOST VIEWED", "BOY GROUP SONGS EVER"),

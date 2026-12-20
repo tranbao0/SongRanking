@@ -221,7 +221,7 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         arr = np.array(f_mid)
         alpha = arr[:, :, 3]
 
-        # Open cobalt fill near bottom-left is ~78% opaque and tapers toward ~52% near diagonal edge.
+        # Open plum fill near bottom-left is ~78% opaque and tapers toward ~52% near diagonal edge.
         row_y = int(round(0.93 * ch))
         left_fill_a = float(np.median(alpha[row_y - 4:row_y + 4, 30:70]))
         right_fill_a = float(np.median(alpha[row_y - 4:row_y + 4, 410:450]))
@@ -231,7 +231,7 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         self.assertLess(right_fill_a, 165.0)
         self.assertGreater(left_fill_a - right_fill_a, 35.0)
 
-        # Gold left spine, cyan diagonal edge, gold date strip, K seal, and title ink stay opaque.
+        # Rose left spine, gold diagonal edge, rose date strip, K seal, and title ink stay opaque.
         self.assertEqual(int(alpha[ch // 2, 2]), 255)
         edge_x = int(round(bookends._intro_slab_edge_x(ch / 2.0, cw, ch)))
         self.assertEqual(int(alpha[ch // 2, edge_x]), 255)
@@ -250,6 +250,128 @@ class KineticKSealAndIntroUnitTest(unittest.TestCase):
         )
         self.assertEqual(clamped["intro_slab_alpha_left"], 1.0)
         self.assertEqual(clamped["intro_slab_alpha_right"], 0.0)
+
+    def test_k_total_wordmark_palette_and_old_channel_name(self):
+        from render import bookends
+        from render.thumbnail import ThumbnailCopy
+
+        self.assertEqual(bookends.get_bookends_config({})["channel_name"], "K-TOTAL")
+        old = bookends.get_bookends_config({"bookends": {"channel_name": "K-POP SONGS RANKINGS"}})
+        self.assertEqual(old["channel_name"], "K-TOTAL")
+        custom = bookends.get_bookends_config({"bookends": {"channel_name": "MY CHARTS"}})
+        self.assertEqual(custom["channel_name"], "MY CHARTS")
+
+        def count(arr, rgb, tol=6):
+            sel = arr[:, :, 3] == 255
+            for i, v in enumerate(rgb):
+                sel &= np.abs(arr[:, :, i].astype(np.int16) - v) <= tol
+            return int(sel.sum())
+
+        rose, paper, gold = (255, 46, 122), (244, 241, 234), (255, 199, 46)
+
+        copy_obj = ThumbnailCopy(
+            kicker="WEEKLY CHART",
+            title_lines=("TOP 10", "K-POP SONGS", "EVERY YEAR"),
+            date_label="NOV 29 - DEC 5",
+            subtitle="35 OFFICIAL RELEASES",
+        )
+        layers = bookends.build_intro_layers(copy_obj, cw=1920, ch=1080)
+        header = np.array(layers["header_layer"])
+        ch_y0 = int(round(0.168 * 1080)) - 2
+        mark = header[ch_y0:ch_y0 + 40]
+        # Warm Paper letters with a Seoul Rose hyphen between them.
+        self.assertGreater(count(mark, paper), 150)
+        self.assertGreater(count(mark, rose), 15)
+        rose_xs = np.where(np.all(np.abs(mark[:, :, :3].astype(np.int16) - rose) <= 6, axis=2) & (mark[:, :, 3] == 255))[1]
+        paper_xs = np.where(np.all(np.abs(mark[:, :, :3].astype(np.int16) - paper) <= 6, axis=2) & (mark[:, :, 3] == 255))[1]
+        self.assertLess(paper_xs.min(), rose_xs.min())
+        self.assertGreater(paper_xs.max(), rose_xs.max())
+        # A TOP N title line is Signal Gold; other lines are Warm Paper.
+        for line, tl in zip(copy_obj.title_lines, layers["title_layers"]):
+            arr = np.array(tl)
+            want, other = (gold, paper) if line.upper().startswith("TOP ") else (paper, gold)
+            self.assertGreater(count(arr, want), 500, line)
+            self.assertEqual(count(arr, other, tol=3), 0, line)
+
+        outro = bookends.build_outro_layers(cw=1920, ch=1080)
+        bg = np.array(outro["bg"])
+        self.assertEqual(tuple(int(v) for v in bg[540, 4]), (*rose, 255))
+        self.assertEqual(tuple(int(v) for v in bg[5, 960][:3]), (12, 10, 18))
+        hdr = bg[int(round(0.088 * 1080)) - 2:int(round(0.088 * 1080)) + 34, :960]
+        self.assertGreater(count(hdr, paper), 150)
+        self.assertGreater(count(hdr, rose), 15)
+
+    def test_k_total_wordmark_rose_stays_on_the_hyphen(self):
+        from render import bookends
+        from PIL import ImageDraw
+
+        font_path = bookends.display_font_path("K-TOTAL")
+        # Intro and outro wordmark sizes at 720p, 1080p and 1440p.
+        for size in (15, 19, 28, 29, 37, 42, 56):
+            with self.subTest(size=size):
+                font = bookends._load_font(size, font_path)
+                img = Image.new("RGBA", (400, 120), (0, 0, 0, 0))
+                x0, y0 = 20, 30
+                bookends._draw_wordmark(img, x0, y0, "K-TOTAL", font, shadow_fill=(0, 0, 0, 0))
+                arr = np.array(img)
+                # The hyphen drawn alone at its place in the full-word layout.
+                d = ImageDraw.Draw(img)
+                bx0, by0, _, _ = bookends._measured_ink_box(d, font, "K-TOTAL")
+                dx, dy = x0 - bx0, y0 - by0
+                origin = dx + font.getlength("K-") - font.getlength("-")
+                hy = Image.new("L", img.size, 0)
+                overlay._draw_at_origin(ImageDraw.Draw(hy), origin, dy, "-", font, 255)
+                hx0, hy0, hx1, hy1 = hy.getbbox()
+                # Rose ink (green far below Warm Paper's 241) only inside the hyphen's own box.
+                rose_like = (arr[:, :, 3] > 0) & (arr[:, :, 1] < 200)
+                ys, xs = np.nonzero(rose_like)
+                self.assertGreater(len(xs), 0)
+                self.assertGreaterEqual(int(xs.min()), hx0)
+                self.assertLess(int(xs.max()), hx1)
+                self.assertGreaterEqual(int(ys.min()), hy0)
+                self.assertLess(int(ys.max()), hy1)
+                # The K and TOTAL letters carry no rose at all.
+                k_box = Image.new("L", img.size, 0)
+                overlay._draw_at_origin(ImageDraw.Draw(k_box), dx, dy, "K", font, 255)
+                k_mask = np.array(k_box) > 0
+                self.assertEqual(int((rose_like & k_mask).sum()), 0)
+                opaque = arr[:, :, 3] == 255
+                self.assertGreater(int((opaque & k_mask).sum()), 0)
+                self.assertTrue(np.all(arr[opaque & k_mask][:, :3] == (244, 241, 234)))
+
+    def test_intro_wordmark_cap_height_and_clearance(self):
+        from render import bookends
+        from render.thumbnail import ThumbnailCopy
+
+        variants = (
+            ("ALL-TIME K-POP", ("MOST VIEWED", "K-POP SONGS", "TOP 100")),
+            ("WEEKLY CHART", ("TOP 10", "K-POP SONGS", "EVERY YEAR")),
+            ("ALL-TIME K-POP GIRL GROUPS AND SOLOISTS", ("MOST VIEWED GIRL GROUP SONGS", "TOP 100 OF ALL TIME EVER", "BLACKPINK TWICE ITZY")),
+        )
+        for ch in (720, 1080, 1440):
+            cw = ch * 16 // 9
+            s = ch / 1080.0
+            for kicker, lines in variants:
+                with self.subTest(ch=ch, kicker=kicker):
+                    copy_obj = ThumbnailCopy(kicker=kicker, title_lines=lines, date_label="DECEMBER 2026", subtitle="100 SONGS")
+                    layers = bookends.build_intro_layers(copy_obj, cw=cw, ch=ch)
+                    header = np.array(layers["header_layer"])
+                    rule_y1 = int(round(0.146 * ch)) + max(3, int(round(5 * s)))
+                    # Warm Paper and Seoul Rose wordmark ink below the rose rule.
+                    band = header[rule_y1:]
+                    paper = (band[:, :, 3] == 255) & (np.abs(band[:, :, :3].astype(np.int16) - (244, 241, 234)).max(axis=2) <= 6)
+                    rows = np.nonzero(paper.any(axis=1))[0]
+                    top, bottom = rule_y1 + int(rows.min()), rule_y1 + int(rows.max()) + 1
+                    self.assertGreaterEqual(top - rule_y1, int(round(12 * s)))
+                    if ch == 1080:
+                        self.assertGreaterEqual(bottom - top, 26)
+                    # Not smaller than the kicker above the rule.
+                    kick = header[:int(round(0.146 * ch))]
+                    k_rows = np.nonzero((kick[:, :, 3] == 255).any(axis=1))[0]
+                    self.assertGreaterEqual(bottom - top, int(k_rows.max()) - int(k_rows.min()) - int(round(6 * s)))
+                    # Clear of the first title line.
+                    t_rows = np.nonzero((np.array(layers["title_layers"][0])[:, :, 3] > 0).any(axis=1))[0]
+                    self.assertLess(bottom + int(round(40 * s)), int(t_rows.min()))
 
     @unittest.skipUnless(_HAS_FFMPEG, "ffmpeg required")
     def test_snap_intro_to_beat_drop_finds_energy_jump(self):
