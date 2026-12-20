@@ -483,6 +483,13 @@ class MultiFaceRenderTest(unittest.TestCase):
         self.assertTrue(any(min(p) > 230 for p in paper))
         self._assert_clear_of_badge(boxes)
 
+    def test_a_one_line_top_n_headline_stays_warm_paper(self):
+        img, boxes = self._render(headline=("TOP 10 K-POP",))
+        x0, y0, x1, y1 = boxes["headline"]
+        ink = [img.getpixel((x, y)) for x in range(x0, x1) for y in range(y0, y1, 2)]
+        self.assertTrue(any(min(p) > 230 for p in ink))
+        self.assertFalse(any(p[0] > 230 and 170 < p[1] < 220 and p[2] < 90 for p in ink))
+
     def test_long_headlines_shrink_or_shorten_but_never_reach_the_badge(self):
         for headline in (("TOP 100 MOST VIEWED", "BOY GROUP SONGS EVER"),
                          ("TOP 15", "GIRL GROUPS", "OF ALL TIME AND EVER AND EVER AND EVER"),

@@ -2898,8 +2898,12 @@ def _draw_multi_face_text(
             rows.append((f"year_{i}", text, WARM_PAPER, (i + 0.5) * PANEL_WIDTH * ss, True, size,
                          MULTI_FACE_YEAR_BOTTOM_Y * ss, max_w))
     elif headline:
-        texts = [headline[0], " ".join(headline[1:])] if len(headline) > 1 else [headline[0]]
-        lines = [(text, title_line_color(text)) for text in texts]
+        # Gold is for a TOP N count row only; one row holds category words too, so it stays Warm Paper.
+        if len(headline) > 1:
+            texts = [headline[0], " ".join(headline[1:])]
+            lines = [(text, title_line_color(text)) for text in texts]
+        else:
+            lines = [(headline[0], WARM_PAPER)]
         left = MULTI_FACE_TEXT_LEFT_X * ss
         bottom = MULTI_FACE_TEXT_BOTTOM_Y * ss
         max_w = _row_max_width(MULTI_FACE_TEXT_LEFT_X, MULTI_FACE_TEXT_BOTTOM_Y) * ss
