@@ -77,8 +77,9 @@ SHADOW_RGBA = (*STAGE_OBSIDIAN, 215)
 SUBTITLE_SHADOW_RGBA = (*STAGE_OBSIDIAN, 175)
 MICRO_DOT_RGBA = (*WARM_PAPER, 22)
 
-# Bundled faces. A caller's font_path never replaces them: the style's
-# font_bold still names a system face, and the brand needs these exact ones.
+# Bundled faces. A caller's font_path picks one of them only when it names
+# one by its full path; anything else (such as the style's overlay font_bold)
+# draws in Pretendard ExtraBold, so thumbnails and bookends keep these weights.
 DISPLAY_FONT_PATH = str(config.FONTS_DIR / "BarlowCondensed-Black.ttf")
 UI_FONT_PATH = str(config.FONTS_DIR / "Pretendard-ExtraBold.otf")
 UI_BOLD_FONT_PATH = str(config.FONTS_DIR / "Pretendard-Bold.otf")
