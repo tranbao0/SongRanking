@@ -85,7 +85,7 @@
 
   "meta": {
     "fontsize":      28,
-    "date_color":    [176, 170, 184]
+    "date_color":    [255, 199, 46]
   },
 
   "transition": {
