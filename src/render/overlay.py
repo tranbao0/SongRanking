@@ -1793,12 +1793,15 @@ def _fit_ladder_song(draw, font_path, artist, sep, title, max_width, start_size,
     return font, f"{fit[0]}{n_sep}{fit[1]}"
 
 
-def draw_rank_ladder(img, style, entries, active_rank, scale=4):
+def draw_rank_ladder(img, style, entries, active_rank, scale=4, *, teaser_rank=None, teaser_text=None):
     """
     Draw the open-loop rank ladder of a ranked 9:16 Short onto `img`: one dark
     pill per rank, the playing song outlined, earlier songs named, and later
-    ranks held back behind a placeholder. Does nothing when the style or the
-    lineup size has no ladder (see rank_ladder_applies).
+    ranks held back behind a placeholder. When `teaser_rank` is set (and
+    `active_rank` is None, during the 0-2s opening hook), that slot takes the
+    active Seoul Rose highlight with `teaser_text` (default `???`) while every
+    other slot stays unrevealed. Does nothing when the style or the lineup size
+    has no ladder (see rank_ladder_applies).
     """
     entries = [tuple(entry) for entry in (entries or ())]
     if not rank_ladder_applies(style, len(entries)):
@@ -1808,6 +1811,7 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     rows = max(1, int(cfg.get("rows", 5)))
     max_rank = 2 * rows
     states = rank_ladder_states(entries, active_rank)
+    teaser_r = int(teaser_rank) if (active_rank is None and teaser_rank is not None) else None
     by_rank = {int(rank): (artist, title) for rank, artist, title in entries if 1 <= int(rank) <= max_rank}
     if not by_rank:
         return img
@@ -1829,7 +1833,7 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     for rank in sorted(by_rank):
         x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
         box = [(x0 - x_min) * scale, (y0 - y_min) * scale, (x1 - x_min) * scale - 1, (y1 - y_min) * scale - 1]
-        active = states.get(rank) == "active"
+        active = (states.get(rank) == "active") or (teaser_r == rank)
         bw = active_border_w if active else border_w
         outline = active_border if active else border
         if bw > 0 and outline[3] > 0:
@@ -1854,6 +1858,7 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
     text_min = int(cfg.get("text_min_fontsize", 20))
     sep = str(cfg.get("separator", " - "))
     placeholder = str(cfg.get("placeholder", "---"))
+    teaser_placeholder = str(teaser_text or "???")
     revealed_text = str(cfg.get("revealed_text", "artist")).strip().lower()
     for rank in sorted(by_rank):
         artist, title = by_rank[rank]
@@ -1862,24 +1867,26 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4):
         state = states.get(rank, "unrevealed")
         x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
         cy = (y0 + y1) / 2.0
-        if state == "active":
+        if teaser_r == rank:
+            rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
+            text_color = cfg.get("active_text_color", [244, 241, 234])
+            show_song = False
+            text = teaser_placeholder
+        elif state == "active":
             rank_color = cfg.get("active_rank_color", [255, 46, 122])
             text_color = cfg.get("active_text_color", [244, 241, 234])
             show_song = bool(title)
+            text = f"{artist}{sep}{title}" if (show_song and artist) else (title if show_song else artist)
         elif state == "revealed":
             rank_color = cfg.get("revealed_rank_color", [244, 241, 234])
             text_color = cfg.get("revealed_text_color", [176, 170, 184])
             show_song = bool(title) and (revealed_text == "artist_song" or not artist)
+            text = f"{artist}{sep}{title}" if (show_song and artist) else (title if show_song else artist)
         else:
             rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
             text_color = cfg.get("placeholder_color", [120, 128, 150])
             show_song = False
-        if state == "unrevealed":
             text = placeholder
-        elif show_song:
-            text = f"{artist}{sep}{title}" if artist else title
-        else:
-            text = artist
         rx = x0 + pad_l
         _draw_fixed_centered_text(draw, rx, cy, f"#{rank}", rank_font, _rgba(rank_color))
         tx = rx + rank_cell_w + rank_gap
@@ -1936,7 +1943,11 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             img.alpha_composite(side, (px + pw, py))
 
     if include_header and rank_ladder:
-        draw_rank_ladder(img, style, rank_ladder.get("entries"), rank_ladder.get("active_rank"))
+        draw_rank_ladder(
+            img, style, rank_ladder.get("entries"), rank_ladder.get("active_rank"),
+            teaser_rank=rank_ladder.get("teaser_rank"),
+            teaser_text=rank_ladder.get("teaser_text"),
+        )
 
     header = style.get("header")
     title_str = normalize_text(header_title or "").strip()
@@ -1998,6 +2009,119 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
     d_w = int(d_cfg.get("width", 2))
 
     tmp_draw = ImageDraw.Draw(strip)
+    sh_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    if str(header.get("layout", "single")).strip().lower() == "display":
+        # Two-tier K-Total editorial display header: subtle tracked eyebrow row
+        # (MOST VIEWED ... DEC 2026) above a huge Barlow Condensed Black display
+        # headline (TOP 10 | K-POP SONGS OF 2022) readable in 0.15s while scrolling.
+        kicker_str = normalize_text(header.get("kicker", "")).strip().upper()
+        kicker_size = int(header.get("kicker_fontsize", 20))
+        kicker_tracking = int(header.get("kicker_tracking", 2))
+        kicker_color = _rgba(header.get("kicker_color", [176, 170, 184]))
+        eyebrow_cy = max(14.0, round(hh * 0.21))
+        main_cy = round(hh * 0.65)
+
+        if kicker_str:
+            k_font = _font(fb, kicker_size)
+            kx = float(margin_left)
+            for idx_ch, ch_glyph in enumerate(kicker_str):
+                if ch_glyph == " ":
+                    kx += tmp_draw.textlength(" ", font=k_font) + kicker_tracking
+                    continue
+                _draw_fixed_centered_text(
+                    sh_draw, kx + shadow_off[0], eyebrow_cy + shadow_off[1],
+                    ch_glyph, k_font, text_shadow_rgba,
+                )
+                gw = _draw_fixed_centered_text(
+                    fg_draw, kx, eyebrow_cy, ch_glyph, k_font, kicker_color,
+                )
+                kx += gw + (kicker_tracking if idx_ch < len(kicker_str) - 1 else 0)
+
+        if right_str:
+            right_font = _font(fb, int(header.get("counter_fontsize", kicker_size)))
+            right_w = _text_w(tmp_draw, right_font, right_str)
+            rx = right_x - right_w
+            right_color = _rgba(header.get("counter_color", [176, 170, 184]))
+            right_ref = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if right_slot == "date" else "0123456789/"
+            _draw_fixed_centered_text(
+                sh_draw, rx + shadow_off[0], eyebrow_cy + shadow_off[1],
+                right_str, right_font, text_shadow_rgba, ref_text=right_ref,
+            )
+            _draw_fixed_centered_text(
+                fg_draw, rx, eyebrow_cy, right_str, right_font, right_color, ref_text=right_ref,
+            )
+
+        disp_font_path = _rank_font_path(style)
+        lead_str = left_accent_str.upper()
+        main_title = title_str.upper()
+        disp_start = int(header.get("fontsize", 62))
+        disp_min = int(header.get("min_fontsize", 36))
+        disp_div_w = max(2, int(header.get("divider_width", 3)))
+        disp_div_gap = int(header.get("divider_gap", 18))
+
+        def _display_row_width(sz, title_candidate):
+            df = _font(disp_font_path, sz)
+            w = 0
+            if lead_str:
+                w += _text_w(tmp_draw, df, lead_str)
+            if lead_str and title_candidate:
+                w += 2 * disp_div_gap + disp_div_w
+            if title_candidate:
+                w += _text_w(tmp_draw, df, title_candidate)
+            return df, w
+
+        disp_font = _font(disp_font_path, disp_start)
+        display_main = main_title
+        for sz in range(disp_start, disp_min - 1, -2):
+            cand_font, total_w = _display_row_width(sz, main_title)
+            disp_font = cand_font
+            if total_w <= max_content_w:
+                break
+        else:
+            lead_reserve = (_text_w(tmp_draw, disp_font, lead_str) + 2 * disp_div_gap + disp_div_w) if lead_str else 0
+            title_room = max(1, max_content_w - lead_reserve)
+            display_main = ellipsize_to_fit(main_title, lambda s: _text_w(tmp_draw, disp_font, s) <= title_room)
+
+        cursor_x = float(margin_left)
+        if lead_str:
+            lw = _draw_fixed_centered_text(
+                sh_draw, cursor_x + shadow_off[0], main_cy + shadow_off[1],
+                lead_str, disp_font, text_shadow_rgba,
+            )
+            _draw_fixed_centered_text(
+                fg_draw, cursor_x, main_cy, lead_str, disp_font,
+                _rgba(header.get("date_color", [255, 199, 46])),
+            )
+            cursor_x += lw
+        if lead_str and display_main:
+            div_x = int(round(cursor_x + disp_div_gap))
+            div_h = max(20, int(round(disp_font.size * 0.68)))
+            div_y = int(round(main_cy - div_h / 2.0))
+            div_layer = Image.new(
+                "RGBA", (disp_div_w, div_h),
+                _rgba(d_cfg.get("color", [255, 46, 122]), int(header.get("divider_alpha", 215))),
+            )
+            fg_layer.alpha_composite(div_layer, (div_x, div_y))
+            cursor_x = div_x + disp_div_w + disp_div_gap
+        if display_main:
+            _draw_fixed_centered_text(
+                sh_draw, cursor_x + shadow_off[0], main_cy + shadow_off[1],
+                display_main, disp_font, text_shadow_rgba,
+            )
+            _draw_fixed_centered_text(
+                fg_draw, cursor_x, main_cy, display_main, disp_font,
+                _rgba(header.get("color", [244, 241, 234])),
+            )
+
+        strip.alpha_composite(sh_layer, (0, 0))
+        strip.alpha_composite(fg_layer, (0, 0))
+        img.alpha_composite(strip, (0, hy))
+        return img
+
     right_font = _font(fb, int(header.get("counter_fontsize", 30)))
     right_w = _text_w(tmp_draw, right_font, right_str) if right_str else 0
     if right_str:
@@ -2030,11 +2154,6 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
         int(header.get("fontsize", 34)),
         int(header.get("min_fontsize", 20)),
     )
-
-    sh_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
-    sh_draw = ImageDraw.Draw(sh_layer)
-    fg_layer = Image.new("RGBA", (cw, hh), (0, 0, 0, 0))
-    fg_draw = ImageDraw.Draw(fg_layer)
 
     cy = hh / 2.0
     cursor_x = float(margin_left)
@@ -2366,7 +2485,7 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
 
     tmp_draw = ImageDraw.Draw(backdrop)
     rank_font = _font(_rank_font_path(style), int(r_cfg.get("fontsize", 70)))
-    rank_text = f"{int(rank)}"
+    rank_text = normalize_text(rank).strip() if isinstance(rank, str) else f"{int(rank)}"
     rank_digits = max(2, len(rank_text))
     max_rank_w = max(_text_w(tmp_draw, rank_font, d * rank_digits) for d in "0123456789")
     rank_w = _text_w(tmp_draw, rank_font, rank_text)

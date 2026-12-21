@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
-from render import encoding, shorts_intro, song_section, studio_audio
+from render import encoding, shorts_hook, shorts_intro, song_section, studio_audio
 from render.sponsorblock import extract_video_id
 from render.heatmap import CLIP_DURATION
 from render.overlay import (
@@ -1688,15 +1688,52 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             ))
             outro_duration_rendered = float(bookends_cfg["outro_duration"])
 
+        hook_duration_s = 0.0
+        has_shorts_hook = False
+        if not bookends_enabled and shorts_hook.hook_teaser_applies(style, surviving, ranked=ranked):
+            hook_cfg = shorts_hook.hook_teaser_cfg(style)
+            hook_songs = shorts_hook.select_hook_songs(
+                surviving, cut_count=int(hook_cfg.get("cut_count", shorts_hook.DEFAULT_CUT_COUNT)),
+            )
+            audio_song = shorts_hook.hook_audio_song(hook_songs)
+            top_song = min(surviving, key=lambda s: int(s["rank"]))
+            if hook_songs and audio_song is not None:
+                hook_mp4 = os.path.join(clips_dir, "seg_shorts_hook.mp4")
+                print("Rendering Shorts opening hook teaser...")
+                _, hook_frames = shorts_hook.encode_shorts_hook(
+                    style,
+                    hook_songs,
+                    raw_by_rank,
+                    top_song,
+                    out_path=hook_mp4,
+                    codec=codec,
+                    header_title=resolved_header_title,
+                    header_date=header_date,
+                    header_subtitle=resolved_header_subtitle,
+                    total_items=total_surviving,
+                    rank_ladder=surviving_ladder,
+                    use_cache=segment_cache,
+                )
+                assembly_songs.insert(0, SongPiece(
+                    video_path=hook_mp4,
+                    raw_clip=shorts_hook._raw_clip_for_rank(raw_by_rank, audio_song["rank"]),
+                    head_trim=0.0,
+                    tail_trim=0.0,
+                    transition_after=None,
+                ))
+                hook_duration_s = hook_frames / float(fps)
+                has_shorts_hook = True
+
         if shutdown.requested():
             print("Stopped by user (Ctrl+C) - skipping compilation and state save.")
             return
 
         first_rank = surviving[0]["rank"]
         _, intro_overlay_s, chapter_extra_s = intro_state_by_rank.get(first_rank, (0, 0.0, 0.0))
+        effective_intro_s = hook_duration_s if has_shorts_hook else float(chapter_extra_s)
         meta_payload = {
             "bookends_enabled": bookends_enabled,
-            "intro_duration": round(float(chapter_extra_s), 4),
+            "intro_duration": round(effective_intro_s, 4),
             "intro_overlay_duration": round(float(intro_overlay_s), 4),
             "outro_duration": round(float(outro_duration_rendered), 4),
             "first_song_rank": first_rank,
@@ -1709,8 +1746,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         else:
             concat_kwargs["frame_counts"] = frame_counts
             song_starts = encoding.song_start_times(*frame_counts, fps)
+            song_starts_for_ranks = song_starts[1:] if has_shorts_hook else song_starts
             meta_payload["song_starts"] = render_meta.song_starts_field(
-                [s["rank"] for s in surviving], song_starts,
+                [s["rank"] for s in surviving], song_starts_for_ranks,
             )
 
         t0 = time.monotonic()

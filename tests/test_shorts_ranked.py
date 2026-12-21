@@ -34,17 +34,18 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
     def test_ranked_shorts_template_geometry_and_margins(self):
         self.assertEqual(self.style["layout"], "vertical_stack")
         self.assertEqual(self.style["canvas"], {"width": 1080, "height": 1920, "fps": 30})
-        self.assertEqual(self.style["video_frame"]["y"], 574)
+        self.assertEqual(self.style["video_frame"]["y"], 600)
         self.assertEqual(self.style["video_frame"]["height"], 608)
-        self.assertEqual(self.style["header"]["y"], 276)
-        self.assertEqual(self.style["header"]["height"], 74)
+        self.assertEqual(self.style["header"]["layout"], "display")
+        self.assertEqual(self.style["header"]["y"], 274)
+        self.assertEqual(self.style["header"]["height"], 116)
         self.assertEqual(self.style["header"]["spine_x"], 0)
         self.assertEqual(self.style["header"]["spine_width"], 0)
         self.assertEqual(self.style["header"]["margin_left"], 84)
         self.assertEqual(self.style["header"]["margin_right"], 84)
         self.assertEqual(self.style["header"]["right_slot"], "date")
         self.assertEqual(self.style["header"]["date_format"], "month_year")
-        self.assertEqual(self.style["bar"]["y"], 1212)
+        self.assertEqual(self.style["bar"]["y"], 1240)
         self.assertEqual(self.style["bar"]["solid_height"], 226)
         self.assertEqual(self.style["bar"]["spine_x"], 0)
         self.assertEqual(self.style["bar"]["spine_width"], 0)
@@ -98,22 +99,25 @@ class RankedShortsStyleAndOverlayTest(unittest.TestCase):
         self.assertLessEqual(bbox[2], 996)
         self.assertGreaterEqual(bbox[2], 960)
 
-        # Gold TOP 10 accent and right-aligned neutral DEC 2026 both appear in header.
+        # Gold TOP 10 display lead sits on the left; right-aligned DEC 2026 sits in the eyebrow row.
         gold_pixels = [
             x for y in range(hdr_y, hdr_y + hdr_h) for x in range(84, 996)
             if _is_gold(hdr_text.getpixel((x, y)))
         ]
-        self.assertTrue(gold_pixels, "Expected gold TOP 10 accent in ranked header")
-        self.assertGreater(min(gold_pixels), 400)
-        self.assertLess(max(gold_pixels), 820)
+        self.assertTrue(gold_pixels, "Expected gold TOP 10 accent in ranked display header")
+        self.assertGreaterEqual(min(gold_pixels), 84)
+        self.assertLess(max(gold_pixels), 320)
 
-        # Vertical divider separates title and TOP 10 cleanly.
-        title_only = overlay.build_frame_overlay_image(
-            text_only, header_title="4TH GEN GIRL GROUPS", header_subtitle="", header_date="",
+        # Vertical Seoul Rose divider separates TOP 10 and the display title cleanly.
+        lead_only = overlay.build_frame_overlay_image(
+            text_only, header_title="", header_subtitle="TOP 10", header_date="",
         )
-        title_right = title_only.getbbox()[2]
-        divider_crop = hdr_text.crop((title_right + 4, hdr_y + 16, min(gold_pixels) - 4, hdr_y + hdr_h - 16))
-        self.assertIsNotNone(divider_crop.getbbox(), "Missing header vertical divider between title and TOP 10")
+        lead_right = max(
+            x for y in range(hdr_y + 36, hdr_y + hdr_h) for x in range(84, 996)
+            if _is_gold(lead_only.getpixel((x, y)))
+        )
+        divider_crop = hdr_text.crop((lead_right + 4, hdr_y + 40, lead_right + 36, hdr_y + hdr_h - 10))
+        self.assertIsNotNone(divider_crop.getbbox(), "Missing header vertical divider between TOP 10 and title")
 
     def test_ranked_bar_pixel_bounds_no_spine_rank_stability_and_view_sources(self):
         sources_6 = "PERF:51,AUDIO:39,MV:5,DANCE:4,LIVE:1,LYRIC:<1"
@@ -363,16 +367,16 @@ class RankLadderTest(unittest.TestCase):
         for rank, (x0, y0, x1, y1) in rects.items():
             self.assertGreaterEqual(x0, 84)
             self.assertLessEqual(x1, 996)
-            self.assertGreaterEqual(y0, 362)
-            self.assertLessEqual(y1, 558)
-            self.assertEqual(y1 - y0, 36)
+            self.assertGreaterEqual(y0, 400)
+            self.assertLessEqual(y1, 586)
+            self.assertEqual(y1 - y0, 34)
         header = self.style["header"]
-        self.assertGreaterEqual(rects[1][1], header["y"] + header["height"] + 12)
-        self.assertLessEqual(rects[5][3] + 16, self.style["video_frame"]["y"])
+        self.assertGreaterEqual(rects[1][1], header["y"] + header["height"] + 10)
+        self.assertLessEqual(rects[5][3] + 14, self.style["video_frame"]["y"])
         # Ranks 1..5 run down the left column, 6..10 down the right.
-        self.assertEqual(rects[1][:2], (84, 362))
-        self.assertEqual(rects[5][3], 558)
-        self.assertEqual(rects[6][1], 362)
+        self.assertEqual(rects[1][:2], (84, 400))
+        self.assertEqual(rects[5][3], 586)
+        self.assertEqual(rects[6][1], 400)
         self.assertEqual(rects[6][2], 996)
         for rank in (2, 3, 4, 5, 7, 8, 9, 10):
             self.assertEqual(rects[rank][1] - rects[rank - 1][3], 4)
@@ -416,7 +420,7 @@ class RankLadderTest(unittest.TestCase):
         for active in (10, 5, 1):
             with self.subTest(active=active):
                 img = self._frame(active_rank=active)
-                self.assertEqual(ImageChops.difference(img, plain).getbbox(), (84, 362, 996, 558))
+                self.assertEqual(ImageChops.difference(img, plain).getbbox(), (84, 400, 996, 586))
         # Without the ladder the space above the header and between the header and the MV stays empty.
         header = self.style["header"]
         self.assertIsNone(plain.crop((0, 0, 1080, header["y"])).getbbox())

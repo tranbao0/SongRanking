@@ -10,7 +10,7 @@
   },
 
   "video_frame": {
-    "y":                   574,
+    "y":                   600,
     "height":              608,
     "blur_sigma":          36,
     "backdrop_tint_color": [12, 10, 18],
@@ -23,10 +23,10 @@
   "rank_ladder": {
     "max_entries":      10,
     "x":                84,
-    "y":                362,
+    "y":                400,
     "width":            912,
     "rows":             5,
-    "row_height":       36,
+    "row_height":       34,
     "row_gap":          4,
     "column_gap":       12,
     "radius":           10,
@@ -40,9 +40,9 @@
     "pad_left":         16,
     "pad_right":        16,
     "rank_gap":         14,
-    "rank_fontsize":    22,
-    "text_fontsize":    22,
-    "text_min_fontsize": 18,
+    "rank_fontsize":    21,
+    "text_fontsize":    21,
+    "text_min_fontsize": 17,
     "separator":        " - ",
     "placeholder":      "---",
     "revealed_text":    "artist_song",
@@ -55,8 +55,9 @@
   },
 
   "header": {
-    "y":                 276,
-    "height":            74,
+    "layout":            "display",
+    "y":                 274,
+    "height":            116,
     "spine_x":           0,
     "spine_width":       0,
     "spine_alpha":       245,
@@ -65,17 +66,21 @@
     "margin_right":      84,
     "right_slot":        "date",
     "date_format":       "month_year",
+    "kicker":            "MOST VIEWED",
+    "kicker_fontsize":   20,
+    "kicker_tracking":   2,
+    "kicker_color":      [176, 170, 184],
     "bar_color":         [12, 10, 18],
-    "opacity":           0.90,
-    "opacity_right":     0.40,
+    "opacity":           0.94,
+    "opacity_right":     0.48,
     "rail_top_alpha":    160,
-    "rail_bottom_alpha": 160,
+    "rail_bottom_alpha": 215,
     "rail_color":        [244, 241, 234],
     "rail_bottom_color": [255, 46, 122],
-    "fontsize":          34,
-    "min_fontsize":      22,
-    "date_fontsize":     32,
-    "counter_fontsize":  30,
+    "fontsize":          62,
+    "min_fontsize":      36,
+    "date_fontsize":     62,
+    "counter_fontsize":  20,
     "color":             [244, 241, 234],
     "date_color":        [255, 199, 46],
     "counter_color":     [176, 170, 184]
@@ -98,7 +103,7 @@
   },
 
   "bar": {
-    "y":                 1212,
+    "y":                 1240,
     "solid_height":      226,
     "fade_height":       24,
     "color":             [12, 10, 18],
@@ -180,5 +185,15 @@
     "video_fade_out": 0.0,
     "audio_fade_in":  0.05,
     "audio_fade_out": 0.05
+  },
+
+  "hook_teaser": {
+    "enabled":            true,
+    "cut_duration":       0.6,
+    "cut_count":          3,
+    "headline":           "WHO TAKES #1?",
+    "views_label":        "#1 VIEWS:",
+    "rank_glyph":         "?",
+    "ladder_placeholder": "???"
   }
 }

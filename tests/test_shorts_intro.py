@@ -341,6 +341,10 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
             patch(mock.patch("render.studio_audio.should_pair_studio_audio", return_value=False))
             patch(mock.patch.object(pipeline, "encode_song", side_effect=fake_encode))
             patch(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
+            patch(mock.patch.object(
+                pipeline.shorts_hook, "encode_shorts_hook",
+                side_effect=lambda style, hook_songs, raw_by_rank, top_song, **kw: (kw["out_path"], 54),
+            ))
             concat = patch(mock.patch.object(pipeline, "concatenate_clips"))
             patch(mock.patch.object(pipeline, "save_run_state"))
             with contextlib.redirect_stdout(io.StringIO()):
@@ -413,16 +417,20 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         encode_calls, transitions, ext_calls, concat, meta = self._run(
             clip_start=60.0, style_path="style_shorts_ranked.json", clip_duration=4.5,
         )
-        # No lead-in download, no intro chrome, no blur: Clip 1 starts on its chorus.
+        # No lead-in download, no blurred cold-open intro chrome: opens with 1.8 s fast-cut hook then #10.
         self.assertEqual(ext_calls, [])
         self.assertTrue(all("shorts_intro" not in kw for _, kw in encode_calls))
-        self.assertEqual(meta["intro_duration"], 0.0)
+        self.assertAlmostEqual(meta["intro_duration"], 1.8, places=6)
         self.assertEqual(meta["intro_overlay_duration"], 0.0)
         by_rank = {int(kw["rank"]): kw for _, kw in encode_calls}
         self.assertEqual(set(by_rank), set(range(1, 11)))
         self.assertTrue(all(kw["max_duration"] == 4.5 for kw in by_rank.values()))
-        # Rank 10 opens and rank 1 closes with no video fade; audio keeps a 0.05 s click guard.
-        self.assertEqual(concat.call_args.args[0][0].video_path, "seg_10.mp4")
+        # Hook piece leads assembly (hard-cut into rank 10); rank 10 opens and rank 1 closes with no video fade.
+        pieces = concat.call_args.args[0]
+        self.assertEqual(len(pieces), 11)
+        self.assertTrue(pieces[0].video_path.endswith("seg_shorts_hook.mp4"))
+        self.assertIsNone(pieces[0].transition_after)
+        self.assertEqual(pieces[1].video_path, "seg_10.mp4")
         self.assertNotIn("video_fade_in_duration", by_rank[10])
         self.assertNotIn("video_fade_out_duration", by_rank[1])
         self.assertEqual(concat.call_args.kwargs["fade_in_duration"], 0.05)
