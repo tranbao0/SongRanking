@@ -3797,7 +3797,7 @@ def _landscape_fit(in_pad, source_crop, cw, ch, fps, prefix, narrow_backdrop=Fal
 
 def _vertical_stack_base_parts(
     in_idx, out_tag, style, cw, ch, fps, total_frames=None, prefix="v", source_crop=None,
-    intro_src_tag=None,
+    intro_src_tag=None, start_frame=0,
 ):
     """
     Build the FFmpeg filter steps that compose one input clip into a 9:16
@@ -3816,9 +3816,18 @@ def _vertical_stack_base_parts(
     tint_alpha = float(vf.get("backdrop_tint_alpha", _BACKDROP_TINT_ALPHA))
 
     src_filters = [f"{_crop_prefix(source_crop)}fps={fps}"]
+    sf = max(0, int(start_frame or 0))
     if total_frames is not None:
+        end_frame = sf + int(total_frames)
+        trim_spec = f"trim=start_frame={sf}:end_frame={end_frame}" if sf > 0 else f"trim=end_frame={end_frame}"
         src_filters.extend([
-            f"trim=end_frame={total_frames}",
+            trim_spec,
+            f"settb=1/{fps}",
+            "setpts=PTS-STARTPTS",
+        ])
+    elif sf > 0:
+        src_filters.extend([
+            f"trim=start_frame={sf}",
             f"settb=1/{fps}",
             "setpts=PTS-STARTPTS",
         ])
@@ -3852,7 +3861,7 @@ def build_song_filter_complex(
     badge_pos=None, badge_start_frame=0, badge_end_frame=None,
     style=None, has_frame_overlay=False,
     has_intro_overlay=False, intro_frames=0, video_fade_in_duration=0.0, video_scale=None,
-    source_crop=None, narrow_backdrop=False,
+    source_crop=None, narrow_backdrop=False, start_frame=0,
 ):
     """
     One-pass video graph for a full song segment.
@@ -3896,6 +3905,7 @@ def build_song_filter_complex(
         parts = _vertical_stack_base_parts(
             0, base_tag, style, cw, ch, fps, total_frames=total_frames, prefix="s",
             source_crop=source_crop, intro_src_tag="s_introsrc" if intro_idx is not None else None,
+            start_frame=start_frame,
         )
         if frame_idx is not None:
             parts.append(f"[vbase][{frame_idx}:v]overlay=x=0:y=0:eof_action=repeat:format=auto[{framed_tag}]")
@@ -3909,10 +3919,12 @@ def build_song_filter_complex(
         )
         base_tag = "vbase" if intro_idx is not None else "v0"
         fitted = f"[0:v]{video_scale},fps={fps}" if video_scale else _landscape_fit("[0:v]", source_crop, cw, ch, fps, "s", narrow_backdrop)
+        sf = max(0, int(start_frame or 0))
+        trim_spec = f"trim=start_frame={sf}:end_frame={sf + int(total_frames)}" if sf > 0 else f"trim=end_frame={int(total_frames)}"
         parts = [
             (
                 f"{fitted},"
-                f"trim=end_frame={total_frames},"
+                f"{trim_spec},"
                 f"settb=1/{fps},setpts=PTS-STARTPTS,setsar=1{fade_step}[{base_tag}]"
             ),
         ]
@@ -3989,7 +4001,7 @@ def _shorts_intro_parts(in_tag, intro_idx, out_tag, cw, ch, fps):
 def build_transition_filter_complex(
     cw, ch, video_transition, duration, fps=30,
     style=None, has_frame_overlay=False, has_dual_frame_overlay=False, source_crops=(None, None),
-    narrow_backdrop=False,
+    narrow_backdrop=False, start_frame_a=0,
 ):
     """
     Video-only clip-to-clip crossfade between two adjacent clips' bare footage.
@@ -4000,25 +4012,33 @@ def build_transition_filter_complex(
     header chrome and MV borders remain stationary across any video transition
     while the top-header counter crossfades cleanly in place.
 
-    Inputs: 0 = clip A (its last `duration`s), 1 = clip B (its first `duration`s),
+    Inputs: 0 = clip A (decoded from 0; trimmed to `start_frame_a..+n_frames`),
+            1 = clip B (decoded from 0; trimmed to `0..n_frames`),
             2 = optional static frame overlay PNG (or clip A frame overlay),
             3 = optional clip B frame overlay PNG when `has_dual_frame_overlay` is True.
     `source_crops` holds each clip's baked-in black bar crop and
     `narrow_backdrop` sets the landscape side fill (see build_song_filter_complex).
     """
     crop_a, crop_b = source_crops
+    n_frames = max(1, round(duration * fps))
+    sf_a = max(0, int(start_frame_a or 0))
     if is_vertical_stack(style):
         parts = [
-            *_vertical_stack_base_parts(0, "bgA", style, cw, ch, fps, prefix="a", source_crop=crop_a),
-            *_vertical_stack_base_parts(1, "bgB", style, cw, ch, fps, prefix="b", source_crop=crop_b),
+            *_vertical_stack_base_parts(
+                0, "bgA", style, cw, ch, fps,
+                start_frame=sf_a, total_frames=n_frames, prefix="a", source_crop=crop_a,
+            ),
+            *_vertical_stack_base_parts(
+                1, "bgB", style, cw, ch, fps,
+                start_frame=0, total_frames=n_frames, prefix="b", source_crop=crop_b,
+            ),
         ]
         if has_dual_frame_overlay:
-            n_frames = max(1, round(duration * fps))
             denom = max(float(duration), 1e-6)
             parts.extend([
                 (
                     f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
-                    f"trim=duration={duration},setpts=PTS-STARTPTS[vtrans]"
+                    f"trim=end_frame={n_frames},settb=1/{fps},setpts=PTS-STARTPTS[vtrans]"
                 ),
                 (
                     f"[2:v]format=gbrap,loop=loop=-1:size=1:start=0,"
@@ -4038,24 +4058,28 @@ def build_transition_filter_complex(
         xf_tag = "xf" if has_frame_overlay else "vout"
         parts.append(
             f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
-            f"trim=duration={duration},setpts=PTS-STARTPTS[{xf_tag}]"
+            f"trim=end_frame={n_frames},settb=1/{fps},setpts=PTS-STARTPTS[{xf_tag}]"
         )
         if has_frame_overlay:
             parts.append("[xf][2:v]overlay=x=0:y=0:eof_action=repeat:format=auto[vout]")
         return ";\n".join(parts)
 
-    def _bg(idx, tag, source_crop):
-        # Match frame rate before xfade so clips with different source frame
-        # rates blend evenly.
-        return f"{_landscape_fit(f'[{idx}:v]', source_crop, cw, ch, fps, tag, narrow_backdrop)}[{tag}]"
+    def _bg(idx, tag, source_crop, sf):
+        # Match frame rate, timebase, and exact frame bounds before xfade so
+        # AV1 and H264 clips with differing timebases blend with zero rewind.
+        trim_spec = f"trim=start_frame={sf}:end_frame={sf + n_frames}" if sf > 0 else f"trim=end_frame={n_frames}"
+        return (
+            f"{_landscape_fit(f'[{idx}:v]', source_crop, cw, ch, fps, tag, narrow_backdrop)},"
+            f"{trim_spec},settb=1/{fps},setpts=PTS-STARTPTS,setsar=1[{tag}]"
+        )
 
     return (
-        f"{_bg(0, 'bgA', crop_a)};"
-        f"{_bg(1, 'bgB', crop_b)};"
+        f"{_bg(0, 'bgA', crop_a, sf_a)};"
+        f"{_bg(1, 'bgB', crop_b, 0)};"
         # xfade (offset=0) keeps emitting clip B's remaining frames past
         # `duration`; trim caps the transition piece to the target length.
         f"[bgA][bgB]xfade=transition={video_transition}:duration={duration}:offset=0,"
-        f"trim=duration={duration},setpts=PTS-STARTPTS[vout]"
+        f"trim=end_frame={n_frames},settb=1/{fps},setpts=PTS-STARTPTS[vout]"
     )
 
 

@@ -608,8 +608,14 @@ class CropGraphTest(unittest.TestCase):
         graph = build_transition_filter_complex(
             1920, 1080, "fade", 0.5, 30, source_crops=(PILLAR, CROP_816),
         )
-        self.assertIn(f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30[bgA]", graph)
-        self.assertIn(f"[1:v]{FIT_1080},fps=30[bgB]", graph)
+        self.assertIn(
+            f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30,trim=end_frame=15,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgA]",
+            graph,
+        )
+        self.assertIn(
+            f"[1:v]{FIT_1080},fps=30,trim=end_frame=15,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgB]",
+            graph,
+        )
         vertical = build_transition_filter_complex(
             1080, 1920, "fade", 0.5, 30, style=VERTICAL, source_crops=(None, CROP_816),
         )
@@ -679,9 +685,16 @@ class CroppedClipCmdTest(unittest.TestCase):
         with mock.patch.object(encoding, "_cached_duration", return_value=15.0), \
                 mock.patch.object(cinema_bars, "clip_picture_box", side_effect=crops.get):
             cmd = encoding._build_transition_cmd(None, "a.mp4", "b.mp4", 1920, 1080, 30, "fade", 0.5, "t.mp4")
+        self.assertNotIn("-ss", cmd)
         graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn(f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30[bgA]", graph)
-        self.assertIn(f"[1:v]{FIT_1080},fps=30[bgB]", graph)
+        self.assertIn(
+            f"[0:v]crop=1440:1080:240:0,{FIT_1080},fps=30,trim=start_frame=435:end_frame=450,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgA]",
+            graph,
+        )
+        self.assertIn(
+            f"[1:v]{FIT_1080},fps=30,trim=end_frame=15,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgB]",
+            graph,
+        )
 
 
 class TransitionFrameOverlayTest(unittest.TestCase):

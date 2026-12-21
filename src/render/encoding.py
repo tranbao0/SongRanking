@@ -304,18 +304,6 @@ def _piece_key(kind, inputs, codec, files):
     return segment_cache.piece_key(kind, params, {role: inputs[role] for role in files}, inputs["style"])
 
 
-def _trim_input_args(raw_clip, trim_start=0.0, trim_duration=None):
-    # Trimming is an input seek (before -i), not a filter: it's frame-accurate
-    # by default in modern ffmpeg and lets the filter graphs below stay
-    # identical regardless of which window of the clip they're fed.
-    args = []
-    if trim_start:
-        args += ["-ss", str(trim_start)]
-    if trim_duration is not None:
-        args += ["-t", str(trim_duration)]
-    return [*args, "-i", raw_clip]
-
-
 # Song and transition pieces carry video only (-an); concatenate_clips builds
 # the compilation's single audio track directly from the raw clips.
 def _build_song_video_cmd(
@@ -343,6 +331,7 @@ def _build_song_video_cmd(
         extra_inputs += ["-i", frame_overlay_png]
     if intro_mov:
         extra_inputs += ["-i", intro_mov]
+    start_frame = max(0, round(float(trim_start or 0.0) * fps))
     fg = build_song_filter_complex(
         cw, ch, fps, total_frames, bar_y,
         in_start_frame, in_end_frame, out_start_frame, out_end_frame,
@@ -355,6 +344,7 @@ def _build_song_video_cmd(
         video_scale=gpu.scale.format(w=cw, h=ch) if gpu else None,
         source_crop=source_crop,
         narrow_backdrop=narrow_backdrop,
+        start_frame=start_frame,
     )
     # Anchor fade-out to the last frame timestamp so the final frame hits pure black.
     last_ts = max(0.0, (int(total_frames) - 1) / float(fps))
@@ -373,10 +363,12 @@ def _build_song_video_cmd(
     if post_fades:
         fg = f"{fg};\n[vout]{','.join(post_fades)}[vfade]"
         vout_pad = "[vfade]"
+    # Decode raw_clip from frame 0 and trim accurately in the filtergraph
+    # (`start_frame`) so AV1 clips never rewind to keyframe 0 on `-ss` before `-i`.
     return [
         "ffmpeg",
         *((*gpu.device, *gpu.decode) if gpu else ()),
-        *_trim_input_args(raw_clip, trim_start, trim_duration),
+        "-i", raw_clip,
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
         *extra_inputs,
         "-filter_complex", fg,
@@ -1571,10 +1563,11 @@ def _build_transition_cmd(
         extra_inputs += ["-i", frame_overlay_png]
     if frame_overlay_b_png:
         extra_inputs += ["-i", frame_overlay_b_png]
+    start_frame_a = max(0, round(max(dur_a - duration, 0.0) * fps))
     return [
         "ffmpeg",
-        "-threads", "1", "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
-        "-threads", "1", "-t", str(duration), "-i", clip_b,
+        "-threads", "1", "-i", clip_a,
+        "-threads", "1", "-i", clip_b,
         *extra_inputs,
         "-filter_complex", build_transition_filter_complex(
             cw, ch, video_transition, duration, fps,
@@ -1583,6 +1576,7 @@ def _build_transition_cmd(
             has_dual_frame_overlay=bool(frame_overlay_png and frame_overlay_b_png),
             source_crops=(cinema_bars.clip_picture_box(clip_a), cinema_bars.clip_picture_box(clip_b)),
             narrow_backdrop=narrow_backdrop,
+            start_frame_a=start_frame_a,
         ),
         "-map", "[vout]", "-an",
         *video_args,

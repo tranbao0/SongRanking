@@ -709,10 +709,11 @@ class EncodeSongSinglePassTest(unittest.TestCase):
         self.assertEqual(video_args[15], "clips/seg_song_rank1.mp4")
         cmd = encoding._build_song_video_cmd(None, *video_args)
         self.assertIn("-an", cmd)
+        self.assertNotIn("-ss", cmd)
         self.assertIn("clips/bar_in_song_rank1.mov", cmd)
         self.assertIn("clips/bar_out_song_rank1.mov", cmd)
         fg = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn("trim=end_frame=540,settb=1/30,setpts=PTS-STARTPTS", fg)
+        self.assertIn("trim=start_frame=30:end_frame=570,settb=1/30,setpts=PTS-STARTPTS", fg)
         self.assertIn("settb=1/30,setpts=PTS-STARTPTS+0[barin]", fg)
         self.assertIn("settb=1/30,setpts=PTS-STARTPTS+526[barout]", fg)
         self.assertIn("[v0][barin]overlay=x=0:y=813:eof_action=pass:format=auto[v1]", fg)
@@ -1143,7 +1144,8 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
                 None, "raw_a.mp4", "raw_b.mp4", 1920, 1080, 30, "fade", 1.0, "trans.mp4",
                 max_duration=15.0,
             )
-        self.assertEqual(cmd[cmd.index("-ss") + 1], "14.0")
+        fg = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("trim=start_frame=420:end_frame=450", fg)
 
     def test_real_ffmpeg_20s_clips_capped_to_15s_stay_frame_and_sample_aligned(self):
         import copy

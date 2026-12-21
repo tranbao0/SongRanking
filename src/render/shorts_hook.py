@@ -211,8 +211,9 @@ def extract_countdown_segment(raw_clip, out_path, *, hook_total_dur, clip_durati
     res = subprocess.run(
         [
             "ffmpeg", "-v", "error",
-            "-ss", f"{offset:.3f}",
+            "-threads", "1",
             "-i", raw_clip,
+            "-ss", f"{offset:.3f}",
             "-t", f"{seg_dur:.3f}",
             "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
