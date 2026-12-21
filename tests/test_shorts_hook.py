@@ -106,7 +106,8 @@ class ShortsHookRealFFmpegTest(unittest.TestCase):
         countdown = _sample_countdown()
         ladder = tuple((int(s["rank"]), s["artist"], s["title"]) for s in countdown)
         hook_songs = shorts_hook.select_hook_songs(countdown, cut_count=3)
-        top_song = min(countdown, key=lambda s: int(s["rank"]))
+        top_song = dict(min(countdown, key=lambda s: int(s["rank"])))
+        top_song["_meta"] = {"views": top_song.pop("views")}
 
         with tempfile.TemporaryDirectory() as tmp:
             raw_by_rank = {}

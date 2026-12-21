@@ -224,6 +224,13 @@ def _build_hook_cmd(codec, clip_paths, overlay_paths, filter_script, fps, out_pa
     return cmd
 
 
+def _song_views(song) -> int:
+    meta = song.get("_meta")
+    if isinstance(meta, dict) and meta.get("views") is not None:
+        return int(meta["views"])
+    return int(song["views"])
+
+
 def _raw_clip_for_rank(raw_by_rank, rank):
     if rank in raw_by_rank:
         return raw_by_rank[rank]
@@ -261,10 +268,11 @@ def encode_shorts_hook(
     clip_paths = [_raw_clip_for_rank(raw_by_rank, song["rank"]) for song in hook_songs]
     total_frames = len(clip_paths) * cut_frames
 
+    top_views = _song_views(top_song)
     cache_inputs = {
         "style": style,
         "cut_frames": cut_frames,
-        "top_views": int(top_song["views"]),
+        "top_views": top_views,
         "view_sources": top_song.get("view_sources"),
         "header_title": header_title,
         "header_date": header_date,
@@ -294,7 +302,7 @@ def encode_shorts_hook(
                 ov_path = f"{out_path}.ov_{len(overlay_paths)}.png"
                 build_hook_overlay_image(
                     style,
-                    top_views=top_song["views"],
+                    top_views=top_views,
                     view_sources=top_song.get("view_sources"),
                     header_title=header_title,
                     header_date=header_date,
