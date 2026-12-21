@@ -316,9 +316,11 @@ def _build_song_video_cmd(
     video_fade_out_duration=0.0, narrow_backdrop=False,
 ):
     gpu = _GPU_BACKENDS.get(codec)
+    dec_args = video_decoder_args(raw_clip)
     source_crop = cinema_bars.clip_picture_box(raw_clip)
     if gpu and (
-        is_vertical_stack(style)
+        dec_args
+        or is_vertical_stack(style)
         or landscape_source_crop(source_crop, cw, ch) is not None
         or not _fits_canvas(raw_clip, cw, ch)
     ):
@@ -367,7 +369,7 @@ def _build_song_video_cmd(
     # (`start_frame`) so AV1 clips never rewind to keyframe 0 on `-ss` before `-i`.
     return [
         "ffmpeg",
-        *((*gpu.device, *gpu.decode) if gpu else ()),
+        *((*gpu.device, *gpu.decode) if gpu else dec_args),
         "-i", raw_clip,
         "-loop", "1", "-t", str(trim_duration), "-i", overlay_png,
         *extra_inputs,
@@ -465,7 +467,60 @@ def _audio_covers_clip(path, duration):
 # attempt produced a usable file at all, and a retry rewrites that same
 # path - so it probes uncached and seeds this only once a file is final.
 _duration_cache: dict[str, float] = {}
+_video_codec_cache: dict[str, str] = {}
 _duration_cache_lock = threading.Lock()
+
+
+@functools.cache
+def _has_libaom_av1_decoder() -> bool:
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-decoders"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError:
+        return False
+    return res.returncode == 0 and "libaom-av1" in res.stdout
+
+
+def _cached_video_codec(path) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    with _duration_cache_lock:
+        cached = _video_codec_cache.get(path)
+    if cached is not None:
+        return cached
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name",
+             "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        codec_name = res.stdout.strip().splitlines()[0].lower() if res.stdout.strip() else ""
+    except (OSError, IndexError):
+        codec_name = ""
+    if codec_name:
+        with _duration_cache_lock:
+            _video_codec_cache[path] = codec_name
+    return codec_name
+
+
+def video_decoder_args(path) -> list[str]:
+    """Input decoder flags ahead of `-i path`.
+
+    Stream-copied AV1 clips from yt-dlp carry MP4 edit-list pre-roll packets
+    marked AV_PKT_FLAG_DISCARD. In FFmpeg 6.1, libdav1d and av1_cuvid leak
+    those pre-roll frames inconsistently across thread counts (and libdav1d
+    multi-threaded can abort on short transitions), causing visible jumps at
+    segment/transition seams. libaom-av1 honours edit-list discard packets
+    bit-exactly.
+    """
+    if _cached_video_codec(path) != "av1":
+        return []
+    if _has_libaom_av1_decoder():
+        return ["-c:v", "libaom-av1"]
+    return ["-threads", "1"]
 
 
 def _cached_duration(path):
@@ -750,6 +805,7 @@ def list_raw_candidates(video_id: str) -> list[str]:
 def _forget_duration(path: str) -> None:
     with _duration_cache_lock:
         _duration_cache.pop(path, None)
+        _video_codec_cache.pop(path, None)
 
 
 def _remove_raw_variant(path: str) -> None:
@@ -1566,8 +1622,8 @@ def _build_transition_cmd(
     start_frame_a = max(0, round(max(dur_a - duration, 0.0) * fps))
     return [
         "ffmpeg",
-        "-threads", "1", "-i", clip_a,
-        "-threads", "1", "-i", clip_b,
+        *video_decoder_args(clip_a), "-i", clip_a,
+        *video_decoder_args(clip_b), "-i", clip_b,
         *extra_inputs,
         "-filter_complex", build_transition_filter_complex(
             cw, ch, video_transition, duration, fps,

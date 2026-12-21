@@ -1147,6 +1147,22 @@ class TransitionAndAssemblyCmdTest(unittest.TestCase):
         fg = cmd[cmd.index("-filter_complex") + 1]
         self.assertIn("trim=start_frame=420:end_frame=450", fg)
 
+    def test_av1_inputs_use_libaom_decoder_and_bypass_cuda_decode(self):
+        with mock.patch.object(encoding, "_cached_video_codec", return_value="av1"), \
+             mock.patch.object(encoding, "_has_libaom_av1_decoder", return_value=True), \
+             mock.patch.object(encoding, "_fits_canvas", return_value=True), \
+             mock.patch.object(encoding, "_cached_duration", return_value=15.0):
+            song_cmd = encoding._build_song_video_cmd(
+                "cuda", "av1_clip.mp4", "hold.png", "in.mov", "out.mov",
+                1920, 1080, 30, 0.4, 4.8, 144, 813, 0, 15, 129, 144, "seg.mp4",
+            )
+            trans_cmd = encoding._build_transition_cmd(
+                None, "av1_a.mp4", "av1_b.mp4", 1920, 1080, 30, "fade", 0.4, "t.mp4",
+            )
+        self.assertNotIn("-hwaccel", song_cmd)
+        self.assertEqual(song_cmd[1:4], ["-c:v", "libaom-av1", "-i"])
+        self.assertEqual(trans_cmd[1:9], ["-c:v", "libaom-av1", "-i", "av1_a.mp4", "-c:v", "libaom-av1", "-i", "av1_b.mp4"])
+
     def test_real_ffmpeg_20s_clips_capped_to_15s_stay_frame_and_sample_aligned(self):
         import copy
         import os

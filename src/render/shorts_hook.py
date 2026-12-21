@@ -211,7 +211,7 @@ def extract_countdown_segment(raw_clip, out_path, *, hook_total_dur, clip_durati
     res = subprocess.run(
         [
             "ffmpeg", "-v", "error",
-            "-threads", "1",
+            *encoding.video_decoder_args(raw_clip),
             "-i", raw_clip,
             "-ss", f"{offset:.3f}",
             "-t", f"{seg_dur:.3f}",
@@ -264,7 +264,7 @@ def build_hook_filter_complex(
 
 
 def _build_hook_cmd(codec, raw_clip, frame_png, bar_png, bar_exit_mov, filter_script, fps, out_path):
-    cmd = ["ffmpeg", "-i", raw_clip, "-i", frame_png, "-i", bar_png]
+    cmd = ["ffmpeg", *encoding.video_decoder_args(raw_clip), "-i", raw_clip, "-i", frame_png, "-i", bar_png]
     if bar_exit_mov:
         cmd.extend(["-i", bar_exit_mov])
     cmd.extend([
