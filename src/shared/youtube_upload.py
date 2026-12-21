@@ -75,6 +75,7 @@ _GENRE_HASHTAGS = {
 }
 DEFAULT_GENRE_HASHTAG = "#KPop"
 SHORTS_HASHTAG = "#Shorts"
+SHORTS_COMMENT_CTA = "Which group or year should we rank next? Comment below."
 MAX_YOUTUBE_HASHTAGS = 15
 RANKED_OPENER_ARTISTS = 4
 RELEASE_OPENER_ARTISTS = 3
@@ -1688,11 +1689,13 @@ def _compose_generated_description(
     tracklist_lines: list[tuple[str, str | None]],
     *,
     as_of: str = "",
+    footer: str = "",
 ) -> tuple[str, int, int, int]:
     """
     Compose the opener, the views date line, the chart intro, and the chapters. When the
     opener would cost chapters, the intro goes first, then the opener shrinks to its
-    hashtags. The views date line stays in every version.
+    hashtags. The views date line stays in every version; an optional footer appends
+    after the chapters only when it fits without costing any chapter or link.
     """
     baseline = "\n\n".join(part for part in (as_of, intro) if part)
     baseline_kept = compose_description(baseline, tracklist_lines)[1]
@@ -1709,10 +1712,19 @@ def _compose_generated_description(
         except ValueError:
             continue
         if result[1] >= baseline_kept:
-            return result
+            best = result
+            break
         if best is None or result[1] > best[1]:
             best = result
-    return best if best is not None else compose_description(baseline, tracklist_lines)
+    if best is None:
+        best = compose_description(baseline, tracklist_lines)
+    clean_footer = footer.strip()
+    if clean_footer:
+        desc, kept, dropped_ch, dropped_links = best
+        with_footer = f"{desc}\n\n{clean_footer}" if desc else clean_footer
+        if len(with_footer.encode("utf-8")) <= MAX_DESCRIPTION_BYTES:
+            return with_footer, kept, dropped_ch, dropped_links
+    return best
 
 
 def build_video_body(
@@ -1800,8 +1812,9 @@ def build_video_body(
             max_hashtags=MAX_YOUTUBE_HASHTAGS - existing_tags,
         )
         as_of = views_as_of_line(target_day) if is_evergreen_long_form(definition) else ""
+        footer = SHORTS_COMMENT_CTA if (chart_vertical and chart_ranked) else ""
         final_description, chapter_count, truncated_chapters, omitted_links = _compose_generated_description(
-            opener, resolved_description, tracklist_lines, as_of=as_of,
+            opener, resolved_description, tracklist_lines, as_of=as_of, footer=footer,
         )
     else:
         final_description, chapter_count, truncated_chapters, omitted_links = compose_description(

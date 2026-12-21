@@ -1954,6 +1954,40 @@ class UnrankedReleaseDescriptionRulesTest(unittest.TestCase):
                     self.assertEqual(info["truncated_chapters"], 0)
                     self.assertEqual(youtube_upload.validate_manual_description(desc), desc)
 
+    def test_ranked_shorts_append_comment_cta_without_affecting_long_form_or_daily_shorts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            short_csv = Path(tmp) / "kpop_2022_top10_short-2022.csv"
+            short_csv.write_text(
+                "rank,title,artist,url,start,end\n"
+                "1,Pink Venom,BLACKPINK,https://youtu.be/gQlMMD8auMs,60,64\n"
+                "2,Shut Down,BLACKPINK,https://youtu.be/POe9SOEKotk,60,64\n",
+                encoding="utf-8",
+            )
+            short_body, short_info = youtube_upload.build_video_body(
+                title="Top 10 Most Viewed K-Pop Songs of 2022",
+                tracklist_csv=short_csv,
+                chart_name="kpop_2022_top10_short",
+            )
+            short_desc = short_body["snippet"]["description"]
+            self.assertTrue(short_desc.endswith("\n\n" + youtube_upload.SHORTS_COMMENT_CTA))
+            self.assertEqual(short_info["chapter_count"], 2)
+
+            long_body, _ = youtube_upload.build_video_body(
+                title="Top 100 K-Pop Songs of All Time (Dec 2026)",
+                tracklist_csv=short_csv,
+                chart_name="kpop_alltime",
+                target_date=date(2026, 12, 20),
+            )
+            self.assertNotIn(youtube_upload.SHORTS_COMMENT_CTA, long_body["snippet"]["description"])
+
+            daily_body, _ = youtube_upload.build_video_body(
+                title="New K-Pop Releases (Dec 20, 2026) #Shorts",
+                tracklist_csv=short_csv,
+                chart_name="kpop_released_today",
+                target_date="2026-12-20",
+            )
+            self.assertNotIn(youtube_upload.SHORTS_COMMENT_CTA, daily_body["snippet"]["description"])
+
 
 if __name__ == "__main__":
     unittest.main()
