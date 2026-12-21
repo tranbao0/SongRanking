@@ -1,25 +1,31 @@
 """
-High-energy 0-2s opening hook teaser for ranked 9:16 YouTube Shorts.
+Coherent single-song #2 upset cold-open hook for ranked 9:16 YouTube Shorts.
 
-Instead of cold-starting on #10 (often the quietest or least-known song in a
-Top 10), a ranked Short opens at t=0.00s (zero black fade, zero blur) with a
-fast 3-cut hype montage of top hits from ranks #2..#5 (preferring distinct
-artists, ending on #2, and never spoiling #1) paired with #2's continuous
-chorus audio and a data-driven #1 mystery bar showing #1's exact view count
-and View Sources breakdown (`WHO TAKES #1?` / `#1 VIEWS: ...`). At t=1.80s it
-hard-cuts directly into #10 with zero layout shift.
+Instead of cold-starting on #10 (or flashing mismatched multi-song cuts), a
+ranked Short opens at t=0.00s (zero black fade, zero blur) on #2's own MV and
+matching chorus audio with its real lower-third identity (`2 | <Title> by
+<Artist> | ONLY #2 - WHO BEAT IT?`, View Sources hidden during the hook). The
+rank ladder shows #2 active (Seoul Rose border) and #1 as `???` (Signal Gold).
+Right before the crossfade into #10, the lower bar performs the video's native
+eased horizontal exit swipe and crossfades cleanly (video + audio + ladder)
+into #10 while #2 remains revealed in muted text. When #2 returns later in the
+countdown, a distinct non-repeating segment of its cached clip plays.
 """
 from __future__ import annotations
 
 import os
+import subprocess
 
 from render import cinema_bars, encoding, overlay, segment_cache
 
-DEFAULT_CUT_DURATION = 0.6
-DEFAULT_CUT_COUNT = 3
-DEFAULT_HEADLINE = "WHO TAKES #1?"
-DEFAULT_VIEWS_LABEL = "#1 VIEWS:"
-DEFAULT_RANK_GLYPH = "?"
+DEFAULT_HOOK_RANK = 2
+DEFAULT_DURATION = 3.6
+DEFAULT_TRANSITION_DURATION = 0.4
+DEFAULT_BAR_EXIT_DURATION = 0.4
+DEFAULT_HEADLINE_PREFIX = "THIS WAS ONLY "
+DEFAULT_HEADLINE_HIGHLIGHT = "#2"
+DEFAULT_SUBHEADLINE_PREFIX = "WHO TOOK "
+DEFAULT_SUBHEADLINE_HIGHLIGHT = "#1?"
 DEFAULT_LADDER_PLACEHOLDER = "???"
 
 
@@ -31,9 +37,10 @@ def hook_teaser_cfg(style) -> dict:
 
 def hook_teaser_applies(style, countdown, *, ranked=True) -> bool:
     """
-    True when a ranked vertical-stack Short should open with the fast-cut hook
-    teaser: enabled in `style["hook_teaser"]`, ranked, reverse countdown with
-    at least 4 songs, and rank #1 present.
+    True when a ranked vertical-stack Short should open with the single-song
+    #2 upset cold-open: enabled in `style["hook_teaser"]`, ranked, reverse
+    countdown with at least 4 songs, and both rank #1 and the hook rank (#2)
+    present.
     """
     if not ranked or not overlay.is_vertical_stack(style):
         return False
@@ -43,78 +50,112 @@ def hook_teaser_applies(style, countdown, *, ranked=True) -> bool:
     songs = list(countdown or ())
     if len(songs) < 4:
         return False
+    target_rank = int(cfg.get("rank", DEFAULT_HOOK_RANK))
     ranks = {int(s["rank"]) for s in songs if s.get("rank") is not None}
-    return 1 in ranks and any(r >= 2 for r in ranks)
+    return 1 in ranks and target_rank in ranks and target_rank > 1
 
 
-def _artist_key(song) -> str:
-    return " ".join(str(song.get("artist") or "").casefold().split())
-
-
-def select_hook_songs(countdown, *, cut_count=DEFAULT_CUT_COUNT) -> list[dict]:
+def hook_timing(style) -> tuple[float, float, float, float]:
     """
-    Choose up to `cut_count` songs from `countdown` for the opening visual
-    montage, NEVER including rank #1 so #1 stays unspoiled.
-
-    Always places the highest available non-#1 rank (normally #2) last so the
-    montage builds upward and #2 supplies the continuous chorus audio bed.
-    Prefers distinct artists from ranks #2..#5 so viewers flash-see multiple
-    major fandoms; falls back to adjacent top ranks when a chart shares one act.
-    Returns songs in montage play order (lowest rank first, #2 last).
+    Return `(total_dur, transition_dur, body_dur, bar_exit_dur)` in seconds.
+    `body_dur = total_dur - transition_dur` is the solo hook video length before
+    the crossfade into #10.
     """
-    n_cuts = max(1, int(cut_count))
+    cfg = hook_teaser_cfg(style)
+    total_dur = max(0.8, float(cfg.get("duration", DEFAULT_DURATION)))
+    trans_dur = max(0.0, float(cfg.get("transition_duration", DEFAULT_TRANSITION_DURATION)))
+    trans_dur = min(trans_dur, max(0.0, total_dur - 0.5))
+    body_dur = total_dur - trans_dur
+    exit_dur = max(0.0, float(cfg.get("bar_exit_duration", DEFAULT_BAR_EXIT_DURATION)))
+    exit_dur = min(exit_dur, max(0.0, body_dur - 0.3))
+    return total_dur, trans_dur, body_dur, exit_dur
+
+
+def select_hook_song(countdown, *, style=None, target_rank=None) -> dict | None:
+    """Return the single song for the opening upset hook (rank #2 by default), never #1."""
+    if target_rank is None:
+        target_rank = int(hook_teaser_cfg(style).get("rank", DEFAULT_HOOK_RANK))
+    target = max(2, int(target_rank))
+    for song in (countdown or ()):
+        if song.get("rank") is not None and int(song["rank"]) == target:
+            return song
     non_top = sorted(
-        (s for s in (countdown or ()) if int(s["rank"]) > 1),
+        (s for s in (countdown or ()) if s.get("rank") is not None and int(s["rank"]) > 1),
         key=lambda s: int(s["rank"]),
     )
-    if not non_top:
-        return []
-    if len(non_top) <= n_cuts:
-        return list(reversed(non_top))
-
-    # Anchor on #2 (best non-#1 hit), then prefer distinct artists from #3..#5,
-    # widening to remaining ranks before falling back to repeat-artist top hits.
-    chosen = [non_top[0]]
-    seen_artists = {_artist_key(non_top[0])}
-    pool = non_top[1:min(len(non_top), max(5, n_cuts + 2))]
-    for song in pool:
-        if len(chosen) >= n_cuts:
-            break
-        key = _artist_key(song)
-        if key and key not in seen_artists:
-            chosen.append(song)
-            seen_artists.add(key)
-    if len(chosen) < n_cuts:
-        for song in non_top[1:]:
-            if len(chosen) >= n_cuts:
-                break
-            if song in chosen:
-                continue
-            key = _artist_key(song)
-            if key and key not in seen_artists:
-                chosen.append(song)
-                seen_artists.add(key)
-    if len(chosen) < n_cuts:
-        for song in non_top[1:]:
-            if len(chosen) >= n_cuts:
-                break
-            if song not in chosen:
-                chosen.append(song)
-    # Play order: build up from lower rank toward #2.
-    chosen.sort(key=lambda s: int(s["rank"]), reverse=True)
-    return chosen
+    return non_top[0] if non_top else None
 
 
-def hook_audio_song(hook_songs):
-    """The song supplying the continuous chorus audio bed (always the final cut, #2)."""
-    return hook_songs[-1] if hook_songs else None
+def hook_headline_segments(style, rank=DEFAULT_HOOK_RANK) -> list[tuple[str, list[int]]]:
+    """Big display headline segments: e.g. `THIS WAS ONLY ` (Warm Paper) + `#2` (Signal Gold)."""
+    cfg = hook_teaser_cfg(style)
+    warm_paper = list(style.get("title", {}).get("color", [244, 241, 234]))
+    signal_gold = list(style.get("views", {}).get("value_color", [255, 199, 46]))
+    prefix = str(cfg.get("headline_prefix", DEFAULT_HEADLINE_PREFIX))
+    highlight = str(cfg.get("headline_highlight", f"#{int(rank)}"))
+    segs = []
+    if prefix:
+        segs.append((prefix, warm_paper))
+    if highlight:
+        segs.append((highlight, signal_gold))
+    return segs
+
+
+def hook_subheadline_segments(style) -> list[tuple[str, list[int]]]:
+    """Secondary display punchline: e.g. `WHO TOOK ` (Warm Paper) + `#1?` (Seoul Rose)."""
+    cfg = hook_teaser_cfg(style)
+    warm_paper = list(style.get("title", {}).get("color", [244, 241, 234]))
+    seoul_rose = list(style.get("bar", {}).get("spine_color", [255, 46, 122]))
+    prefix = str(cfg.get("subheadline_prefix", DEFAULT_SUBHEADLINE_PREFIX))
+    highlight = str(cfg.get("subheadline_highlight", DEFAULT_SUBHEADLINE_HIGHLIGHT))
+    segs = []
+    if prefix:
+        segs.append((prefix, warm_paper))
+    if highlight:
+        segs.append((highlight, seoul_rose))
+    return segs
+
+
+def hook_ladder_extra(style) -> dict:
+    """Extra `draw_rank_ladder` kwargs for the opening hook (`#2` active only, `#1` = `???`)."""
+    cfg = hook_teaser_cfg(style)
+    return {
+        "hook_only": True,
+        "teaser_rank": 1,
+        "teaser_text": str(cfg.get("ladder_placeholder", DEFAULT_LADDER_PLACEHOLDER)),
+    }
+
+
+def countdown_ladder_extra(hook_rank, style) -> dict:
+    """
+    Extra `draw_rank_ladder` kwargs for the main countdown (`#10..#1`) after
+    the opening hook: keeps `hook_rank` (#2) revealed in muted text and `#1`
+    showing `???` in Signal Gold until `#1` plays.
+    """
+    cfg = hook_teaser_cfg(style)
+    return {
+        "pre_revealed_ranks": (int(hook_rank),),
+        "teaser_rank": 1,
+        "teaser_text": str(cfg.get("ladder_placeholder", DEFAULT_LADDER_PLACEHOLDER)),
+    }
+
+
+def build_hook_bar_layers(style, song):
+    """Build the bold display lower-third bar layers for the single-song #2 upset hook."""
+    rank = int(song["rank"])
+    return overlay._build_vertical_hook_bar_layers(
+        style,
+        eyebrow_title=song.get("title") or "",
+        eyebrow_artist=song.get("artist") or "",
+        headline_segments=hook_headline_segments(style, rank=rank),
+        subheadline_segments=hook_subheadline_segments(style),
+    )
 
 
 def build_hook_overlay_image(
     style,
+    hook_song,
     *,
-    top_views,
-    view_sources=None,
     header_title=None,
     header_date=None,
     header_subtitle=None,
@@ -123,14 +164,13 @@ def build_hook_overlay_image(
     rank_ladder=None,
 ):
     """
-    Render the full-canvas 9:16 hook overlay PNG: display header, rank ladder
-    with #1 highlighted as `???`, MV hairlines for `source_crop`, and the
-    0-px-aligned lower-third hook bar (`? | WHO TAKES #1? | #1 VIEWS: ...`).
+    Render the full-canvas 9:16 hook preview image: display header, rank ladder
+    with #2 active and #1 as `???`, MV hairlines for `source_crop`, and the
+    0-px-aligned lower-third upset bar (`2 | <Title> by <Artist> | ONLY #2 - WHO BEAT IT?`).
     """
-    cfg = hook_teaser_cfg(style)
-    teaser_text = str(cfg.get("ladder_placeholder", DEFAULT_LADDER_PLACEHOLDER))
+    hook_rank = int(hook_song["rank"])
     ladder_arg = (
-        {"entries": rank_ladder, "active_rank": None, "teaser_rank": 1, "teaser_text": teaser_text}
+        {"entries": rank_ladder, "active_rank": hook_rank, **hook_ladder_extra(style)}
         if rank_ladder is not None else None
     )
     img = overlay.build_frame_overlay_image(
@@ -144,75 +184,88 @@ def build_hook_overlay_image(
         include_header=True,
         rank_ladder=ladder_arg,
     )
-    layers = overlay._build_vertical_ranked_bar_layers(
-        style,
-        rank=str(cfg.get("rank_glyph", DEFAULT_RANK_GLYPH)),
-        title=str(cfg.get("headline", DEFAULT_HEADLINE)),
-        artist="",
-        views=int(top_views),
-        view_sources=view_sources,
-        views_label=str(cfg.get("views_label", DEFAULT_VIEWS_LABEL)),
-    )
+    layers = build_hook_bar_layers(style, hook_song)
     band_top = layers["band_top"]
     img.alpha_composite(layers["base_plane"], (0, band_top))
     img.alpha_composite(layers["content_plane"], (0, band_top))
     return img
 
 
+def extract_countdown_segment(raw_clip, out_path, *, hook_total_dur, clip_duration):
+    """
+    Slice a distinct non-repeating segment of #2's cached raw clip for its
+    later countdown slot when enough footage exists. Prefers starting at
+    `clip_duration` (e.g. 4.5s into a 15s chorus clip) or right after the hook;
+    returns `raw_clip` unchanged if the source clip is too short to split.
+    """
+    raw_dur = encoding._effective_clip_duration(raw_clip)
+    need = float(clip_duration) + 0.25
+    if raw_dur is None or raw_dur < float(hook_total_dur) + need:
+        return raw_clip
+    preferred_offset = max(float(clip_duration), float(hook_total_dur) + 0.6)
+    if raw_dur >= preferred_offset + need:
+        offset = preferred_offset
+    else:
+        offset = max(float(hook_total_dur), raw_dur - need)
+    seg_dur = min(raw_dur - offset, float(clip_duration) + 0.75)
+    res = subprocess.run(
+        [
+            "ffmpeg", "-v", "error",
+            "-ss", f"{offset:.3f}",
+            "-i", raw_clip,
+            "-t", f"{seg_dur:.3f}",
+            "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+            "-y", out_path,
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if res.returncode != 0 or not os.path.isfile(out_path):
+        return raw_clip
+    return out_path
+
+
 def build_hook_filter_complex(
-    n_cuts, cut_frames, style, cw, ch, fps, *, source_crops=None, overlay_indices=None,
+    body_frames, exit_start_frame, bar_y, style, cw, ch, fps, *, source_crop=None, has_bar_exit=True,
 ) -> str:
     """
-    Build the single-pass FFmpeg filter_complex that trims `n_cuts` raw video
-    inputs `[0:v]..[n-1:v]` to `cut_frames` each, stacks each into the 9:16
-    ambient backdrop + MV frame, composites its hook overlay PNG, and concats
-    them into `[vout]` with exact whole frame count `n_cuts * cut_frames`.
+    Single-pass FFmpeg filter_complex for the coherent single-song #2 hook:
+      [0:v] = #2 raw clip trimmed to `body_frames`
+      [1:v] = static frame overlay PNG (display header + #2-active/#1-??? ladder + MV borders)
+      [2:v] = static hook lower-third bar strip PNG (shown on frames [0, exit_start_frame))
+      [3:v] = optional eased bar exit RGBA .mov (shown on frames [exit_start_frame, body_frames))
     """
-    crops = list(source_crops) if source_crops is not None else [None] * n_cuts
-    ov_indices = list(overlay_indices) if overlay_indices is not None else [n_cuts] * n_cuts
-    parts = []
-    # Split any shared static overlay input so every overlay filter gets a unique pad.
-    counts = {}
-    for idx in ov_indices:
-        counts[idx] = counts.get(idx, 0) + 1
-    ov_pads = {}
-    for idx, cnt in counts.items():
-        if cnt > 1:
-            pads = [f"hov_{idx}_{k}" for k in range(cnt)]
-            parts.append(f"[{idx}:v]split={cnt}{''.join(f'[{p}]' for p in pads)}")
-            ov_pads[idx] = pads
-        else:
-            ov_pads[idx] = [f"{idx}:v"]
-
-    out_tags = []
-    for i in range(n_cuts):
-        base_tag = f"hbase{i}"
-        cut_tag = f"hcut{i}"
-        ov_pad = ov_pads[ov_indices[i]].pop(0)
-        parts.extend(
-            overlay._vertical_stack_base_parts(
-                i, base_tag, style, cw, ch, fps,
-                total_frames=cut_frames, prefix=f"h{i}", source_crop=crops[i],
-            )
+    parts = overlay._vertical_stack_base_parts(
+        0, "hbase", style, cw, ch, fps,
+        total_frames=body_frames, prefix="h0", source_crop=source_crop,
+    )
+    parts.append(
+        "[hbase][1:v]overlay=x=0:y=0:eof_action=repeat:format=auto[hframe]"
+    )
+    if has_bar_exit and exit_start_frame < body_frames:
+        parts.append(
+            f"[hframe][2:v]overlay=x=0:y={bar_y}:eof_action=repeat:format=auto:"
+            f"enable='lt(n,{exit_start_frame})'[hhold]"
         )
         parts.append(
-            f"[{base_tag}][{ov_pad}]overlay=x=0:y=0:eof_action=repeat:format=auto,"
-            f"format=yuv420p[{cut_tag}]"
+            f"[3:v]fps={fps},settb=1/{fps},setpts=PTS-STARTPTS+{exit_start_frame}[hexit]"
         )
-        out_tags.append(f"[{cut_tag}]")
-    if len(out_tags) == 1:
-        parts.append(f"{out_tags[0]}copy[vout]")
+        parts.append(
+            f"[hhold][hexit]overlay=x=0:y={bar_y}:eof_action=pass:format=auto,"
+            f"format=yuv420p[vout]"
+        )
     else:
-        parts.append(f"{''.join(out_tags)}concat=n={len(out_tags)}:v=1:a=0[vout]")
+        parts.append(
+            f"[hframe][2:v]overlay=x=0:y={bar_y}:eof_action=repeat:format=auto,"
+            f"format=yuv420p[vout]"
+        )
     return ";\n".join(parts)
 
 
-def _build_hook_cmd(codec, clip_paths, overlay_paths, filter_script, fps, out_path):
-    cmd = ["ffmpeg"]
-    for path in clip_paths:
-        cmd.extend(["-i", path])
-    for path in overlay_paths:
-        cmd.extend(["-i", path])
+def _build_hook_cmd(codec, raw_clip, frame_png, bar_png, bar_exit_mov, filter_script, fps, out_path):
+    cmd = ["ffmpeg", "-i", raw_clip, "-i", frame_png, "-i", bar_png]
+    if bar_exit_mov:
+        cmd.extend(["-i", bar_exit_mov])
     cmd.extend([
         "-filter_complex_script", filter_script,
         "-map", "[vout]",
@@ -224,27 +277,10 @@ def _build_hook_cmd(codec, clip_paths, overlay_paths, filter_script, fps, out_pa
     return cmd
 
 
-def _song_views(song) -> int:
-    meta = song.get("_meta")
-    if isinstance(meta, dict) and meta.get("views") is not None:
-        return int(meta["views"])
-    return int(song["views"])
-
-
-def _raw_clip_for_rank(raw_by_rank, rank):
-    if rank in raw_by_rank:
-        return raw_by_rank[rank]
-    int_rank = int(rank)
-    if int_rank in raw_by_rank:
-        return raw_by_rank[int_rank]
-    return raw_by_rank[str(int_rank)]
-
-
 def encode_shorts_hook(
     style,
-    hook_songs,
-    raw_by_rank,
-    top_song,
+    hook_song,
+    hook_raw_clip,
     *,
     out_path,
     codec=None,
@@ -256,76 +292,96 @@ def encode_shorts_hook(
     use_cache=False,
 ):
     """
-    Render the video-only opening hook teaser MP4 at `out_path`.
-    Returns `(out_path, total_frames)` where `total_frames = len(hook_songs) * cut_frames`.
+    Render the video-only single-song #2 upset hook MP4 at `out_path`.
+    Returns `(out_path, body_frames)` where `body_frames = round(body_dur * fps)`.
     """
-    cfg = hook_teaser_cfg(style)
     cw = int(style.get("canvas", {}).get("width", 1080))
     ch = int(style.get("canvas", {}).get("height", 1920))
     fps = int(style.get("canvas", {}).get("fps", 30))
-    cut_dur = float(cfg.get("cut_duration", DEFAULT_CUT_DURATION))
-    cut_frames = max(1, round(cut_dur * fps))
-    clip_paths = [_raw_clip_for_rank(raw_by_rank, song["rank"]) for song in hook_songs]
-    total_frames = len(clip_paths) * cut_frames
+    _, _, body_dur, exit_dur = hook_timing(style)
+    body_frames = max(1, round(body_dur * fps))
+    exit_frames = round(exit_dur * fps) if exit_dur > 0 else 0
+    if exit_frames >= body_frames:
+        exit_frames = 0
+    exit_start_frame = body_frames - exit_frames
 
-    top_views = _song_views(top_song)
+    hook_rank = int(hook_song["rank"])
     cache_inputs = {
         "style": style,
-        "cut_frames": cut_frames,
-        "top_views": top_views,
-        "view_sources": top_song.get("view_sources"),
+        "hook_rank": hook_rank,
+        "hook_title": hook_song.get("title") or "",
+        "hook_artist": hook_song.get("artist") or "",
+        "body_frames": body_frames,
+        "exit_frames": exit_frames,
         "header_title": header_title,
         "header_date": header_date,
         "header_subtitle": header_subtitle,
         "total_items": total_items,
         "rank_ladder": rank_ladder,
-        "clip_count": len(clip_paths),
-        **{f"clip_{i}": path for i, path in enumerate(clip_paths)},
+        "hook_raw_clip": hook_raw_clip,
     }
-    cache_files = tuple(f"clip_{i}" for i in range(len(clip_paths)))
+    cache_files = ("hook_raw_clip",)
     if use_cache and segment_cache.fetch(encoding._piece_key("shorts_hook", cache_inputs, codec, cache_files), out_path):
         encoding._log(f"  [hook] Reused cached hook teaser -> {out_path}")
-        return out_path, total_frames
+        return out_path, body_frames
 
-    crops = [cinema_bars.clip_picture_box(path) for path in clip_paths]
-    # Deduplicate overlay PNGs by effective MV picture rect so cuts with identical
-    # framing share one PNG input.
-    rect_to_ov_idx = {}
-    overlay_paths = []
-    overlay_indices = []
+    crop = cinema_bars.clip_picture_box(hook_raw_clip)
+    frame_png = f"{out_path}.frame.png"
+    bar_png = f"{out_path}.bar.png"
+    bar_exit_mov = f"{out_path}.bar_exit.mov" if exit_frames > 0 else None
     filter_script = f"{out_path}.filter.txt"
-    temp_files = [filter_script]
+    temp_files = [frame_png, bar_png, filter_script]
+    if bar_exit_mov:
+        temp_files.append(bar_exit_mov)
     try:
-        for i, crop in enumerate(crops):
-            rect = overlay.vertical_picture_rect(style, crop)
-            if rect not in rect_to_ov_idx:
-                ov_path = f"{out_path}.ov_{len(overlay_paths)}.png"
-                build_hook_overlay_image(
-                    style,
-                    top_views=top_views,
-                    view_sources=top_song.get("view_sources"),
-                    header_title=header_title,
-                    header_date=header_date,
-                    header_subtitle=header_subtitle,
-                    total_items=total_items,
-                    source_crop=crop,
-                    rank_ladder=rank_ladder,
-                ).save(ov_path)
-                rect_to_ov_idx[rect] = len(clip_paths) + len(overlay_paths)
-                overlay_paths.append(ov_path)
-                temp_files.append(ov_path)
-            overlay_indices.append(rect_to_ov_idx[rect])
+        ladder_arg = (
+            {"entries": rank_ladder, "active_rank": hook_rank, **hook_ladder_extra(style)}
+            if rank_ladder is not None else None
+        )
+        overlay.build_frame_overlay_image(
+            style,
+            header_title=header_title,
+            header_date=header_date,
+            total_items=total_items,
+            header_subtitle=header_subtitle,
+            source_crop=crop,
+            include_borders=True,
+            include_header=True,
+            rank_ladder=ladder_arg,
+        ).save(frame_png)
+
+        layers = build_hook_bar_layers(style, hook_song)
+        bar_y = layers["band_top"]
+        static_bar = layers["base_plane"].copy()
+        static_bar.alpha_composite(layers["content_plane"], (0, 0))
+        static_bar.save(bar_png)
+
+        if bar_exit_mov:
+            overlay.render_bar_animation_from_layers(
+                layers,
+                mode="exit",
+                duration=exit_frames / float(fps),
+                fps=fps,
+                out_path=bar_exit_mov,
+            )
 
         graph = build_hook_filter_complex(
-            len(clip_paths), cut_frames, style, cw, ch, fps,
-            source_crops=crops, overlay_indices=overlay_indices,
+            body_frames,
+            exit_start_frame,
+            bar_y,
+            style,
+            cw,
+            ch,
+            fps,
+            source_crop=crop,
+            has_bar_exit=bool(bar_exit_mov),
         )
         with open(filter_script, "w", encoding="utf-8") as handle:
             handle.write(graph)
 
         used_codec = encoding._run_ffmpeg(
             _build_hook_cmd, codec,
-            (clip_paths, overlay_paths, filter_script, fps, out_path),
+            (hook_raw_clip, frame_png, bar_png, bar_exit_mov, filter_script, fps, out_path),
             f"SHORTS_HOOK[{os.path.basename(out_path)}]",
         )
         if use_cache:
@@ -334,4 +390,4 @@ def encode_shorts_hook(
         for tmp in temp_files:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)
-    return out_path, total_frames
+    return out_path, body_frames

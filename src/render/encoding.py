@@ -454,7 +454,9 @@ def _probe_audio_duration(path):
 
 
 def _audio_covers_clip(path, duration):
-    """Whether `path`'s audio track spans (most of) its `duration`-long video."""
+    """Whether `path` has a readable video stream and an audio track spanning (most of) `duration`."""
+    if probe_height(path) is None:
+        return False
     audio_duration = _probe_audio_duration(path)
     if audio_duration is None:
         return False
@@ -1298,7 +1300,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
                 intro_mov=None, intro_frames=0, video_fade_in_duration=0.0,
                 video_fade_out_duration=0.0, view_sources=None, act=None, use_cache=False,
                 views_label=None, shorts_intro=None, chart_year=None, year_rank=None,
-                narrow_backdrop=False, rank_ladder=None):
+                narrow_backdrop=False, rank_ladder=None, ladder_extra=None):
     """
     Encode one video-only song segment with its overlay timeline:
 
@@ -1333,7 +1335,7 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             header_date = format_header_date(release_date)
     inputs      = dict(locals())
     # Unset optional inputs stay out of the cache key, so segments cached without them still match.
-    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank", "rank_ladder"):
+    for optional in ("views_label", "shorts_intro", "chart_year", "year_rank", "rank_ladder", "ladder_extra"):
         if inputs[optional] is None:
             del inputs[optional]
     if not narrow_backdrop:
@@ -1450,7 +1452,11 @@ def encode_song(style, raw_clip, rank, title, artist, peak, entry_type,
             if header_subtitle is not None:
                 frame_kwargs["header_subtitle"] = header_subtitle
             if rank_ladder is not None:
-                frame_kwargs["rank_ladder"] = {"entries": rank_ladder, "active_rank": rank}
+                frame_kwargs["rank_ladder"] = {
+                    "entries": rank_ladder,
+                    "active_rank": rank,
+                    **(ladder_extra or {}),
+                }
             build_frame_overlay_image(style, include_header=not use_intro, **frame_kwargs).save(frame_overlay_png)
             if use_intro:
                 layout = shorts_intro_mod.build_intro_layout(
@@ -1567,8 +1573,8 @@ def _build_transition_cmd(
         extra_inputs += ["-i", frame_overlay_b_png]
     return [
         "ffmpeg",
-        "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
-        "-t", str(duration), "-i", clip_b,
+        "-threads", "1", "-ss", str(max(dur_a - duration, 0)), "-i", clip_a,
+        "-threads", "1", "-t", str(duration), "-i", clip_b,
         *extra_inputs,
         "-filter_complex", build_transition_filter_complex(
             cw, ch, video_transition, duration, fps,
@@ -1591,7 +1597,7 @@ def encode_transition(
     video_transition="fade", duration=1.0, max_duration=None,
     style=None, header_title=None, header_date=None, header_subtitle=None,
     item_index_a=None, item_index_b=None, total_items=None, use_cache=False,
-    narrow_backdrop=False, rank_ladder=None, ladder_ranks=None,
+    narrow_backdrop=False, rank_ladder=None, ladder_ranks=None, ladder_extra=None,
 ):
     """
     Encode the short video-only transition piece between two adjacent clips'
@@ -1605,7 +1611,7 @@ def encode_transition(
     inputs = dict(locals())
     if not narrow_backdrop:
         del inputs["narrow_backdrop"]
-    for optional in ("rank_ladder", "ladder_ranks"):
+    for optional in ("rank_ladder", "ladder_ranks", "ladder_extra"):
         if inputs[optional] is None:
             del inputs[optional]
     cache_files = ("clip_a", "clip_b")
@@ -1632,8 +1638,12 @@ def encode_transition(
             rank_a, rank_b = ladder_ranks if ladder_ranks is not None else (None, None)
             ladder_a = ladder_b = {}
             if rank_ladder is not None:
-                ladder_a = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_a}}
-                ladder_b = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_b}}
+                if isinstance(ladder_extra, tuple) and len(ladder_extra) == 2:
+                    extra_a, extra_b = ladder_extra[0] or {}, ladder_extra[1] or {}
+                else:
+                    extra_a = extra_b = ladder_extra or {}
+                ladder_a = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_a, **extra_a}}
+                ladder_b = {"rank_ladder": {"entries": rank_ladder, "active_rank": rank_b, **extra_b}}
             has_distinct_ladders = ladder_a != ladder_b
             if (
                 has_distinct_counters or has_distinct_ladders

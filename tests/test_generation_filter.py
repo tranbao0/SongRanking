@@ -253,7 +253,7 @@ class GenerationChartFilterTest(unittest.TestCase):
         self.assertIs(defn["ranked"], True)
         self.assertEqual(defn["limit"], 10)
         self.assertEqual(defn["style"], "style_shorts_ranked.json")
-        self.assertEqual(defn["clip_duration"], 4.5)
+        self.assertEqual(defn["clip_duration"], 5.2)
         self.assertEqual(defn["header_title"], "4TH GEN GIRL GROUPS")
         self.assertEqual(defn["header_subtitle"], "TOP 10")
         self.assertEqual(defn["playback_order"], "reverse")

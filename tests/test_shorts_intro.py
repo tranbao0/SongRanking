@@ -343,7 +343,11 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
             patch(mock.patch.object(pipeline, "encode_transition", side_effect=fake_transition))
             patch(mock.patch.object(
                 pipeline.shorts_hook, "encode_shorts_hook",
-                side_effect=lambda style, hook_songs, raw_by_rank, top_song, **kw: (kw["out_path"], 54),
+                side_effect=lambda style, hook_song, hook_raw_clip, **kw: (kw["out_path"], 96),
+            ))
+            patch(mock.patch.object(
+                pipeline.shorts_hook, "extract_countdown_segment",
+                side_effect=lambda raw_clip, out_path, **kw: raw_clip,
             ))
             concat = patch(mock.patch.object(pipeline, "concatenate_clips"))
             patch(mock.patch.object(pipeline, "save_run_state"))
@@ -417,25 +421,27 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         encode_calls, transitions, ext_calls, concat, meta = self._run(
             clip_start=60.0, style_path="style_shorts_ranked.json", clip_duration=4.5,
         )
-        # No lead-in download, no blurred cold-open intro chrome: opens with 1.8 s fast-cut hook then #10.
+        # No lead-in download, no blurred cold-open intro chrome: opens with 3.2 s #2 hook + 0.4 s crossfade into #10.
         self.assertEqual(ext_calls, [])
         self.assertTrue(all("shorts_intro" not in kw for _, kw in encode_calls))
-        self.assertAlmostEqual(meta["intro_duration"], 1.8, places=6)
+        self.assertAlmostEqual(meta["intro_duration"], 3.6, places=6)
         self.assertEqual(meta["intro_overlay_duration"], 0.0)
         by_rank = {int(kw["rank"]): kw for _, kw in encode_calls}
         self.assertEqual(set(by_rank), set(range(1, 11)))
         self.assertTrue(all(kw["max_duration"] == 4.5 for kw in by_rank.values()))
-        # Hook piece leads assembly (hard-cut into rank 10); rank 10 opens and rank 1 closes with no video fade.
+        # Hook piece leads assembly with a 0.4 s crossfade into rank 10; rank 10 trims its head for the crossfade.
         pieces = concat.call_args.args[0]
         self.assertEqual(len(pieces), 11)
         self.assertTrue(pieces[0].video_path.endswith("seg_shorts_hook.mp4"))
-        self.assertIsNone(pieces[0].transition_after)
+        self.assertTrue(pieces[0].transition_after.endswith("trans_shorts_hook.mp4"))
+        self.assertAlmostEqual(pieces[0].tail_trim, 0.4, places=6)
         self.assertEqual(pieces[1].video_path, "seg_10.mp4")
+        self.assertAlmostEqual(by_rank[10]["head_trim"], 0.4, places=6)
         self.assertNotIn("video_fade_in_duration", by_rank[10])
         self.assertNotIn("video_fade_out_duration", by_rank[1])
         self.assertEqual(concat.call_args.kwargs["fade_in_duration"], 0.05)
         self.assertEqual(concat.call_args.kwargs["fade_out_duration"], 0.05)
-        self.assertEqual(len(transitions), 9)
+        self.assertEqual(len(transitions), 10)
         runtime = sum(kw["max_duration"] for kw in by_rank.values()) - 9 * 0.4
         self.assertAlmostEqual(runtime, 41.4, places=6)
 

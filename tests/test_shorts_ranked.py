@@ -452,6 +452,7 @@ class RankLadderTest(unittest.TestCase):
 
     def test_names_start_at_one_x_in_every_row_and_long_names_never_leave_the_pill(self):
         probe = copy.deepcopy(self.style)
+        probe["rank_ladder"]["placeholder"] = "---"
         probe["rank_ladder"]["placeholder_color"] = [0, 255, 0]
         probe["rank_ladder"]["active_text_color"] = [0, 255, 0]
         long_entries = list(_LADDER_ENTRIES)
@@ -654,14 +655,14 @@ class LoopSeamBarHoldTest(unittest.TestCase):
     def test_final_clip_of_a_hard_loop_short_keeps_its_bar_through_the_last_frame(self):
         _, (total, in_start, in_end, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.4, 0.0)
         self.assertEqual(total, 168)
-        self.assertEqual((in_start, in_end), (0, 22))
+        self.assertEqual((in_start, in_end), (0, 15))
         self.assertEqual((out_start, out_end), (total, total))
 
         fg = overlay.build_song_filter_complex(
             1080, 1920, 30, total, 1162, in_start, in_end, out_start, out_end,
             style={"layout": "vertical_stack", "canvas": {"width": 1080, "height": 1920}, "video_frame": {}},
         )
-        self.assertIn(f"enable='between(n,22,{total - 1})':eof_action=repeat:format=auto[v2]", fg)
+        self.assertIn(f"enable='between(n,15,{total - 1})':eof_action=repeat:format=auto[v2]", fg)
         self.assertIn("[v2]null[vout]", fg)
         self.assertIn("[barout]nullsink", fg)
         self.assertNotIn("[v2][barout]overlay", fg)
@@ -670,7 +671,7 @@ class LoopSeamBarHoldTest(unittest.TestCase):
         style, (total, _, _, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.4, 0.4)
         self.assertEqual(total, 168 - 12)
         self.assertEqual((out_start, out_end), self._expected_exit(style, total, 0.4))
-        self.assertEqual((out_start, out_end), (141, 156))
+        self.assertEqual((out_start, out_end), (146, 156))
         # The opening clip only skips its entrance.
         style, (total, in_start, in_end, out_start, out_end) = self._timeline("style_shorts_ranked.json", 0.0, 0.4)
         self.assertEqual((in_start, in_end), (0, 0))

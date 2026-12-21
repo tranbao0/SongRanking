@@ -345,7 +345,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "4TH GEN GIRL GROUPS"
   header_subtitle: "TOP 10"
   playback_order: reverse
@@ -365,7 +365,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "4TH GEN GIRL GROUPS"
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
@@ -381,7 +381,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP 10"
   playback_order: reverse
@@ -398,7 +398,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "4TH GEN BOY GROUPS"
   header_subtitle: "TOP SONG EACH"
   playback_order: reverse
@@ -413,7 +413,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2026"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2026"]
@@ -429,7 +429,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2025"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2025"]
@@ -445,7 +445,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2024"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2024"]
@@ -461,7 +461,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2023"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2023"]
@@ -477,7 +477,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2022"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2022"]
@@ -493,7 +493,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2021"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2021"]
@@ -509,7 +509,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP SONGS OF 2020"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2020"]
@@ -525,7 +525,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "FEMALE SOLOISTS"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP FEMALE", "SOLO SONGS"]
@@ -541,7 +541,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "MALE SOLOISTS"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP MALE", "SOLO SONGS"]
@@ -558,7 +558,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "3RD GEN K-POP"
   header_subtitle: "TOP SONG EACH"
   intro_title: ["MOST VIEWED", "3RD GEN K-POP", "TOP SONG EACH"]
@@ -576,7 +576,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP CHRISTMAS"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP CHRISTMAS", "SONGS"]
@@ -613,7 +613,7 @@
   ranked: true
   limit: 10
   style: style_shorts_ranked.json
-  clip_duration: 4.5
+  clip_duration: 5.2
   header_title: "K-POP DEBUT SONGS"
   header_subtitle: "TOP 10"
   intro_title: ["MOST VIEWED", "K-POP DEBUT", "SONGS"]

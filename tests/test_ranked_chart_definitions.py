@@ -28,7 +28,7 @@ class RankedChartDefinitionsTest(unittest.TestCase):
             "limit": 10,
             "entity": "song",
             "style": "style_shorts_ranked.json",
-            "clip_duration": 4.5,
+            "clip_duration": 5.2,
             "header_title": "K-POP SONGS OF 2026",
             "header_subtitle": "TOP 10",
             "intro_title": ["MOST VIEWED", "K-POP SONGS", "OF 2026"],
@@ -79,7 +79,7 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                 self.assertEqual(definition["generation"], "4th_gen")
                 self.assertEqual(definition["limit"], 10)
                 self.assertEqual(definition["style"], "style_shorts_ranked.json")
-                self.assertEqual(definition["clip_duration"], 4.5)
+                self.assertEqual(definition["clip_duration"], 5.2)
                 self.assertEqual(definition["header_subtitle"], header_subtitle)
                 self.assertEqual(definition.get("max_per_act"), max_per_act)
                 self.assertEqual(definition["playlist"], "Top 10 K-Pop Shorts")
@@ -109,7 +109,7 @@ class RankedChartDefinitionsTest(unittest.TestCase):
                 definition = charts.load_definition(name)
                 expected = {
                     "genre": "kpop", "metric": "cumulative", "window_days": None, "ranked": True,
-                    "limit": 10, "entity": "song", "style": "style_shorts_ranked.json", "clip_duration": 4.5,
+                    "limit": 10, "entity": "song", "style": "style_shorts_ranked.json", "clip_duration": 5.2,
                     "header_title": header_title, "header_subtitle": header_subtitle, "intro_title": intro_title,
                     "playback_order": "reverse", "playlist": "Top 10 K-Pop Shorts",
                     "upload_title_pattern": RANKED_SHORT_PATTERN, **filters,
@@ -146,7 +146,11 @@ class RankedChartDefinitionsTest(unittest.TestCase):
             self.assertEqual(body["snippet"]["title"], SHORT_TITLE)
             self.assertEqual(
                 body["snippet"]["description"].split("\n\n"),
-                ["Featuring #ArtistOne across #KPop.", "0:00 1. Artist One - Song One"],
+                [
+                    "Featuring #ArtistOne across #KPop.",
+                    "0:00 1. Artist One - Song One",
+                    "Which group or year should we rank next? Comment below.",
+                ],
             )
 
             day = date(2026, 12, 18)

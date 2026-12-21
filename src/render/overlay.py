@@ -1587,19 +1587,33 @@ def rank_ladder_slot_rect(cfg, rank):
     return x0, y0, x0 + col_w, y0 + row_h
 
 
-def rank_ladder_states(entries, active_rank):
+def rank_ladder_states(entries, active_rank, *, pre_revealed_ranks=None, hook_only=False):
     """
     Map each ladder rank to `unrevealed`, `active`, or `revealed`. `entries`
     lists `(rank, artist, title)` in play order; songs played before the
-    active one are revealed.
+    active one are revealed. With `hook_only`, only `active_rank` is active and
+    every other slot stays unrevealed (used during the opening #2 hook).
+    `pre_revealed_ranks` keeps already-teased ranks revealed during the main
+    countdown.
     """
     ranks = [int(entry[0]) for entry in entries]
     active = int(active_rank) if active_rank is not None else None
+    if hook_only:
+        return {
+            rank: ("active" if rank == active else "unrevealed")
+            for rank in ranks
+        }
+    pre = {int(r) for r in (pre_revealed_ranks or ())}
     pos = ranks.index(active) if active in ranks else -1
-    return {
-        rank: ("active" if i == pos else "revealed" if i < pos else "unrevealed")
-        for i, rank in enumerate(ranks)
-    }
+    out = {}
+    for i, rank in enumerate(ranks):
+        if i == pos:
+            out[rank] = "active"
+        elif i < pos or rank in pre:
+            out[rank] = "revealed"
+        else:
+            out[rank] = "unrevealed"
+    return out
 
 
 _TRAILING_PARENTHETICAL = re.compile(r"\s*[(（][^()（）]*[)）]\s*$")
@@ -1793,15 +1807,18 @@ def _fit_ladder_song(draw, font_path, artist, sep, title, max_width, start_size,
     return font, f"{fit[0]}{n_sep}{fit[1]}"
 
 
-def draw_rank_ladder(img, style, entries, active_rank, scale=4, *, teaser_rank=None, teaser_text=None):
+def draw_rank_ladder(
+    img, style, entries, active_rank, scale=4, *,
+    teaser_rank=None, teaser_text=None, pre_revealed_ranks=None, hook_only=False,
+):
     """
     Draw the open-loop rank ladder of a ranked 9:16 Short onto `img`: one dark
     pill per rank, the playing song outlined, earlier songs named, and later
-    ranks held back behind a placeholder. When `teaser_rank` is set (and
-    `active_rank` is None, during the 0-2s opening hook), that slot takes the
-    active Seoul Rose highlight with `teaser_text` (default `???`) while every
-    other slot stays unrevealed. Does nothing when the style or the lineup size
-    has no ladder (see rank_ladder_applies).
+    ranks held back behind a placeholder. When `teaser_rank` is set and that
+    slot is still unrevealed, it displays `teaser_text` (default `???`) in
+    Signal Gold (and takes the active Seoul Rose highlight when `active_rank`
+    is None). Does nothing when the style or the lineup size has no ladder
+    (see rank_ladder_applies).
     """
     entries = [tuple(entry) for entry in (entries or ())]
     if not rank_ladder_applies(style, len(entries)):
@@ -1810,8 +1827,12 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4, *, teaser_rank=N
     fb = style["font_bold"]
     rows = max(1, int(cfg.get("rows", 5)))
     max_rank = 2 * rows
-    states = rank_ladder_states(entries, active_rank)
-    teaser_r = int(teaser_rank) if (active_rank is None and teaser_rank is not None) else None
+    states = rank_ladder_states(
+        entries, active_rank,
+        pre_revealed_ranks=pre_revealed_ranks,
+        hook_only=hook_only,
+    )
+    teaser_r = int(teaser_rank) if teaser_rank is not None else None
     by_rank = {int(rank): (artist, title) for rank, artist, title in entries if 1 <= int(rank) <= max_rank}
     if not by_rank:
         return img
@@ -1833,7 +1854,7 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4, *, teaser_rank=N
     for rank in sorted(by_rank):
         x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
         box = [(x0 - x_min) * scale, (y0 - y_min) * scale, (x1 - x_min) * scale - 1, (y1 - y_min) * scale - 1]
-        active = (states.get(rank) == "active") or (teaser_r == rank)
+        active = (states.get(rank) == "active") or (active_rank is None and teaser_r == rank)
         bw = active_border_w if active else border_w
         outline = active_border if active else border
         if bw > 0 and outline[3] > 0:
@@ -1867,9 +1888,13 @@ def draw_rank_ladder(img, style, entries, active_rank, scale=4, *, teaser_rank=N
         state = states.get(rank, "unrevealed")
         x0, y0, x1, y1 = rank_ladder_slot_rect(cfg, rank)
         cy = (y0 + y1) / 2.0
-        if teaser_r == rank:
+        if teaser_r == rank and state == "unrevealed":
             rank_color = cfg.get("unrevealed_rank_color", [255, 199, 46])
-            text_color = cfg.get("active_text_color", [244, 241, 234])
+            text_color = (
+                cfg.get("active_text_color", [244, 241, 234])
+                if active_rank is None
+                else cfg.get("unrevealed_rank_color", [255, 199, 46])
+            )
             show_song = False
             text = teaser_placeholder
         elif state == "active":
@@ -1947,6 +1972,8 @@ def build_frame_overlay_image(style, *, header_title=None, header_date=None,
             img, style, rank_ladder.get("entries"), rank_ladder.get("active_rank"),
             teaser_rank=rank_ladder.get("teaser_rank"),
             teaser_text=rank_ladder.get("teaser_text"),
+            pre_revealed_ranks=rank_ladder.get("pre_revealed_ranks"),
+            hook_only=bool(rank_ladder.get("hook_only")),
         )
 
     header = style.get("header")
@@ -2425,7 +2452,180 @@ def _fit_title_with_artist(draw, font_path, title, artist, sep, max_width,
     return tf, af, display_title, norm_sep, norm_artist
 
 
-def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view_sources=None, views_label=None):
+def _build_vertical_hook_bar_layers(
+    style, *, eyebrow_title, eyebrow_artist, headline_segments, subheadline_segments,
+):
+    """
+    Build the bold editorial display lower-third bar layers for the opening
+    #2 upset hook inside the exact `style["bar"]` safe zone (`y=1240..1466`,
+    `x=84..855`). Uses `Barlow Condensed Black` display typography (2.5x larger
+    than Row 2 body copy) with a crisp Seoul Rose left accent bar so the hook
+    reads instantaneously while scrolling and feels distinct from the regular
+    countdown rank bar.
+    """
+    fb = style["font_bold"]
+    f_disp = _rank_font_path(style)
+    cw = style.get("canvas", {}).get("width", 1080)
+    ch = style.get("canvas", {}).get("height", 1920)
+
+    bar = style["bar"]
+    bar_top = int(bar["y"])
+    solid_h = int(bar["solid_height"])
+    fade_h = int(bar.get("fade_height", 24))
+    bar_bottom = bar_top + solid_h
+    top_fade_h = min(fade_h, bar_top)
+    bottom_fade_h = min(fade_h, max(0, ch - bar_bottom))
+    band_top = bar_top - top_fade_h
+    band_h = top_fade_h + solid_h + bottom_fade_h
+
+    bar_top_l = top_fade_h
+    bar_bottom_l = top_fade_h + solid_h
+    bar_color = _rgb(bar["color"])
+    bar_alpha = bar["opacity"] * 255
+    min_alpha = bar_alpha * bar.get("opacity_right", 1.0)
+    spine_x = max(0, int(bar.get("spine_x", 0)))
+    spine_w = max(0, int(bar.get("spine_width", 0)))
+    spine_rgb = _accent_rgb(style, bar)
+
+    backdrop = _bar_backdrop(cw, band_h, top_fade_h, solid_h, bottom_fade_h, bar_color, bar_alpha, min_alpha)
+    if bar["opacity"] > 0:
+        rail_x = spine_x + spine_w
+        _draw_fading_rails(
+            backdrop, rail_x, bar_top_l, bar_bottom_l - 2, cw - rail_x,
+            int(bar.get("rail_top_alpha", 0)), int(bar.get("rail_bottom_alpha", 0)),
+            *_rail_colors(bar),
+        )
+
+    spine_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    if spine_w > 0 and bar["opacity"] > 0 and spine_x < cw:
+        spine_alpha = int(bar.get("spine_alpha", 245))
+        actual_spine_w = min(spine_w, cw - spine_x)
+        spine_patch = Image.new("RGBA", (actual_spine_w, solid_h), (*spine_rgb, spine_alpha))
+        spine_layer.alpha_composite(spine_patch, (spine_x, bar_top_l))
+
+    shadow_off, text_shadow_rgba = _shadow_cfg(style)
+    left_x = int(bar.get("margin_left", 84))
+    right_safe_pad = int(bar.get("right_safe_pad", 225))
+    right_x = cw - right_safe_pad - max(0, shadow_off[0])
+
+    # Crisp Seoul Rose left editorial accent rule framing the hook display stack.
+    accent_w = 8
+    accent_gap = 22
+    text_x = float(left_x + accent_w + accent_gap)
+    avail_w = max(1.0, right_x - text_x)
+
+    t_cfg = style.get("title", {})
+    h_cfg = style.get("hook_teaser", {})
+    eyebrow_fs = int(h_cfg.get("eyebrow_fontsize", 26))
+    headline_fs = int(h_cfg.get("headline_fontsize", 84))
+    sub_fs = int(h_cfg.get("subheadline_fontsize", 54))
+
+    tmp_draw = ImageDraw.Draw(backdrop)
+
+    # Eyebrow: "<TITLE>  by <ARTIST>" (clean single line, uppercase-friendly).
+    eb_title = normalize_text(eyebrow_title or "").strip()
+    eb_artist = format_act_display_name(eyebrow_artist or "")
+    eb_sep = "  by " if (eb_title and eb_artist) else ""
+    eb_font_t, eb_font_a, eb_t_shown, eb_sep_shown, eb_a_shown = _fit_title_with_artist(
+        tmp_draw, fb, eb_title, eb_artist, eb_sep or "  by ",
+        avail_w, eyebrow_fs, 18, max(16, eyebrow_fs - 2), 16,
+    )
+
+    def _fit_segments(font_path, segs, start_sz, min_sz):
+        norm = [(normalize_text(t), col) for t, col in (segs or ()) if t]
+        if not norm:
+            return _font(font_path, start_sz), []
+        sz = start_sz
+        while sz > min_sz:
+            f = _font(font_path, sz)
+            w = sum(_baseline_advance(tmp_draw, f, t) for t, _ in norm[:-1])
+            w += _baseline_right_extent(tmp_draw, f, norm[-1][0])
+            if w <= avail_w:
+                break
+            sz -= 2
+        return _font(font_path, sz), norm
+
+    head_font, head_segs = _fit_segments(f_disp, headline_segments, headline_fs, 40)
+    sub_font, sub_segs = _fit_segments(f_disp, subheadline_segments, sub_fs, 28)
+
+    # Compute exact ink heights so the 3-tier display stack centers cleanly in 226px.
+    _, _, _, eb_h = _measure(tmp_draw, eb_font_t, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    _, _, _, head_h = _measure(tmp_draw, head_font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#")
+    _, _, _, sub_h = _measure(tmp_draw, sub_font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#?")
+    gap_eb = 14 if (eb_t_shown or eb_a_shown) else 0
+    gap_sub = 12 if sub_segs else 0
+    total_h = (eb_h if (eb_t_shown or eb_a_shown) else 0) + gap_eb + head_h + gap_sub + (sub_h if sub_segs else 0)
+    top_y = bar_top_l + max(14.0, (solid_h - total_h) / 2.0)
+
+    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    # Left Seoul Rose accent bar aligned to the display stack height.
+    acc_y0 = int(round(top_y - 2))
+    acc_y1 = int(round(top_y + total_h + 2))
+    fg_draw.rectangle([left_x, acc_y0, left_x + accent_w - 1, acc_y1], fill=(*spine_rgb, 255))
+
+    cur_y = top_y
+    if eb_t_shown or eb_a_shown:
+        eb_cy = cur_y + eb_h / 2.0
+        _, ref_t, _, ref_h = _measure(tmp_draw, eb_font_t, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        eb_base = eb_cy - ref_h / 2.0 - ref_t + eb_font_t.getmetrics()[0]
+        cx = text_x
+        if eb_t_shown:
+            _draw_baseline(sh_draw, cx + shadow_off[0], eb_base + shadow_off[1], eb_t_shown, eb_font_t, text_shadow_rgba)
+            cx += _draw_baseline(fg_draw, cx, eb_base, eb_t_shown, eb_font_t, _rgba(t_cfg.get("color", [244, 241, 234])))
+        if eb_a_shown:
+            _draw_baseline(sh_draw, cx + shadow_off[0], eb_base + shadow_off[1], eb_sep_shown, eb_font_a, text_shadow_rgba)
+            cx += _draw_baseline(fg_draw, cx, eb_base, eb_sep_shown, eb_font_a, _rgba(t_cfg.get("separator_color", [176, 170, 184])))
+            _draw_baseline(sh_draw, cx + shadow_off[0], eb_base + shadow_off[1], eb_a_shown, eb_font_a, text_shadow_rgba)
+            _draw_baseline(fg_draw, cx, eb_base, eb_a_shown, eb_font_a, _rgba(t_cfg.get("artist_color", [176, 170, 184])))
+        cur_y += eb_h + gap_eb
+
+    def _draw_display_row(segs, font, row_y, row_h):
+        if not segs:
+            return
+        row_cy = row_y + row_h / 2.0
+        _, ref_t, _, ref_h = _measure(tmp_draw, font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#?")
+        base_y = row_cy - ref_h / 2.0 - ref_t + font.getmetrics()[0]
+        rx = text_x
+        for seg_t, seg_col in segs:
+            _draw_baseline(sh_draw, rx + shadow_off[0], base_y + shadow_off[1], seg_t, font, text_shadow_rgba)
+            rx += _draw_baseline(fg_draw, rx, base_y, seg_t, font, _rgba(seg_col))
+
+    _draw_display_row(head_segs, head_font, cur_y, head_h)
+    cur_y += head_h + gap_sub
+    _draw_display_row(sub_segs, sub_font, cur_y, sub_h)
+
+    base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    base_plane.alpha_composite(backdrop, (0, 0))
+    base_plane.alpha_composite(spine_layer, (0, 0))
+
+    content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    content_plane.alpha_composite(sh_layer, (0, 0))
+    content_plane.alpha_composite(fg_layer, (0, 0))
+
+    return {
+        "cw": cw,
+        "ch": ch,
+        "band_top": band_top,
+        "band_h": band_h,
+        "bar_top_l": bar_top_l,
+        "bar_bottom_l": bar_bottom_l,
+        "spine_x": spine_x,
+        "spine_w": spine_w,
+        "rank_center_y": bar_top_l + solid_h / 2.0 + band_top,
+        "r_cfg": style.get("rank", {"color": [255, 199, 46]}),
+        "bar_cfg": bar,
+        "base_plane": base_plane,
+        "content_plane": content_plane,
+    }
+
+
+def _build_vertical_ranked_bar_layers(
+    style, *, rank, title, artist, views, view_sources=None, views_label=None, row2_segments=None,
+):
     """
     Build the lower-third bar layers for ranked `vertical_stack` (9:16 Shorts):
     period-free gold rank cell at x >= 84, full-height ticked vertical divider,
@@ -2512,19 +2712,35 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
         int(t_cfg.get("artist_min_fontsize", 18)),
     )
 
-    # Row 2: <label> <views>.
-    views_label = normalize_text(views_label or v_cfg.get("label", "VIEWS:")).strip()
-    views_value = f"{int(views):,}"
+    # Row 2: either colored custom callout segments (e.g. `ONLY #2 - WHO BEAT IT?`)
+    # or `<label> <views>`.
+    norm_row2_segs = [
+        (normalize_text(seg_text), seg_color)
+        for seg_text, seg_color in (row2_segments or ())
+        if seg_text
+    ]
     v_gap = int(v_cfg.get("value_gap", 10))
     v_size = int(v_cfg.get("fontsize", 32))
     v_floor = int(v_cfg.get("min_fontsize", 22))
-    while v_size > v_floor:
-        vf = _font(fb, v_size)
-        row2_w = _baseline_advance(tmp_draw, vf, views_label) + v_gap + _baseline_right_extent(tmp_draw, vf, views_value)
-        if row2_w <= avail_w:
-            break
-        v_size -= 1
-    views_font = _font(fb, v_size)
+    if norm_row2_segs:
+        while v_size > v_floor:
+            vf = _font(fb, v_size)
+            row2_w = sum(_baseline_advance(tmp_draw, vf, seg_t) for seg_t, _ in norm_row2_segs[:-1])
+            row2_w += _baseline_right_extent(tmp_draw, vf, norm_row2_segs[-1][0])
+            if row2_w <= avail_w:
+                break
+            v_size -= 1
+        views_font = _font(fb, v_size)
+    else:
+        views_label = normalize_text(views_label or v_cfg.get("label", "VIEWS:")).strip()
+        views_value = f"{int(views):,}"
+        while v_size > v_floor:
+            vf = _font(fb, v_size)
+            row2_w = _baseline_advance(tmp_draw, vf, views_label) + v_gap + _baseline_right_extent(tmp_draw, vf, views_value)
+            if row2_w <= avail_w:
+                break
+            v_size -= 1
+        views_font = _font(fb, v_size)
 
     parsed_sources = mv_filter.parse_view_sources(view_sources)
 
@@ -2575,13 +2791,19 @@ def _build_vertical_ranked_bar_layers(style, *, rank, title, artist, views, view
         _draw_baseline(sh_draw, cx + shadow_off[0], r1_base + shadow_off[1], artist_text, artist_font, text_shadow_rgba)
         _draw_baseline(fg_draw, cx, r1_base, artist_text, artist_font, _rgba(t_cfg.get("artist_color", [176, 170, 184])))
 
-    # Row 2: <label> <views>.
+    # Row 2: callout segments or <label> <views>.
     r2_base = row2_center_y + (views_font.getmetrics()[0] - views_font.getmetrics()[1]) / 2.0
-    _draw_baseline(sh_draw, text_x + shadow_off[0], r2_base + shadow_off[1], views_label, views_font, text_shadow_rgba)
-    lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [176, 170, 184])))
-    vx = text_x + lbl_w + v_gap
-    _draw_baseline(sh_draw, vx + shadow_off[0], r2_base + shadow_off[1], views_value, views_font, text_shadow_rgba)
-    _draw_baseline(fg_draw, vx, r2_base, views_value, views_font, _rgba(v_cfg.get("value_color", [255, 199, 46])))
+    if norm_row2_segs:
+        rx = text_x
+        for seg_text, seg_color in norm_row2_segs:
+            _draw_baseline(sh_draw, rx + shadow_off[0], r2_base + shadow_off[1], seg_text, views_font, text_shadow_rgba)
+            rx += _draw_baseline(fg_draw, rx, r2_base, seg_text, views_font, _rgba(seg_color))
+    else:
+        _draw_baseline(sh_draw, text_x + shadow_off[0], r2_base + shadow_off[1], views_label, views_font, text_shadow_rgba)
+        lbl_w = _draw_baseline(fg_draw, text_x, r2_base, views_label, views_font, _rgba(v_cfg.get("label_color", [176, 170, 184])))
+        vx = text_x + lbl_w + v_gap
+        _draw_baseline(sh_draw, vx + shadow_off[0], r2_base + shadow_off[1], views_value, views_font, text_shadow_rgba)
+        _draw_baseline(fg_draw, vx, r2_base, views_value, views_font, _rgba(v_cfg.get("value_color", [255, 199, 46])))
 
     # Row 3: Full-width segmented View Sources proportion bar + inline color-keyed percentages.
     vs_bar_bbox = None
@@ -3367,6 +3589,25 @@ def _render_bar_transition_frame(layers, t_norm, mode="enter"):
     return frame
 
 
+def render_bar_animation_from_layers(layers, *, mode="enter", duration=0.7, fps=30, out_path):
+    """
+    Encode the choreographed bar entrance or exit strip (cw x band_h) for
+    pre-built `layers` as a compact lossless RGBA QuickTime Animation (qtrle)
+    video at `out_path`. Returns `(out_path, band_top)`.
+    """
+    cw, band_h = layers["cw"], layers["band_h"]
+    n_frames = max(1, int(round(duration * fps)))
+
+    frames = (
+        _render_bar_transition_frame(layers, fi / max(n_frames - 1, 1) if n_frames > 1 else 1.0, mode=mode)
+        for fi in range(n_frames)
+    )
+    rc, stderr = _encode_qtrle(frames, cw, band_h, fps, out_path)
+    if rc != 0:
+        raise RuntimeError(f"Bar {mode} animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
+    return out_path, layers["band_top"]
+
+
 def render_bar_animation(style, *, rank, title, artist, peak, release_date, months_on_chart,
                          views, views_gained=None, rank_change="",
                          mode="enter", duration=0.7, fps=30, out_path, ranked=True,
@@ -3385,17 +3626,9 @@ def render_bar_animation(style, *, rank, title, artist, peak, release_date, mont
         view_sources=view_sources, act=act, views_label=views_label,
         chart_year=chart_year,
     )
-    cw, band_h = layers["cw"], layers["band_h"]
-    n_frames = max(1, int(round(duration * fps)))
-
-    frames = (
-        _render_bar_transition_frame(layers, fi / max(n_frames - 1, 1) if n_frames > 1 else 1.0, mode=mode)
-        for fi in range(n_frames)
+    return render_bar_animation_from_layers(
+        layers, mode=mode, duration=duration, fps=fps, out_path=out_path,
     )
-    rc, stderr = _encode_qtrle(frames, cw, band_h, fps, out_path)
-    if rc != 0:
-        raise RuntimeError(f"Bar {mode} animation encode failed (ffmpeg exit {rc}): {stderr[-400:]}")
-    return out_path, layers["band_top"]
 
 
 def build_overlay_image(style, *, rank, title, artist, peak, release_date, months_on_chart,

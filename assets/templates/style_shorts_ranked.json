@@ -44,7 +44,7 @@
     "text_fontsize":    21,
     "text_min_fontsize": 17,
     "separator":        " - ",
-    "placeholder":      "---",
+    "placeholder":      "",
     "revealed_text":    "artist_song",
     "unrevealed_rank_color": [255, 199, 46],
     "placeholder_color":     [112, 106, 124],
@@ -175,8 +175,8 @@
   "transition": {
     "video_type":            "fade",
     "duration":              0.4,
-    "overlay_duration":      0.75,
-    "overlay_exit_duration": 0.50
+    "overlay_duration":      0.50,
+    "overlay_exit_duration": 0.35
   },
 
   "cold_open": {
@@ -188,12 +188,18 @@
   },
 
   "hook_teaser": {
-    "enabled":            true,
-    "cut_duration":       0.6,
-    "cut_count":          3,
-    "headline":           "WHO TAKES #1?",
-    "views_label":        "#1 VIEWS:",
-    "rank_glyph":         "?",
-    "ladder_placeholder": "???"
+    "enabled":             true,
+    "rank":                2,
+    "duration":            3.6,
+    "transition_duration": 0.4,
+    "bar_exit_duration":   0.4,
+    "headline_prefix":     "THIS WAS ONLY ",
+    "headline_highlight":  "#2",
+    "subheadline_prefix":  "WHO TOOK ",
+    "subheadline_highlight": "#1?",
+    "headline_fontsize":   84,
+    "subheadline_fontsize": 54,
+    "eyebrow_fontsize":    26,
+    "ladder_placeholder":  "???"
   }
 }
