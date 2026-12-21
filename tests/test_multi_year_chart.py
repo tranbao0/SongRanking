@@ -66,7 +66,7 @@ class SongOverridesFileTest(unittest.TestCase):
     def test_repo_file_holds_the_verified_lineup_corrections(self):
         overrides = charts.load_song_overrides()
         self.assertEqual(len(overrides.release_dates), 260)
-        self.assertEqual(len(overrides.merges), 16)
+        self.assertEqual(len(overrides.merges), 27)
         self.assertIn("QZBn1e9pr2Q", overrides.representatives)
         self.assertIn("8OAQ6RuYFGE", overrides.representatives)
         # Later uploads of older songs, dated by their original release.
@@ -86,6 +86,9 @@ class SongOverridesFileTest(unittest.TestCase):
         # Christmas songs split across two song groups.
         self.assertIn(("zi_6oaQyckM", "gfKPzQN_9ng"), overrides.merges)
         self.assertIn(("iGnVdD0vN8o", "gNLF7ysoc6w"), overrides.merges)
+        # Group debut songs split across song groups.
+        self.assertIn(("hVAc1Vf2ITU", "bKeU99EygzY"), overrides.merges)
+        self.assertIn(("D968qfUZMUE", "G_ej20-QWng", "xaiNQDAx7Ag"), overrides.merges)
 
 
 class MultiYearDefinitionTest(unittest.TestCase):

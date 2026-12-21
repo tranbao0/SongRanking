@@ -29,6 +29,7 @@ EDITION_TITLES = {
     "kpop_boy_group_top50": "Top 50 Most Viewed K-Pop Boy Group Songs of All Time (Dec 2026)",
     "kpop_3rd_gen_top50": "Top 50 Most Viewed 3rd Gen K-Pop Songs of All Time (Dec 2026)",
     "kpop_girl_group_top_song_each_15": "Top 15 Most Viewed K-Pop Songs From Each Girl Group (Dec 2026)",
+    "kpop_group_debut_top100": "Top 100 Most Viewed K-Pop Group Debut Songs of All Time (Dec 2026)",
 }
 EDITION_DATE_RE = re.compile(r" \((?:[A-Z][a-z]{2}|[A-Z][a-z]+) \d{4}\)$")
 

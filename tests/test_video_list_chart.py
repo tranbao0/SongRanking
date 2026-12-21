@@ -156,5 +156,45 @@ class ChristmasChartsTest(unittest.TestCase):
         self.assertFalse(pattern.search("Top 10 Most Viewed K-Pop Christmas Songs of All Time Ever"))
 
 
+class GroupDebutChartsTest(unittest.TestCase):
+    def test_both_charts_load_from_the_curated_list(self):
+        short = charts.load_definition("kpop_group_debut_top10_short")
+        long_form = charts.load_definition("kpop_group_debut_top100")
+        self.assertEqual(short["video_list"], long_form["video_list"])
+        path = charts.video_list_path(long_form["video_list"])
+        listed = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("- video_id:")]
+        ids = charts.load_video_list(long_form["video_list"])
+        self.assertEqual(len(ids), len(listed))
+        self.assertGreaterEqual(len(ids), 110)
+        self.assertEqual((short["limit"], short["style"], short["clip_duration"]), (10, "style_shorts_ranked.json", 4.5))
+        self.assertEqual((short["header_title"], short["header_subtitle"]), ("K-POP DEBUT SONGS", "TOP 10"))
+        self.assertEqual(short["intro_title"], ["MOST VIEWED", "K-POP DEBUT", "SONGS"])
+        self.assertEqual((long_form["limit"], long_form["style"], long_form["clip_duration"]), (100, "style.json", 15.0))
+        self.assertEqual(long_form["views_delta_days"], 90)
+        self.assertEqual((long_form["thumbnail_hero"], long_form["thumbnail_layout"]), ("top", "multi_face"))
+        self.assertEqual(long_form["thumbnail_title"], ["TOP 100", "K-POP DEBUTS"])
+
+    def test_long_form_title_tags_and_views_date(self):
+        self.assertEqual(
+            youtube_upload.default_chart_title("kpop_group_debut_top100", target_date=DAY),
+            "Top 100 Most Viewed K-Pop Group Debut Songs of All Time (Dec 2026)",
+        )
+        self.assertIsNone(youtube_upload.default_chart_title("kpop_group_debut_top10_short", target_date=DAY))
+        tags = youtube_upload.build_default_tags(charts.load_definition("kpop_group_debut_top100"), [], target_day=DAY)
+        for tag in (
+            "kpop group debut songs", "most viewed kpop group debut songs",
+            "kpop debut songs", "most viewed kpop debut songs", "kpop debut mv",
+        ):
+            self.assertIn(tag, tags)
+        self.assertEqual(
+            youtube_upload.views_as_of_line(DAY), "Views as of Dec 19, 2026.",
+        )
+
+    def test_short_title_files_in_the_shorts_playlist_only(self):
+        pattern = re.compile(charts.load_definition("kpop_group_debut_top10_short")["upload_title_pattern"], re.I)
+        self.assertTrue(pattern.search("Top 10 Most Viewed K-Pop Group Debut Songs of All Time"))
+        self.assertFalse(pattern.search("Top 100 Most Viewed K-Pop Group Debut Songs of All Time (Dec 2026)"))
+
+
 if __name__ == "__main__":
     unittest.main()

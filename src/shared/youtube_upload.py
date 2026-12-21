@@ -87,6 +87,10 @@ _GENRE_SHORTS_TAGS = {
     "kpop": "K-Pop Shorts",
     "jpop": "J-Pop Shorts",
 }
+# title_theme -> more search phrases people use for that theme; {genre} is the genre search term.
+_THEME_SEARCH_PHRASES = {
+    "group debut": ("{genre} debut songs", "most viewed {genre} debut songs", "{genre} debut mv", "{genre} debuts"),
+}
 # act_category -> (acts, songs) as people search them: "kpop girl groups", "kpop girl group songs".
 _ACT_CATEGORY_SEARCH_TERMS = {
     "girl_group": ("girl groups", "girl group songs"),
@@ -1600,6 +1604,7 @@ def _chart_search_phrases(
     if theme and not act_chart:
         subject = f"{theme} {subject}"
         phrases.extend([f"{genre} {subject}", f"most viewed {genre} {subject}", f"{genre} {theme}"])
+        phrases.extend(text.format(genre=genre) for text in _THEME_SEARCH_PHRASES.get(theme, ()))
     if acts_term:
         phrases.append(f"{genre} {acts_term}")
         if not act_chart:

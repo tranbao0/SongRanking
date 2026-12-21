@@ -15,7 +15,7 @@ COLORS = [(200, 40, 40), (40, 160, 60), (40, 70, 200), (200, 170, 40), (150, 60,
 MULTI_FACE_CHARTS = {
     "kpop_boy_group_top50", "kpop_girl_group_top50", "kpop_3rd_gen_top50",
     "kpop_boy_group_top100", "kpop_girl_group_top100", "kpop_3rd_gen_top100", "kpop_4th_gen_top100",
-    "kpop_christmas_top50",
+    "kpop_christmas_top50", "kpop_group_debut_top100",
 }
 
 
