@@ -78,10 +78,11 @@ class ShortsHookSelectionAndOverlayTest(unittest.TestCase):
         self.assertEqual(r1_states[1], "active")
         self.assertEqual(r1_states[2], "revealed")
 
-    def test_hook_overlay_keeps_zero_shift_safe_bounds_and_highlights_rank_2(self):
+    def test_hook_overlay_keeps_zero_shift_safe_bounds_and_hides_ladder_in_hero_crop(self):
         countdown = _sample_countdown()
         ladder = tuple((int(s["rank"]), s["artist"], s["title"]) for s in countdown)
         hook_song = shorts_hook.select_hook_song(countdown, style=self.style)
+        self.assertTrue(shorts_hook.uses_hero_crop(self.style))
         img = shorts_hook.build_hook_overlay_image(
             self.style,
             hook_song,
@@ -95,19 +96,23 @@ class ShortsHookSelectionAndOverlayTest(unittest.TestCase):
         bbox = img.getbbox()
         self.assertIsNotNone(bbox)
         self.assertEqual(bbox[1], self.style["header"]["y"])
-        self.assertLessEqual(bbox[3], 1500)
 
-        # Rank #2 ladder pill gets the Seoul Rose active border during the hook.
+        # Rank ladder stays hidden during hero-crop hook (transparent at ladder row #2).
         x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.style["rank_ladder"], 2)
-        px2 = img.getpixel(((x0 + x1) // 2, y0))
-        self.assertGreater(px2[0], 200)
-        self.assertLess(px2[1], 100)
-        self.assertGreater(px2[2], 90)
+        self.assertEqual(img.getpixel(((x0 + x1) // 2, y0))[3], 0)
 
-        # Rank #1 ladder pill keeps a neutral hairline border (not active rose).
-        x0, y0, x1, y1 = overlay.rank_ladder_slot_rect(self.style["rank_ladder"], 1)
-        px1 = img.getpixel(((x0 + x1) // 2, y0))
-        self.assertFalse(px1[0] > 200 and px1[1] < 100 and px1[2] > 90)
+        # Hero headline + Seoul Rose spine stay strictly inside safe bounds (x in [84, 855], y <= 1480).
+        layers = shorts_hook.build_hook_bar_layers(self.style, hook_song)
+        cbox = layers["content_plane"].getbbox()
+        self.assertIsNotNone(cbox)
+        self.assertGreaterEqual(cbox[0], 84)
+        self.assertLessEqual(cbox[2], 855)
+        self.assertLessEqual(layers["band_top"] + cbox[3], 1480)
+
+        # Compact view formatting and song-naming headline.
+        self.assertEqual(shorts_hook.format_compact_views(3_850_474_035), "3.85B")
+        self.assertEqual(shorts_hook.format_compact_views(792_400_000), "792M")
+        self.assertEqual(shorts_hook.hook_song_headline_segments(self.style, hook_song)[0][0], "HIT SONG 2")
 
     def test_barlow_condensed_black_substitutes_pretendard_extrabold_for_pound_sign(self):
         barlow = overlay._font(str(config.ASSETS_DIR / "fonts" / "BarlowCondensed-Black.ttf"), 74)

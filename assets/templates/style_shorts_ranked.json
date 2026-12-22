@@ -188,18 +188,25 @@
   },
 
   "hook_teaser": {
-    "enabled":             true,
-    "rank":                2,
-    "duration":            3.6,
-    "transition_duration": 0.4,
-    "bar_exit_duration":   0.4,
-    "headline_prefix":     "THIS WAS ONLY ",
-    "headline_highlight":  "#2",
-    "subheadline_prefix":  "WHO TOOK ",
-    "subheadline_highlight": "#1?",
-    "headline_fontsize":   84,
-    "subheadline_fontsize": 54,
-    "eyebrow_fontsize":    26,
-    "ladder_placeholder":  "???"
+    "enabled":               true,
+    "layout":                "hero_crop",
+    "rank":                  2,
+    "duration":              3.6,
+    "transition_duration":   0.4,
+    "bar_exit_duration":     0.4,
+    "hero_y":                392,
+    "hero_height":           1000,
+    "scrim_fade_start":      920,
+    "scrim_solid_y":         1340,
+    "stack_bottom":          1456,
+    "headline_prefix":       "THIS WAS ONLY ",
+    "headline_highlight":    "#2",
+    "subheadline_prefix":    "WASN'T ",
+    "subheadline_highlight": "#1",
+    "headline_fontsize":     148,
+    "headline_min_fontsize": 68,
+    "subheadline_fontsize":  136,
+    "eyebrow_fontsize":      28,
+    "ladder_placeholder":    "???"
   }
 }

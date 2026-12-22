@@ -346,6 +346,14 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
                 side_effect=lambda style, hook_song, hook_raw_clip, **kw: (kw["out_path"], 96),
             ))
             patch(mock.patch.object(
+                pipeline.shorts_hook, "encode_hook_transition",
+                side_effect=lambda *args, **kw: (transition_calls.append(kw), kw["out_path"])[1],
+            ))
+            patch(mock.patch.object(
+                pipeline.shorts_hook, "split_hook_and_countdown",
+                side_effect=lambda raw_clip, hook_out, cd_out, **kw: (raw_clip, raw_clip),
+            ))
+            patch(mock.patch.object(
                 pipeline.shorts_hook, "extract_countdown_segment",
                 side_effect=lambda raw_clip, out_path, **kw: raw_clip,
             ))

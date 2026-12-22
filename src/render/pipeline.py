@@ -1324,13 +1324,14 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             tail_trim = final_tail_trim if idx == n - 1 else transition_duration
             active_raw = raw_clip
             if shorts_hook_active and planned_hook_rank is not None and int(song["rank"]) == planned_hook_rank:
-                hook_raw_by_rank[song["rank"]] = orig_raw
+                hook_seg_path = os.path.join(clips_dir, f"raw_rank{song['rank']}_hook.mp4")
                 second_seg_path = os.path.join(clips_dir, f"raw_rank{song['rank']}_countdown.mp4")
-                active_raw = shorts_hook.extract_countdown_segment(
-                    orig_raw, second_seg_path,
+                h_clip, active_raw = shorts_hook.split_hook_and_countdown(
+                    orig_raw, hook_seg_path, second_seg_path,
                     hook_total_dur=hook_total_dur,
                     clip_duration=effective_clip_duration,
                 )
+                hook_raw_by_rank[song["rank"]] = h_clip
             song_max_dur = effective_clip_duration
             intro_mov = None
             intro_frames = 0
@@ -1766,39 +1767,59 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             trans_hook_mp4 = None
             if hook_trans_dur > 0.0:
                 trans_hook_mp4 = os.path.join(clips_dir, "trans_shorts_hook.mp4")
-                extra_hook_trans_kw = {
-                    "style": style,
-                    "header_title": resolved_header_title,
-                    "header_date": header_date,
-                    "item_index_a": 1,
-                    "item_index_b": 1,
-                    "total_items": total_surviving,
-                    **({"header_subtitle": resolved_header_subtitle} if resolved_header_subtitle is not None else {}),
-                    **(
-                        {
-                            "rank_ladder": surviving_ladder,
-                            "ladder_ranks": (h_rank, first_song_rank),
-                            "ladder_extra": (
-                                shorts_hook.hook_ladder_extra(style),
-                                surviving_ladder_extra,
-                            ),
-                        }
-                        if surviving_ladder is not None else {}
-                    ),
-                }
-                encode_transition(
-                    h_raw,
-                    raw_by_rank[first_song_rank],
-                    cw, ch, fps,
-                    trans_hook_mp4,
-                    codec=codec,
-                    video_transition=video_transition,
-                    duration=hook_trans_dur,
-                    max_duration=hook_total_dur,
-                    use_cache=segment_cache,
-                    **extra_hook_trans_kw,
-                    **narrow_kwargs,
-                )
+                if shorts_hook.uses_hero_crop(style):
+                    shorts_hook.encode_hook_transition(
+                        style,
+                        h_raw,
+                        raw_by_rank[first_song_rank],
+                        out_path=trans_hook_mp4,
+                        codec=codec,
+                        video_transition=video_transition,
+                        duration=hook_trans_dur,
+                        hook_total_dur=hook_total_dur,
+                        header_title=resolved_header_title,
+                        header_date=header_date,
+                        header_subtitle=resolved_header_subtitle,
+                        total_items=total_surviving,
+                        rank_ladder=surviving_ladder,
+                        next_rank=first_song_rank,
+                        countdown_ladder_extra_kw=surviving_ladder_extra,
+                        use_cache=segment_cache,
+                    )
+                else:
+                    extra_hook_trans_kw = {
+                        "style": style,
+                        "header_title": resolved_header_title,
+                        "header_date": header_date,
+                        "item_index_a": 1,
+                        "item_index_b": 1,
+                        "total_items": total_surviving,
+                        **({"header_subtitle": resolved_header_subtitle} if resolved_header_subtitle is not None else {}),
+                        **(
+                            {
+                                "rank_ladder": surviving_ladder,
+                                "ladder_ranks": (h_rank, first_song_rank),
+                                "ladder_extra": (
+                                    shorts_hook.hook_ladder_extra(style),
+                                    surviving_ladder_extra,
+                                ),
+                            }
+                            if surviving_ladder is not None else {}
+                        ),
+                    }
+                    encode_transition(
+                        h_raw,
+                        raw_by_rank[first_song_rank],
+                        cw, ch, fps,
+                        trans_hook_mp4,
+                        codec=codec,
+                        video_transition=video_transition,
+                        duration=hook_trans_dur,
+                        max_duration=hook_total_dur,
+                        use_cache=segment_cache,
+                        **extra_hook_trans_kw,
+                        **narrow_kwargs,
+                    )
             assembly_songs.insert(0, SongPiece(
                 video_path=hook_mp4,
                 raw_clip=h_raw,

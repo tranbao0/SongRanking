@@ -2653,6 +2653,180 @@ def _build_vertical_hook_bar_layers(
     }
 
 
+def build_hero_hook_frame_overlay(
+    style, *, header_title=None, header_date=None, header_subtitle=None, total_items=None,
+):
+    """
+    Static 1080x1920 frame overlay for the hero-crop #2 opening hook:
+    smooth Stage Obsidian bottom vignette scrim blending the 1080x1000 hero
+    MV cleanly into solid #0C0A12 ground below, topped by the anchored K-Total
+    display header (`y=274..390`, no rank ladder, no 16:9 borders).
+    """
+    cw = int(style.get("canvas", {}).get("width", 1080))
+    ch = int(style.get("canvas", {}).get("height", 1920))
+    h_cfg = style.get("hook_teaser", {})
+    bar_rgb = _rgb(style.get("bar", {}).get("color", [12, 10, 18]))
+    fade_start = max(0, int(h_cfg.get("scrim_fade_start", 920)))
+    solid_y = max(fade_start + 1, int(h_cfg.get("scrim_solid_y", 1340)))
+
+    img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    fade_h = min(ch, solid_y) - fade_start
+    if fade_h > 0:
+        ramp = Image.new("L", (1, fade_h), 0)
+        vals = []
+        denom = float(max(1, fade_h - 1))
+        for i in range(fade_h):
+            p = i / denom
+            # Smooth ease-in-out curve so the idol's face stays clean while the lower text pops.
+            a = p * p * (3.0 - 2.0 * p)
+            vals.append(int(round(255 * a)))
+        ramp.putdata(vals)
+        fade_band = Image.new("RGBA", (cw, fade_h), (*bar_rgb, 255))
+        fade_band.putalpha(ramp.resize((cw, fade_h), Image.Resampling.NEAREST))
+        img.alpha_composite(fade_band, (0, fade_start))
+    if solid_y < ch:
+        solid_band = Image.new("RGBA", (cw, ch - solid_y), (*bar_rgb, 255))
+        img.alpha_composite(solid_band, (0, solid_y))
+
+    hdr = build_frame_overlay_image(
+        style,
+        header_title=header_title,
+        header_date=header_date,
+        total_items=total_items,
+        header_subtitle=header_subtitle,
+        include_borders=False,
+        include_header=True,
+        rank_ladder=None,
+    )
+    img.alpha_composite(hdr, (0, 0))
+    return img
+
+
+def _build_vertical_hero_hook_layers(
+    style, *, eyebrow_segments, headline_segments, subheadline_segments,
+):
+    """
+    Build the editorial hero-crop hook text layers (`x=84..855`, bottom <= 1456):
+    Seoul Rose left accent spine + Pretendard eyebrow (`BTS  #2 with 3.85B views`)
+    + giant Barlow Condensed Black song title (`DYNAMITE`) + punchline (`WASN'T #1`).
+    `base_plane` is transparent (the Obsidian photo scrim sits on the frame overlay),
+    so `render_bar_animation_from_layers(mode='exit')` swipes only the typography and
+    accent spine cleanly off the hero photo before crossfading into #10.
+    """
+    fb = style["font_bold"]
+    f_disp = _rank_font_path(style)
+    cw = int(style.get("canvas", {}).get("width", 1080))
+    ch = int(style.get("canvas", {}).get("height", 1920))
+    bar = style["bar"]
+    h_cfg = style.get("hook_teaser", {})
+    spine_rgb = _accent_rgb(style, bar)
+    shadow_off, text_shadow_rgba = _shadow_cfg(style)
+
+    left_x = int(bar.get("margin_left", 84))
+    right_safe_pad = int(bar.get("right_safe_pad", 225))
+    right_x = cw - right_safe_pad - max(0, shadow_off[0])
+    accent_w = 8
+    accent_gap = 20
+    text_x = float(left_x + accent_w + accent_gap)
+    avail_w = max(1.0, right_x - text_x)
+
+    band_top = max(0, int(h_cfg.get("scrim_fade_start", 920)))
+    stack_bottom_canvas = min(1480, int(h_cfg.get("stack_bottom", 1456)))
+    band_h = max(120, min(ch - band_top, stack_bottom_canvas - band_top + 24))
+
+    tmp_img = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    tmp_draw = ImageDraw.Draw(tmp_img)
+
+    def _fit_segs(font_path, segs, start_sz, min_sz):
+        norm = [(normalize_text(t), col) for t, col in (segs or ()) if t]
+        if not norm:
+            return _font(font_path, start_sz), []
+        sz = start_sz
+        while sz > min_sz:
+            f = _font(font_path, sz)
+            w = sum(_baseline_advance(tmp_draw, f, t) for t, _ in norm[:-1])
+            w += _baseline_right_extent(tmp_draw, f, norm[-1][0])
+            if w <= avail_w:
+                break
+            sz -= 2
+        f = _font(font_path, sz)
+        # Ellipsize last segment only if it still overflows at min_sz.
+        prefix_w = sum(_baseline_advance(tmp_draw, f, t) for t, _ in norm[:-1])
+        last_t, last_col = norm[-1]
+        if prefix_w + _baseline_right_extent(tmp_draw, f, last_t) > avail_w:
+            room = max(20.0, avail_w - prefix_w)
+            last_t = ellipsize_to_fit(last_t, lambda s: _baseline_right_extent(tmp_draw, f, s) <= room)
+            norm = [*norm[:-1], (last_t, last_col)]
+        return f, norm
+
+    eb_fs = int(h_cfg.get("eyebrow_fontsize", 28))
+    head_fs = int(h_cfg.get("headline_fontsize", 148))
+    head_min = int(h_cfg.get("headline_min_fontsize", 68))
+    sub_fs = int(h_cfg.get("subheadline_fontsize", 136))
+
+    eb_font, eb_segs = _fit_segs(fb, eyebrow_segments, eb_fs, 18)
+    head_font, head_segs = _fit_segs(f_disp, headline_segments, head_fs, head_min)
+    sub_font, sub_segs = _fit_segs(f_disp, subheadline_segments, min(sub_fs, head_font.size), 54)
+
+    _, _, _, eb_h = _measure(tmp_draw, eb_font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#")
+    _, _, _, head_h = _measure(tmp_draw, head_font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    _, _, _, sub_h = _measure(tmp_draw, sub_font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#")
+    gap_eb = 18 if eb_segs else 0
+    gap_sub = 12 if sub_segs else 0
+    total_h = (eb_h if eb_segs else 0) + gap_eb + head_h + gap_sub + (sub_h if sub_segs else 0)
+    stack_bot_l = float(stack_bottom_canvas - band_top)
+    top_y = max(8.0, stack_bot_l - total_h)
+
+    sh_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    fg_layer = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    fg_draw = ImageDraw.Draw(fg_layer)
+
+    acc_y0 = int(round(top_y - 2))
+    acc_y1 = int(round(top_y + total_h + 2))
+    fg_draw.rectangle([left_x, acc_y0, left_x + accent_w - 1, acc_y1], fill=(*spine_rgb, 255))
+
+    def _draw_segs_row(segs, font, row_y, row_h, ref="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#"):
+        if not segs:
+            return
+        row_cy = row_y + row_h / 2.0
+        _, ref_t, _, ref_h = _measure(tmp_draw, font, ref)
+        base_y = row_cy - ref_h / 2.0 - ref_t + font.getmetrics()[0]
+        rx = text_x
+        for seg_t, seg_col in segs:
+            _draw_baseline(sh_draw, rx + shadow_off[0], base_y + shadow_off[1], seg_t, font, text_shadow_rgba)
+            rx += _draw_baseline(fg_draw, rx, base_y, seg_t, font, _rgba(seg_col))
+
+    cur_y = top_y
+    if eb_segs:
+        _draw_segs_row(eb_segs, eb_font, cur_y, eb_h)
+        cur_y += eb_h + gap_eb
+    _draw_segs_row(head_segs, head_font, cur_y, head_h, ref="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    cur_y += head_h + gap_sub
+    _draw_segs_row(sub_segs, sub_font, cur_y, sub_h)
+
+    base_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    content_plane = Image.new("RGBA", (cw, band_h), (0, 0, 0, 0))
+    content_plane.alpha_composite(sh_layer, (0, 0))
+    content_plane.alpha_composite(fg_layer, (0, 0))
+
+    return {
+        "cw": cw,
+        "ch": ch,
+        "band_top": band_top,
+        "band_h": band_h,
+        "bar_top_l": int(round(top_y)),
+        "bar_bottom_l": int(round(top_y + total_h)),
+        "spine_x": 0,
+        "spine_w": 0,
+        "rank_center_y": top_y + total_h / 2.0 + band_top,
+        "r_cfg": style.get("rank", {"color": [255, 199, 46]}),
+        "bar_cfg": bar,
+        "base_plane": base_plane,
+        "content_plane": content_plane,
+    }
+
+
 def _build_vertical_ranked_bar_layers(
     style, *, rank, title, artist, views, view_sources=None, views_label=None, row2_segments=None,
 ):
