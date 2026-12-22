@@ -407,6 +407,32 @@ def _report_missing_glyphs(text, missing):
     print(f"[font] No installed font has {codes}: blank in {text!r}", file=sys.stderr)
 
 
+# Barlow Condensed Black's '#' has pinched crossbars that read like '//' at mobile size;
+# substitute bundled Pretendard ExtraBold scaled to Barlow's cap height.
+_FONT_GLYPH_OVERRIDES = {
+    "barlowcondensed-black.ttf": {
+        ord("#"): str(config.ASSETS_DIR / "fonts" / "Pretendard-ExtraBold.otf"),
+    },
+}
+
+
+def _override_font_for(font, codepoint):
+    path = getattr(font, "path", None)
+    size = getattr(font, "size", None)
+    if not path or not size:
+        return None
+    overrides = _FONT_GLYPH_OVERRIDES.get(os.path.basename(str(path)).lower())
+    if not overrides or codepoint not in overrides:
+        return None
+    fb_path = overrides[codepoint]
+    if not os.path.exists(fb_path):
+        return None
+    return _cached_fallback_font(
+        str(path), int(getattr(font, "index", 0)), float(size),
+        getattr(font, "layout_engine", None), fb_path, None,
+    )
+
+
 def _split_font_runs(text, font):
     """Split `text` into contiguous runs, each drawn with `font` or the fallback face that has its glyphs."""
     if not text:
@@ -414,7 +440,9 @@ def _split_font_runs(text, font):
     path = getattr(font, "path", None)
     index = getattr(font, "index", 0)
     cmap = _font_cmap(str(path), int(index)) if path else None
-    if cmap is None or all(ord(ch) in cmap for ch in text):
+    overrides = _FONT_GLYPH_OVERRIDES.get(os.path.basename(str(path)).lower()) if path else None
+    has_override = bool(overrides and any(ord(ch) in overrides for ch in text))
+    if not has_override and (cmap is None or all(ord(ch) in cmap for ch in text)):
         return [(text, font)]
     runs = []
     missing = []
@@ -422,7 +450,9 @@ def _split_font_runs(text, font):
     buf = []
     for ch in text:
         cp = ord(ch)
-        chosen = font if cp in cmap else _fallback_font_for(font, cp)
+        chosen = _override_font_for(font, cp) if has_override else None
+        if chosen is None:
+            chosen = font if (cmap is None or cp in cmap) else _fallback_font_for(font, cp)
         if chosen is None:
             chosen = font
             if not ch.isspace() and ch not in missing:

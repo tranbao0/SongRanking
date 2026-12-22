@@ -109,6 +109,13 @@ class ShortsHookSelectionAndOverlayTest(unittest.TestCase):
         px1 = img.getpixel(((x0 + x1) // 2, y0))
         self.assertFalse(px1[0] > 200 and px1[1] < 100 and px1[2] > 90)
 
+    def test_barlow_condensed_black_substitutes_pretendard_extrabold_for_pound_sign(self):
+        barlow = overlay._font(str(config.ASSETS_DIR / "fonts" / "BarlowCondensed-Black.ttf"), 74)
+        runs = overlay._split_font_runs("THIS WAS ONLY #2", barlow)
+        self.assertEqual([text for text, _ in runs], ["THIS WAS ONLY ", "#", "2"])
+        self.assertTrue(str(runs[1][1].path).endswith("Pretendard-ExtraBold.otf"))
+        self.assertTrue(str(runs[2][1].path).endswith("BarlowCondensed-Black.ttf"))
+
 
 class ShortsHookRealFFmpegTest(unittest.TestCase):
     def test_encode_shorts_hook_and_extract_second_segment(self):
