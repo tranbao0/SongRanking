@@ -288,6 +288,11 @@ class RegroupAllTest(unittest.TestCase):
             "https://www.youtube.com/watch?v=at_haru_live",
             "2020-01-01T00:00:00Z", "2026-01-01", song_id=None, video_kind="audio",
         )
+        db.upsert_video(
+            self.conn, "at_haru_inst", "UC_bb", "Haru Haru (Instrumental)",
+            "https://www.youtube.com/watch?v=at_haru_inst",
+            "2020-01-01T00:00:00Z", "2026-01-01", song_id=None, video_kind="audio",
+        )
         self.conn.commit()
 
         changed = regroup.regroup_all(genre="kpop", use_ai=False)
@@ -296,7 +301,8 @@ class RegroupAllTest(unittest.TestCase):
         song_ids = self._song_ids()
         for sid, _, _, _, at_id, _ in existing:
             self.assertEqual(song_ids[at_id], sid, at_id)
-        self.assertIsNone(song_ids["at_haru_live"])
+        self.assertEqual(song_ids["at_haru_live"], 5)
+        self.assertIsNone(song_ids["at_haru_inst"])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 5)
         self.handoff.assert_not_called()
 

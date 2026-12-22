@@ -141,15 +141,48 @@ _BROADCAST_UNDERSCORE_RE = re.compile(
     re.IGNORECASE,
 )
 _BROADCAST_NO1_RE = re.compile(r"(?::|\+)\s*no\.?\s*1\s+of\s+the\s+week\b", re.IGNORECASE)
-_ART_TRACK_VARIANT_RE = re.compile(
+# Non-vocal renditions and non-single-song mixes that an Art Track must never
+# merge into a plain vocal song locally.
+_ART_TRACK_BLOCKED_RE = re.compile(
     r"(?:"
-    r"\b(?:remix|rmx|instrumental|karaoke|off[\s-]vocal|a\s*cappella|acapella"
-    r"|sped[\s-]?up|slowed|mash-?up|medley|ver(?:sion)?\.?)\b"
+    r"\b(?:instrumental|karaoke|off[\s-]vocal|a\s*cappella|acapella|mash-?up|medley)\b"
     r"|[\(\[]\s*inst\.?\s*[\)\]]|\binst\.(?=\s|[\)\]]|$)"
-    r"|[\(\[]\s*(?:live|acoustic|demo|orchestra(?:l)?|piano|band|rock|jazz"
-    r"|extended|radio\s+edit|club\s+edit|cover|korean|japanese|chinese|english)\b[^\)\]]*[\)\]]"
-    r"|-\s*(?:live|acoustic|demo|remix|instrumental|inst\.?|korean|japanese|chinese|english)\b"
+    r"|[\(\[]\s*cover\b[^\)\]]*[\)\]]"
+    r"|-\s*(?:instrumental|inst\.?|karaoke|off[\s-]vocal|cover)\b"
     r")",
+    re.IGNORECASE,
+)
+# Vocal variant markers on Art Tracks (language/twin versions, remixes, live,
+# sped-up/slowed, etc.): these count as versions of the underlying song, while
+# studio-audio selection prefers plain studio masters over rearranged/live cuts.
+_ART_TRACK_VOCAL_VARIANT_RE = re.compile(
+    r"(?:"
+    r"\b(?:remix|rmx|sped[\s-]?up|slowed(?:\s+down)?|ver(?:sion)?\.?)\b"
+    r"|[\(\[]\s*(?:live|acoustic|demo|orchestra(?:l)?|piano|band|rock|jazz"
+    r"|extended|radio\s+edit|club\s+edit|korean|japanese|chinese|english)\b[^\)\]]*[\)\]]"
+    r"|[-–\u2014]\s*(?:live|acoustic|demo|remix|rmx|sped[\s-]?up|slowed(?:\s+down)?"
+    r"|korean|japanese|chinese|english)\b"
+    r")",
+    re.IGNORECASE,
+)
+_ART_TRACK_REARRANGED_AUDIO_RE = re.compile(
+    r"(?:"
+    r"\b(?:remix|rmx|sped[\s-]?up|slowed(?:\s+down)?|acoustic|orchestra(?:l)?|demo)\b"
+    r"|[\(\[]\s*(?:live|piano|band|rock|jazz|extended|radio\s+edit|club\s+edit)\b[^\)\]]*[\)\]]"
+    r"|[-–\u2014]\s*(?:live|acoustic|demo|remix|rmx|sped[\s-]?up|slowed(?:\s+down)?)\b"
+    r")",
+    re.IGNORECASE,
+)
+_ART_TRACK_EXTRA_BRACKET_RE = re.compile(
+    r"[\(\[]\s*(?:demo|orchestra(?:l)?|piano|band|rock|jazz|extended|radio\s+edit|club\s+edit)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_ART_TRACK_DASH_VARIANT_RE = re.compile(
+    r"\s+[-–\u2014]\s+[^-–\u2014]*\b(?:"
+    r"ver(?:sion)?\.?|remix|rmx|sped[\s-]?up|slowed(?:\s+down)?|acoustic|live|"
+    r"radio\s+edit|club\s+edit|extended|demo|orchestra(?:l)?|"
+    r"korean|japanese|chinese|english"
+    r")\b[^-–\u2014]*$",
     re.IGNORECASE,
 )
 _EXISTING_VARIANT_ONLY_RE = re.compile(
@@ -2368,8 +2401,13 @@ _HANGUL_CHAR_RE = re.compile(r"[가-힣]")
 _ASCII_LETTER_RE = re.compile(r"[a-z]")
 
 
-def _is_art_track_variant(title: str) -> bool:
-    return bool(_ART_TRACK_VARIANT_RE.search(normalize_text(title)))
+def _is_blocked_art_track_variant(title: str) -> bool:
+    return bool(_ART_TRACK_BLOCKED_RE.search(normalize_text(title)))
+
+
+def is_rearranged_art_track(title: str) -> bool:
+    """Return True when an Art Track title names a live, remix, sped-up, slowed, or acoustic cut."""
+    return bool(_ART_TRACK_REARRANGED_AUDIO_RE.search(normalize_text(title)))
 
 
 def _tier1_match(
@@ -2383,7 +2421,7 @@ def _tier1_match(
     if (
         song_id is not None
         and _row_get(v, "video_kind") == "audio"
-        and _is_art_track_variant(v["title"])
+        and _is_blocked_art_track_variant(v["title"])
         and song_id in existing_plain_sids
     ):
         return None
@@ -2466,6 +2504,7 @@ def _match_bare_art_tracks(
     tokens_to_sids: dict[frozenset[str], set[int]] = {}
     norm_artist_names = {_finalize_title_key(name) for name in artist_names if name} - {""}
 
+    song_hangul_cores: dict[int, set[str]] = {}
     for v, song_id, _ in known_existing:
         raw_title = normalize_text(v["title"])
         if not _EXISTING_VARIANT_ONLY_RE.search(raw_title):
@@ -2498,6 +2537,11 @@ def _match_bare_art_tracks(
             elif norm_no_feat and not any(name in norm_no_feat for name in norm_artist_names):
                 song_keys.add(norm_no_feat)
         for sk in list(song_keys):
+            for hpart in _bilingual_script_parts(sk):
+                if _HANGUL_CHAR_RE.search(hpart):
+                    song_hangul_cores.setdefault(song_id, set()).add(hpart.replace(" ", ""))
+            if _HANGUL_CHAR_RE.search(sk) and not _ASCII_LETTER_RE.search(sk):
+                song_hangul_cores.setdefault(song_id, set()).add(sk.replace(" ", ""))
             song_keys.update(_bilingual_script_parts(sk))
         keys.update(song_keys)
 
@@ -2507,24 +2551,46 @@ def _match_bare_art_tracks(
             if len(toks) >= 2:
                 tokens_to_sids.setdefault(toks, set()).add(song_id)
 
+    def _strip_artist_brackets(text: str) -> str:
+        if not norm_artist_names:
+            return text
+        return _BRACKET_RE.sub(
+            lambda m: "" if _finalize_title_key(m.group(0)[1:-1]) in norm_artist_names else m.group(0),
+            text,
+        )
+
     matches: dict[str, int] = {}
     for v in unresolved:
         if _row_get(v, "video_kind") != "audio":
             continue
         raw_title = normalize_text(v["title"])
-        if _ART_TRACK_VARIANT_RE.search(raw_title):
+        if _ART_TRACK_BLOCKED_RE.search(raw_title):
             continue
         base, feats = _strip_feat_credits(raw_title)
         art_feat = _normalize_feat_credit(feats)
-        art_norm = _finalize_title_key(base)
+        is_variant = bool(_ART_TRACK_VOCAL_VARIANT_RE.search(raw_title))
+        cleaned = _strip_artist_brackets(base)
+        cleaned = _ART_TRACK_EXTRA_BRACKET_RE.sub(" ", cleaned)
+        cleaned, _ = _preprocess_title(cleaned)
+        while True:
+            trimmed = _ART_TRACK_DASH_VARIANT_RE.sub("", cleaned).strip()
+            if not trimmed or trimmed == cleaned:
+                break
+            cleaned = trimmed
+        art_norm = _finalize_title_key(cleaned)
         if not art_norm:
             continue
 
         def _compatible(sids: set[int]) -> list[int]:
             plain = [sid for sid in sids if song_has_plain.get(sid)]
             if art_feat:
-                plain = [sid for sid in plain if art_feat in existing_feats.get(sid, set())]
-            return _narrow_same_core_songs(plain, art_feat, False, existing_feats, base_sids)
+                feat_hits = [sid for sid in plain if art_feat in existing_feats.get(sid, set())]
+                if feat_hits:
+                    return _narrow_same_core_songs(feat_hits, art_feat, False, existing_feats, base_sids)
+                if not is_variant:
+                    return []
+                return _narrow_same_core_songs(plain, None, False, existing_feats, base_sids)
+            return _narrow_same_core_songs(plain, None, False, existing_feats, base_sids)
 
         exact_hits = _compatible(exact_to_sids.get(art_norm, set()))
         if len(exact_hits) == 1:
@@ -2538,8 +2604,18 @@ def _match_bare_art_tracks(
                     matches[v["video_id"]] = token_hits[0]
                     continue
             part_hits: set[int] = set()
-            for part in _bilingual_script_parts(art_norm):
-                part_hits.update(_compatible(exact_to_sids.get(part, set())))
+            bilingual_parts = _bilingual_script_parts(art_norm)
+            art_hangul = next((p.replace(" ", "") for p in bilingual_parts if _HANGUL_CHAR_RE.search(p)), "")
+            for part in bilingual_parts:
+                if part in ("intro", "outro", "interlude", "skit"):
+                    continue
+                for sid in _compatible(exact_to_sids.get(part, set())):
+                    existing_h = song_hangul_cores.get(sid)
+                    if art_hangul and existing_h and not any(
+                        art_hangul in h or h in art_hangul for h in existing_h
+                    ):
+                        continue
+                    part_hits.add(sid)
             if len(part_hits) == 1:
                 matches[v["video_id"]] = next(iter(part_hits))
     return matches

@@ -954,7 +954,7 @@ def _select_studio_audio_sibling(
     ):
         return None
 
-    candidates: list[tuple[int, int, int, str]] = []
+    candidates: list[tuple[int, int, int, int, str]] = []
     for idx, member in enumerate(members):
         if member["video_id"] == rep["video_id"]:
             continue
@@ -964,12 +964,13 @@ def _select_studio_audio_sibling(
         data = views_by_id.get(member["video_id"])
         latest = data["latest"] if (data is not None and data["latest"] is not None) else -1
         tier = _STUDIO_AUDIO_TIERS.get(kind, 2)
-        candidates.append((tier, -latest, idx, member["url"]))
+        rearranged = 1 if (kind == "audio" and song_grouping.is_rearranged_art_track(member["title"] or "")) else 0
+        candidates.append((tier, rearranged, -latest, idx, member["url"]))
 
     if not candidates:
         return None
     candidates.sort()
-    return candidates[0][3]
+    return candidates[0][4]
 
 
 def _group_view_sources(members: list, views_by_id: dict) -> list[tuple[str, int | str]]:

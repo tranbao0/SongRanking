@@ -275,6 +275,46 @@ class FilmSoundtrackStudioAudioTest(unittest.TestCase):
         )
         self.assertEqual(chosen_alone, "https://www.youtube.com/watch?v=at_love_shot")
 
+    def test_select_studio_audio_sibling_prefers_studio_art_track_over_rearranged_or_live_variant(self):
+        rep = {
+            "video_id": "dp_cupid",
+            "title": "FIFTY FIFTY - 'Cupid' Dance Practice",
+            "canonical_title": "Cupid",
+            "url": "https://www.youtube.com/watch?v=dp_cupid",
+            "video_kind": None,
+        }
+        studio_art = {
+            "video_id": "at_cupid",
+            "title": "Cupid (Twin Version)",
+            "canonical_title": "Cupid",
+            "url": "https://www.youtube.com/watch?v=at_cupid",
+            "video_kind": "audio",
+        }
+        live_art = {
+            "video_id": "at_cupid_live",
+            "title": "Cupid (Twin Ver.) (Live Studio Version OT4)",
+            "canonical_title": "Cupid",
+            "url": "https://www.youtube.com/watch?v=at_cupid_live",
+            "video_kind": "audio",
+        }
+        sped_art = {
+            "video_id": "at_cupid_sped",
+            "title": "Cupid - Twin Ver. (Sped Up Version)",
+            "canonical_title": "Cupid",
+            "url": "https://www.youtube.com/watch?v=at_cupid_sped",
+            "video_kind": "audio",
+        }
+        views_by_id = {
+            "dp_cupid": {"latest": 10_000_000},
+            "at_cupid": {"latest": 20_000_000},
+            "at_cupid_live": {"latest": 90_000_000},
+            "at_cupid_sped": {"latest": 80_000_000},
+        }
+        chosen = charts._select_studio_audio_sibling(
+            rep, [rep, live_art, sped_art, studio_art], views_by_id,
+        )
+        self.assertEqual(chosen, "https://www.youtube.com/watch?v=at_cupid")
+
     def test_select_studio_audio_sibling_prefers_official_audio_over_higher_view_lyric_video(self):
         rep = {
             "video_id": "choreo_golden",

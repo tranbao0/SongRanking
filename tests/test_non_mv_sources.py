@@ -588,7 +588,7 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
         )
         self.assertEqual(snsd_map, {"at_gee": 14})
 
-    def test_art_track_matcher_guards_variants_instrumentals_and_shared_channels(self):
+    def test_art_track_matcher_matches_vocal_variants_and_guards_non_vocal_and_shared_channels(self):
         add_channel(self.conn, "UC_exo", "kpop", "EXO")
         add_channel(self.conn, "UC_shared", "kpop", "Shared Label")
         self.conn.execute("UPDATE channels SET is_shared = 1 WHERE channel_id = 'UC_shared'")
@@ -607,10 +607,14 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
                 {"video_id": "at_jpn", "title": "Love Shot (Japanese Ver.)", "video_kind": "audio"},
                 {"video_id": "at_bare_rmx", "title": "Tempo (Remix)", "video_kind": "audio"},
                 {"video_id": "at_bare_inst", "title": "Tempo (Inst.)", "video_kind": "audio"},
+                {"video_id": "at_karaoke", "title": "Love Shot (Karaoke)", "video_kind": "audio"},
+                {"video_id": "at_cover", "title": "Love Shot (Cover)", "video_kind": "audio"},
+                {"video_id": "at_medley", "title": "Love Shot (Medley)", "video_kind": "audio"},
             ],
             use_ai=False,
         )
-        for vid in ("at_rmx", "at_inst", "at_jpn", "at_bare_rmx", "at_bare_inst"):
+        self.assertEqual(exo_map, {"at_rmx": 20, "at_jpn": 20, "at_bare_rmx": 21})
+        for vid in ("at_inst", "at_bare_inst", "at_karaoke", "at_cover", "at_medley"):
             self.assertNotIn(vid, exo_map, vid)
 
         shared_map = song_grouping.group_channel_videos(
@@ -623,6 +627,34 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
         self.assertNotIn("sh_at", shared_map)
         song_ids = {r["song_id"] for r in self.conn.execute("SELECT song_id FROM songs")}
         self.assertEqual(song_ids, {20, 21, 22})
+
+    def test_art_track_matcher_handles_dash_artist_and_featured_vocal_variants(self):
+        add_channel(self.conn, "UC_ff", "kpop", "Fifty Fifty")
+        self._seed_song("UC_ff", 50, "ff_cupid_mv", "FIFTY FIFTY (피프티피프티) - 'Cupid' Official MV")
+        self.conn.commit()
+
+        ff_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_ff",
+            catalog._existing_videos(self.conn, "UC_ff"),
+            [
+                {"video_id": "at_orig", "title": "Cupid", "video_kind": "audio"},
+                {"video_id": "at_twin", "title": "Cupid (Twin Version)", "video_kind": "audio"},
+                {"video_id": "at_feat", "title": "Cupid (Twin Ver.) (feat. Sabrina Carpenter)", "video_kind": "audio"},
+                {"video_id": "at_dash_feat", "title": "Cupid – Twin Ver. (feat. Sabrina Carpenter)", "video_kind": "audio"},
+                {"video_id": "at_sped", "title": "Cupid - Twin Ver. (FIFTY FIFTY) (Sped Up Version)", "video_kind": "audio"},
+                {"video_id": "at_live", "title": "Cupid (Twin Ver.) (Live Studio Version OT4)", "video_kind": "audio"},
+                {"video_id": "at_slow", "title": "Cupid - Twin Ver. (Slowed Down Version)", "video_kind": "audio"},
+                {"video_id": "at_dash", "title": "Cupid - Twin Ver.", "video_kind": "audio"},
+                {"video_id": "at_inst", "title": "Cupid - Instrumental", "video_kind": "audio"},
+                {"video_id": "at_plain_feat", "title": "Cupid (feat. Unrelated Artist)", "video_kind": "audio"},
+            ],
+            use_ai=False,
+        )
+        for vid in ("at_orig", "at_twin", "at_feat", "at_dash_feat", "at_sped", "at_live", "at_slow", "at_dash"):
+            self.assertEqual(ff_map.get(vid), 50, vid)
+        self.assertNotIn("at_inst", ff_map)
+        self.assertNotIn("at_plain_feat", ff_map)
 
     def test_bare_art_tracks_match_bilingual_script_parts_and_ignore_existing_credits(self):
         add_channel(self.conn, "UC_bp", "kpop", "BLACKPINK")
@@ -654,12 +686,13 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
                 {"video_id": "at_sober", "title": "SOBER", "video_kind": "audio"},
                 {"video_id": "at_haru", "title": "Haru Haru", "video_kind": "audio"},
                 {"video_id": "at_haru_live", "title": "Haru Haru (Live)", "video_kind": "audio"},
+                {"video_id": "at_haru_inst", "title": "Haru Haru (Instrumental)", "video_kind": "audio"},
                 {"video_id": "at_lies", "title": "Lies", "video_kind": "audio"},
                 {"video_id": "at_lies_rmx", "title": "Lies (Remix Version)", "video_kind": "audio"},
             ],
             use_ai=False,
         )
-        self.assertEqual(bb_map, {"at_sober": 32, "at_haru": 33})
+        self.assertEqual(bb_map, {"at_sober": 32, "at_haru": 33, "at_haru_live": 33})
         song_ids = {r["song_id"] for r in self.conn.execute("SELECT song_id FROM songs")}
         self.assertEqual(song_ids, {30, 31, 32, 33, 34})
 
@@ -678,6 +711,36 @@ class SongGroupingBroadcastAndArtTracksTest(unittest.TestCase):
         )
         self.assertEqual(result, {})
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 2)
+
+    def test_bilingual_art_track_rejects_conflicting_hangul_and_generic_intro_part(self):
+        add_channel(self.conn, "UC_vic", "kpop", "Victon")
+        add_channel(self.conn, "UC_bb2", "kpop", "BigBang")
+        self._seed_song("UC_vic", 42, "vic_mv", "VICTON 빅톤 '뺏길까봐' 안무 영상")
+        self._seed_song("UC_bb2", 43, "bb_intro", "TAEYANG - WHITE NIGHT 'Intro' M/V")
+        db.upsert_video(
+            self.conn, "at_vic_orig", "UC_vic", "STAY WITH ME (뺏길까봐)",
+            "https://www.youtube.com/watch?v=at_vic_orig", "2017-01-01T00:00:00Z", "2026-01-01",
+            song_id=42, video_kind="audio",
+        )
+        self.conn.commit()
+
+        vic_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_vic",
+            catalog._existing_videos(self.conn, "UC_vic"),
+            [{"video_id": "at_vic_other", "title": "Stay With Me (뒤돌지마)", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(vic_map, {})
+
+        bb_map = song_grouping.group_channel_videos(
+            self.conn,
+            "UC_bb2",
+            catalog._existing_videos(self.conn, "UC_bb2"),
+            [{"video_id": "at_bb_other", "title": "모두 다 소리쳐 (Intro)", "video_kind": "audio"}],
+            use_ai=False,
+        )
+        self.assertEqual(bb_map, {})
 
 
 class DbVideoKindAndChartsTest(unittest.TestCase):
@@ -874,6 +937,129 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(art_tracks.discover_channel_art_tracks("UC_exo", session=_BadJsonSession()), [])
 
+    def test_discover_channel_art_tracks_browses_albums_and_singles_release_playlists(self):
+        from registry import art_tracks
+
+        def _release_card(title, playlist_id):
+            return {
+                "musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": title}]},
+                    "thumbnailOverlay": {
+                        "musicItemThumbnailOverlayRenderer": {
+                            "content": {
+                                "musicPlayButtonRenderer": {
+                                    "playNavigationEndpoint": {
+                                        "watchPlaylistEndpoint": {"playlistId": playlist_id}
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+
+        artist_payload = {
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": "Top songs"}]},
+                                                "contents": [self._song_item("vid_twin", "Cupid (Twin Version)")],
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": {
+                                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                                        "title": {"runs": [{"text": "Albums"}]},
+                                                    }
+                                                },
+                                                "contents": [_release_card("The Beginning", "OLAK5uy_album1")],
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": {
+                                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                                        "title": {"runs": [{"text": "Singles & EPs"}]},
+                                                        "moreContentButton": {
+                                                            "buttonRenderer": {
+                                                                "navigationEndpoint": {
+                                                                    "browseEndpoint": {"browseId": "MPAD_singles"}
+                                                                }
+                                                            }
+                                                        },
+                                                    }
+                                                },
+                                                "contents": [_release_card("The Beginning: Cupid", "OLAK5uy_single1")],
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": {
+                                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                                        "title": {"runs": [{"text": "Playlists by FIFTY FIFTY"}]},
+                                                    }
+                                                },
+                                                "contents": [_release_card("Ignore Playlist", "OLAK5uy_ignored")],
+                                            }
+                                        },
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        }
+        more_singles_payload = {
+            "contents": {
+                "gridRenderer": {
+                    "items": [
+                        _release_card("The Beginning: Cupid", "OLAK5uy_single1"),
+                        _release_card("Cupid (feat. Sabrina)", "OLAK5uy_single2"),
+                    ]
+                }
+            }
+        }
+        playlists = {
+            "VLOLAK5uy_album1": [self._song_item("vid_album_twin", "Cupid (Twin Version)")],
+            "VLOLAK5uy_single1": [
+                self._song_item("vid_kor", "Cupid"),
+                self._song_item("vid_twin", "Cupid (Twin Version)"),
+            ],
+            "VLOLAK5uy_single2": [self._song_item("vid_feat", "Cupid (Twin Ver.) (feat. Sabrina Carpenter)")],
+        }
+        calls = []
+
+        class _FakeSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                bid = json["browseId"]
+                calls.append(bid)
+                if bid == "UC_ff":
+                    return _FakeResponse(artist_payload)
+                if bid == "MPAD_singles":
+                    return _FakeResponse(more_singles_payload)
+                return _FakeResponse({"musicPlaylistShelfRenderer": {"contents": playlists.get(bid, [])}})
+
+        found = art_tracks.discover_channel_art_tracks("UC_ff", session=_FakeSession())
+        self.assertEqual(
+            found,
+            [
+                {"video_id": "vid_twin", "title": "Cupid (Twin Version)"},
+                {"video_id": "vid_album_twin", "title": "Cupid (Twin Version)"},
+                {"video_id": "vid_kor", "title": "Cupid"},
+                {"video_id": "vid_feat", "title": "Cupid (Twin Ver.) (feat. Sabrina Carpenter)"},
+            ],
+        )
+        self.assertNotIn("VLOLAK5uy_ignored", calls)
+        self.assertEqual(calls.count("VLOLAK5uy_single1"), 1)
+
     def test_is_official_art_track_validates_description_duration_and_filters(self):
         from registry import art_tracks
 
@@ -904,9 +1090,12 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
             "VALUES (1, 'UC_exo', 'EXO 엑소 ''Love Shot'' MV', '2026-01-01')"
         )
         add_video(self.conn, "mv_ls", "UC_exo", title="EXO 엑소 'Love Shot' MV", song_id=1)
-        self.conn.execute(
-            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at) "
-            "VALUES ('already_rej', 'UC_exo', 'Old', '2026-01-01')"
+        self.conn.executemany(
+            "INSERT INTO rejected_videos (video_id, channel_id, title, checked_at, reason) VALUES (?, ?, ?, '2026-01-01', ?)",
+            [
+                ("already_rej", "UC_exo", "Old", "metadata"),
+                ("legacy_title_rej", "UC_exo", "Love Shot (Remix)", None),
+            ],
         )
         self.conn.commit()
 
@@ -917,6 +1106,7 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
             return [
                 {"video_id": "mv_ls", "title": "Love Shot"},
                 {"video_id": "already_rej", "title": "Old"},
+                {"video_id": "legacy_title_rej", "title": "Love Shot (Remix)"},
                 {"video_id": "at_ls", "title": "Love Shot"},
                 {"video_id": "at_unmatched", "title": "Album B-Side"},
                 {"video_id": "not_art", "title": "Fan Upload"},
@@ -925,6 +1115,14 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
         fake_meta = {
             "https://www.youtube.com/watch?v=at_ls": {
                 "views": 145_000_000,
+                "duration": 200,
+                "release_date": "2018.12.13",
+                "tags": ["EXO"],
+                "description": "Provided to YouTube by SM\n\nAuto-generated by YouTube.",
+                "contains_synthetic_media": False,
+            },
+            "https://www.youtube.com/watch?v=legacy_title_rej": {
+                "views": 12_000_000,
                 "duration": 200,
                 "release_date": "2018.12.13",
                 "tags": ["EXO"],
@@ -959,13 +1157,14 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
         self.assertEqual(
             set(fetch.call_args[0][0]),
             {
+                "https://www.youtube.com/watch?v=legacy_title_rej",
                 "https://www.youtube.com/watch?v=at_ls",
                 "https://www.youtube.com/watch?v=at_unmatched",
                 "https://www.youtube.com/watch?v=not_art",
             },
         )
         self.assertEqual(summary["channels_checked"], 1)
-        self.assertEqual(summary["added"], 1)
+        self.assertEqual(summary["added"], 2)
         self.assertEqual(summary["unmatched"], 1)
         self.assertEqual(summary["rejected"], 1)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0], 1)
@@ -983,6 +1182,11 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
         self.assertEqual(row["video_kind"], "audio")
         self.assertEqual(row["published_at"], "2018-12-13T00:00:00Z")
 
+        rescued_row = self.conn.execute(
+            "SELECT song_id, video_kind FROM videos WHERE video_id = 'legacy_title_rej'"
+        ).fetchone()
+        self.assertEqual((rescued_row["song_id"], rescued_row["video_kind"]), (1, "audio"))
+
         snap = self.conn.execute(
             "SELECT views FROM view_snapshots WHERE video_id = 'at_ls'"
         ).fetchone()
@@ -990,6 +1194,8 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
 
         rejected_ids = {r["video_id"] for r in self.conn.execute("SELECT video_id FROM rejected_videos")}
         self.assertIn("not_art", rejected_ids)
+        self.assertIn("already_rej", rejected_ids)
+        self.assertNotIn("legacy_title_rej", rejected_ids)
         self.assertNotIn("at_ls", rejected_ids)
 
     def test_sync_art_tracks_keeps_listed_tracks_and_excluded_songs_out(self):

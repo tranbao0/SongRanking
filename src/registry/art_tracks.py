@@ -30,6 +30,7 @@ _HEADERS = {
     "User-Agent": "Mozilla/5.0",
 }
 _SONG_SHELF_TITLES = frozenset({"top songs", "songs"})
+_RELEASE_SHELF_TITLES = frozenset({"albums", "singles & eps", "singles"})
 _REQUEST_TIMEOUT = 20
 
 
@@ -102,8 +103,58 @@ def _collect_shelf_items(shelf: dict, seen: set[str], out: list[dict]) -> None:
             out.append(item)
 
 
+def _extract_release_playlist_id(two_row: dict) -> str | None:
+    overlay = (two_row.get("thumbnailOverlay") or {}).get("musicItemThumbnailOverlayRenderer") or {}
+    play_btn = (overlay.get("content") or {}).get("musicPlayButtonRenderer") or {}
+    endpoint = (play_btn.get("playNavigationEndpoint") or {}).get("watchPlaylistEndpoint") or {}
+    pid = endpoint.get("playlistId")
+    return pid if isinstance(pid, str) and pid.startswith("OLAK5uy_") else None
+
+
+def _collect_release_playlist_ids(data: dict, client, seen_browse_ids: set[str]) -> list[str]:
+    playlist_browse_ids: list[str] = []
+    more_release_pages: list[str] = []
+
+    def _add_from_two_row(two_row: dict) -> None:
+        pid = _extract_release_playlist_id(two_row)
+        if not pid:
+            return
+        browse_id = f"VL{pid}"
+        if browse_id not in seen_browse_ids:
+            seen_browse_ids.add(browse_id)
+            playlist_browse_ids.append(browse_id)
+
+    for carousel in _walk_renderers(data, "musicCarouselShelfRenderer"):
+        header = (carousel.get("header") or {}).get("musicCarouselShelfBasicHeaderRenderer") or {}
+        if _runs_text(header.get("title")).lower() not in _RELEASE_SHELF_TITLES:
+            continue
+        for entry in carousel.get("contents") or []:
+            two_row = entry.get("musicTwoRowItemRenderer") if isinstance(entry, dict) else None
+            if isinstance(two_row, dict):
+                _add_from_two_row(two_row)
+        more_bid = (
+            ((header.get("moreContentButton") or {}).get("buttonRenderer") or {})
+            .get("navigationEndpoint", {})
+            .get("browseEndpoint", {})
+            .get("browseId")
+        )
+        if more_bid and more_bid not in more_release_pages:
+            more_release_pages.append(more_bid)
+
+    for more_page in more_release_pages:
+        if shutdown.requested():
+            break
+        page_data = _browse(more_page, client)
+        if not page_data:
+            continue
+        for two_row in _walk_renderers(page_data, "musicTwoRowItemRenderer"):
+            _add_from_two_row(two_row)
+
+    return playlist_browse_ids
+
+
 def discover_channel_art_tracks(channel_id: str, session=None) -> list[dict]:
-    """Return deduplicated [{video_id, title}] from a channel's YouTube Music Songs shelf."""
+    """Return deduplicated [{video_id, title}] from a channel's YTM Songs shelf and release playlists."""
     owns_session = session is None
     client = requests.Session() if owns_session else session
     try:
@@ -114,20 +165,27 @@ def discover_channel_art_tracks(channel_id: str, session=None) -> list[dict]:
         seen: set[str] = set()
         results: list[dict] = []
         more_ids: list[str] = []
+        seen_browse_ids: set[str] = {channel_id}
         for shelf in _walk_renderers(data, "musicShelfRenderer"):
             if _runs_text(shelf.get("title")).lower() not in _SONG_SHELF_TITLES:
                 continue
             _collect_shelf_items(shelf, seen, results)
             bottom_id = ((shelf.get("bottomEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
-            if bottom_id and bottom_id != channel_id and bottom_id not in more_ids:
+            if bottom_id and bottom_id not in seen_browse_ids:
+                seen_browse_ids.add(bottom_id)
                 more_ids.append(bottom_id)
             for run in (shelf.get("title") or {}).get("runs", []):
                 if isinstance(run, dict):
                     nav_id = ((run.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
-                    if nav_id and nav_id != channel_id and nav_id not in more_ids:
+                    if nav_id and nav_id not in seen_browse_ids:
+                        seen_browse_ids.add(nav_id)
                         more_ids.append(nav_id)
 
+        more_ids.extend(_collect_release_playlist_ids(data, client, seen_browse_ids))
+
         for more_id in more_ids:
+            if shutdown.requested():
+                break
             more_data = _browse(more_id, client)
             if not more_data:
                 continue
@@ -168,9 +226,15 @@ def _known_video_ids(conn, video_ids: list[str]) -> set[str]:
         r["video_id"]
         for r in conn.execute(f"SELECT video_id FROM videos WHERE video_id IN ({placeholders})", video_ids)
     }
+    # Only metadata/grouping rejections ruled out the video as an Art Track; legacy
+    # NULL or MV-title rejections happened solely because bare Art Track titles lack MV markers.
     known.update(
         r["video_id"]
-        for r in conn.execute(f"SELECT video_id FROM rejected_videos WHERE video_id IN ({placeholders})", video_ids)
+        for r in conn.execute(
+            f"SELECT video_id FROM rejected_videos WHERE reason IN ('metadata', 'grouping') "
+            f"AND video_id IN ({placeholders})",
+            video_ids,
+        )
     )
     return known
 
@@ -282,10 +346,15 @@ def sync_art_tracks(
                 upserted, _, rejected_count = catalog._upsert_grouped_uploads(
                     conn, channel_id, to_persist, song_map, ai_rejected, rejected,
                 )
-                for video in to_persist:
-                    vid = video["video_id"]
-                    if vid not in ai_rejected:
-                        db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
+                admitted_ids = [v["video_id"] for v in to_persist if v["video_id"] not in ai_rejected]
+                if admitted_ids:
+                    placeholders = ",".join("?" for _ in admitted_ids)
+                    conn.execute(
+                        f"DELETE FROM rejected_videos WHERE video_id IN ({placeholders})",
+                        admitted_ids,
+                    )
+                for vid in admitted_ids:
+                    db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
                 summary["added"] += upserted
                 summary["unmatched"] += unmatched
                 summary["rejected"] += rejected_count
