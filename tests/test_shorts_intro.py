@@ -350,6 +350,10 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
                 side_effect=lambda *args, **kw: (transition_calls.append(kw), kw["out_path"])[1],
             ))
             patch(mock.patch.object(
+                pipeline.shorts_hook, "encode_loop_transition",
+                side_effect=lambda *args, **kw: (transition_calls.append(kw), kw["out_path"])[1],
+            ))
+            patch(mock.patch.object(
                 pipeline.shorts_hook, "split_hook_and_countdown",
                 side_effect=lambda raw_clip, hook_out, cd_out, **kw: (raw_clip, raw_clip),
             ))
@@ -445,11 +449,13 @@ class ShortsLeadInPipelineTest(unittest.TestCase):
         self.assertAlmostEqual(pieces[0].tail_trim, 0.4, places=6)
         self.assertEqual(pieces[1].video_path, "seg_10.mp4")
         self.assertAlmostEqual(by_rank[10]["head_trim"], 0.4, places=6)
+        self.assertAlmostEqual(by_rank[1]["tail_trim"], 0.4, places=6)
+        self.assertTrue(pieces[-1].loop_transition.endswith("trans_shorts_loop.mp4"))
         self.assertNotIn("video_fade_in_duration", by_rank[10])
         self.assertNotIn("video_fade_out_duration", by_rank[1])
         self.assertEqual(concat.call_args.kwargs["fade_in_duration"], 0.05)
-        self.assertEqual(concat.call_args.kwargs["fade_out_duration"], 0.05)
-        self.assertEqual(len(transitions), 10)
+        self.assertEqual(concat.call_args.kwargs["fade_out_duration"], 0.45)
+        self.assertEqual(len(transitions), 11)
         runtime = sum(kw["max_duration"] for kw in by_rank.values()) - 9 * 0.4
         self.assertAlmostEqual(runtime, 41.4, places=6)
 

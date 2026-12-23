@@ -28,6 +28,7 @@ from render import cinema_bars, encoding, face_detect, overlay, segment_cache
 DEFAULT_HOOK_RANK = 2
 DEFAULT_DURATION = 3.6
 DEFAULT_TRANSITION_DURATION = 0.4
+DEFAULT_LOOP_TRANSITION_DURATION = 0.0
 DEFAULT_BAR_EXIT_DURATION = 0.4
 DEFAULT_HEADLINE_PREFIX = "THIS WAS ONLY "
 DEFAULT_HEADLINE_HIGHLIGHT = "#2"
@@ -81,6 +82,14 @@ def hook_timing(style) -> tuple[float, float, float, float]:
     exit_dur = max(0.0, float(cfg.get("bar_exit_duration", DEFAULT_BAR_EXIT_DURATION)))
     exit_dur = min(exit_dur, max(0.0, body_dur - 0.3))
     return total_dur, trans_dur, body_dur, exit_dur
+
+
+def loop_transition_duration(style) -> float:
+    """Duration in seconds of the seamless end-of-#1 loop dissolve back to frame 0."""
+    cfg = hook_teaser_cfg(style)
+    if not cfg.get("enabled", False):
+        return 0.0
+    return max(0.0, float(cfg.get("loop_transition_duration", DEFAULT_LOOP_TRANSITION_DURATION)))
 
 
 def select_hook_song(countdown, *, style=None, target_rank=None) -> dict | None:
@@ -920,6 +929,133 @@ def encode_hook_transition(
         )
         if use_cache:
             segment_cache.store(encoding._piece_key("shorts_hook_trans", cache_inputs, used_codec, cache_files), out_path)
+    finally:
+        for tmp in temp_files:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+    return out_path
+
+
+def _build_loop_trans_cmd(codec, last_raw_clip, hook_mp4, frame_a_png, filter_script, fps, out_path):
+    return [
+        "ffmpeg",
+        *encoding.video_decoder_args(last_raw_clip), "-i", last_raw_clip,
+        *encoding.video_decoder_args(hook_mp4), "-i", hook_mp4,
+        "-i", frame_a_png,
+        "-filter_complex_script", filter_script,
+        "-map", "[vout]",
+        *encoding._encode_args(codec),
+        "-r", str(fps), "-fps_mode", "cfr",
+        "-an",
+        "-y", out_path,
+    ]
+
+
+def encode_loop_transition(
+    style,
+    last_raw_clip,
+    hook_mp4,
+    *,
+    out_path,
+    codec=None,
+    video_transition="fade",
+    duration=0.4,
+    last_max_dur=None,
+    header_title=None,
+    header_date=None,
+    header_subtitle=None,
+    total_items=None,
+    rank_ladder=None,
+    last_rank=1,
+    countdown_ladder_extra_kw=None,
+    use_cache=False,
+):
+    """
+    Encode the seamless end-of-#1 loop dissolve back into frame 0 of `hook_mp4`
+    (the exact opening frame of the Short) so Shorts replay loops without an
+    abrupt cut or black flash.
+    """
+    cw = int(style.get("canvas", {}).get("width", 1080))
+    ch = int(style.get("canvas", {}).get("height", 1920))
+    fps = int(style.get("canvas", {}).get("fps", 30))
+    n_frames = max(1, round(float(duration) * fps))
+    crop_a = cinema_bars.clip_picture_box(last_raw_clip)
+    dur_a = encoding._effective_clip_duration(last_raw_clip, last_max_dur) or float(last_max_dur or duration)
+    start_a = max(0.0, dur_a - float(duration))
+    start_frame_a = max(0, round(start_a * fps))
+
+    cache_inputs = {
+        "style": style,
+        "video_transition": video_transition,
+        "duration": float(duration),
+        "start_frame_a": start_frame_a,
+        "header_title": header_title,
+        "header_date": header_date,
+        "header_subtitle": header_subtitle,
+        "total_items": total_items,
+        "rank_ladder": rank_ladder,
+        "last_rank": int(last_rank),
+        "countdown_ladder_extra": countdown_ladder_extra_kw,
+        "clip_a": last_raw_clip,
+        "hook_mp4": hook_mp4,
+    }
+    cache_files = ("clip_a", "hook_mp4")
+    if use_cache and segment_cache.fetch(encoding._piece_key("shorts_loop_trans", cache_inputs, codec, cache_files), out_path):
+        return out_path
+
+    frame_a_png = f"{out_path}.frame_a.png"
+    filter_script = f"{out_path}.filter.txt"
+    temp_files = [frame_a_png, filter_script]
+    try:
+        ladder_a = (
+            {
+                "entries": rank_ladder,
+                "active_rank": int(last_rank),
+                **(countdown_ladder_extra_kw or {}),
+            }
+            if rank_ladder is not None else None
+        )
+        overlay.build_frame_overlay_image(
+            style,
+            header_title=header_title,
+            header_date=header_date,
+            total_items=total_items,
+            header_subtitle=header_subtitle,
+            source_crop=crop_a,
+            include_borders=True,
+            include_header=True,
+            rank_ladder=ladder_a,
+        ).save(frame_a_png)
+
+        hold_dur = float(duration) + 0.1
+        parts = [
+            *overlay._vertical_stack_base_parts(
+                0, "bgA", style, cw, ch, fps,
+                start_frame=start_frame_a, total_frames=n_frames, prefix="la", source_crop=crop_a,
+            ),
+            "[bgA][2:v]overlay=x=0:y=0:eof_action=repeat:format=auto,format=yuv420p[compA]",
+            (
+                f"[1:v]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,"
+                f"tpad=stop_mode=clone:stop_duration={hold_dur:.4f},fps={fps},"
+                f"trim=end_frame={n_frames},settb=1/{fps},setpts=PTS-STARTPTS,"
+                f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
+                f"pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p[compB]"
+            ),
+            (
+                f"[compA][compB]xfade=transition={video_transition}:duration={duration}:offset=0,"
+                f"trim=end_frame={n_frames},settb=1/{fps},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+            ),
+        ]
+        with open(filter_script, "w", encoding="utf-8") as handle:
+            handle.write(";\n".join(parts))
+
+        used_codec = encoding._run_ffmpeg(
+            _build_loop_trans_cmd, codec,
+            (last_raw_clip, hook_mp4, frame_a_png, filter_script, fps, out_path),
+            f"SHORTS_LOOP_TRANS[{os.path.basename(out_path)}]",
+        )
+        if use_cache:
+            segment_cache.store(encoding._piece_key("shorts_loop_trans", cache_inputs, used_codec, cache_files), out_path)
     finally:
         for tmp in temp_files:
             if tmp and os.path.exists(tmp):

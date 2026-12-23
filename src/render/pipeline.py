@@ -1285,6 +1285,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     planned_hook_song = shorts_hook.select_hook_song(countdown, style=style) if shorts_hook_active else None
     planned_hook_rank = int(planned_hook_song["rank"]) if planned_hook_song is not None else None
     hook_total_dur, hook_trans_dur, _, _ = shorts_hook.hook_timing(style) if shorts_hook_active else (0.0, 0.0, 0.0, 0.0)
+    hook_loop_dur = shorts_hook.loop_transition_duration(style) if shorts_hook_active else 0.0
     countdown_ladder_extra = (
         shorts_hook.countdown_ladder_extra(planned_hook_rank, style)
         if shorts_hook_active and planned_hook_rank is not None else None
@@ -1320,8 +1321,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             chorus_raw_by_rank[song["rank"]] = raw_clip
             idx = rank_to_index[song["rank"]]
             first_head_trim = hook_trans_dur if shorts_hook_active else 0.0
+            planned_final_tail_trim = hook_loop_dur if shorts_hook_active else final_tail_trim
             head_trim = first_head_trim if idx == 0 else transition_duration
-            tail_trim = final_tail_trim if idx == n - 1 else transition_duration
+            tail_trim = planned_final_tail_trim if idx == n - 1 else transition_duration
             active_raw = raw_clip
             if shorts_hook_active and planned_hook_rank is not None and int(song["rank"]) == planned_hook_rank:
                 hook_seg_path = os.path.join(clips_dir, f"raw_rank{song['rank']}_hook.mp4")
@@ -1429,6 +1431,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
         )
         surviving_hook_rank = int(surviving_hook_song["rank"]) if surviving_hook_song is not None else None
         surviving_first_head_trim = hook_trans_dur if surviving_hook_active else 0.0
+        surviving_final_tail_trim = hook_loop_dur if surviving_hook_active else final_tail_trim
         surviving_ladder_extra = (
             shorts_hook.countdown_ladder_extra(surviving_hook_rank, style)
             if surviving_hook_active and surviving_hook_rank is not None else None
@@ -1437,9 +1440,9 @@ def run_pipeline(search=None, limit=None, no_filter=False,
             repair_targets = [
                 (
                     song,
-                    (surviving_first_head_trim, 0.0) if m == 1 else (
+                    (surviving_first_head_trim, surviving_final_tail_trim) if m == 1 else (
                         surviving_first_head_trim if i == 0 else transition_duration,
-                        0.0 if i == m - 1 else transition_duration,
+                        surviving_final_tail_trim if i == m - 1 else transition_duration,
                     ),
                     (i + 1, m),
                 )
@@ -1572,6 +1575,7 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     )
     surviving_hook_rank = int(surviving_hook_song["rank"]) if surviving_hook_song is not None else None
     surviving_first_head_trim = hook_trans_dur if surviving_hook_active else 0.0
+    surviving_final_tail_trim = hook_loop_dur if surviving_hook_active else final_tail_trim
     surviving_ladder_extra = (
         shorts_hook.countdown_ladder_extra(surviving_hook_rank, style)
         if surviving_hook_active and surviving_hook_rank is not None else None
@@ -1651,11 +1655,11 @@ def run_pipeline(search=None, limit=None, no_filter=False,
     for i, song in enumerate(surviving):
         rank = song["rank"]
         if len(surviving) == 1:
-            expected_trims = (surviving_first_head_trim, final_tail_trim)
+            expected_trims = (surviving_first_head_trim, surviving_final_tail_trim)
         else:
             expected_trims = (
                 surviving_first_head_trim if i == 0 else transition_duration,
-                final_tail_trim if i == len(surviving) - 1 else transition_duration,
+                surviving_final_tail_trim if i == len(surviving) - 1 else transition_duration,
             )
         actual_trims = trims_by_rank.get(rank)
         if actual_trims != expected_trims:
@@ -1827,6 +1831,37 @@ def run_pipeline(search=None, limit=None, no_filter=False,
                 tail_trim=hook_trans_dur,
                 transition_after=trans_hook_mp4,
             ))
+            if surviving_final_tail_trim > 0.0 and len(assembly_songs) > 1:
+                last_song_rank = surviving[-1]["rank"]
+                trans_loop_mp4 = os.path.join(clips_dir, "trans_shorts_loop.mp4")
+                shorts_hook.encode_loop_transition(
+                    style,
+                    raw_by_rank[last_song_rank],
+                    hook_mp4,
+                    out_path=trans_loop_mp4,
+                    codec=codec,
+                    video_transition=video_transition,
+                    duration=surviving_final_tail_trim,
+                    last_max_dur=song_max_duration_by_rank.get(last_song_rank, effective_clip_duration),
+                    header_title=resolved_header_title,
+                    header_date=header_date,
+                    header_subtitle=resolved_header_subtitle,
+                    total_items=total_surviving,
+                    rank_ladder=surviving_ladder,
+                    last_rank=last_song_rank,
+                    countdown_ladder_extra_kw=surviving_ladder_extra,
+                    use_cache=segment_cache,
+                )
+                last_piece = assembly_songs[-1]
+                assembly_songs[-1] = SongPiece(
+                    video_path=last_piece.video_path,
+                    raw_clip=last_piece.raw_clip,
+                    head_trim=last_piece.head_trim,
+                    tail_trim=last_piece.tail_trim,
+                    transition_after=last_piece.transition_after,
+                    level_audio=last_piece.level_audio,
+                    loop_transition=trans_loop_mp4,
+                )
             hook_duration_s = (hook_frames / float(fps)) + hook_trans_dur
             has_shorts_hook = True
 

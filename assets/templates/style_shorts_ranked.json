@@ -184,16 +184,17 @@
     "video_fade_in":  0.0,
     "video_fade_out": 0.0,
     "audio_fade_in":  0.05,
-    "audio_fade_out": 0.05
+    "audio_fade_out": 0.45
   },
 
   "hook_teaser": {
-    "enabled":               true,
-    "layout":                "hero_crop",
-    "rank":                  2,
-    "duration":              3.6,
-    "transition_duration":   0.4,
-    "bar_exit_duration":     0.4,
+    "enabled":                   true,
+    "layout":                    "hero_crop",
+    "rank":                      2,
+    "duration":                  3.6,
+    "transition_duration":       0.4,
+    "loop_transition_duration":  0.4,
+    "bar_exit_duration":         0.4,
     "hero_y":                392,
     "hero_height":           1000,
     "scrim_fade_start":      920,

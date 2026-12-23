@@ -169,6 +169,59 @@ class ShortsHookRealFFmpegTest(unittest.TestCase):
             self.assertTrue(Path(second_path).is_file())
             self.assertGreaterEqual(encoding._effective_clip_duration(second_path), 4.5)
 
+    def test_encode_loop_transition_dissolves_last_clip_into_hook_frame_zero(self):
+        style = overlay.load_style(config.TEMPLATES_DIR / "style_shorts_ranked.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            hook_raw = os.path.join(tmp, "hook_raw.mp4")
+            last_raw = os.path.join(tmp, "last_raw.mp4")
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=4.0",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=4.0:sample_rate=48000",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", hook_raw,
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=blue:s=640x360:r=30:d=4.0",
+                    "-f", "lavfi", "-i", "sine=frequency=660:duration=4.0:sample_rate=48000",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", last_raw,
+                ],
+                check=True,
+            )
+            hook_song = {"rank": 2, "title": "Dynamite", "artist": "BTS", "views": 3_850_000_000}
+            hook_mp4 = os.path.join(tmp, "seg_shorts_hook.mp4")
+            _, hook_frames = shorts_hook.encode_shorts_hook(
+                style, hook_song, hook_raw,
+                out_path=hook_mp4, codec="libx264",
+                header_title="K-POP SONGS OF 2020", header_date="DEC 2026",
+                face_cx=0.5,
+            )
+            self.assertEqual(hook_frames, 96)
+
+            ladder = [(r, f"Act {r}", f"Song {r}") for r in range(10, 0, -1)]
+            loop_mp4 = os.path.join(tmp, "trans_shorts_loop.mp4")
+            shorts_hook.encode_loop_transition(
+                style, last_raw, hook_mp4,
+                out_path=loop_mp4, codec="libx264",
+                duration=0.4, last_max_dur=4.0,
+                header_title="K-POP SONGS OF 2020", header_date="DEC 2026",
+                rank_ladder=ladder, last_rank=1,
+            )
+            self.assertEqual(encoding._probe_frame_count(loop_mp4), 12)
+            # Trailing loop transition extends the final song's audio slice to match video duration.
+            pieces = [
+                encoding.SongPiece(video_path=hook_mp4, raw_clip=hook_raw, head_trim=0.0, tail_trim=0.4, transition_after=None),
+                encoding.SongPiece(video_path=last_raw, raw_clip=last_raw, head_trim=0.0, tail_trim=0.4, loop_transition=loop_mp4),
+            ]
+            seg_f, trans_f = encoding.assembly_frame_counts(pieces)
+            self.assertEqual(trans_f, [0, 12])
+            plan = encoding._compute_audio_slice_plan(pieces, seg_f, trans_f, 30)
+            self.assertEqual(plan[2][-1], round(12 * encoding._AUDIO_SAMPLE_RATE / 30))
+
 
 if __name__ == "__main__":
     unittest.main()

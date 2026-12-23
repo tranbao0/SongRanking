@@ -1329,6 +1329,7 @@ class SongPiece:
     tail_trim: float
     transition_after: str | None = None
     level_audio: bool = True
+    loop_transition: str | None = None
 
 
 def _effective_clip_duration(path, max_duration=None):
@@ -1788,6 +1789,11 @@ def _compute_audio_slice_plan(songs, seg_frames, trans_frames, fps):
             tail_overlap[i] = hard_cut_fade
             join_samples.append(hard_cut_fade)
 
+    if songs and trans_frames[-1]:
+        # Trailing loop transition appended after the last song: extend the last
+        # song's audio slice across it so mixed audio matches video duration.
+        tail_overlap[-1] = round(trans_frames[-1] * _AUDIO_SAMPLE_RATE / fps)
+
     return seg_samples, head_overlap, tail_overlap, join_samples
 
 
@@ -1883,6 +1889,8 @@ def _build_concat_filter_graph(songs, cw, ch, fps):
         video_pieces.append(song.video_path)
         if i < len(songs) - 1 and song.transition_after:
             video_pieces.append(song.transition_after)
+        elif i == len(songs) - 1 and song.loop_transition:
+            video_pieces.append(song.loop_transition)
 
     # Audio is premixed to a single WAV so -f concat stays single-audio-input,
     # avoids ffmpeg 8 filtergraph scheduler deadlocks, and the mix can be
@@ -1987,6 +1995,11 @@ def assembly_frame_counts(songs):
             t_frames = _probe_frame_count(song.transition_after)
             if t_frames is None:
                 raise RuntimeError(f"CONCAT failed: could not read frame count for {song.transition_after}")
+            trans_frames.append(t_frames)
+        elif i == len(songs) - 1 and song.loop_transition:
+            t_frames = _probe_frame_count(song.loop_transition)
+            if t_frames is None:
+                raise RuntimeError(f"CONCAT failed: could not read frame count for {song.loop_transition}")
             trans_frames.append(t_frames)
         else:
             trans_frames.append(0)
