@@ -200,7 +200,7 @@ class PushReminderTest(unittest.TestCase):
 
 
 class SyncCliFlagsTest(unittest.TestCase):
-    def test_sync_wires_published_after_no_ai_and_skip_audit(self):
+    def test_sync_wires_published_after_no_ai_art_tracks_and_skip_audit(self):
         with mock.patch("sys.argv", [
             "run.py", "sync", "--genre", "kpop",
             "--published-after", "2026-11-15", "--no-ai", "--skip-audit",
@@ -215,6 +215,10 @@ class SyncCliFlagsTest(unittest.TestCase):
                  "registry.catalog.recheck_rejected_videos",
                  return_value={"channels_checked": 0, "rescued": 0},
              ) as recheck, \
+             mock.patch(
+                 "registry.art_tracks.sync_art_tracks",
+                 return_value={"channels_checked": 1, "discovered": 2, "added": 1, "unmatched": 1, "rejected": 0},
+             ) as sync_art, \
              mock.patch("registry.snapshot.take_snapshot", return_value=2), \
              mock.patch("registry.grouping_audit.snapshot_before_sync") as snap_audit, \
              mock.patch("registry.grouping_audit.audit_after_sync") as run_audit, \
@@ -227,9 +231,31 @@ class SyncCliFlagsTest(unittest.TestCase):
             use_ai=False,
         )
         recheck.assert_called_once_with("kpop", stale_only=True)
+        sync_art.assert_called_once_with("kpop", use_ai=False, max_releases=3)
         snap_audit.assert_not_called()
         run_audit.assert_not_called()
         self.assertIn("disabled via --no-ai", out.getvalue())
+
+    def test_sync_skip_art_tracks_omits_art_track_sync(self):
+        with mock.patch("sys.argv", [
+            "run.py", "sync", "--genre", "kpop", "--skip-audit", "--skip-art-tracks",
+        ]), \
+             mock.patch.object(run.config, "load_env"), \
+             mock.patch.object(run.config, "configure_console"), \
+             mock.patch.object(db, "pull_to_local"), \
+             mock.patch.object(db, "push_from_local"), \
+             mock.patch.object(discovery, "sync_channels", return_value={"kpop": 1}), \
+             mock.patch("registry.catalog.sync_videos", return_value=0), \
+             mock.patch(
+                 "registry.catalog.recheck_rejected_videos",
+                 return_value={"channels_checked": 0, "rescued": 0},
+             ), \
+             mock.patch("registry.art_tracks.sync_art_tracks") as sync_art, \
+             mock.patch("registry.snapshot.take_snapshot", return_value=0), \
+             redirect_stdout(io.StringIO()):
+            run.main()
+
+        sync_art.assert_not_called()
 
     def _sync_calls(self, *args):
         with mock.patch("sys.argv", ["run.py", "sync", "--genre", "kpop", "--skip-audit", *args]), \
@@ -240,6 +266,10 @@ class SyncCliFlagsTest(unittest.TestCase):
              mock.patch(
                  "registry.catalog.recheck_rejected_videos",
                  return_value={"channels_checked": 0, "rescued": 0},
+             ), \
+             mock.patch(
+                 "registry.art_tracks.sync_art_tracks",
+                 return_value={"channels_checked": 0, "discovered": 0, "added": 0, "unmatched": 0, "rejected": 0},
              ), \
              mock.patch("registry.snapshot.take_snapshot", return_value=2), \
              redirect_stdout(io.StringIO()):

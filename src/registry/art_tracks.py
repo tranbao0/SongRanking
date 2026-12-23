@@ -8,8 +8,10 @@ its overflow playlist, verifies official Art Track metadata, persists
 survivors with video_kind="audio", and groups them into existing songs.
 """
 
-import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import json
+import threading
 
 import requests
 
@@ -32,6 +34,7 @@ _HEADERS = {
 _SONG_SHELF_TITLES = frozenset({"top songs", "songs"})
 _RELEASE_SHELF_TITLES = frozenset({"albums", "singles & eps", "singles"})
 _REQUEST_TIMEOUT = 20
+_DISCOVER_WORKERS = 6
 
 
 def _browse(browse_id: str, session) -> dict | None:
@@ -111,27 +114,40 @@ def _extract_release_playlist_id(two_row: dict) -> str | None:
     return pid if isinstance(pid, str) and pid.startswith("OLAK5uy_") else None
 
 
-def _collect_release_playlist_ids(data: dict, client, seen_browse_ids: set[str]) -> list[str]:
+def _collect_release_playlist_ids(
+    data: dict,
+    client,
+    seen_browse_ids: set[str],
+    *,
+    max_releases: int | None = None,
+) -> list[str]:
     playlist_browse_ids: list[str] = []
     more_release_pages: list[str] = []
 
-    def _add_from_two_row(two_row: dict) -> None:
+    def _add_from_two_row(two_row: dict) -> bool:
         pid = _extract_release_playlist_id(two_row)
         if not pid:
-            return
+            return False
         browse_id = f"VL{pid}"
         if browse_id not in seen_browse_ids:
             seen_browse_ids.add(browse_id)
             playlist_browse_ids.append(browse_id)
+            return True
+        return False
 
     for carousel in _walk_renderers(data, "musicCarouselShelfRenderer"):
         header = (carousel.get("header") or {}).get("musicCarouselShelfBasicHeaderRenderer") or {}
         if _runs_text(header.get("title")).lower() not in _RELEASE_SHELF_TITLES:
             continue
+        added_here = 0
         for entry in carousel.get("contents") or []:
+            if max_releases is not None and added_here >= max_releases:
+                break
             two_row = entry.get("musicTwoRowItemRenderer") if isinstance(entry, dict) else None
-            if isinstance(two_row, dict):
-                _add_from_two_row(two_row)
+            if isinstance(two_row, dict) and _add_from_two_row(two_row):
+                added_here += 1
+        if max_releases is not None:
+            continue
         more_bid = (
             ((header.get("moreContentButton") or {}).get("buttonRenderer") or {})
             .get("navigationEndpoint", {})
@@ -153,7 +169,12 @@ def _collect_release_playlist_ids(data: dict, client, seen_browse_ids: set[str])
     return playlist_browse_ids
 
 
-def discover_channel_art_tracks(channel_id: str, session=None) -> list[dict]:
+def discover_channel_art_tracks(
+    channel_id: str,
+    session=None,
+    *,
+    max_releases: int | None = None,
+) -> list[dict]:
     """Return deduplicated [{video_id, title}] from a channel's YTM Songs shelf and release playlists."""
     owns_session = session is None
     client = requests.Session() if owns_session else session
@@ -181,7 +202,9 @@ def discover_channel_art_tracks(channel_id: str, session=None) -> list[dict]:
                         seen_browse_ids.add(nav_id)
                         more_ids.append(nav_id)
 
-        more_ids.extend(_collect_release_playlist_ids(data, client, seen_browse_ids))
+        more_ids.extend(
+            _collect_release_playlist_ids(data, client, seen_browse_ids, max_releases=max_releases)
+        )
 
         for more_id in more_ids:
             if shutdown.requested():
@@ -239,11 +262,89 @@ def _known_video_ids(conn, video_ids: list[str]) -> set[str]:
     return known
 
 
+def _channels_with_prior_art_track_sync(conn, channel_ids: list[str]) -> set[str]:
+    if not channel_ids:
+        return set()
+    placeholders = ",".join("?" for _ in channel_ids)
+    synced = {
+        r["channel_id"]
+        for r in conn.execute(
+            f"SELECT DISTINCT channel_id FROM videos "
+            f"WHERE video_kind = 'audio' AND channel_id IN ({placeholders})",
+            channel_ids,
+        )
+    }
+    synced.update(
+        r["channel_id"]
+        for r in conn.execute(
+            f"SELECT DISTINCT channel_id FROM rejected_videos "
+            f"WHERE reason = 'metadata' AND channel_id IN ({placeholders})",
+            channel_ids,
+        )
+    )
+    return synced
+
+
+def _discover_batch(rows: list, synced_channels: set[str], max_releases: int | None):
+    def _limit_for(cid: str) -> int | None:
+        if max_releases is None:
+            return None
+        return max_releases if cid in synced_channels else None
+
+    if len(rows) <= 1:
+        with requests.Session() as session:
+            for row in rows:
+                if shutdown.requested():
+                    break
+                cid = row["channel_id"]
+                limit = _limit_for(cid)
+                discovered = (
+                    discover_channel_art_tracks(cid, session=session)
+                    if limit is None
+                    else discover_channel_art_tracks(cid, session=session, max_releases=limit)
+                )
+                yield row, discovered
+        return
+
+    local = threading.local()
+    sessions: list[requests.Session] = []
+    sessions_lock = threading.Lock()
+
+    def _fetch(row):
+        if shutdown.requested():
+            return row, []
+        session = getattr(local, "session", None)
+        if session is None:
+            session = requests.Session()
+            local.session = session
+            with sessions_lock:
+                sessions.append(session)
+        cid = row["channel_id"]
+        limit = _limit_for(cid)
+        discovered = (
+            discover_channel_art_tracks(cid, session=session)
+            if limit is None
+            else discover_channel_art_tracks(cid, session=session, max_releases=limit)
+        )
+        return row, discovered
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(_DISCOVER_WORKERS, len(rows))) as pool:
+            for row, discovered in pool.map(_fetch, rows):
+                if shutdown.requested():
+                    break
+                yield row, discovered
+    finally:
+        for session in sessions:
+            session.close()
+
+
 def sync_art_tracks(
     genre: str,
     *,
     channel_ids: list[str] | None = None,
     use_ai: bool = False,
+    max_releases: int | None = None,
 ) -> dict:
     """Discover, verify, upsert, snapshot, and group official Art Tracks and pinned manual-video audios."""
     conn = db.get_connection()
@@ -267,99 +368,102 @@ def sync_art_tracks(
         genre_artist_index = song_grouping.build_artist_index(artist_patterns.get(genre, ()))
         no_artist_index = song_grouping.build_artist_index([])
         excluded_ids = discovery.excluded_song_ids(genre)
+        synced_channels = (
+            _channels_with_prior_art_track_sync(conn, [r["channel_id"] for r in rows])
+            if max_releases is not None
+            else set()
+        )
 
-        with requests.Session() as session:
-            for row in rows:
-                if shutdown.requested():
-                    break
-                channel_id = row["channel_id"]
-                summary["channels_checked"] += 1
-                discovered = discover_channel_art_tracks(channel_id, session=session)
-                if not discovered:
-                    continue
-                known = _known_video_ids(conn, [item["video_id"] for item in discovered])
-                candidates = [item for item in discovered if item["video_id"] not in known]
-                if not candidates:
-                    continue
-                summary["discovered"] += len(candidates)
-                rejected = [{**item, "reason": "metadata"} for item in candidates if item["video_id"] in excluded_ids]
-                candidates = [item for item in candidates if item["video_id"] not in excluded_ids]
+        for row, discovered in _discover_batch(rows, synced_channels, max_releases):
+            if shutdown.requested():
+                break
+            channel_id = row["channel_id"]
+            summary["channels_checked"] += 1
+            if not discovered:
+                continue
+            known = _known_video_ids(conn, [item["video_id"] for item in discovered])
+            candidates = [item for item in discovered if item["video_id"] not in known]
+            if not candidates:
+                continue
+            summary["discovered"] += len(candidates)
+            rejected = [{**item, "reason": "metadata"} for item in candidates if item["video_id"] in excluded_ids]
+            candidates = [item for item in candidates if item["video_id"] not in excluded_ids]
 
-                url_by_id = {
-                    item["video_id"]: f"https://www.youtube.com/watch?v={item['video_id']}"
-                    for item in candidates
-                }
-                metadata.clear_last_lookup_errors()
-                fetched = youtube_api.batch_fetch_metadata(list(url_by_id.values()))
-                lookup_incomplete = bool(metadata.get_last_lookup_errors()) or shutdown.requested()
+            url_by_id = {
+                item["video_id"]: f"https://www.youtube.com/watch?v={item['video_id']}"
+                for item in candidates
+            }
+            metadata.clear_last_lookup_errors()
+            fetched = youtube_api.batch_fetch_metadata(list(url_by_id.values()))
+            lookup_incomplete = bool(metadata.get_last_lookup_errors()) or shutdown.requested()
 
-                survivors = []
-                for item in candidates:
-                    vid = item["video_id"]
-                    url = url_by_id[vid]
-                    meta = fetched.get(url)
-                    if meta is None:
-                        if not lookup_incomplete:
-                            rejected.append({**item, "reason": "metadata"})
-                        continue
-                    if is_official_art_track(item["title"], meta):
-                        survivors.append((item, url, meta))
-                    else:
+            survivors = []
+            for item in candidates:
+                vid = item["video_id"]
+                url = url_by_id[vid]
+                meta = fetched.get(url)
+                if meta is None:
+                    if not lookup_incomplete:
                         rejected.append({**item, "reason": "metadata"})
+                    continue
+                if is_official_art_track(item["title"], meta):
+                    survivors.append((item, url, meta))
+                else:
+                    rejected.append({**item, "reason": "metadata"})
 
-                new_video_dicts = [
-                    {
-                        "video_id": item["video_id"],
-                        "title": normalize_text(item["title"]),
-                        "url": url,
-                        "published_at": f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
-                        "discovered_at": today,
-                        "tags": json.dumps(meta.get("tags", [])),
-                        "video_kind": "audio",
-                    }
-                    for item, url, meta in survivors
-                ]
-                meta_by_id = {item["video_id"]: meta for item, _, meta in survivors}
+            new_video_dicts = [
+                {
+                    "video_id": item["video_id"],
+                    "title": normalize_text(item["title"]),
+                    "url": url,
+                    "published_at": f"{meta['release_date'].replace('.', '-')}T00:00:00Z",
+                    "discovered_at": today,
+                    "tags": json.dumps(meta.get("tags", [])),
+                    "video_kind": "audio",
+                }
+                for item, url, meta in survivors
+            ]
+            meta_by_id = {item["video_id"]: meta for item, _, meta in survivors}
 
-                ai_rejected: set[str] = set()
-                song_map: dict[str, int] = {}
-                if new_video_dicts:
-                    batches, _, primary = catalog._grouping_context(
-                        conn, row, new_video_dicts, genre_artist_index, artist_channels,
-                        catalog._existing_videos(conn, channel_id),
-                    )
-                    for batch, existing in batches:
-                        song_map.update(song_grouping.group_channel_videos(
-                            conn, channel_id, existing, batch,
-                            artist_patterns=no_artist_index, artist_home_channels=artist_channels,
-                            rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
-                        ))
-
-                # An Art Track of an excluded song stays out, so the song never gains an unlisted upload.
-                excluded_songs = catalog._songs_with_uploads(conn, excluded_ids)
-                to_persist = [
-                    v for v in new_video_dicts
-                    if (v["video_id"] in song_map and song_map[v["video_id"]] not in excluded_songs)
-                    or v["video_id"] in ai_rejected
-                ]
-                unmatched = len(new_video_dicts) - len(to_persist)
-                upserted, _, rejected_count = catalog._upsert_grouped_uploads(
-                    conn, channel_id, to_persist, song_map, ai_rejected, rejected,
+            ai_rejected: set[str] = set()
+            song_map: dict[str, int] = {}
+            if new_video_dicts:
+                batches, _, primary = catalog._grouping_context(
+                    conn, row, new_video_dicts, genre_artist_index, artist_channels,
+                    catalog._existing_videos(conn, channel_id),
                 )
-                admitted_ids = [v["video_id"] for v in to_persist if v["video_id"] not in ai_rejected]
-                if admitted_ids:
-                    placeholders = ",".join("?" for _ in admitted_ids)
-                    conn.execute(
-                        f"DELETE FROM rejected_videos WHERE video_id IN ({placeholders})",
-                        admitted_ids,
-                    )
-                for vid in admitted_ids:
-                    db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
-                summary["added"] += upserted
-                summary["unmatched"] += unmatched
-                summary["rejected"] += rejected_count
+                for batch, existing in batches:
+                    song_map.update(song_grouping.group_channel_videos(
+                        conn, channel_id, existing, batch,
+                        artist_patterns=no_artist_index, artist_home_channels=artist_channels,
+                        rejected_out=ai_rejected, primary_channel_id=primary, use_ai=use_ai,
+                    ))
 
-                conn.commit()
+            # An Art Track of an excluded song stays out, so the song never gains an unlisted upload.
+            excluded_songs = catalog._songs_with_uploads(conn, excluded_ids)
+            to_persist = [
+                v for v in new_video_dicts
+                if (v["video_id"] in song_map and song_map[v["video_id"]] not in excluded_songs)
+                or v["video_id"] in ai_rejected
+            ]
+            unmatched = len(new_video_dicts) - len(to_persist)
+            upserted, _, rejected_count = catalog._upsert_grouped_uploads(
+                conn, channel_id, to_persist, song_map, ai_rejected, rejected,
+            )
+            admitted_ids = [v["video_id"] for v in to_persist if v["video_id"] not in ai_rejected]
+            if admitted_ids:
+                placeholders = ",".join("?" for _ in admitted_ids)
+                conn.execute(
+                    f"DELETE FROM rejected_videos WHERE video_id IN ({placeholders})",
+                    admitted_ids,
+                )
+            for vid in admitted_ids:
+                db.record_snapshot(conn, vid, meta_by_id[vid]["views"], snapshot_date=today)
+            summary["added"] += upserted
+            summary["unmatched"] += unmatched
+            summary["rejected"] += rejected_count
+
+            conn.commit()
         if not shutdown.requested():
             entries = discovery.manual_videos(genre)
             if channel_ids:

@@ -228,6 +228,7 @@ def main():
     sync.add_argument("--complete-history", action="store_true",
                       help="After a --published-after sync, list every upload of channels with incomplete history.")
     sync.add_argument("--no-ai", action="store_true", help="Disable Gemini grouping")
+    sync.add_argument("--skip-art-tracks", action="store_true", help="Skip YouTube Music Art Track sync")
     sync.add_argument("--skip-audit", action="store_true", help="Skip the grouping audit after sync")
 
     sync_act_types = commands.add_parser("sync-act-types")
@@ -562,7 +563,7 @@ def main():
         return
 
     if args.command == "sync":
-        from registry import db, discovery, catalog, snapshot, grouping_audit
+        from registry import art_tracks, db, discovery, catalog, snapshot, grouping_audit
         from shared import gemini_client
 
         try:
@@ -627,6 +628,16 @@ def main():
                 f"  {genre}: {recheck['channels_checked']} channel(s) checked, "
                 f"{recheck['rescued']} upload(s) attached"
             )
+
+        if not args.skip_art_tracks:
+            print("Syncing YouTube Music Art Tracks...")
+            for genre in genres:
+                art_summary = art_tracks.sync_art_tracks(genre, use_ai=False, max_releases=3)
+                print(
+                    f"  {genre}: {art_summary['channels_checked']} channel(s) checked, "
+                    f"{art_summary['added']} added, {art_summary['unmatched']} unmatched, "
+                    f"{art_summary['rejected']} rejected"
+                )
 
         print("Taking view snapshot...")
         snapshot_count = sum(snapshot.take_snapshot(genre=g) for g in genres)

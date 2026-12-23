@@ -1060,6 +1060,46 @@ class ArtTracksDiscoveryAndSyncTest(unittest.TestCase):
         self.assertNotIn("VLOLAK5uy_ignored", calls)
         self.assertEqual(calls.count("VLOLAK5uy_single1"), 1)
 
+        bounded_calls = []
+
+        class _BoundedFakeSession:
+            def post(self, url, json=None, headers=None, timeout=None):
+                bid = json["browseId"]
+                bounded_calls.append(bid)
+                if bid == "UC_ff":
+                    return _FakeResponse(artist_payload)
+                return _FakeResponse({"musicPlaylistShelfRenderer": {"contents": playlists.get(bid, [])}})
+
+        bounded = art_tracks.discover_channel_art_tracks("UC_ff", session=_BoundedFakeSession(), max_releases=1)
+        self.assertNotIn("MPAD_singles", bounded_calls)
+        self.assertEqual([item["video_id"] for item in bounded], ["vid_twin", "vid_album_twin", "vid_kor"])
+
+    def test_sync_art_tracks_max_releases_backfills_new_channels_and_bounds_synced_channels(self):
+        from registry import art_tracks
+
+        add_channel(self.conn, "UC_new", "kpop", "New Act", "wikidata")
+        add_channel(self.conn, "UC_old", "kpop", "Old Act", "wikidata")
+        self.conn.execute(
+            "INSERT INTO songs (song_id, channel_id, canonical_title, grouped_at) "
+            "VALUES (1, 'UC_old', 'Old Act - Hit MV', '2026-01-01')"
+        )
+        db.upsert_video(
+            self.conn, "old_at", "UC_old", "Hit", "https://www.youtube.com/watch?v=old_at",
+            "2025-01-01T00:00:00Z", "2026-01-01", song_id=1, video_kind="audio",
+        )
+        self.conn.commit()
+
+        seen_limits = {}
+
+        def _fake_discover(channel_id, session=None, max_releases=None):
+            seen_limits[channel_id] = max_releases
+            return []
+
+        with mock.patch.object(art_tracks, "discover_channel_art_tracks", side_effect=_fake_discover):
+            art_tracks.sync_art_tracks("kpop", use_ai=False, max_releases=3)
+
+        self.assertEqual(seen_limits, {"UC_new": None, "UC_old": 3})
+
     def test_is_official_art_track_validates_description_duration_and_filters(self):
         from registry import art_tracks
 

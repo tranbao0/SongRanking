@@ -321,9 +321,12 @@ class LandscapeGraphPinTest(unittest.TestCase):
                 1920, 1080, "fade", 0.6, 30, source_crops=((0, 140, 1920, 800), (240, 0, 1440, 1080)),
             ),
             "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,"
-            "fps=30[bgA];[1:v]crop=1440:1080:240:0,scale=1920:1080:force_original_aspect_ratio=decrease,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,fps=30[bgB];"
-            "[bgA][bgB]xfade=transition=fade:duration=0.6:offset=0,trim=duration=0.6,setpts=PTS-STARTPTS[vout]",
+            "fps=30,trim=end_frame=18,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgA];"
+            "[1:v]crop=1440:1080:240:0,scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "fps=30,trim=end_frame=18,settb=1/30,setpts=PTS-STARTPTS,setsar=1[bgB];"
+            "[bgA][bgB]xfade=transition=fade:duration=0.6:offset=0,"
+            "trim=end_frame=18,settb=1/30,setpts=PTS-STARTPTS[vout]",
         )
 
 
