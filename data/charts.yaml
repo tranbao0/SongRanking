@@ -188,6 +188,7 @@
   style: style.json
   clip_duration: 15.0
   thumbnail_hero: top
+  thumbnail_hero_exclude: ["b4iVv91Z6lY", "U6BDbXIah-Y"]
   thumbnail_layout: multi_face
   thumbnail_kicker: "YEAR-END K-POP"
   thumbnail_title: ["TOP 100", "K-POP 2026"]
