@@ -177,6 +177,23 @@
   views_delta_days: 30
   playlist: "K-Pop Song Rankings"
 
+- name: kpop_2026_top100
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2026
+  views_delta_days: 30
+  ranked: true
+  limit: 100
+  style: style.json
+  clip_duration: 15.0
+  thumbnail_hero: top
+  thumbnail_layout: multi_face
+  thumbnail_kicker: "YEAR-END K-POP"
+  thumbnail_title: ["TOP 100", "K-POP 2026"]
+  thumbnail_subtitle: "MOST VIEWED SONGS"
+  playlist: "K-Pop Song Rankings"
+
 - name: kpop_girl_group_songs_of_year
   genre: kpop
   metric: cumulative
