@@ -317,6 +317,10 @@ class PipelineGroupingTest(unittest.TestCase):
              mock.patch.object(db, "get_connection", return_value=self.conn), \
              mock.patch.object(discovery, "sync_channels", return_value={}) as discover, \
              mock.patch.object(catalog, "sync_videos", return_value=0), \
+             mock.patch(
+                 "registry.art_tracks.sync_art_tracks",
+                 return_value={"channels_checked": 0, "discovered": 0, "added": 0, "unmatched": 0, "rejected": 0},
+             ), \
              mock.patch("registry.snapshot.take_snapshot", return_value=0), \
              mock.patch("registry.grouping_audit.snapshot_before_sync"), \
              mock.patch("registry.grouping_audit.audit_after_sync"):

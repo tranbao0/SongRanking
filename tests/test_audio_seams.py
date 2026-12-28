@@ -448,13 +448,16 @@ class RankedShortsHardEdgesE2ETest(_OfflineRenderMixin, unittest.TestCase):
 
         sr, samples = _decode_mono_pcm(final_mp4, str(root / "decoded.wav"))
         w50 = int(0.050 * sr)
+        fade_out_w = int(style["cold_open"]["audio_fade_out"] * sr)
         rms = lambda sl: math.sqrt(sum(v * v for v in sl) / max(1, len(sl)))
         mid_rms = rms(samples[len(samples) // 2 - w50 : len(samples) // 2 + w50])
         self.assertGreater(mid_rms, 2000.0)
-        # A 0.05 s click guard at each end, full level right after it.
+        # A 0.05 s click guard at the start, full level right after it, and full
+        # level right before the configured audio_fade_out tail.
         self.assertGreater(rms(samples[:w50]), 0.30 * mid_rms)
         self.assertGreater(rms(samples[w50 : 2 * w50]), 0.80 * mid_rms)
-        self.assertGreater(rms(samples[-2 * w50 : -w50]), 0.80 * mid_rms)
+        self.assertGreater(rms(samples[-fade_out_w - w50 : -fade_out_w]), 0.80 * mid_rms)
+        self.assertLess(rms(samples[-w50:]), 0.30 * mid_rms)
         self.assertLess(rms(samples[-int(0.005 * sr):]), 0.50 * mid_rms)
 
 
