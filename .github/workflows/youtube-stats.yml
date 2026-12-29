@@ -1,0 +1,124 @@
+name: Update YouTube Channel Stats
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: youtube-stats
+  cancel-in-progress: true
+
+jobs:
+  update-badges:
+    runs-on: ubuntu-latest
+    env:
+      YOUTUBE_CHANNEL_ID: UC1AAfEwh5wjBeYm4qrfubGA
+    steps:
+      - name: Fetch channel stats and generate badge JSON
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+          from pathlib import Path
+
+          api_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
+          channel_id = os.environ["YOUTUBE_CHANNEL_ID"].strip()
+          if not api_key:
+              print("Missing YOUTUBE_API_KEY repository secret.", file=sys.stderr)
+              sys.exit(1)
+
+          def fmt_count(raw: str) -> str:
+              n = int(raw)
+              if n >= 1_000_000:
+                  s = f"{n / 1_000_000:.1f}".rstrip("0").rstrip(".")
+                  return f"{s}M"
+              if n >= 1_000:
+                  s = f"{n / 1_000:.1f}".rstrip("0").rstrip(".")
+                  return f"{s}K"
+              return str(n)
+
+          url = (
+              "https://www.googleapis.com/youtube/v3/channels"
+              f"?part=statistics&id={channel_id}&key={api_key}"
+          )
+          with urllib.request.urlopen(url, timeout=20) as resp:
+              payload = json.loads(resp.read().decode("utf-8"))
+
+          items = payload.get("items") or []
+          if not items:
+              print(f"Channel {channel_id} not found.", file=sys.stderr)
+              sys.exit(1)
+
+          stats = items[0]["statistics"]
+          out_dir = Path(os.environ["RUNNER_TEMP"]) / "badge_json"
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          badges = {
+              "youtube-views.json": {
+                  "schemaVersion": 1,
+                  "label": "YouTube views",
+                  "message": fmt_count(stats["viewCount"]),
+                  "color": "FF0000",
+              },
+              "youtube-videos.json": {
+                  "schemaVersion": 1,
+                  "label": "Videos",
+                  "message": fmt_count(stats["videoCount"]),
+                  "color": "282828",
+              },
+              "youtube-subscribers.json": {
+                  "schemaVersion": 1,
+                  "label": "Subscribers",
+                  "message": fmt_count(stats["subscriberCount"]),
+                  "color": "282828",
+              },
+          }
+
+          for filename, data in badges.items():
+              (out_dir / filename).write_text(
+                  json.dumps(data, indent=2) + "\n",
+                  encoding="utf-8",
+              )
+          print(
+              f"Generated badges: views={stats['viewCount']} "
+              f"videos={stats['videoCount']} subs={stats['subscriberCount']}"
+          )
+          PY
+
+      - name: Publish JSON to badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          WORK_DIR="${RUNNER_TEMP}/badges-repo"
+
+          if git clone --depth 1 --branch badges "${REPO_URL}" "${WORK_DIR}" 2>/dev/null; then
+            cd "${WORK_DIR}"
+          else
+            mkdir -p "${WORK_DIR}"
+            cd "${WORK_DIR}"
+            git init
+            git checkout --orphan badges
+            git remote add origin "${REPO_URL}"
+          fi
+
+          cp "${RUNNER_TEMP}"/badge_json/*.json .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add youtube-views.json youtube-videos.json youtube-subscribers.json
+
+          if git diff --cached --quiet; then
+            echo "No stats changes; skipping commit."
+          else
+            git commit -m "Update YouTube channel stats"
+            git push origin HEAD:badges
+          fi
