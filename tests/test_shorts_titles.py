@@ -40,10 +40,13 @@ SHORT_TITLES = {
     "kpop_2015_top10_short": "Top 10 Most Viewed K-Pop Songs of 2015",
     "kpop_2014_top10_short": "Top 10 Most Viewed K-Pop Songs of 2014",
     "kpop_2013_top10_short": "Top 10 Most Viewed K-Pop Songs of 2013",
+    "kpop_2012_top10_short": "Top 10 Most Viewed K-Pop Songs of 2012",
     "kpop_female_solo_top10_short": "Top 10 Most Viewed K-Pop Female Solo Songs (Dec 2026)",
     "kpop_male_solo_top10_short": "Top 10 Most Viewed K-Pop Male Solo Songs (Dec 2026)",
     "kpop_3rd_gen_top_song_each_short": "Top 10 Most Viewed 3rd Gen K-Pop Songs, One Song Per Act (Dec 2026)",
     "kpop_4th_gen_top_song_each_short": "Top 10 Most Viewed 4th Gen K-Pop Songs, One Song Per Act (Dec 2026)",
+    "kpop_2nd_gen_top_song_each_short": "Top 10 Most Viewed 2nd Gen K-Pop Songs, 1 Per Group",
+    "kpop_boy_group_top_song_each_short": "Top 10 Most Viewed K-Pop Boy Group Songs, 1 Per Group",
     "kpop_christmas_top10_short": "Top 10 Most Viewed K-Pop Christmas Songs of All Time",
     "kpop_group_debut_top10_short": "Top 10 Most Viewed K-Pop Group Debut Songs of All Time",
 }

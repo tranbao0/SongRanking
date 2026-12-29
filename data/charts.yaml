@@ -670,6 +670,23 @@
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
 
+- name: kpop_2012_top10_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  release_year: 2012
+  overrides: true
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 5.2
+  header_title: "K-POP SONGS OF 2012"
+  header_subtitle: "TOP 10"
+  intro_title: ["MOST VIEWED", "K-POP SONGS", "OF 2012"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
 - name: kpop_female_solo_top10_short
   genre: kpop
   metric: cumulative
@@ -732,6 +749,42 @@
   header_title: "4TH GEN K-POP"
   header_subtitle: "TOP SONG EACH"
   intro_title: ["MOST VIEWED", "4TH GEN K-POP", "TOP SONG EACH"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_2nd_gen_top_song_each_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  generation: 2nd_gen
+  max_per_act: 1
+  overrides: true
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 5.2
+  header_title: "2ND GEN K-POP"
+  header_subtitle: "TOP SONG EACH"
+  intro_title: ["MOST VIEWED", "2ND GEN K-POP", "TOP SONG EACH"]
+  playback_order: reverse
+  playlist: "Top 10 K-Pop Shorts"
+  upload_title_pattern: *ranked_short_titles
+
+- name: kpop_boy_group_top_song_each_short
+  genre: kpop
+  metric: cumulative
+  window_days: null
+  act_category: boy_group
+  max_per_act: 1
+  overrides: true
+  ranked: true
+  limit: 10
+  style: style_shorts_ranked.json
+  clip_duration: 5.2
+  header_title: "K-POP BOY GROUPS"
+  header_subtitle: "TOP SONG EACH"
+  intro_title: ["MOST VIEWED", "K-POP BOY GROUPS", "TOP SONG EACH"]
   playback_order: reverse
   playlist: "Top 10 K-Pop Shorts"
   upload_title_pattern: *ranked_short_titles
